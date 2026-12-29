@@ -1176,15 +1176,19 @@ func qwen3CausalAttention(out, qb, kb, vb, scores []float32, seq, off, nHeads, n
 		}
 		need := tensor.AttnScratch4(off + seq)
 		if maxWorkers == 1 || seq < 32 {
-			sc := make([]float32, need)
+			scPtr := getQwen3AttnScratch(need)
+			sc := (*scPtr)[:need]
 			for u := 0; u < units; u++ {
 				unit(u, sc)
 			}
+			putQwen3AttnScratch(scPtr)
 			return
 		}
 		var next atomic.Int64
 		tensor.ParallelRangesN(min(attnWorkers(maxWorkers), units), func() {
-			sc := make([]float32, need)
+			scPtr := getQwen3AttnScratch(need)
+			defer putQwen3AttnScratch(scPtr)
+			sc := (*scPtr)[:need]
 			for {
 				u := int(next.Add(1)) - 1
 				if u >= units {
@@ -1213,7 +1217,9 @@ func qwen3CausalAttention(out, qb, kb, vb, scores []float32, seq, off, nHeads, n
 		nw := min(attnWorkers(maxWorkers), units)
 		var next atomic.Int64
 		tensor.ParallelRangesN(nw, func() {
-			sc := make([]float32, off+seq)
+			scPtr := getQwen3AttnScratch(off + seq)
+			defer putQwen3AttnScratch(scPtr)
+			sc := (*scPtr)[:off+seq]
 			for {
 				u := int(next.Add(1)) - 1
 				if u >= units {
@@ -1235,7 +1241,9 @@ func qwen3CausalAttention(out, qb, kb, vb, scores []float32, seq, off, nHeads, n
 			wg.Add(1)
 			go func(h int) {
 				defer wg.Done()
-				rowsT(h, 0, seq, make([]float32, off+seq))
+				scPtr := getQwen3AttnScratch(off + seq)
+				defer putQwen3AttnScratch(scPtr)
+				rowsT(h, 0, seq, (*scPtr)[:off+seq])
 			}(h)
 		}
 		wg.Wait()
@@ -1244,7 +1252,9 @@ func qwen3CausalAttention(out, qb, kb, vb, scores []float32, seq, off, nHeads, n
 	nw := min(attnWorkers(maxWorkers), nHeads)
 	var next atomic.Int64
 	tensor.ParallelRangesN(nw, func() {
-		sc := make([]float32, off+seq)
+		scPtr := getQwen3AttnScratch(off + seq)
+		defer putQwen3AttnScratch(scPtr)
+		sc := (*scPtr)[:off+seq]
 		for {
 			h := int(next.Add(1)) - 1
 			if h >= nHeads {
@@ -1253,6 +1263,27 @@ func qwen3CausalAttention(out, qb, kb, vb, scores []float32, seq, off, nHeads, n
 			rowsT(h, 0, seq, sc)
 		}
 	})
+}
+
+var qwen3AttnScratchPool sync.Pool
+
+func getQwen3AttnScratch(need int) *[]float32 {
+	if v := qwen3AttnScratchPool.Get(); v != nil {
+		p := v.(*[]float32)
+		if cap(*p) >= need {
+			*p = (*p)[:need]
+			return p
+		}
+	}
+	buf := make([]float32, need)
+	return &buf
+}
+
+func putQwen3AttnScratch(p *[]float32) {
+	if p == nil || cap(*p) > 65536 {
+		return
+	}
+	qwen3AttnScratchPool.Put(p)
 }
 
 // qwen3RowParMin is the row count from which the element-wise phases

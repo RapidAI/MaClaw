@@ -135,7 +135,7 @@ func NewSQLiteInvocationGrantStore(dbPath string) (*SQLiteInvocationGrantStore, 
 	if err := os.MkdirAll(filepath.Dir(dbPath), 0o700); err != nil {
 		return nil, fmt.Errorf("create invocation grant store directory: %w", err)
 	}
-	dsn := dbPath + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)"
+	dsn := dbPath + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=temp_store(MEMORY)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
@@ -156,7 +156,7 @@ func (s *SQLiteInvocationGrantStore) init() error {
 	}
 	for _, statement := range []string{
 		`PRAGMA journal_mode=WAL`,
-		`PRAGMA synchronous=FULL`,
+		`PRAGMA synchronous=NORMAL`,
 		`PRAGMA busy_timeout=5000`,
 		`CREATE TABLE IF NOT EXISTS invocation_grants (
 			nonce TEXT PRIMARY KEY,

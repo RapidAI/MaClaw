@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	goruntime "runtime"
 	"sort"
 	"strings"
@@ -172,13 +171,29 @@ func isImmutableAssetPath(path string) bool {
 	if !strings.HasPrefix(path, immutableAssetPathPrefix) {
 		return false
 	}
-	return contentHashSuffixPattern.MatchString(path)
+	dot := strings.LastIndexByte(path, '.')
+	if dot <= len(immutableAssetPathPrefix) || dot >= len(path)-1 {
+		return false
+	}
+	switch path[dot+1:] {
+	case "js", "mjs", "css", "woff", "woff2", "ttf", "otf", "eot", "svg",
+		"png", "jpg", "jpeg", "gif", "webp", "avif", "ico", "map":
+	default:
+		return false
+	}
+	// Scan backwards from the extension dot over valid hash characters
+	// ([A-Za-z0-9_-]) and check for a leading '-' with at least 8 hash chars.
+	for i := dot - 1; i >= len(immutableAssetPathPrefix); i-- {
+		c := path[i]
+		if c == '-' && dot-i-1 >= 8 {
+			return true
+		}
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return false
 }
-
-// contentHashSuffixPattern matches Vite's "-<hash>.<ext>" filename suffix. The
-// hash is base64url-ish and at least 8 characters, which is long enough that a
-// false positive on a hand-named file is not a practical concern.
-var contentHashSuffixPattern = regexp.MustCompile(`-[A-Za-z0-9_-]{8,}\.(?:js|mjs|css|woff2?|ttf|otf|eot|svg|png|jpe?g|gif|webp|avif|ico|map)$`)
 
 func clearWebviewAssetCacheIfNeeded(userDataPath string) {
 	clearWebviewAssetCacheForFingerprint(userDataPath, embeddedFrontendFingerprint)

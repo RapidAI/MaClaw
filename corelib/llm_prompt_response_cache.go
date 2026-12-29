@@ -49,16 +49,18 @@ type LLMPromptResponseCache struct {
 	// to release the leader only once the second caller is on that flight.
 	waiterHook func()
 	// lastMaintainUnix gates opportunistic background maintenance.
-	lastMaintainUnix int64
+	lastMaintainUnix  int64
+	legacyJSONClean   bool
 	legacyTempCleaned atomic.Bool
 }
 
 type LLMPromptResponseCacheEntry struct {
-	Key       string    `json:"key"`
-	Body      []byte    `json:"body"`
-	ExpiresAt time.Time `json:"expires_at"`
-	LastUsed  time.Time `json:"last_used"`
-	Size      int64     `json:"size"`
+	Key           string    `json:"key"`
+	Body          []byte    `json:"body"`
+	ExpiresAt     time.Time `json:"expires_at"`
+	LastUsed      time.Time `json:"last_used"`
+	Size          int64     `json:"size"`
+	lastDiskTouch time.Time
 }
 
 // LLMPromptResponseCacheStatus reports local cache counters and occupancy.
@@ -144,8 +146,15 @@ func (c *LLMPromptResponseCache) Get(key string, cfg LLMPromptCacheConfig) ([]by
 	c.mu.Lock()
 	if entry := c.entries[key]; entry != nil {
 		if now.Before(entry.ExpiresAt) {
-			shouldTouch := now.Sub(entry.LastUsed) > time.Second
+			lastTouch := entry.lastDiskTouch
+			if lastTouch.IsZero() || entry.LastUsed.Before(lastTouch) {
+				lastTouch = entry.LastUsed
+			}
+			shouldTouch := now.Sub(lastTouch) > 30*time.Second
 			entry.LastUsed = now
+			if shouldTouch {
+				entry.lastDiskTouch = now
+			}
 			body := append([]byte(nil), entry.Body...)
 			c.hits++
 			c.mu.Unlock()
@@ -172,6 +181,7 @@ func (c *LLMPromptResponseCache) Get(key string, cfg LLMPromptCacheConfig) ([]by
 		return nil, false
 	}
 	entry.LastUsed = now
+	entry.lastDiskTouch = now
 	c.touchDisk(key, now)
 	c.mu.Lock()
 	c.entries[key] = entry
@@ -218,6 +228,7 @@ func (c *LLMPromptResponseCache) DeleteExpired(cfg LLMPromptCacheConfig) int {
 			deleted++
 		}
 	}
+	skipLegacyScan := c.legacyJSONClean
 	c.mu.Unlock()
 	if strings.TrimSpace(c.dir) == "" {
 		return deleted
@@ -229,11 +240,15 @@ func (c *LLMPromptResponseCache) DeleteExpired(cfg LLMPromptCacheConfig) int {
 			}
 		}
 	}
+	if skipLegacyScan {
+		return deleted
+	}
 	// Opportunistically purge any leftover legacy .json cache files.
 	files, err := os.ReadDir(c.dir)
 	if err != nil {
 		return deleted
 	}
+	remainingLegacy := 0
 	for _, file := range files {
 		if file.IsDir() || !strings.HasSuffix(file.Name(), ".json") {
 			continue
@@ -243,8 +258,15 @@ func (c *LLMPromptResponseCache) DeleteExpired(cfg LLMPromptCacheConfig) int {
 		if !ok || now.After(entry.ExpiresAt) {
 			if err := os.Remove(path); err == nil {
 				deleted++
+				continue
 			}
 		}
+		remainingLegacy++
+	}
+	if remainingLegacy == 0 {
+		c.mu.Lock()
+		c.legacyJSONClean = true
+		c.mu.Unlock()
 	}
 	return deleted
 }
@@ -296,7 +318,7 @@ func (c *LLMPromptResponseCache) Set(key string, body []byte, cfg LLMPromptCache
 	}
 	cfg = cfg.WithDefaults()
 	now := time.Now()
-	entry := &LLMPromptResponseCacheEntry{Key: key, Body: append([]byte(nil), body...), ExpiresAt: now.Add(time.Duration(cfg.TTLSeconds) * time.Second), LastUsed: now, Size: int64(len(body))}
+	entry := &LLMPromptResponseCacheEntry{Key: key, Body: append([]byte(nil), body...), ExpiresAt: now.Add(time.Duration(cfg.TTLSeconds) * time.Second), LastUsed: now, Size: int64(len(body)), lastDiskTouch: now}
 	stored := false
 	if entry.Size <= cfg.MemoryMaxBytes && cfg.MemoryMaxEntries > 0 {
 		c.mu.Lock()

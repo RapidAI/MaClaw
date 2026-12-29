@@ -583,11 +583,25 @@ func mergeLLMEndpointAccessLogTotalRequests(ctx context.Context, q llmEndpointAc
 // The newest entries win: the window is ordered by the creation time, and the
 // insertion order breaks a tie.
 func pruneLLMEndpointAccessLogEntries(ctx context.Context, q llmEndpointAccessLogQueryer, tenantID string) error {
-	_, err := q.ExecContext(ctx,
-		"DELETE FROM llm_endpoint_access_log_entries WHERE tenant_id = ? AND seq NOT IN (SELECT seq FROM llm_endpoint_access_log_entries WHERE tenant_id = ? ORDER BY created_at DESC, seq DESC LIMIT ?)",
-		tenantID,
+	var cutoffCreatedAt string
+	var cutoffSeq int64
+	err := q.QueryRowContext(ctx,
+		"SELECT created_at, seq FROM llm_endpoint_access_log_entries WHERE tenant_id = ? ORDER BY created_at DESC, seq DESC LIMIT 1 OFFSET ?",
 		tenantID,
 		store.LLMEndpointAccessLogsKeepEntries,
+	).Scan(&cutoffCreatedAt, &cutoffSeq)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	_, err = q.ExecContext(ctx,
+		"DELETE FROM llm_endpoint_access_log_entries WHERE tenant_id = ? AND (created_at < ? OR (created_at = ? AND seq <= ?))",
+		tenantID,
+		cutoffCreatedAt,
+		cutoffCreatedAt,
+		cutoffSeq,
 	)
 	return err
 }

@@ -1,11 +1,14 @@
-import { useEffect, useCallback, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useCallback, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { CSSProperties } from "react";
-import { KnowledgeSettingsPanel } from "../settings/KnowledgeSettingsPanel";
 import type { Theme } from "./aiAssistantPanelTheme";
 import { useSafeBackdropDismiss } from "../../hooks/useSafeBackdropDismiss";
 import { usePortalThemeAttributes } from "../../hooks/usePortalThemeAttributes";
 import { chromeText } from "../../i18n/chromeText";
+
+const KnowledgeSettingsPanel = lazy(() =>
+    import("../settings/KnowledgeSettingsPanel").then((m) => ({ default: m.KnowledgeSettingsPanel }))
+);
 
 
 const dialogFocusableSelector = 'button:not([disabled]):not([tabindex="-1"]), input:not([disabled]):not([tabindex="-1"]), select:not([disabled]):not([tabindex="-1"]), textarea:not([disabled]):not([tabindex="-1"]), [href]:not([tabindex="-1"])';
@@ -210,7 +213,9 @@ export function KnowledgeDialog({ open, onClose, lang, theme }: KnowledgeDialogP
                     </button>
                 </div>
                 <div style={bodyStyle}>
-                    <KnowledgeSettingsPanel lang={lang} showToastMessage={showToastMessage} />
+                    <Suspense fallback={null}>
+                        <KnowledgeSettingsPanel lang={lang} showToastMessage={showToastMessage} />
+                    </Suspense>
                 </div>
                 {toastMessage ? <div style={toastStyle} role="status">{toastMessage}</div> : null}
             </div>

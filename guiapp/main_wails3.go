@@ -197,17 +197,6 @@ func Main(v string) {
 		return
 	}
 	// The gse dictionary takes 2-3s to load and stays resident at ~192MiB.
-	// The BM25 index needs it while the memory store is built, and that build
-	// sits on the startup critical path: prepareHubClientSync -> IM handler ->
-	// memory store -> index rebuild. Starting the load here — before the
-	// window and the WebView2 pipeline come up — overlaps it with the boot
-	// instead of paying for it after the splash frame. The dictionary, the
-	// tokens and the index are unchanged; only the start time moves.
-	//
-	// A quit-only launch has nothing to index, so it must not pay for it.
-	if len(args) > 1 && !secondInstanceRequestsQuit(args[1:]) {
-		bm25.PrewarmDict()
-	}
 	app := NewApp()
 	if len(args) > 1 {
 		if args[1] == "remote-smoke" {
@@ -350,6 +339,13 @@ func Main(v string) {
 	})
 	wruntime.SetApplication(v3app)
 	runningWails3App = v3app
+
+	// Prewarm the BM25/gse dictionary right after single-instance acquisition
+	// so it overlaps WebView2 creation on primary launches without allocating
+	// ~192 MiB in short-lived CLI subcommands or second-instance handoffs.
+	if len(args) <= 1 || !secondInstanceRequestsQuit(args[1:]) {
+		bm25.PrewarmDict()
+	}
 
 	// v2 EditMenu parity: without an application EditMenu, Ctrl+A in a
 	// WebView2 input selects the whole page instead of the input text. The

@@ -27,6 +27,7 @@ import (
 	"path/filepath"
 	goruntime "runtime"
 	"runtime/debug"
+	"runtime/metrics"
 	"sort"
 	"strings"
 	"sync"
@@ -1016,14 +1017,27 @@ func NewApp() *App {
 			observation.FallbackUsed, observation.ErrorClass)
 	})
 	agent.SetOfficeReadResourceObserver(func() agent.OfficeReadResourceSnapshot {
-		var stats goruntime.MemStats
-		goruntime.ReadMemStats(&stats)
-		return agent.OfficeReadResourceSnapshot{
-			HeapAllocBytes: stats.HeapAlloc,
-			TotalAlloc:     stats.TotalAlloc,
-			SysBytes:       stats.Sys,
-			NumGC:          stats.NumGC,
+		samples := [4]metrics.Sample{
+			{Name: "/memory/classes/heap/objects:bytes"},
+			{Name: "/gc/heap/allocs:bytes"},
+			{Name: "/memory/classes/total:bytes"},
+			{Name: "/gc/cycles/total:gc-cycles"},
 		}
+		metrics.Read(samples[:])
+		var snap agent.OfficeReadResourceSnapshot
+		if samples[0].Value.Kind() == metrics.KindUint64 {
+			snap.HeapAllocBytes = samples[0].Value.Uint64()
+		}
+		if samples[1].Value.Kind() == metrics.KindUint64 {
+			snap.TotalAlloc = samples[1].Value.Uint64()
+		}
+		if samples[2].Value.Kind() == metrics.KindUint64 {
+			snap.SysBytes = samples[2].Value.Uint64()
+		}
+		if samples[3].Value.Kind() == metrics.KindUint64 {
+			snap.NumGC = uint32(samples[3].Value.Uint64())
+		}
+		return snap
 	}, func(observation agent.OfficeReadResourceObservation) {
 		// Resource telemetry deliberately shares the adapter's privacy boundary:
 		// it contains no source path, document content, image bytes or raw errors.
@@ -3838,13 +3852,9 @@ func (a *App) markFrontendReactReady() {
 	a.replayPendingForegroundRounds()
 	a.scheduleStartupAutoResume()
 	go a.applyPendingCloudWorkspaceShare()
-	// Warm the hidden Skydive work-card window once the main UI is up: an
-	// on-demand first arm otherwise pays Wails window creation (main-thread
-	// InvokeSync) plus the card's bundle boot — seconds of blank wait after
-	// the rail panel closes. The delay keeps it off the first-paint critical
-	// path; opening the Skydive panel also warms it earlier
-	// (SkydivePrewarmWorkWindow).
-	a.scheduleSkydiveWorkPrewarm(skydiveWorkPrewarmDelay)
+	// Skydive work-card window is prewarmed on demand when the user opens the
+	// Skydive panel (SkydivePrewarmWorkWindow) rather than unconditionally
+	// spawning a second hidden WebView2 controller at startup.
 }
 
 type ReferralHandoffLaunch struct {

@@ -358,6 +358,7 @@ func (t *HTTPTransport) processBody(rw http.ResponseWriter, r *http.Request, bod
 }
 
 func (t *HTTPTransport) text(rw http.ResponseWriter, data string) {
+	rw.Header().Set("Cache-Control", "no-store")
 	rw.Header().Set("Content-Type", "text/plain")
 	rw.WriteHeader(http.StatusOK)
 	_, err := rw.Write([]byte(data))
@@ -368,6 +369,7 @@ func (t *HTTPTransport) text(rw http.ResponseWriter, data string) {
 }
 
 func (t *HTTPTransport) json(rw http.ResponseWriter, data any) {
+	rw.Header().Set("Cache-Control", "no-store")
 	rw.Header().Set("Content-Type", "application/json")
 	rw.WriteHeader(http.StatusOK)
 	// convert data to json
@@ -389,6 +391,7 @@ func (t *HTTPTransport) json(rw http.ResponseWriter, data any) {
 
 func (t *HTTPTransport) httpError(rw http.ResponseWriter, err error) {
 	t.error(err.Error())
+	rw.Header().Set("Cache-Control", "no-store")
 	// return JSON error if it's a CallError
 	var bytes []byte
 	if cerr := (*CallError)(nil); errors.As(err, &cerr) {

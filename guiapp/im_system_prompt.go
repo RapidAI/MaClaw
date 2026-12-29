@@ -561,7 +561,8 @@ func (h *IMMessageHandler) buildSystemPromptBaseWithExperienceContextLang(respon
 	// Shadow estimate: when light is chosen, measure full-vs-light token delta
 	// without a second LLM call (CPU-only dual BuildPromptBundle).
 	if promptProfile.IsLight() && loopCtx != nil {
-		fullTok, lightTok := agent.EstimatePromptProfileTokens(deps, msg, includeMemoryGuide)
+		lightTok := bundle.TokenStats().TotalTokens
+		fullTok := agent.EstimateFullPromptTokens(deps, msg, includeMemoryGuide)
 		loopCtx.Runtime.PromptFullTokens = fullTok
 		loopCtx.Runtime.PromptLightTokens = lightTok
 		if os.Getenv("MACLAW_DEBUG_PROMPT_BUNDLE") == "1" {

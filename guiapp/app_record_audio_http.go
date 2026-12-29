@@ -64,8 +64,10 @@ func recordAudioAssetMiddleware(app *App, next http.Handler) http.Handler {
 				rw.WriteHeader(http.StatusNoContent)
 				return
 			}
-			log.Printf("[boot-ping] err=none %s", req.URL.RawQuery)
 			stage := strings.ToLower(strings.TrimSpace(req.URL.Query().Get("stage")))
+			if stage != "input" {
+				log.Printf("[boot-ping] err=none %s", req.URL.RawQuery)
+			}
 			if stage == "dom" {
 				bootLog("dom %s", req.URL.RawQuery)
 			} else if app != nil {
@@ -134,13 +136,13 @@ func recordAudioAssetMiddleware(app *App, next http.Handler) http.Handler {
 			}
 			if n <= 40 {
 				log.Printf("[assets] start err=none %s %s", req.Method, req.URL.Path)
+				rec := &assetStatusRecorder{ResponseWriter: rw, status: http.StatusOK}
+				next.ServeHTTP(rec, req)
+				log.Printf("[assets] done err=none %s %s -> %d", req.Method, req.URL.Path, rec.status)
+				return
 			}
 		}
-		rec := &assetStatusRecorder{ResponseWriter: rw, status: http.StatusOK}
-		next.ServeHTTP(rec, req)
-		if req != nil && n > 0 && n <= 40 {
-			log.Printf("[assets] done err=none %s %s -> %d", req.Method, req.URL.Path, rec.status)
-		}
+		next.ServeHTTP(rw, req)
 	})
 }
 

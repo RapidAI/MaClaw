@@ -1,10 +1,12 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { BubaoConnectors, BubaoProfileBriefing, GetMaclawLLMProviders } from "../../../wailsjs/go/main/App";
 import { EventsOn } from "../../../wailsjs/runtime";
 import { EVENT_BUBAO_PROFILE_BRIEFING, EVENT_BUBAO_QUEUE_UPDATE, EVENT_BUBAO_TASK_STATUS, EVENT_OPEN_BUBAO_WORKBENCH } from "../../constants/events";
 import type { Theme } from "../ai/aiAssistantPanelTheme";
 import { useOptionalToast } from "../Toast";
-import { BubaoWorkbench, type BubaoCatalogTask, type BubaoSavedPet } from "./BubaoWorkbench";
+import type { BubaoCatalogTask, BubaoSavedPet } from "./BubaoWorkbench";
+
+const BubaoWorkbench = lazy(() => import("./BubaoWorkbench").then((m) => ({ default: m.BubaoWorkbench })));
 import {
     acceptStewardReport,
     applyStewardQueueUpdate,
@@ -344,37 +346,39 @@ export function BubaoWorkbenchHost({
 
     if (!open) return null;
     return (
-        <BubaoWorkbench
-            lang={lang}
-            underlyingTabId={pinnedTab}
-            activeTabKey={activeTabKey}
-            tasks={tasks}
-            livePaths={livePaths}
-            retireOnTabChange={coverOrigin === 'user'}
-            savedPet={savedPet}
-            profile={profile}
-            providers={providers}
-            availability={availability}
-            taskProviders={taskProviders}
-            connectors={connectors}
-            chatFontSize={chatFontSize}
-            chatFontFamily={chatFontFamily}
-            theme={theme}
-            onHideWindow={onHideWindow}
-            onToggleMaximize={onToggleMaximize}
-            maximized={maximized}
-            pendingTick={pendingTick}
-            onOpenTask={onOpenTask}
-            onClose={() => {
-                // 同步翻镜像：盖子一关，这条路来的汇报就该算未读了。
-                openRef.current = false;
-                // 用户（或替用户开会的任务行点击）把盖子收起来了：迟到的
-                // 启动默认不许再把它顶回去。
-                coverTouchedRef.current = true;
-                setOpen(false);
-                // 盖子没了：下一次打开（手势）才算 'user'。
-                setCoverOrigin(null);
-            }}
-        />
+        <Suspense fallback={null}>
+            <BubaoWorkbench
+                lang={lang}
+                underlyingTabId={pinnedTab}
+                activeTabKey={activeTabKey}
+                tasks={tasks}
+                livePaths={livePaths}
+                retireOnTabChange={coverOrigin === 'user'}
+                savedPet={savedPet}
+                profile={profile}
+                providers={providers}
+                availability={availability}
+                taskProviders={taskProviders}
+                connectors={connectors}
+                chatFontSize={chatFontSize}
+                chatFontFamily={chatFontFamily}
+                theme={theme}
+                onHideWindow={onHideWindow}
+                onToggleMaximize={onToggleMaximize}
+                maximized={maximized}
+                pendingTick={pendingTick}
+                onOpenTask={onOpenTask}
+                onClose={() => {
+                    // 同步翻镜像：盖子一关，这条路来的汇报就该算未读了。
+                    openRef.current = false;
+                    // 用户（或替用户开会的任务行点击）把盖子收起来了：迟到的
+                    // 启动默认不许再把它顶回去。
+                    coverTouchedRef.current = true;
+                    setOpen(false);
+                    // 盖子没了：下一次打开（手势）才算 'user'。
+                    setCoverOrigin(null);
+                }}
+            />
+        </Suspense>
     );
 }

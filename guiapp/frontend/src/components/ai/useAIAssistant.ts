@@ -7306,6 +7306,8 @@ export function useAIAssistant(options?: UseAIAssistantOptions) {
                 const requestId = effectiveRequestId;
                 if (requestId) quietHeldRequestIdsRef.current.add(requestId);
                 const timer = window.setTimeout(() => {
+                    const idx = quietContinuationHoldTimersRef.current.indexOf(timer);
+                    if (idx >= 0) quietContinuationHoldTimersRef.current.splice(idx, 1);
                     quietHeldRequestIdsRef.current.delete(requestId);
                     forgetInFlightRound(requestId);
                     const current = activeRoundRef.current;

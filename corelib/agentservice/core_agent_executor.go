@@ -2071,11 +2071,14 @@ func (c *coreAgentCallbacks) BuildSystemPrompt(userText string, isFirstTurn bool
 			return profile.PromptSection()
 		},
 	}
+	bundle := agent.BuildPromptBundle(deps, userText, isFirstTurn)
 	// Shadow savings estimate + durable hit-rate counters (with classify task).
+	// Reuse the already-built light bundle instead of constructing it twice.
 	// Skip re-recording when rebuilding after mid-loop light-to-full upgrade.
 	fullTok, lightTok := 0, 0
 	if promptProfile.IsLight() {
-		fullTok, lightTok = agent.EstimatePromptProfileTokens(deps, userText, isFirstTurn)
+		lightTok = bundle.TokenStats().TotalTokens
+		fullTok = agent.EstimateFullPromptTokens(deps, userText, isFirstTurn)
 	}
 	if !(c.forceFullPrompt && strings.Contains(classified.Reason, "tool-deny upgrade")) {
 		agent.RecordPromptProfileDecision(agent.PromptProfileDecision{
@@ -2086,8 +2089,6 @@ func (c *coreAgentCallbacks) BuildSystemPrompt(userText string, isFirstTurn bool
 			Reason:      classified.Reason,
 		})
 	}
-
-	bundle := agent.BuildPromptBundle(deps, userText, isFirstTurn)
 	if !managedSemantic && c.runtimeStore != nil && c.runtimeAttempt != nil && !c.runtimeReadOnlyChild {
 		bundle.SessionContext = strings.TrimSpace(bundle.SessionContext + "\n\nRuntime child delegation: when independent repository inspection would help, you may call spawn_coding_agent only for explorer or reviewer children. Admission ends this attempt; child results are durable bounded summaries for a later explicit attempt, never an in-process continuation.")
 	}

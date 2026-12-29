@@ -200,7 +200,7 @@ export function EmbeddingConfigPanel({ lang }: Props) {
 
     // --- Embedding download progress ---
     useEffect(() => {
-        EventsOn('embedding-download-progress', (data: any) => {
+        const off = EventsOn('embedding-download-progress', (data: any) => {
             if (data.error) { setEmbError(data.error); setEmbDownloading(false); return; }
             const pct = data.percent || 0;
             setEmbProgress(pct);
@@ -213,12 +213,12 @@ export function EmbeddingConfigPanel({ lang }: Props) {
                 setEmbModelSize(data.downloaded || 0);
             }
         });
-        return () => { EventsOff('embedding-download-progress'); };
+        return () => { if (typeof off === 'function') off(); else EventsOff('embedding-download-progress'); };
     }, []);
 
     // --- YOLO download progress ---
     useEffect(() => {
-        EventsOn('yolo-download-progress', (data: any) => {
+        const off = EventsOn('yolo-download-progress', (data: any) => {
             if (data.error) { setSpError(data.error); setSpDownloading(false); return; }
             const pct = data.percent || 0;
             setSpProgress(pct);
@@ -236,7 +236,7 @@ export function EmbeddingConfigPanel({ lang }: Props) {
                 }
             }
         });
-        return () => { EventsOff('yolo-download-progress'); };
+        return () => { if (typeof off === 'function') off(); else EventsOff('yolo-download-progress'); };
     }, []);
 
     // --- Handlers ---

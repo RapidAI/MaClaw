@@ -61,8 +61,8 @@ export function TTSConfigPanel({ lang }: Props) {
                 setModelSize(data.downloaded || 0);
             }
         };
-        EventsOn('tts-download-progress', handler);
-        return () => { EventsOff('tts-download-progress'); };
+        const off = EventsOn('tts-download-progress', handler);
+        return () => { if (typeof off === 'function') off(); else EventsOff('tts-download-progress'); };
     }, []);
 
     const handleToggle = async (on: boolean) => {

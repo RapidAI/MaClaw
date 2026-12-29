@@ -169,10 +169,14 @@ function sameReading(a: StreamingTokenSpeed | null, b: StreamingTokenSpeed | nul
     return a.live === b.live && displayedTpsBucket(a.tps) === displayedTpsBucket(b.tps);
 }
 
-export function useStreamingTokenSpeed(): { speedBySession: Record<string, StreamingTokenSpeed> } {
+export function useStreamingTokenSpeed(activeSessionKey?: string): { speedBySession: Record<string, StreamingTokenSpeed> } {
     const [speedBySession, setSpeedBySession] = useState<Record<string, StreamingTokenSpeed>>(EMPTY_SPEEDS);
     const trackersRef = useRef<Map<string, SpeedTracker> | null>(null);
     if (!trackersRef.current) trackersRef.current = new Map();
+    const scopedActiveKey = activeSessionKey !== undefined
+        ? (normalizeAssistantSessionKey(activeSessionKey) || "desktop-user")
+        : null;
+    const scopedActiveKeyRef = useRef<string | null>(scopedActiveKey);
 
     useEffect(() => {
         const trackers = trackersRef.current;
@@ -190,21 +194,27 @@ export function useStreamingTokenSpeed(): { speedBySession: Record<string, Strea
                 return;
             }
             const now = Date.now();
+            const activeOnly = scopedActiveKeyRef.current;
             let changed = false;
             let hasEntries = false;
             const next: Record<string, StreamingTokenSpeed> = {};
             for (const [sessionKey, tracker] of trackers) {
                 if (now - tracker.lastTokenAt > SPEED_TRACKER_TTL_MS) {
                     trackers.delete(sessionKey);
-                    if (tracker.published !== null) changed = true;
+                    if (tracker.published !== null && (activeOnly === null || sessionKey === activeOnly)) {
+                        changed = true;
+                    }
                     continue;
                 }
                 const reading = trackerReading(tracker, now);
+                if (reading && reading.live && reading.tps > 0) tracker.lastMeasured = reading.tps;
+                if (activeOnly !== null && sessionKey !== activeOnly) {
+                    continue;
+                }
                 if (reading) {
                     next[sessionKey] = reading;
                     hasEntries = true;
                 }
-                if (reading && reading.live && reading.tps > 0) tracker.lastMeasured = reading.tps;
                 if (!sameReading(reading, tracker.published)) {
                     tracker.published = reading;
                     changed = true;
@@ -250,6 +260,54 @@ export function useStreamingTokenSpeed(): { speedBySession: Record<string, Strea
             stopTimer();
         };
     }, []);
+
+    // Keep ref synced on commit and immediately publish the newly active
+    // session's current reading (or all sessions if switching back to unscoped)
+    // so tab switches do not wait 500ms or leak stale tracker.published state.
+    useEffect(() => {
+        scopedActiveKeyRef.current = scopedActiveKey;
+        const trackers = trackersRef.current;
+        if (!trackers) return;
+        const now = Date.now();
+        if (scopedActiveKey === null) {
+            const next: Record<string, StreamingTokenSpeed> = {};
+            let hasEntries = false;
+            for (const [sessionKey, tracker] of trackers) {
+                const reading = trackerReading(tracker, now);
+                if (reading && reading.live && reading.tps > 0) tracker.lastMeasured = reading.tps;
+                tracker.published = reading;
+                if (reading) {
+                    next[sessionKey] = reading;
+                    hasEntries = true;
+                }
+            }
+            setSpeedBySession((prev) => (!hasEntries && Object.keys(prev).length === 0 ? prev : (hasEntries ? next : EMPTY_SPEEDS)));
+            return;
+        }
+        let activeReading: StreamingTokenSpeed | null = null;
+        for (const [sessionKey, tracker] of trackers) {
+            if (sessionKey === scopedActiveKey) {
+                activeReading = trackerReading(tracker, now);
+                if (activeReading && activeReading.live && activeReading.tps > 0) {
+                    tracker.lastMeasured = activeReading.tps;
+                }
+                tracker.published = activeReading;
+            } else {
+                tracker.published = null;
+            }
+        }
+        setSpeedBySession((prev) => {
+            const prevReading = prev[scopedActiveKey] ?? null;
+            const prevKeys = Object.keys(prev);
+            if (!activeReading) {
+                return prevKeys.length === 0 ? prev : EMPTY_SPEEDS;
+            }
+            if (prevKeys.length === 1 && prevKeys[0] === scopedActiveKey && sameReading(prevReading, activeReading)) {
+                return prev;
+            }
+            return { [scopedActiveKey]: activeReading };
+        });
+    }, [scopedActiveKey]);
 
     return { speedBySession };
 }

@@ -41,7 +41,7 @@ func NewSQLiteDistributedRateLimiter(path string, rate float64, burst int) (*SQL
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
-	dsn := path + "?_pragma=busy_timeout%3d5000&_pragma=journal_mode%3dWAL&_pragma=synchronous%3dFULL"
+	dsn := path + "?_pragma=busy_timeout%3d5000&_pragma=journal_mode%3dWAL&_pragma=synchronous%3dNORMAL&_pragma=temp_store%3dMEMORY"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err

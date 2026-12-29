@@ -13,7 +13,7 @@ import {
     TriggerScheduledTask,
     ListLansengerGroups,
 } from "../../../wailsjs/go/main/App";
-import { EventsOn, EventsOff } from "../../../wailsjs/runtime";
+import { EventsOn } from "../../../wailsjs/runtime";
 import { colors, radius, remoteActionButtonStyle, remoteDangerActionButtonStyle, remotePrimaryActionButtonStyle } from "./styles";
 import { useSafeBackdropDismiss } from "../../hooks/useSafeBackdropDismiss";
 import { formatRunWindowInstant, runWindowStatusLabel, toDatetimeLocalValue, type RunWindowTaskRecord } from "../ai/task-config/runWindow";
@@ -634,8 +634,8 @@ export function ScheduledTasksPanel({ lang, refreshKey }: Props) {
 
     // Refresh when tasks are changed from the agent chat side.
     useEffect(() => {
-        EventsOn("scheduled-tasks-changed", loadTasks);
-        return () => { EventsOff("scheduled-tasks-changed"); };
+        const off = EventsOn("scheduled-tasks-changed", loadTasks);
+        return () => { off?.(); };
     }, [loadTasks]);
 
     const loadLxGroups = useCallback(async () => {

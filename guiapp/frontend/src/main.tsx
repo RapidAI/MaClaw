@@ -15,9 +15,10 @@ import { KnowledgeImportProvider } from './components/settings/KnowledgeImportCo
 import { installWindowDragHandler } from './utils/windowDrag'
 import { hideBootSplash } from './components/startup/hideBootSplash'
 import { installPerfReporting } from './perfReporting'
-import { normalizeLang } from './i18n/langSelect'
+import { normalizeLang } from './i18n/langNormalize'
 
-const App = React.lazy(() => import('./App'))
+const loadApp = () => import('./App')
+const App = React.lazy(loadApp)
 const FileCompanionWindow = React.lazy(() => import('./components/filecompanion/FileCompanionWindow'))
 const SkydiveWorkWindow = React.lazy(() => import('./components/skydive/SkydiveWorkWindow'))
 const SkydiveTextInputWindow = React.lazy(() => import('./components/skydive/SkydiveTextInputWindow'))
@@ -31,6 +32,12 @@ const isSkydiveTextInputWindow = readSkydiveTextInputBootFlag()
 const isSkydiveLabelWindow = readSkydiveLabelBootFlag()
 const isSkydivePaintWindow = readSkydivePaintBootFlag()
 const isAuxiliaryWindow = isFileCompanionWindow || isSkydiveWorkWindow || isSkydiveTextInputWindow || isSkydiveLabelWindow || isSkydivePaintWindow
+// Warm the two main-window chunks in parallel to eliminate the serial
+// main -> App -> AIAssistantPanel dynamic import waterfall.
+if (!isAuxiliaryWindow) {
+    void loadApp().catch(() => {})
+    void import('./components/ai/AIAssistantPanel').catch(() => {})
+}
 // macOS windows use native AppKit traffic lights; stamp the host before any
 // React paint so CSS can hide the Windows-style caption buttons and reserve
 // the traffic-light gutter in every top bar.
@@ -193,22 +200,25 @@ function renderApp() {
 // The companion reader keeps highlights and its typed-question history in
 // SQLite. Hydrate the synchronous mirror before the first render so the reader
 // never paints without them. Only the companion window renders that reader, so
-// the main window skips the read instead of parsing state it will not use. A
-// slow or missing host must not block startup: the render happens after a short
-// bound either way.
-const companionReaderState = isFileCompanionWindow
-    ? import('./components/filecompanion/companionReaderState').then((m) => m.hydrateCompanionReaderState())
-    : Promise.resolve()
-void Promise.race([
-    companionReaderState,
-    new Promise<void>((resolve) => { window.setTimeout(resolve, 2000) }),
-])
-    .catch((error) => {
-        // The legacy keys stay in place for the next launch; the reader simply
-        // starts empty. Log it so a locked or corrupt database is diagnosable.
-        console.warn('[companion-reader] state hydration failed', error)
-    })
-    .finally(renderApp)
+// the main window skips the read and renders synchronously without a 2s timer.
+if (isFileCompanionWindow) {
+    let timerId: number | undefined
+    const companionReaderState = import('./components/filecompanion/companionReaderState')
+        .then((m) => m.hydrateCompanionReaderState())
+    void Promise.race([
+        companionReaderState,
+        new Promise<void>((resolve) => { timerId = window.setTimeout(resolve, 2000) }),
+    ])
+        .catch((error) => {
+            console.warn('[companion-reader] state hydration failed', error)
+        })
+        .finally(() => {
+            if (timerId !== undefined) window.clearTimeout(timerId)
+            renderApp()
+        })
+} else {
+    renderApp()
+}
 
 installFrontendIssueReporting()
 

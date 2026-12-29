@@ -381,34 +381,53 @@ export function RemoteSessionConsole(props: Props) {
     const isStructured = isSDK || session.execution_mode === "codex";
     const pendingQuestion = session.summary?.pending_question;
 
-    // Merge incoming lines with the local cache — content only grows.
+    // Merge incoming lines with the local cache — content grows up to a bounded
+    // scrollback window so long PTY sessions cannot leak memory or stall DOM diffing.
+    // Track absolute line count + windowStart separately so Clear and inline-image
+    // offsets stay exact even after incomingLines exceeds MAX_CONSOLE_SCROLLBACK.
+    const MAX_CONSOLE_SCROLLBACK = 3000;
+    const totalIncomingLenRef = useRef(0);
+    const windowStartRef = useRef(0);
     const incomingLines = session.raw_output_lines || session.preview?.preview_lines || [];
+    const incomingWindowStart = incomingLines.length > MAX_CONSOLE_SCROLLBACK
+        ? incomingLines.length - MAX_CONSOLE_SCROLLBACK
+        : 0;
+    const boundedIncoming = incomingWindowStart > 0
+        ? incomingLines.slice(incomingWindowStart)
+        : incomingLines;
     if (sessionIdRef.current !== session.id) {
         // Different session — reset
         sessionIdRef.current = session.id;
-        lineCacheRef.current = incomingLines.slice();
-    } else if (incomingLines.length > lineCacheRef.current.length) {
-        // Backend has more lines — take the full snapshot
-        lineCacheRef.current = incomingLines.slice();
+        lineCacheRef.current = boundedIncoming.slice();
+        totalIncomingLenRef.current = incomingLines.length;
+        windowStartRef.current = incomingWindowStart;
+    } else if (incomingLines.length > totalIncomingLenRef.current) {
+        // Backend has more lines — take the bounded tail snapshot
+        lineCacheRef.current = boundedIncoming.slice();
+        totalIncomingLenRef.current = incomingLines.length;
+        windowStartRef.current = incomingWindowStart;
     } else if (
-        incomingLines.length === lineCacheRef.current.length &&
-        incomingLines.length > 0 &&
-        incomingLines[incomingLines.length - 1] !== lineCacheRef.current[lineCacheRef.current.length - 1]
+        incomingLines.length === totalIncomingLenRef.current &&
+        boundedIncoming.length > 0 &&
+        lineCacheRef.current.length > 0 &&
+        boundedIncoming[boundedIncoming.length - 1] !== lineCacheRef.current[lineCacheRef.current.length - 1]
     ) {
         // Same count — replace the snapshot when the streaming last line changed.
         lineCacheRef.current = lineCacheRef.current.slice();
         lineCacheRef.current[lineCacheRef.current.length - 1] =
-            incomingLines[incomingLines.length - 1];
+            boundedIncoming[boundedIncoming.length - 1];
     }
-    // When incomingLines.length < cache length, keep the cache as-is.
+    // When incomingLines.length < totalIncomingLenRef.current, keep the cache as-is.
     // This is the key fix: prevents content from disappearing.
 
+    const effectiveVisibleStart = Math.max(clearOffset, windowStartRef.current);
+    const sliceOffset = Math.max(0, effectiveVisibleStart - windowStartRef.current);
     const cachedRawLines = rawLinesCacheRef.current;
-    const rawLines = cachedRawLines?.source === lineCacheRef.current && cachedRawLines.clearOffset === clearOffset
+    const rawLines = cachedRawLines?.source === lineCacheRef.current && cachedRawLines.clearOffset === sliceOffset
         ? cachedRawLines.lines
-        : clearOffset === 0 ? lineCacheRef.current : lineCacheRef.current.slice(clearOffset);
+        : sliceOffset === 0 ? lineCacheRef.current : lineCacheRef.current.slice(sliceOffset);
     if (rawLines !== cachedRawLines?.lines) {
-        rawLinesCacheRef.current = { source: lineCacheRef.current, clearOffset, lines: rawLines };
+        rawLinesCacheRef.current = { source: lineCacheRef.current, clearOffset: sliceOffset, lines: rawLines };
     }
 
     // Helper: set status feedback with auto-clear (structured — no OK/ERR text markers)
@@ -435,8 +454,10 @@ export function RemoteSessionConsole(props: Props) {
             const container = outputContainerRef.current;
             // Auto-scroll when user is near the bottom (within ~2 lines)
             const threshold = 80;
-            if (!container || container.scrollHeight - container.scrollTop - container.clientHeight < threshold) {
-                outputEndRef.current?.scrollIntoView({ behavior: "smooth" });
+            if (!container) {
+                outputEndRef.current?.scrollIntoView({ behavior: "auto" });
+            } else if (container.scrollHeight - container.scrollTop - container.clientHeight < threshold) {
+                container.scrollTop = container.scrollHeight;
             }
         }
     }, [rawLines]);
@@ -589,7 +610,7 @@ export function RemoteSessionConsole(props: Props) {
     }, [handleCloseOrRestore]);
 
     const handleClear = useCallback(() => {
-        setClearOffset(lineCacheRef.current.length);
+        setClearOffset(totalIncomingLenRef.current);
     }, []);
 
     const handleImageFile = useCallback(async (file: File) => {
@@ -688,7 +709,7 @@ export function RemoteSessionConsole(props: Props) {
         const imagesByLine = new Map<number, typeof session.output_images>();
         if (session.output_images) {
             for (const img of session.output_images) {
-                const adjusted = img.after_line_idx - clearOffset;
+                const adjusted = img.after_line_idx - effectiveVisibleStart;
                 if (adjusted < 0) continue; // image is before the visible area
                 const list = imagesByLine.get(adjusted) || [];
                 list.push(img);

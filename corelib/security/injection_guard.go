@@ -17,7 +17,7 @@ package security
 
 import (
 	"regexp"
-	"strings"
+	"sync"
 )
 
 // InjectionAlert describes a detected injection attempt.
@@ -43,11 +43,20 @@ type injectionPattern struct {
 	confidence float64
 }
 
+var (
+	defaultInjectionPatternsOnce sync.Once
+	cachedInjectionPatterns      []injectionPattern
+)
+
 // NewInjectionGuard creates a guard with default patterns.
 func NewInjectionGuard() *InjectionGuard {
-	g := &InjectionGuard{enabled: true}
-	g.patterns = defaultInjectionPatterns()
-	return g
+	defaultInjectionPatternsOnce.Do(func() {
+		cachedInjectionPatterns = defaultInjectionPatterns()
+	})
+	return &InjectionGuard{
+		enabled:  true,
+		patterns: cachedInjectionPatterns,
+	}
 }
 
 // Check scans text for injection patterns. Returns nil if clean.
@@ -55,10 +64,8 @@ func (g *InjectionGuard) Check(text string) *InjectionAlert {
 	if g == nil || !g.enabled || text == "" {
 		return nil
 	}
-	lower := strings.ToLower(text)
 	for _, p := range g.patterns {
-		if p.re.MatchString(lower) {
-			match := p.re.FindString(lower)
+		if match := p.re.FindString(text); match != "" {
 			snippet := match
 			if len(snippet) > 80 {
 				snippet = snippet[:80] + "..."
@@ -90,13 +97,11 @@ func (g *InjectionGuard) CheckToolResult(toolName, result string) *InjectionAler
 		confidenceThreshold = 0.8 // only flag high-confidence patterns for non-web tools
 	}
 
-	lower := strings.ToLower(result)
 	for _, p := range g.patterns {
 		if p.confidence <= confidenceThreshold {
 			continue
 		}
-		if p.re.MatchString(lower) {
-			match := p.re.FindString(lower)
+		if match := p.re.FindString(result); match != "" {
 			snippet := match
 			if len(snippet) > 80 {
 				snippet = snippet[:80] + "..."
@@ -201,7 +206,7 @@ func defaultInjectionPatterns() []injectionPattern {
 			name:       "special_tokens",
 			category:   "special_token",
 			severity:   "high",
-			re:         regexp.MustCompile(`<\|(im_start|im_end|endoftext|system|assistant)\|>`),
+			re:         regexp.MustCompile(`(?i)<\|(im_start|im_end|endoftext|system|assistant)\|>`),
 			confidence: 0.95,
 		},
 		{

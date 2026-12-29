@@ -3940,6 +3940,39 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
             if (!sessionId) return null;
             return { body, sessionId, requestID: eventString(body, "request_id", "RequestID") || sessionId };
         };
+        type PendingProgressItem = { requestID: string; text: string; receivedAt: number };
+        const pendingProgress = new Map<string, PendingProgressItem>();
+        const lastProgressApplyAt = new Map<string, number>();
+        let progressFlushTimer: number | null = null;
+        const applyProgressSnapshot = (snapshot: Map<string, PendingProgressItem>) => {
+            if (snapshot.size === 0) return;
+            const valid = new Map<string, PendingProgressItem>();
+            for (const [sessionId, item] of snapshot) {
+                if (cancelledRequestsRef.current.has(item.requestID)) continue;
+                if (!companionEventCurrent(chatEpochRef.current, requestEpochRef.current, sessionId, item.requestID)) continue;
+                valid.set(sessionId, item);
+                lastProgressApplyAt.set(sessionId, item.receivedAt);
+            }
+            if (valid.size === 0) return;
+            setTabs((current) => {
+                let changed = false;
+                const next = current.map((tab) => {
+                    const item = valid.get(tab.sessionId);
+                    if (!item || item.text === tab.status) return tab;
+                    changed = true;
+                    const clock = noteClockFor(tab.status, tabNoteKind(tab), tab.noteStartedAt, tab.phaseStartedAt, item.text, item.receivedAt);
+                    return { ...tab, status: item.text, noteStartedAt: clock.noteStartedAt, phaseStartedAt: clock.phaseStartedAt };
+                });
+                return changed ? next : current;
+            });
+        };
+        const flushPendingProgress = () => {
+            progressFlushTimer = null;
+            if (pendingProgress.size === 0) return;
+            const snapshot = new Map(pendingProgress);
+            pendingProgress.clear();
+            applyProgressSnapshot(snapshot);
+        };
         const onProgress = (payload: unknown) => {
             const parsed = parsedSession(payload);
             if (!parsed) return;
@@ -3947,11 +3980,18 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
             if (!companionEventCurrent(chatEpochRef.current, requestEpochRef.current, parsed.sessionId, parsed.requestID)) return;
             const text = eventString(parsed.body, "text", "Text");
             if (!text || text === "__heartbeat__") return;
-            setTabs((current) => current.map((tab) => {
-                if (tab.sessionId !== parsed.sessionId) return tab;
-                const clock = noteClockFor(tab.status, tabNoteKind(tab), tab.noteStartedAt, tab.phaseStartedAt, text, Date.now());
-                return { ...tab, status: text, noteStartedAt: clock.noteStartedAt, phaseStartedAt: clock.phaseStartedAt };
-            }));
+            const now = Date.now();
+            const item: PendingProgressItem = { requestID: parsed.requestID, text, receivedAt: now };
+            const lastAt = lastProgressApplyAt.get(parsed.sessionId) ?? 0;
+            if (progressFlushTimer === null && (lastAt === 0 || now - lastAt >= 200)) {
+                applyProgressSnapshot(new Map([[parsed.sessionId, item]]));
+                return;
+            }
+            pendingProgress.set(parsed.sessionId, item);
+            if (progressFlushTimer === null) {
+                const waitMs = Math.max(16, 200 - (now - lastAt));
+                progressFlushTimer = window.setTimeout(flushPendingProgress, waitMs);
+            }
         };
         type CompanionTokenChunk = { sessionId: string; requestID: string; text: string; reasoning: string };
         const applyTokenChunks = (chunks: CompanionTokenChunk[]) => {
@@ -4041,6 +4081,8 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
             // The turn is over; its steer record has said everything it needs to.
             requestEpochRef.current.delete(parsed.requestID);
             steeredRequestsRef.current.delete(parsed.requestID);
+            pendingProgress.delete(parsed.sessionId);
+            lastProgressApplyAt.delete(parsed.sessionId);
             tokenCoalescer.flush(`${parsed.sessionId}\0${parsed.requestID}`);
             const text = eventString(parsed.body, "text", "Text");
             const reasoning = eventString(parsed.body, "reasoning", "Reasoning");
@@ -4385,6 +4427,12 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
         })();
         return () => {
             cancelled = true;
+            if (progressFlushTimer !== null) {
+                window.clearTimeout(progressFlushTimer);
+                progressFlushTimer = null;
+            }
+            pendingProgress.clear();
+            lastProgressApplyAt.clear();
             tokenCoalescer.dispose();
             for (const off of offEvents) off?.();
             document.removeEventListener("fullscreenchange", onDomFull);

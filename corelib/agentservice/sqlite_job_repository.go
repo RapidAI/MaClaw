@@ -67,7 +67,7 @@ func NewSQLiteJobRepositoryWithOptions(path string, opts SQLiteJobRepositoryOpti
 	}
 	// Apply connection-local durability/coordination PRAGMAs through the DSN so
 	// they remain true even when database/sql opens a fresh connection.
-	dsn := path + "?_pragma=busy_timeout%3d5000&_pragma=foreign_keys%3dON&_pragma=synchronous%3dFULL"
+	dsn := path + "?_pragma=busy_timeout%3d5000&_pragma=foreign_keys%3dON&_pragma=synchronous%3dNORMAL&_pragma=temp_store%3dMEMORY"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
@@ -90,7 +90,7 @@ func NewSQLiteJobRepositoryWithOptions(path string, opts SQLiteJobRepositoryOpti
 	repository := &SQLiteJobRepository{db: db, path: path}
 	for _, statement := range []string{
 		`PRAGMA journal_mode=WAL`,
-		`PRAGMA synchronous=FULL`,
+		`PRAGMA synchronous=NORMAL`,
 		`PRAGMA busy_timeout=5000`,
 		`PRAGMA foreign_keys=ON`,
 		`CREATE TABLE IF NOT EXISTS async_job_repository_meta (

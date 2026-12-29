@@ -129,7 +129,7 @@
           (function () {
             var v = document.getElementById('boot-intro');
             if (!v) return;
-            if (window.__MACLAW_FILE_COMPANION__ || window.__MACLAW_SKYDIVE_WORK__) {
+            if (window.__MACLAW_FILE_COMPANION__ || window.__MACLAW_SKYDIVE_WORK__ || window.__MACLAW_SKYDIVE_TEXT_INPUT__ || window.__MACLAW_SKYDIVE_LABEL__ || window.__MACLAW_SKYDIVE_PAINT__) {
               var source = v.querySelector('source');
               if (source) source.remove();
               v.removeAttribute('src');
@@ -342,6 +342,7 @@
       } catch (e) {}
     }
     aliasGoMain();
+    if (window.go && window.go.main && window.go.main.App) return;
     var n = 0;
     var t = setInterval(function () {
       aliasGoMain();

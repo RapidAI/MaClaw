@@ -46,12 +46,6 @@ const (
 	// heard / what Skydive is doing, ellipsized to one line.
 	skydiveWorkCompactWidth  = 380
 	skydiveWorkCompactHeight = 64
-
-	// skydiveWorkPrewarmDelay postpones the startup warm-up slightly after the
-	// main React bundle loads so it does not compete with the main window's
-	// first paint/env-check; opening the Skydive panel warms the card
-	// immediately (SkydivePrewarmWorkWindow) if the operator gets there first.
-	skydiveWorkPrewarmDelay = 1500 * time.Millisecond
 )
 
 var (

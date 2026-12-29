@@ -185,14 +185,36 @@ func (s *SQLiteStore) searchByEmbedding(ctx context.Context, opts SearchOptions)
 			vector []float32
 			norm   float64
 		}
+		type matchedCard struct {
+			id  string
+			sim float64
+		}
+		useANN := s.approximateVectorSearchEnabled()
 		var cardStubs []scoredCardStub
 		var vectorCandidates []vectorANNVector
+		var exactMatches []matchedCard
+		var scratchVec []float32
+		if !useANN {
+			scratchVec = make([]float32, len(queryVec))
+		}
 		for rows.Next() {
 			var cardID string
 			var embBlob []byte
 			if err := rows.Scan(&cardID, &embBlob); err != nil {
 				_ = rows.Close()
 				return nil, err
+			}
+			if !useANN {
+				cardNorm, ok := bytesToFloat32SliceIntoWithNorm(embBlob, scratchVec)
+				if !ok {
+					continue
+				}
+				sim := cosineSimilarityPrecomputed(queryVec, queryNorm, scratchVec, cardNorm)
+				if sim < 0.3 {
+					continue
+				}
+				exactMatches = append(exactMatches, matchedCard{id: cardID, sim: sim})
+				continue
 			}
 			cardVec, cardNorm, ok := bytesToFloat32SliceWithNorm(embBlob, len(queryVec))
 			if !ok {
@@ -208,16 +230,78 @@ func (s *SQLiteStore) searchByEmbedding(ctx context.Context, opts SearchOptions)
 		if err := rows.Close(); err != nil {
 			return nil, err
 		}
-		if len(cardStubs) > 0 {
+		if !useANN && len(exactMatches) > 0 {
+			sort.SliceStable(exactMatches, func(i, j int) bool {
+				if exactMatches[i].sim == exactMatches[j].sim {
+					return exactMatches[i].id < exactMatches[j].id
+				}
+				return exactMatches[i].sim > exactMatches[j].sim
+			})
+			want := limit * 4
+			if len(resultTypes) > 0 {
+				want = limit
+			}
+			if want > len(exactMatches) {
+				want = len(exactMatches)
+			}
+			hydrated := make(map[string]SearchResult, want)
+			attempted := make(map[string]struct{}, want)
+			for {
+				top := exactMatches[:want]
+				missingIDs := make([]string, 0, len(top))
+				for _, m := range top {
+					if _, seen := attempted[m.id]; !seen {
+						attempted[m.id] = struct{}{}
+						missingIDs = append(missingIDs, m.id)
+					}
+				}
+				if len(missingIDs) > 0 {
+					batch, err := s.hydrateCardSearchResultsBatch(ctx, missingIDs)
+					if err != nil {
+						return nil, err
+					}
+					for id, res := range batch {
+						hydrated[id] = res
+					}
+				}
+				candidates = candidates[:0]
+				for _, m := range top {
+					res, ok := hydrated[m.id]
+					if !ok {
+						continue
+					}
+					res.Score = 1.0 + (m.sim-0.3)*4.3
+					res.Citation = formatResultCitation(res)
+					candidates = append(candidates, candidate{result: res, sim: m.sim})
+				}
+				if want >= len(exactMatches) {
+					break
+				}
+				if len(resultTypes) > 0 {
+					if len(candidates) >= limit {
+						break
+					}
+				} else {
+					bodyResults := make([]SearchResult, 0, len(candidates))
+					for _, c := range candidates {
+						bodyResults = append(bodyResults, c.result)
+					}
+					if len(collapseSearchBodies(bodyResults)) >= limit {
+						break
+					}
+				}
+				want *= 2
+				if want > len(exactMatches) {
+					want = len(exactMatches)
+				}
+			}
+		} else if len(cardStubs) > 0 {
 			want := limit * 4
 			var cachedSpaceKey string
 			hydrated := make(map[string]SearchResult)
+			attempted := make(map[string]struct{})
 			for {
 				indexes := s.vectorANNCandidatesWithKey("card:"+modelID, generation, vectorCandidates, queryVec, queryNorm, want, &cachedSpaceKey)
-				type matchedCard struct {
-					id  string
-					sim float64
-				}
 				matched := make([]matchedCard, 0, len(indexes))
 				missingIDs := make([]string, 0, len(indexes))
 				for _, index := range indexes {
@@ -227,7 +311,8 @@ func (s *SQLiteStore) searchByEmbedding(ctx context.Context, opts SearchOptions)
 						continue
 					}
 					matched = append(matched, matchedCard{id: stub.id, sim: sim})
-					if _, ok := hydrated[stub.id]; !ok {
+					if _, seen := attempted[stub.id]; !seen {
+						attempted[stub.id] = struct{}{}
 						missingIDs = append(missingIDs, stub.id)
 					}
 				}
@@ -433,6 +518,30 @@ func bytesToFloat32Slice(b []byte) []float32 {
 	return v
 }
 
+// bytesToFloat32SliceIntoWithNorm decodes a little-endian float32 BLOB into
+// dst without allocating, validates exact length matching len(dst) and rejects
+// NaN/Inf/zero vectors, returning the Euclidean norm in a single pass.
+func bytesToFloat32SliceIntoWithNorm(b []byte, dst []float32) (float64, bool) {
+	n := len(dst)
+	if n == 0 || len(b) != n*4 {
+		return 0, false
+	}
+	var sum float64
+	for i := 0; i < n; i++ {
+		f := math.Float32frombits(binary.LittleEndian.Uint32(b[i*4:]))
+		asFloat := float64(f)
+		if math.IsNaN(asFloat) || math.IsInf(asFloat, 0) {
+			return 0, false
+		}
+		dst[i] = f
+		sum += asFloat * asFloat
+	}
+	if sum <= 0 || math.IsNaN(sum) || math.IsInf(sum, 0) {
+		return 0, false
+	}
+	return math.Sqrt(sum), true
+}
+
 // bytesToFloat32SliceWithNorm decodes a little-endian float32 BLOB, validates
 // dimension and rejects NaN/Inf/zero vectors, and returns the Euclidean norm
 // in a single memory pass.
@@ -445,20 +554,11 @@ func bytesToFloat32SliceWithNorm(b []byte, dimension int) ([]float32, float64, b
 		return nil, 0, false
 	}
 	v := make([]float32, n)
-	var sum float64
-	for i := 0; i < n; i++ {
-		f := math.Float32frombits(binary.LittleEndian.Uint32(b[i*4:]))
-		asFloat := float64(f)
-		if math.IsNaN(asFloat) || math.IsInf(asFloat, 0) {
-			return nil, 0, false
-		}
-		v[i] = f
-		sum += asFloat * asFloat
-	}
-	if sum <= 0 || math.IsNaN(sum) || math.IsInf(sum, 0) {
+	norm, ok := bytesToFloat32SliceIntoWithNorm(b, v)
+	if !ok {
 		return nil, 0, false
 	}
-	return v, math.Sqrt(sum), true
+	return v, norm, true
 }
 
 // cosineSimilarity computes the cosine similarity between two vectors using
@@ -794,22 +894,22 @@ func (s *SQLiteStore) backfillCardEmbeddingsForGeneration(ctx context.Context, e
 		if err := validateEmbeddingBatchOutput("card", vectors, len(batch), emb.Dim()); err != nil {
 			return err
 		}
+		modelID := embeddingModelIdentifier(emb)
+		items := make([]embeddingPersistBatchItem, len(batch))
 		for i, c := range batch {
-			if ctx.Err() != nil {
-				return ctx.Err()
+			items[i] = embeddingPersistBatchItem{
+				entityID:   c.id,
+				vector:     vectors[i],
+				updateArgs: []interface{}{float32SliceToBytes(vectors[i]), c.id, c.title, c.claim, c.summary},
 			}
-			if !s.isEmbedderGenerationCurrent(generation) {
-				return nil
-			}
-			updated, err := s.persistEmbeddingIfCurrent(ctx, embeddingEntityCard, c.id, embeddingModelIdentifier(emb), vectors[i], generation, `UPDATE knowledge_cards SET embedding = ?
-				WHERE id = ? AND COALESCE(title, '') = ? AND COALESCE(claim, '') = ? AND COALESCE(summary, '') = ?`,
-				float32SliceToBytes(vectors[i]), c.id, c.title, c.claim, c.summary)
-			if err != nil {
-				return err
-			}
-			if !updated {
-				continue // card was deleted or rewritten while EmbedBatch was running
-			}
+		}
+		persisted, err := s.persistEmbeddingsBatchIfCurrent(ctx, embeddingEntityCard, modelID, generation, `UPDATE knowledge_cards SET embedding = ?
+			WHERE id = ? AND COALESCE(title, '') = ? AND COALESCE(claim, '') = ? AND COALESCE(summary, '') = ?`, items)
+		if err != nil {
+			return err
+		}
+		if persisted > 0 {
+			s.invalidateVectorANN()
 		}
 	}
 }
@@ -919,22 +1019,19 @@ func (s *SQLiteStore) embedAndStoreTableRowEmbeddings(ctx context.Context, pendi
 		if err := validateEmbeddingBatchOutput("table-row", vectors, len(texts), emb.Dim()); err != nil {
 			return err
 		}
+		modelID := embeddingModelIdentifier(emb)
+		items := make([]embeddingPersistBatchItem, len(vectors))
 		for i, vector := range vectors {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			if !s.isEmbedderGenerationCurrent(generation) {
-				return nil
-			}
 			row := pending[start+i]
-			updated, err := s.persistEmbeddingIfCurrent(ctx, embeddingEntityRow, row.id, embeddingModelIdentifier(emb), vector, generation, `UPDATE kb_rows SET embedding = ?
-				WHERE id = ? AND COALESCE(primary_key_text, '') = ? AND COALESCE(row_text, '') = ?`, float32SliceToBytes(vector), row.id, row.primaryKey, row.text)
-			if err != nil {
-				return err
+			items[i] = embeddingPersistBatchItem{
+				entityID:   row.id,
+				vector:     vector,
+				updateArgs: []interface{}{float32SliceToBytes(vector), row.id, row.primaryKey, row.text},
 			}
-			if !updated {
-				continue // row was deleted or rewritten while EmbedBatch was running
-			}
+		}
+		if _, err := s.persistEmbeddingsBatchIfCurrent(ctx, embeddingEntityRow, modelID, generation, `UPDATE kb_rows SET embedding = ?
+			WHERE id = ? AND COALESCE(primary_key_text, '') = ? AND COALESCE(row_text, '') = ?`, items); err != nil {
+			return err
 		}
 	}
 	s.invalidateVectorANN()
@@ -1278,10 +1375,9 @@ func (s *SQLiteStore) embedAndStoreNodeEmbeddingsForGeneration(ctx context.Conte
 		if err := validateEmbeddingBatchOutput("node", vectors, batchEnd-batchStart, emb.Dim()); err != nil {
 			return err
 		}
+		modelID := embeddingModelIdentifier(emb)
+		items := make([]embeddingPersistBatchItem, len(vectors))
 		for i, vec := range vectors {
-			if !s.isEmbedderGenerationCurrent(generation) {
-				return nil
-			}
 			nodeIdx := batchStart + i
 			if nodeIdx >= totalNodes {
 				return fmt.Errorf("node embedding batch index %d exceeds %d nodes", nodeIdx, totalNodes)
@@ -1289,15 +1385,21 @@ func (s *SQLiteStore) embedAndStoreNodeEmbeddingsForGeneration(ctx context.Conte
 			// The read kept only a prefix. Match that prefix and the full character
 			// length so a long page still persists, while an edit during the
 			// model call does not keep a stale vector.
-			updated, err := s.persistEmbeddingIfCurrent(ctx, embeddingEntityNode, nodes[nodeIdx].id, embeddingModelIdentifier(emb), vec, generation, `UPDATE document_nodes SET embedding = ?
-				WHERE id = ? AND COALESCE(title, '') = ? AND substr(COALESCE(text, ''), 1, `+nodeEmbeddingReadCharsSQL+`) = ? AND length(COALESCE(text, '')) = ?`,
-				float32SliceToBytes(vec), nodes[nodeIdx].id, nodes[nodeIdx].title, nodes[nodeIdx].text, nodes[nodeIdx].textLen)
-			if err != nil {
-				return err
+			items[i] = embeddingPersistBatchItem{
+				entityID:   nodes[nodeIdx].id,
+				vector:     vec,
+				updateArgs: []interface{}{float32SliceToBytes(vec), nodes[nodeIdx].id, nodes[nodeIdx].title, nodes[nodeIdx].text, nodes[nodeIdx].textLen},
 			}
-			if !updated {
-				continue // node was deleted or rewritten while EmbedBatch was running
-			}
+		}
+		persisted, err := s.persistEmbeddingsBatchIfCurrent(ctx, embeddingEntityNode, modelID, generation, `UPDATE document_nodes SET embedding = ?
+			WHERE id = ? AND COALESCE(title, '') = ? AND substr(COALESCE(text, ''), 1, `+nodeEmbeddingReadCharsSQL+`) = ? AND length(COALESCE(text, '')) = ?`, items)
+		if err != nil {
+			return err
+		}
+		if persisted > 0 {
+			s.invalidateVectorANN()
+		} else if !s.isEmbedderGenerationCurrent(generation) {
+			return nil
 		}
 		if onProgress != nil {
 			onProgress(batchEnd, totalNodes)
@@ -1387,12 +1489,9 @@ func (s *SQLiteStore) searchNodesByEmbedding(ctx context.Context, queryVec []flo
 		args = append(args, modelID, len(queryVec))
 	}
 
-	// Score vectors without the document body. Full text is loaded only for the
-	// hits that will be returned, so a library of long pages is not copied on
-	// every query.
-	sqlQuery := `SELECT n.id, COALESCE(n.title, ''), n.type, COALESCE(n.page, 0), n.embedding,
-		s.id, s.kind, s.uri, COALESCE(s.canonical_uri, ''), COALESCE(s.title, ''), COALESCE(s.author, ''), COALESCE(s.site_name, ''), COALESCE(s.published_at, ''), s.fetched_at, s.content_hash,
-		COALESCE(s.owner_id, ''), COALESCE(s.tenant_id, ''), COALESCE(s.project_path, ''), COALESCE(s.topic_hint, ''), COALESCE(s.source_trust, 0.5), COALESCE(s.batch_id, ''), COALESCE(s.relative_path, ''), s.status, COALESCE(s.error_message, ''), s.created_at, s.updated_at
+	// Phase 1: load only (n.id, n.embedding) to score vectors without hydrating
+	// 26 columns, parsing 4 timestamps, or copying document bodies for non-matching nodes.
+	sqlQuery := `SELECT n.id, n.embedding
 		FROM document_nodes n
 		JOIN knowledge_sources s ON s.id = n.source_id
 		WHERE ` + strings.Join(where, " AND ")
@@ -1407,45 +1506,52 @@ func (s *SQLiteStore) searchNodesByEmbedding(ctx context.Context, queryVec []flo
 	}
 	defer rows.Close()
 
-	type candidate struct {
-		result SearchResult
-		vector []float32
-		norm   float64
-		sim    float64
-	}
 	queryNorm, ok := embeddingVectorNorm(queryVec, 0)
 	if !ok {
 		return nil, nil
 	}
-	var candidates []candidate
+	type scoredNodeStub struct {
+		id     string
+		vector []float32
+		norm   float64
+	}
+	type matchedNode struct {
+		id  string
+		sim float64
+	}
+	useANN := s.approximateVectorSearchEnabled()
+	var nodeStubs []scoredNodeStub
 	var vectorCandidates []vectorANNVector
+	var matched []matchedNode
+	var scratchVec []float32
+	if !useANN {
+		scratchVec = make([]float32, len(queryVec))
+	}
 
 	for rows.Next() {
-		var result SearchResult
-		var source Source
+		var nodeID string
 		var embBlob []byte
-		var publishedAt, fetchedAt, createdAt, updatedAt string
-
-		if err := rows.Scan(&result.NodeID, &result.NodeTitle, &result.NodeType, &result.Page, &embBlob,
-			&source.ID, &source.Kind, &source.URI, &source.CanonicalURI, &source.Title, &source.Author, &source.SiteName, &publishedAt, &fetchedAt,
-			&source.ContentHash, &source.OwnerID, &source.TenantID, &source.ProjectPath, &source.TopicHint, &source.SourceTrust, &source.BatchID, &source.RelativePath,
-			&source.Status, &source.ErrorMessage, &createdAt, &updatedAt); err != nil {
+		if err := rows.Scan(&nodeID, &embBlob); err != nil {
 			return nil, err
 		}
-
+		if !useANN {
+			nodeNorm, ok := bytesToFloat32SliceIntoWithNorm(embBlob, scratchVec)
+			if !ok {
+				continue
+			}
+			sim := cosineSimilarityPrecomputed(queryVec, queryNorm, scratchVec, nodeNorm)
+			if sim < 0.25 { // lower threshold for nodes (more content → noisier embedding)
+				continue
+			}
+			matched = append(matched, matchedNode{id: nodeID, sim: sim})
+			continue
+		}
 		nodeVec, nodeNorm, ok := bytesToFloat32SliceWithNorm(embBlob, len(queryVec))
 		if !ok {
 			continue
 		}
-
-		source.PublishedAt = parseTime(publishedAt)
-		source.FetchedAt = parseTime(fetchedAt)
-		source.CreatedAt = parseTime(createdAt)
-		source.UpdatedAt = parseTime(updatedAt)
-		result.Source = source
-		result.ResultType = "node"
-		candidates = append(candidates, candidate{result: result, vector: nodeVec, norm: nodeNorm})
-		vectorCandidates = append(vectorCandidates, vectorANNVector{key: "node:" + result.NodeID, vector: nodeVec, norm: nodeNorm})
+		nodeStubs = append(nodeStubs, scoredNodeStub{id: nodeID, vector: nodeVec, norm: nodeNorm})
+		vectorCandidates = append(vectorCandidates, vectorANNVector{key: "node:" + nodeID, vector: nodeVec, norm: nodeNorm})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -1453,91 +1559,112 @@ func (s *SQLiteStore) searchNodesByEmbedding(ctx context.Context, queryVec []flo
 	if err := rows.Close(); err != nil {
 		return nil, err
 	}
-	if len(candidates) > 0 {
+	if useANN && len(nodeStubs) > 0 {
 		candidateIndexes := s.vectorANNCandidatesWithKey("node:"+modelID, generation, vectorCandidates, queryVec, queryNorm, limit*4, nil)
-		accelerated := make([]candidate, 0, len(candidateIndexes))
+		matched = make([]matchedNode, 0, len(candidateIndexes))
 		for _, index := range candidateIndexes {
-			candidate := candidates[index]
-			candidate.sim = cosineSimilarityPrecomputed(queryVec, queryNorm, candidate.vector, candidate.norm)
-			if candidate.sim < 0.25 { // lower threshold for nodes (more content → noisier embedding)
+			stub := nodeStubs[index]
+			sim := cosineSimilarityPrecomputed(queryVec, queryNorm, stub.vector, stub.norm)
+			if sim < 0.25 {
 				continue
 			}
-			candidate.result.Score = 1.0 + (candidate.sim-0.25)*4.0
-			candidate.result.Citation = formatResultCitation(candidate.result)
-			accelerated = append(accelerated, candidate)
+			matched = append(matched, matchedNode{id: stub.id, sim: sim})
 		}
-		candidates = accelerated
+	}
+	if len(matched) == 0 {
+		return nil, nil
 	}
 
-	sort.SliceStable(candidates, func(i, j int) bool {
-		if candidates[i].sim == candidates[j].sim {
-			return candidates[i].result.NodeID < candidates[j].result.NodeID
+	sort.SliceStable(matched, func(i, j int) bool {
+		if matched[i].sim == matched[j].sim {
+			return matched[i].id < matched[j].id
 		}
-		return candidates[i].sim > candidates[j].sim
+		return matched[i].sim > matched[j].sim
 	})
-
 	results := make([]SearchResult, 0, limit)
-	for i, c := range candidates {
-		if i >= limit {
-			break
+	for offset := 0; offset < len(matched) && len(results) < limit; {
+		need := limit - len(results)
+		end := offset + need
+		if end > len(matched) {
+			end = len(matched)
 		}
-		results = append(results, c.result)
-	}
-	if err := s.fillNodeEmbeddingSnippets(ctx, results); err != nil {
-		return nil, err
+		batchIDs := make([]string, end-offset)
+		for i := offset; i < end; i++ {
+			batchIDs[i-offset] = matched[i].id
+		}
+		hydrated, err := s.hydrateNodeSearchResultsBatch(ctx, batchIDs)
+		if err != nil {
+			return nil, err
+		}
+		for i := offset; i < end && len(results) < limit; i++ {
+			m := matched[i]
+			res, ok := hydrated[m.id]
+			if !ok {
+				continue
+			}
+			res.Score = 1.0 + (m.sim-0.25)*4.0
+			res.Citation = formatResultCitation(res)
+			results = append(results, res)
+		}
+		offset = end
 	}
 	return results, nil
 }
 
-// fillNodeEmbeddingSnippets loads the original document text for the nodes
-// already chosen by cosine rank.
-func (s *SQLiteStore) fillNodeEmbeddingSnippets(ctx context.Context, results []SearchResult) error {
-	if s == nil || s.db == nil || len(results) == 0 {
-		return nil
+// hydrateNodeSearchResultsBatch loads metadata, source fields, and full text
+// only for the final top-K node IDs chosen by cosine rank.
+func (s *SQLiteStore) hydrateNodeSearchResultsBatch(ctx context.Context, ids []string) (map[string]SearchResult, error) {
+	out := make(map[string]SearchResult, len(ids))
+	if s == nil || s.db == nil || len(ids) == 0 {
+		return out, nil
 	}
-	ids := make([]string, 0, len(results))
-	seen := make(map[string]struct{}, len(results))
-	for _, result := range results {
-		id := strings.TrimSpace(result.NodeID)
-		if id == "" {
-			continue
+	for start := 0; start < len(ids); start += knowledgeHydrateBatchSize {
+		end := start + knowledgeHydrateBatchSize
+		if end > len(ids) {
+			end = len(ids)
 		}
-		if _, ok := seen[id]; ok {
-			continue
+		batch := ids[start:end]
+		placeholders := strings.TrimRight(strings.Repeat("?,", len(batch)), ",")
+		args := make([]interface{}, len(batch))
+		for i, id := range batch {
+			args[i] = id
 		}
-		seen[id] = struct{}{}
-		ids = append(ids, id)
-	}
-	if len(ids) == 0 {
-		return nil
-	}
-	placeholders := make([]string, len(ids))
-	args := make([]interface{}, len(ids))
-	for i, id := range ids {
-		placeholders[i] = "?"
-		args[i] = id
-	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id, COALESCE(text, '') FROM document_nodes WHERE id IN (`+strings.Join(placeholders, ",")+`)`, args...)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	texts := make(map[string]string, len(ids))
-	for rows.Next() {
-		var id, text string
-		if err := rows.Scan(&id, &text); err != nil {
-			return err
+		sqlQuery := `SELECT n.id, COALESCE(n.title, ''), n.type, COALESCE(n.page, 0), COALESCE(n.text, ''),
+			s.id, s.kind, s.uri, COALESCE(s.canonical_uri, ''), COALESCE(s.title, ''), COALESCE(s.author, ''), COALESCE(s.site_name, ''), COALESCE(s.published_at, ''), s.fetched_at, s.content_hash,
+			COALESCE(s.owner_id, ''), COALESCE(s.tenant_id, ''), COALESCE(s.project_path, ''), COALESCE(s.topic_hint, ''), COALESCE(s.source_trust, 0.5), COALESCE(s.batch_id, ''), COALESCE(s.relative_path, ''), s.status, COALESCE(s.error_message, ''), s.created_at, s.updated_at
+			FROM document_nodes n
+			JOIN knowledge_sources s ON s.id = n.source_id
+			WHERE n.id IN (` + placeholders + `)`
+		rows, err := s.db.QueryContext(ctx, sqlQuery, args...)
+		if err != nil {
+			return nil, err
 		}
-		texts[id] = text
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	for i := range results {
-		if text, ok := texts[results[i].NodeID]; ok {
-			// Full text of a hit gives the model the evidence that was embedded.
-			results[i].Snippet = text
+		for rows.Next() {
+			var result SearchResult
+			var source Source
+			var publishedAt, fetchedAt, createdAt, updatedAt string
+			if err := rows.Scan(&result.NodeID, &result.NodeTitle, &result.NodeType, &result.Page, &result.Snippet,
+				&source.ID, &source.Kind, &source.URI, &source.CanonicalURI, &source.Title, &source.Author, &source.SiteName, &publishedAt, &fetchedAt,
+				&source.ContentHash, &source.OwnerID, &source.TenantID, &source.ProjectPath, &source.TopicHint, &source.SourceTrust, &source.BatchID, &source.RelativePath,
+				&source.Status, &source.ErrorMessage, &createdAt, &updatedAt); err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			source.PublishedAt = parseTime(publishedAt)
+			source.FetchedAt = parseTime(fetchedAt)
+			source.CreatedAt = parseTime(createdAt)
+			source.UpdatedAt = parseTime(updatedAt)
+			result.Source = source
+			result.ResultType = "node"
+			out[result.NodeID] = result
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		if err := rows.Close(); err != nil {
+			return nil, err
 		}
 	}
-	return nil
+	return out, nil
 }

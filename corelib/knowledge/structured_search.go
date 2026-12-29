@@ -52,78 +52,71 @@ func (s *SQLiteStore) searchTableRowsByEmbedding(ctx context.Context, opts Struc
 	args := []interface{}{embeddingModelIdentifier(emb), len(queryVector)}
 	where, args = appendKBSourceFilters(where, args, "s", ownerScope{ID: opts.OwnerID, Lineage: opts.OwnerLineage, IncludeEmpty: opts.IncludeEmptyOwner, UseMembership: opts.UseMembership}, opts.TenantID, opts.ProjectPath, opts.SearchScope, nil, append(append([]string{}, opts.SourceIDs...), opts.SourceID), opts.IncludeDisabled)
 	where, args = appendStructuredSourceMetadataFilters(where, args, opts)
-	rows, err := s.db.QueryContext(ctx, `SELECT r.id, r.table_id, r.row_index, COALESCE(r.primary_key_text, ''), COALESCE(r.row_text, ''), r.embedding,
-		t.sheet_name,
-		s.id, s.kind, s.uri, s.canonical_uri, s.title, s.author, s.site_name, s.published_at, s.fetched_at, s.content_hash,
-		s.owner_id, s.tenant_id, s.project_path, s.topic_hint, s.source_trust, s.batch_id, s.relative_path, s.status, s.error_message, s.created_at, s.updated_at
+	rows, err := s.db.QueryContext(ctx, `SELECT r.id, r.embedding
 		FROM kb_rows r JOIN kb_tables t ON t.id = r.table_id JOIN knowledge_sources s ON s.id = r.source_id
 		WHERE `+strings.Join(where, " AND "), args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	type candidate struct {
-		result SearchResult
+
+	type rowStub struct {
+		id     string
 		vector []float32
 		norm   float64
-		sim    float64
 	}
-	var candidates []candidate
+	type matchedRow struct {
+		id  string
+		sim float64
+	}
+
+	useANN := s.approximateVectorSearchEnabled()
+	var matched []matchedRow
+	var stubs []rowStub
 	var vectors []vectorANNVector
+	var scratch []float32
+	if !useANN {
+		scratch = make([]float32, len(queryVector))
+	}
 	for rows.Next() {
-		var result SearchResult
-		var source Source
+		var rowID string
 		var blob []byte
-		var publishedAt, fetchedAt, createdAt, updatedAt string
-		var primaryKey string
-		if err := rows.Scan(&result.RowID, &result.TableID, &result.RowIndex, &primaryKey, &result.Summary, &blob, &result.SheetName,
-			&source.ID, &source.Kind, &source.URI, &source.CanonicalURI, &source.Title, &source.Author, &source.SiteName, &publishedAt, &fetchedAt, &source.ContentHash,
-			&source.OwnerID, &source.TenantID, &source.ProjectPath, &source.TopicHint, &source.SourceTrust, &source.BatchID, &source.RelativePath, &source.Status, &source.ErrorMessage, &createdAt, &updatedAt); err != nil {
+		if err := rows.Scan(&rowID, &blob); err != nil {
 			return nil, err
+		}
+		if !useANN {
+			norm, ok := bytesToFloat32SliceIntoWithNorm(blob, scratch)
+			if !ok {
+				continue
+			}
+			sim := cosineSimilarityPrecomputed(queryVector, queryNorm, scratch, norm)
+			if sim < .25 {
+				continue
+			}
+			matched = append(matched, matchedRow{id: rowID, sim: sim})
+			continue
 		}
 		vector, norm, ok := bytesToFloat32SliceWithNorm(blob, len(queryVector))
 		if !ok {
 			continue
 		}
-		source.PublishedAt, source.FetchedAt, source.CreatedAt, source.UpdatedAt = parseTime(publishedAt), parseTime(fetchedAt), parseTime(createdAt), parseTime(updatedAt)
-		result.Source, result.ResultType = source, "table_row"
-		result.Claim = primaryKey
-		result.RowRange = fmt.Sprintf("%d:%d", result.RowIndex, result.RowIndex)
-		result.Snippet = result.Summary
-		result.Citation = formatResultCitation(result)
-		candidates = append(candidates, candidate{result: result, vector: vector, norm: norm})
-		vectors = append(vectors, vectorANNVector{key: "row:" + result.RowID, vector: vector, norm: norm})
+		stubs = append(stubs, rowStub{id: rowID, vector: vector, norm: norm})
+		vectors = append(vectors, vectorANNVector{key: "row:" + rowID, vector: vector, norm: norm})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	indexes := s.vectorANNCandidatesWithKey("table_row:"+embeddingModelIdentifier(emb), generation, vectors, queryVector, queryNorm, limit*4, nil)
-	for _, index := range indexes {
-		candidate := &candidates[index]
-		candidate.sim = cosineSimilarityPrecomputed(queryVector, queryNorm, candidate.vector, candidate.norm)
-		if candidate.sim < .25 {
-			continue
+	if useANN && len(stubs) > 0 {
+		indexes := s.vectorANNCandidatesWithKey("table_row:"+embeddingModelIdentifier(emb), generation, vectors, queryVector, queryNorm, limit*4, nil)
+		matched = make([]matchedRow, 0, len(indexes))
+		for _, index := range indexes {
+			stub := stubs[index]
+			sim := cosineSimilarityPrecomputed(queryVector, queryNorm, stub.vector, stub.norm)
+			if sim < .25 {
+				continue
+			}
+			matched = append(matched, matchedRow{id: stub.id, sim: sim})
 		}
-		candidate.result.Score = 1 + (candidate.sim-.25)*4
-	}
-	filtered := make([]candidate, 0, len(indexes))
-	for _, index := range indexes {
-		if candidates[index].sim >= .25 {
-			filtered = append(filtered, candidates[index])
-		}
-	}
-	sort.SliceStable(filtered, func(i, j int) bool {
-		if filtered[i].sim == filtered[j].sim {
-			return filtered[i].result.RowID < filtered[j].result.RowID
-		}
-		return filtered[i].sim > filtered[j].sim
-	})
-	if limit > len(filtered) {
-		limit = len(filtered)
-	}
-	results := make([]SearchResult, limit)
-	for i := range results {
-		results[i] = filtered[i].result
 	}
 	// The row scan and exact cosine pass may run after a model switch. Return no
 	// semantic candidates in that case so SearchStructured retains only its
@@ -132,7 +125,100 @@ func (s *SQLiteStore) searchTableRowsByEmbedding(ctx context.Context, opts Struc
 	if !s.isEmbedderGenerationCurrent(generation) {
 		return nil, nil
 	}
+	if len(matched) == 0 {
+		return nil, nil
+	}
+	sort.SliceStable(matched, func(i, j int) bool {
+		if matched[i].sim == matched[j].sim {
+			return matched[i].id < matched[j].id
+		}
+		return matched[i].sim > matched[j].sim
+	})
+
+	results := make([]SearchResult, 0, limit)
+	for offset := 0; offset < len(matched) && len(results) < limit; {
+		need := limit - len(results)
+		end := offset + need
+		if end > len(matched) {
+			end = len(matched)
+		}
+		batchIDs := make([]string, end-offset)
+		for i := offset; i < end; i++ {
+			batchIDs[i-offset] = matched[i].id
+		}
+		hydrated, err := s.hydrateTableRowSearchResultsBatch(ctx, batchIDs)
+		if err != nil {
+			return nil, err
+		}
+		for i := offset; i < end && len(results) < limit; i++ {
+			m := matched[i]
+			res, ok := hydrated[m.id]
+			if !ok {
+				continue
+			}
+			res.Score = 1 + (m.sim-.25)*4
+			res.Citation = formatResultCitation(res)
+			results = append(results, res)
+		}
+		offset = end
+	}
+	if !s.isEmbedderGenerationCurrent(generation) {
+		return nil, nil
+	}
 	return results, nil
+}
+
+func (s *SQLiteStore) hydrateTableRowSearchResultsBatch(ctx context.Context, ids []string) (map[string]SearchResult, error) {
+	out := make(map[string]SearchResult, len(ids))
+	if s == nil || s.db == nil || len(ids) == 0 {
+		return out, nil
+	}
+	for start := 0; start < len(ids); start += knowledgeHydrateBatchSize {
+		end := start + knowledgeHydrateBatchSize
+		if end > len(ids) {
+			end = len(ids)
+		}
+		batch := ids[start:end]
+		placeholders := strings.Repeat("?,", len(batch))
+		placeholders = placeholders[:len(placeholders)-1]
+		qArgs := make([]interface{}, len(batch))
+		for i, id := range batch {
+			qArgs[i] = id
+		}
+		rows, err := s.db.QueryContext(ctx, `SELECT r.id, r.table_id, r.row_index, COALESCE(r.primary_key_text, ''), COALESCE(r.row_text, ''),
+			t.sheet_name,
+			s.id, s.kind, s.uri, s.canonical_uri, s.title, s.author, s.site_name, s.published_at, s.fetched_at, s.content_hash,
+			s.owner_id, s.tenant_id, s.project_path, s.topic_hint, s.source_trust, s.batch_id, s.relative_path, s.status, s.error_message, s.created_at, s.updated_at
+			FROM kb_rows r JOIN kb_tables t ON t.id = r.table_id JOIN knowledge_sources s ON s.id = r.source_id
+			WHERE r.id IN (`+placeholders+`)`, qArgs...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var result SearchResult
+			var source Source
+			var publishedAt, fetchedAt, createdAt, updatedAt string
+			var primaryKey string
+			if err := rows.Scan(&result.RowID, &result.TableID, &result.RowIndex, &primaryKey, &result.Summary, &result.SheetName,
+				&source.ID, &source.Kind, &source.URI, &source.CanonicalURI, &source.Title, &source.Author, &source.SiteName, &publishedAt, &fetchedAt, &source.ContentHash,
+				&source.OwnerID, &source.TenantID, &source.ProjectPath, &source.TopicHint, &source.SourceTrust, &source.BatchID, &source.RelativePath, &source.Status, &source.ErrorMessage, &createdAt, &updatedAt); err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			source.PublishedAt, source.FetchedAt, source.CreatedAt, source.UpdatedAt = parseTime(publishedAt), parseTime(fetchedAt), parseTime(createdAt), parseTime(updatedAt)
+			result.Source, result.ResultType = source, "table_row"
+			result.Claim = primaryKey
+			result.RowRange = fmt.Sprintf("%d:%d", result.RowIndex, result.RowIndex)
+			result.Snippet = result.Summary
+			out[result.RowID] = result
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		_ = rows.Close()
+	}
+	return out, nil
 }
 
 func (s *SQLiteStore) SearchStructured(ctx context.Context, opts StructuredSearchOptions) ([]SearchResult, error) {

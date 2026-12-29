@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/RapidAI/CodeClaw/corelib/embedding/tensor"
 )
 
 const (
@@ -581,17 +583,28 @@ func cosineFloat32(a, b []float32) float64 {
 	if len(a) == 0 || len(a) != len(b) {
 		return 0
 	}
-	dot, na, nb := 0.0, 0.0, 0.0
-	for i := range a {
-		af, bf := float64(a[i]), float64(b[i])
-		dot += af * bf
-		na += af * af
-		nb += bf * bf
-	}
-	if na == 0 || nb == 0 {
+	na := float64(tensor.Dot(a, a))
+	nb := float64(tensor.Dot(b, b))
+	if math.IsNaN(na) || math.IsNaN(nb) {
 		return 0
 	}
-	return dot / (math.Sqrt(na) * math.Sqrt(nb))
+	if na > 0 && nb > 0 && !math.IsInf(na, 0) && !math.IsInf(nb, 0) {
+		dot := float64(tensor.Dot(a, b))
+		if !math.IsNaN(dot) && !math.IsInf(dot, 0) {
+			return dot / (math.Sqrt(na) * math.Sqrt(nb))
+		}
+	}
+	var dot64, na64, nb64 float64
+	for i := range a {
+		ai, bi := float64(a[i]), float64(b[i])
+		dot64 += ai * bi
+		na64 += ai * ai
+		nb64 += bi * bi
+	}
+	if na64 <= 0 || nb64 <= 0 || math.IsNaN(na64) || math.IsNaN(nb64) || math.IsNaN(dot64) {
+		return 0
+	}
+	return dot64 / (math.Sqrt(na64) * math.Sqrt(nb64))
 }
 
 func normalizeFloat32InPlace(v []float32) {

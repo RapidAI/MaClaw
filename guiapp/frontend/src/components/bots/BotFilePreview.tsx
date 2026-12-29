@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { localizeText } from '../../i18n';
-import { darkCodePreviewTheme, lightCodePreviewTheme } from '../ai/CodePreviewPanel';
+import { darkCodePreviewTheme, lightCodePreviewTheme } from '../ai/codePreviewTheme';
 import type { CodePreviewTheme } from '../ai/FileTabBar';
 import { usePreviewSlideLifecycle } from '../ai/previewSlide';
 import {

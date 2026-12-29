@@ -2,7 +2,19 @@ import React, { createContext, Fragment, useContext, useState, useCallback, useE
 import { EventsOn } from '../../wailsjs/runtime';
 import { ResolveFrontendConfirm } from '../../wailsjs/go/main/App';
 import { EVENT_SHOW_CONFIRM } from '../constants/events';
-import { localizeText } from '../i18n';
+import { normalizeLang } from '../i18n/langNormalize';
+
+const DIALOG_LABELS = {
+    Dialog: { en: 'Dialog', 'zh-Hans': '对话框', 'zh-Hant': '對話框', mn: 'Dialog' },
+    Close: { en: 'Close', 'zh-Hans': '关闭', 'zh-Hant': '關閉', mn: 'Хаах' },
+    Cancel: { en: 'Cancel', 'zh-Hans': '取消', 'zh-Hant': '取消', mn: 'Болих' },
+    OK: { en: 'OK', 'zh-Hans': '确定', 'zh-Hant': '確定', mn: 'ОК' },
+} as const;
+
+function dialogLabel(lang: string | undefined, key: keyof typeof DIALOG_LABELS): string {
+    const entry: Record<string, string> = DIALOG_LABELS[key];
+    return entry[normalizeLang(lang)] ?? entry.en;
+}
 
 // Above application overlays; task creation and guided flows reserve higher layers.
 const DIALOG_Z_INDEX = 120000;
@@ -564,7 +576,7 @@ export function DialogProvider({ children }: { children: React.ReactNode }) {
 						aria-busy={state.pending ? true : undefined}
 						tabIndex={state.pending ? -1 : undefined}
 						aria-labelledby={state.title ? titleId : undefined}
-						aria-label={state.title ? undefined : localizeText(state.lang, 'Dialog', '对话框')}
+						aria-label={state.title ? undefined : dialogLabel(state.lang, 'Dialog')}
 						aria-describedby={messageId}
 						onClick={e => e.stopPropagation()}
 					>
@@ -588,7 +600,7 @@ export function DialogProvider({ children }: { children: React.ReactNode }) {
                                     </span>
                                     <h3 id={titleId} className="custom-dialog__title">{state.title}</h3>
                                 </div>
-                                <button type="button" className="btn-close custom-dialog__close" aria-label={localizeText(state.lang, 'Close', '关闭')} disabled={!!state.pending} onClick={() => { if (!state.pending) close(dismissResult); }}>
+                                <button type="button" className="btn-close custom-dialog__close" aria-label={dialogLabel(state.lang, 'Close')} disabled={!!state.pending} onClick={() => { if (!state.pending) close(dismissResult); }}>
                                     <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
                                         <path d="M3.2 3.2 10.8 10.8M10.8 3.2 3.2 10.8" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
                                     </svg>
@@ -634,7 +646,7 @@ export function DialogProvider({ children }: { children: React.ReactNode }) {
                         <div className="modal-footer custom-dialog__footer">
                             {(state.mode === 'confirm' || state.mode === 'prompt') && (
                                 <button type="button" className="btn-secondary" onClick={() => close(state.mode === 'prompt' ? null : false)}>
-                                    {state.cancelText || localizeText(state.lang, 'Cancel', '取消')}
+                                    {state.cancelText || dialogLabel(state.lang, 'Cancel')}
                                 </button>
                             )}
                             <button
@@ -646,7 +658,7 @@ export function DialogProvider({ children }: { children: React.ReactNode }) {
                                     close(state.mode === 'prompt' ? inputValueRef.current : true);
                                 }}
                             >
-                                {state.confirmText || localizeText(state.lang, 'OK', '确定')}
+                                {state.confirmText || dialogLabel(state.lang, 'OK')}
                             </button>
                         </div>
                     </div>

@@ -92,6 +92,78 @@ func (s *SQLiteStore) upsertEmbeddingMetadata(ctx context.Context, entityType, e
 	return err
 }
 
+type embeddingPersistBatchItem struct {
+	entityID   string
+	vector     []float32
+	updateArgs []interface{}
+}
+
+// persistEmbeddingsBatchIfCurrent atomically persists a whole batch of
+// conditionally-matched vectors and their model metadata inside one SQLite
+// transaction with prepared statements, avoiding per-row commit overhead.
+func (s *SQLiteStore) persistEmbeddingsBatchIfCurrent(ctx context.Context, entityType, modelID string, generation uint64, updateSQL string, items []embeddingPersistBatchItem) (int, error) {
+	if s == nil || s.db == nil {
+		return 0, fmt.Errorf("knowledge store is nil")
+	}
+	if strings.TrimSpace(modelID) == "" || strings.TrimSpace(updateSQL) == "" || len(items) == 0 {
+		return 0, nil
+	}
+	s.embedderMu.RLock()
+	defer s.embedderMu.RUnlock()
+	if generation == 0 || s.embedderGeneration != generation {
+		return 0, nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+
+	updateStmt, err := tx.PrepareContext(ctx, updateSQL)
+	if err != nil {
+		return 0, err
+	}
+	defer updateStmt.Close()
+
+	metaStmt, err := tx.PrepareContext(ctx, `INSERT INTO knowledge_embedding_metadata(entity_type, entity_id, model_id, dimension, updated_at)
+		VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT(entity_type, entity_id) DO UPDATE SET model_id = excluded.model_id, dimension = excluded.dimension, updated_at = excluded.updated_at`)
+	if err != nil {
+		return 0, err
+	}
+	defer metaStmt.Close()
+
+	nowStr := formatTime(time.Now().UTC())
+	persisted := 0
+	for _, item := range items {
+		if ctx.Err() != nil {
+			return 0, ctx.Err()
+		}
+		if strings.TrimSpace(item.entityID) == "" || !validEmbeddingVector(item.vector, 0) {
+			continue
+		}
+		result, err := updateStmt.ExecContext(ctx, item.updateArgs...)
+		if err != nil {
+			return 0, err
+		}
+		updated, err := result.RowsAffected()
+		if err != nil {
+			return 0, err
+		}
+		if updated == 0 {
+			continue
+		}
+		if _, err := metaStmt.ExecContext(ctx, entityType, item.entityID, modelID, len(item.vector), nowStr); err != nil {
+			return 0, err
+		}
+		persisted++
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return persisted, nil
+}
+
 // persistEmbeddingIfCurrent atomically persists a conditionally-matched vector
 // and its model metadata. The caller's UPDATE must include a content/version
 // predicate. Doing both writes in one transaction prevents a concurrent edit

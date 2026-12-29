@@ -59,10 +59,10 @@ func (b *Bus) Publish(evt Event) {
 	domain := evt.Domain()
 
 	b.mu.RLock()
+	defer b.mu.RUnlock()
 	subs := b.subscribers[domain]
 	// Also notify wildcard subscribers
 	wildcards := b.subscribers["*"]
-	b.mu.RUnlock()
 
 	for _, ch := range subs {
 		select {

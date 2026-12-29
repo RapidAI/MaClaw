@@ -57,6 +57,7 @@ type repetitionFilter struct {
 	// pending accumulates tokens until a boundary is found.
 	pending            strings.Builder
 	pendingRunes       int
+	scannedBytes       int
 	nextLongCheckRunes int
 
 	// Layer 1: sentence-level tracking.
@@ -97,13 +98,44 @@ func (f *repetitionFilter) Write(delta string) {
 	for {
 		text := f.pending.String()
 		if text == "" {
+			f.scannedBytes = 0
 			break
 		}
 
-		sentIdx := f.findSentenceBoundary(text)
-		paraIdx := findParagraphBreak(text)
+		// Scan only newly appended bytes (with 3-byte overlap for multi-byte
+		// UTF-8 runes), reducing O(N^2) scanning to O(N).
+		if f.scannedBytes > len(text) {
+			f.scannedBytes = 0
+		}
+		scanFrom := f.scannedBytes - 3
+		if scanFrom < 0 {
+			scanFrom = 0
+		}
+		for scanFrom > 0 && !utf8.RuneStart(text[scanFrom]) {
+			scanFrom--
+		}
+
+		sentIdx := f.findSentenceBoundary(text[scanFrom:])
+		if sentIdx >= 0 {
+			sentIdx += scanFrom
+		}
+		// Paragraph breaks can span \n + arbitrary [ \t\r] + \n across chunks,
+		// so rewind paraScanFrom past any preceding horizontal whitespace and
+		// one preceding newline.
+		paraScanFrom := scanFrom
+		for paraScanFrom > 0 && (text[paraScanFrom-1] == ' ' || text[paraScanFrom-1] == '\t' || text[paraScanFrom-1] == '\r') {
+			paraScanFrom--
+		}
+		if paraScanFrom > 0 && text[paraScanFrom-1] == '\n' {
+			paraScanFrom--
+		}
+		paraIdx := findParagraphBreak(text[paraScanFrom:])
+		if paraIdx >= 0 {
+			paraIdx += paraScanFrom
+		}
 
 		if sentIdx < 0 && paraIdx < 0 {
+			f.scannedBytes = len(text)
 			// No boundary. Fallback for very long content without any boundary.
 			// Use a geometric check threshold so total work stays O(N) instead
 			// of running per token on long code blocks / English prose.
@@ -143,6 +175,7 @@ func (f *repetitionFilter) Write(delta string) {
 				f.suppressedRunes += f.pendingRunes
 				f.pending.Reset()
 				f.pendingRunes = 0
+				f.scannedBytes = 0
 				f.nextLongCheckRunes = 0
 			}
 			return
@@ -169,6 +202,7 @@ func (f *repetitionFilter) drainSentence(text string, sentEnd int) {
 	f.pending.Reset()
 	f.pending.WriteString(remainder)
 	f.pendingRunes = utf8.RuneCountInString(remainder)
+	f.scannedBytes = 0
 	f.nextLongCheckRunes = 0
 
 	// Toggle code block state on ``` fences.
@@ -190,7 +224,10 @@ func (f *repetitionFilter) drainSentence(text string, sentEnd int) {
 
 	f.recentSentences = append(f.recentSentences, normalized)
 	if len(f.recentSentences) > repWindowMaxSentences {
-		f.recentSentences = f.recentSentences[len(f.recentSentences)-repWindowMaxSentences:]
+		drop := len(f.recentSentences) - repWindowMaxSentences
+		copy(f.recentSentences, f.recentSentences[drop:])
+		clear(f.recentSentences[repWindowMaxSentences:])
+		f.recentSentences = f.recentSentences[:repWindowMaxSentences]
 	}
 
 	if detectRepetition(f.recentSentences, repMaxPatternLen) {
@@ -217,6 +254,7 @@ func (f *repetitionFilter) drainParagraph(text string, breakStart int) {
 	f.pending.Reset()
 	f.pending.WriteString(remainder)
 	f.pendingRunes = utf8.RuneCountInString(remainder)
+	f.scannedBytes = 0
 	f.nextLongCheckRunes = 0
 
 	// Toggle code block state on ``` fences.
@@ -239,7 +277,10 @@ func (f *repetitionFilter) drainParagraph(text string, breakStart int) {
 
 	f.recentParagraphs = append(f.recentParagraphs, normalized)
 	if len(f.recentParagraphs) > repWindowMaxParagraphs {
-		f.recentParagraphs = f.recentParagraphs[len(f.recentParagraphs)-repWindowMaxParagraphs:]
+		excess := len(f.recentParagraphs) - repWindowMaxParagraphs
+		copy(f.recentParagraphs, f.recentParagraphs[excess:])
+		clear(f.recentParagraphs[repWindowMaxParagraphs:])
+		f.recentParagraphs = f.recentParagraphs[:repWindowMaxParagraphs]
 	}
 
 	if detectRepetition(f.recentParagraphs, repMaxParagraphPatternLen) {
@@ -253,11 +294,13 @@ func (f *repetitionFilter) Flush() {
 	}
 	remaining := f.pending.String()
 	if remaining == "" {
+		f.scannedBytes = 0
 		return
 	}
 	f.downstream(remaining)
 	f.pending.Reset()
 	f.pendingRunes = 0
+	f.scannedBytes = 0
 	f.nextLongCheckRunes = 0
 
 	// Treat end-of-stream as a paragraph boundary: track the final chunk.
@@ -378,6 +421,7 @@ func (f *repetitionFilter) checkLongPendingRepetition(text string) {
 			f.suppressedRunes += f.pendingRunes - utf8.RuneCountInString(pattern)
 			f.pending.Reset()
 			f.pendingRunes = 0
+			f.scannedBytes = 0
 			f.nextLongCheckRunes = 0
 			return
 		}

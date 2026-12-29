@@ -64,22 +64,56 @@ func normalizePolicyEngineMode(mode string) string {
 
 // Evaluate determines the PolicyAction for a tool invocation.
 func (e *PolicyEngine) Evaluate(toolName string, args map[string]interface{}, risk RiskLevel) PolicyAction {
-	e.mu.Lock()
-	if e.reCache == nil {
-		e.reCache = make(map[string]*regexp.Regexp)
-	}
-	for _, rule := range e.rules {
-		if rule.ArgsPattern != "" {
-			if _, ok := e.reCache[rule.ArgsPattern]; !ok {
-				if re, err := regexp.Compile(rule.ArgsPattern); err == nil {
-					e.reCache[rule.ArgsPattern] = re
+	e.mu.RLock()
+	rules := e.rules
+	reCache := e.reCache
+	needsCompile := reCache == nil
+	if !needsCompile {
+		for _, rule := range rules {
+			if rule.ArgsPattern != "" {
+				if _, ok := reCache[rule.ArgsPattern]; !ok {
+					needsCompile = true
+					break
 				}
 			}
 		}
 	}
-	rules := e.rules
-	reCache := e.reCache
-	e.mu.Unlock()
+	e.mu.RUnlock()
+
+	if needsCompile {
+		e.mu.Lock()
+		stillNeedsCompile := false
+		for _, rule := range e.rules {
+			if rule.ArgsPattern != "" {
+				if _, ok := e.reCache[rule.ArgsPattern]; !ok {
+					stillNeedsCompile = true
+					break
+				}
+			}
+		}
+		if stillNeedsCompile {
+			nextCache := make(map[string]*regexp.Regexp, len(e.reCache)+len(e.rules))
+			for k, v := range e.reCache {
+				nextCache[k] = v
+			}
+			for _, rule := range e.rules {
+				if rule.ArgsPattern != "" {
+					if _, ok := nextCache[rule.ArgsPattern]; !ok {
+						re, err := regexp.Compile(rule.ArgsPattern)
+						if err != nil {
+							nextCache[rule.ArgsPattern] = nil // negative-cache invalid patterns
+						} else {
+							nextCache[rule.ArgsPattern] = re
+						}
+					}
+				}
+			}
+			e.reCache = nextCache
+		}
+		rules = e.rules
+		reCache = e.reCache
+		e.mu.Unlock()
+	}
 
 	argStr := flattenArgs(args)
 
@@ -245,7 +279,7 @@ func matchesRuleSnapshot(rule PolicyRule, toolName, argStr string, risk RiskLeve
 				return false
 			}
 		}
-		if !re.MatchString(argStr) {
+		if re == nil || !re.MatchString(argStr) {
 			return false
 		}
 	}

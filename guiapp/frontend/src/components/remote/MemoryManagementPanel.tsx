@@ -120,8 +120,8 @@ export function MemoryManagementPanel({ lang, traceFocus }: Props) {
     const bumpRevision = useCallback(() => setRevision(r => r + 1), []);
     useEffect(() => {
         const handler = () => bumpRevision();
-        EventsOn("memory:changed", handler);
-        return () => { EventsOff("memory:changed"); };
+        const off = EventsOn("memory:changed", handler);
+        return () => { if (typeof off === "function") off(); else EventsOff("memory:changed"); };
     }, [bumpRevision]);
     const [entryCount, setEntryCount] = useState(0);
     const [localTraceFocus, setLocalTraceFocus] = useState<TraceFocus>({ value: "", seq: 0 });

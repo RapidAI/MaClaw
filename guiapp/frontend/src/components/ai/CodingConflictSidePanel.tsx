@@ -3,7 +3,7 @@ import { localizeText } from "./aiAssistantI18n";
 import { resolvePrimaryFilledColors, type Theme } from "./aiAssistantPanelTheme";
 import { isFormFieldTarget, isInsideAriaHidden } from "./codingUiGuards";
 import { detectLanguage, tokenizeLine, type HighlightToken } from "./syntaxHighlight";
-import { createCodePreviewTheme, type CodePreviewTheme } from "./CodePreviewPanel";
+import { createCodePreviewTheme, type CodePreviewTheme } from "./codePreviewTheme";
 
 export type CodingConflictItem = {
     id: string;

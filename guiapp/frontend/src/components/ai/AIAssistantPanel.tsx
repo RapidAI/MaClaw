@@ -341,9 +341,12 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
     };
     const [codingContextUsedTokens, setCodingContextUsedTokens] = useState(0);
     const [codingContextMaxTokens, setCodingContextMaxTokens] = useState(0);
-    const { usageBySession: contextUsageBySession, resetSession: resetContextWindowUsage } = useContextWindowUsage();
+    const {
+        usageBySession: contextUsageBySession,
+        resetSession: resetContextWindowUsage,
+        setScopedSessionKey: setContextUsageScopedSessionKey,
+    } = useContextWindowUsage();
     const { usageBySession: lastTurnUsageBySession, resetSession: resetLastTurnUsage } = useLastTurnUsage();
-    const { speedBySession: tokenSpeedBySession } = useStreamingTokenSpeed();
     const [codingWorktreeMode, setCodingWorktreeMode] = useState<"auto" | "always" | "off">("auto");
     const [codingRouteInfo, setCodingRouteInfo] = useState("");
     const [codingConflictCount, setCodingConflictCount] = useState(0);
@@ -2980,6 +2983,7 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
     const activeSessionKey = isProjectTabActive && activeTab.projectPath
         ? (activeTab.sessionKey || expertSessionForProjectTask(taskListProp, activeTab.projectPath) || `desktop-user:${activeTab.projectPath}`)
         : (isExpertTabActive && activeTab.expertId ? expertTaskSessionKey(activeTab.expertId, activeTab.projectPath) : 'desktop-user');
+    const { speedBySession: tokenSpeedBySession } = useStreamingTokenSpeed(activeSessionKey);
     const {
         handlePaste: handlePasteBase,
         handleDragOver: handleDragOverBase,
@@ -2997,10 +3001,11 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
     const refreshQueueInFlight = useCallback(() => setQueueInFlightVersion(version => version + 1), []);
     useEffect(() => {
         setActiveSessionKey(activeSessionKey);
+        setContextUsageScopedSessionKey(activeSessionKey);
         return () => {
             if (getActiveSessionKey() === activeSessionKey) setActiveSessionKey('');
         };
-    }, [activeSessionKey]);
+    }, [activeSessionKey, setContextUsageScopedSessionKey]);
     const [projectTabMessages, setProjectTabMessages] = useState<ChatMessage[]>(() => {
         if (activeTab.type !== "project" && activeTab.type !== "expert") return [];
         const history = getTabState(activeTab.id)?.history;

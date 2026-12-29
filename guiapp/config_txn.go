@@ -82,9 +82,19 @@ func (a *App) configCacheMatchesDisk() bool {
 	if err != nil {
 		return false
 	}
-	path := a.configStoreForPath(jsonPath).StoragePath()
-	if path != fingerprint.path {
-		return false
+	store := a.configStoreForPath(jsonPath)
+	expectedPath := store.DBPath()
+	if store.UsingLegacyJSON() {
+		expectedPath = store.JSONPath()
+	}
+	path := fingerprint.path
+	if path != expectedPath {
+		// Fall back to StoragePath() only when fingerprint points elsewhere
+		// (e.g., before first migration from legacy config.json to config.db).
+		path = store.StoragePath()
+		if path != fingerprint.path {
+			return false
+		}
 	}
 	info, err := os.Stat(path)
 	return err == nil && fingerprint.matches(path, info)

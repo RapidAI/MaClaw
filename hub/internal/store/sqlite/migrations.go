@@ -215,6 +215,7 @@ func RunMigrations(db *sql.DB) error {
 			created_at TEXT NOT NULL
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_llm_usage_group_class_time ON llm_usage_records(service_group_id, workload_class, created_at);`,
+		`CREATE INDEX IF NOT EXISTS idx_llm_usage_tenant_group_class_time ON llm_usage_records(tenant_id, service_group_id, workload_class, created_at, id);`,
 
 		// Immutable, request-idempotent audit ledger for LLM credit settlement.
 		// Grants/balances are still maintained by the compatible registry during
@@ -1258,6 +1259,10 @@ func RunMigrations(db *sql.DB) error {
 		`CREATE INDEX IF NOT EXISTS idx_audit_instance ON approval_audit_trail(instance_id);`,
 		`CREATE INDEX IF NOT EXISTS idx_audit_actor ON approval_audit_trail(actor_id);`,
 		`CREATE INDEX IF NOT EXISTS idx_audit_tenant_instance ON approval_audit_trail(tenant_id, instance_id);`,
+		`CREATE INDEX IF NOT EXISTS idx_audit_tenant_instance_time ON approval_audit_trail(tenant_id, instance_id, timestamp);`,
+		`CREATE INDEX IF NOT EXISTS idx_audit_tenant_actor_time ON approval_audit_trail(tenant_id, actor_id, timestamp);`,
+		`CREATE INDEX IF NOT EXISTS idx_audit_tenant_timestamp ON approval_audit_trail(tenant_id, timestamp);`,
+		`CREATE INDEX IF NOT EXISTS idx_audit_tenant_decision_time ON approval_audit_trail(tenant_id, decision, timestamp);`,
 		`CREATE INDEX IF NOT EXISTS idx_audit_timestamp ON approval_audit_trail(timestamp);`,
 		`CREATE INDEX IF NOT EXISTS idx_audit_decision ON approval_audit_trail(decision);`,
 
@@ -1630,6 +1635,10 @@ func RunMigrations(db *sql.DB) error {
 	alterStmts = append(alterStmts, `CREATE INDEX IF NOT EXISTS idx_workflow_def_tenant_owner ON workflow_definitions(tenant_id, owner_id)`)
 	alterStmts = append(alterStmts, `CREATE INDEX IF NOT EXISTS idx_wf_inst_tenant_status ON workflow_instances(tenant_id, status)`)
 	alterStmts = append(alterStmts, `CREATE INDEX IF NOT EXISTS idx_audit_tenant_instance ON approval_audit_trail(tenant_id, instance_id)`)
+	alterStmts = append(alterStmts, `CREATE INDEX IF NOT EXISTS idx_audit_tenant_instance_time ON approval_audit_trail(tenant_id, instance_id, timestamp)`)
+	alterStmts = append(alterStmts, `CREATE INDEX IF NOT EXISTS idx_audit_tenant_actor_time ON approval_audit_trail(tenant_id, actor_id, timestamp)`)
+	alterStmts = append(alterStmts, `CREATE INDEX IF NOT EXISTS idx_audit_tenant_timestamp ON approval_audit_trail(tenant_id, timestamp)`)
+	alterStmts = append(alterStmts, `CREATE INDEX IF NOT EXISTS idx_audit_tenant_decision_time ON approval_audit_trail(tenant_id, decision, timestamp)`)
 	alterStmts = append(alterStmts, `CREATE INDEX IF NOT EXISTS idx_confirm_tenant_pending ON confirmations(tenant_id, status, recipient_id)`)
 	alterStmts = append(alterStmts, `ALTER TABLE understanding_sessions ADD COLUMN tenant_id TEXT NOT NULL DEFAULT 'tenant_default'`)
 	alterStmts = append(alterStmts, `ALTER TABLE workflow_states ADD COLUMN tenant_id TEXT NOT NULL DEFAULT 'tenant_default'`)

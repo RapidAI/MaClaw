@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { GetMoAConfig, GetMoASessionState, GetMoAStats, SaveMoAConfig, SetMoASticky } from '../../../wailsjs/go/main/App';
 import { corelib } from '../../../wailsjs/go/models';
-import { EventsOn, EventsOff } from "../../../wailsjs/runtime";
+import { EventsOn } from "../../../wailsjs/runtime";
 import { colors } from "./styles";
 import { inputStyle } from "./LLMConfigPanelShared";
 import type { LLMProvider } from "./LLMConfigPanelShared";
@@ -321,13 +321,13 @@ export function MoAConfigSection({ lang, providers }: Props) {
     }, [load]);
 
     useEffect(() => {
-        EventsOn("moa-session-changed", () => {
+        const off = EventsOn("moa-session-changed", () => {
             void GetMoASessionState()
                 .then((sess: { sticky?: boolean }) => setSticky(!!sess?.sticky))
                 .catch(() => {});
         });
         return () => {
-            EventsOff("moa-session-changed");
+            off?.();
         };
     }, []);
 

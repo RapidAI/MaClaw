@@ -1,10 +1,11 @@
 package knowledge
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"math"
 	"sort"
-	"strconv"
-	"strings"
 	"sync"
 )
 
@@ -169,37 +170,50 @@ func (s *SQLiteStore) vectorANNCandidatesWithKey(spaceKey string, generation uin
 const vectorANNMaxCachedSpaces = 16
 
 func vectorANNSpaceKey(spaceKey string, generation uint64, values []vectorANNVector) string {
-	// Values are already constrained by model and ACL predicates. Including the
-	// ordered IDs and vector signatures makes a cached space unusable whenever a
-	// candidate set, its ordering, or its vector payload changes. Every field is
-	// length-prefixed because callers may supply IDs and space names containing
-	// separators. A delimiter-only encoding could otherwise make two distinct
-	// scopes share one cached index.
-	var b strings.Builder
-	b.Grow(len(spaceKey) + len(values)*32)
-	b.WriteString("v1;")
-	writeVectorANNSpaceKeyField(&b, spaceKey)
-	writeVectorANNSpaceKeyField(&b, strconv.FormatUint(generation, 10))
-	for _, value := range values {
-		writeVectorANNSpaceKeyField(&b, value.key)
-		writeVectorANNSpaceKeyField(&b, strconv.FormatUint(vectorFingerprint(value.vector), 16))
+	// Hash length-prefixed scope, generation, ordered IDs, and sampled vector
+	// fingerprints into a fixed-size digest so the cache key is always 67 bytes
+	// instead of growing linearly with corpus size (multi-MB per query).
+	h := sha256.New()
+	var buf [8]byte
+	writeHashField := func(s string) {
+		binary.LittleEndian.PutUint64(buf[:], uint64(len(s)))
+		_, _ = h.Write(buf[:])
+		_, _ = h.Write([]byte(s))
 	}
-	return b.String()
-}
-
-func writeVectorANNSpaceKeyField(b *strings.Builder, value string) {
-	b.WriteString(strconv.Itoa(len(value)))
-	b.WriteByte(':')
-	b.WriteString(value)
-	b.WriteByte(';')
+	writeHashField(spaceKey)
+	binary.LittleEndian.PutUint64(buf[:], generation)
+	_, _ = h.Write(buf[:])
+	binary.LittleEndian.PutUint64(buf[:], uint64(len(values)))
+	_, _ = h.Write(buf[:])
+	for _, value := range values {
+		writeHashField(value.key)
+		binary.LittleEndian.PutUint64(buf[:], vectorFingerprint(value.vector))
+		_, _ = h.Write(buf[:])
+	}
+	var sum [sha256.Size]byte
+	h.Sum(sum[:0])
+	return "v1:" + hex.EncodeToString(sum[:])
 }
 
 func vectorFingerprint(vector []float32) uint64 {
 	var h uint64 = 1469598103934665603
-	for _, value := range vector {
-		h ^= uint64(math.Float32bits(value))
-		h *= 1099511628211
+	n := len(vector)
+	h ^= uint64(n)
+	h *= 1099511628211
+	if n == 0 {
+		return h
 	}
+	// Hash the exact LSH signature used by buildVectorANNSpace so any vector
+	// mutation that changes its ANN bucket is guaranteed to invalidate the
+	// cached space, while keeping fingerprinting O(1) per vector.
+	h ^= vectorANNSignature(vector)
+	h *= 1099511628211
+	h ^= uint64(math.Float32bits(vector[0]))
+	h *= 1099511628211
+	h ^= uint64(math.Float32bits(vector[n/2]))
+	h *= 1099511628211
+	h ^= uint64(math.Float32bits(vector[n-1]))
+	h *= 1099511628211
 	return h
 }
 

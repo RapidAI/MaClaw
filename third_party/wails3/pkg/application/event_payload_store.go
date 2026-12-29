@@ -31,15 +31,6 @@ import (
 // is told to fetch it from the asset server, which delivers via a URL scheme
 // task and never touches the eval IPC path.
 const (
-	// maxInlineEventPayload is the largest marshalled event JSON that may be
-	// spliced directly into an eval. 8192 is the largest size measured at 0%
-	// retention on macOS, which has the lowest knee of the three engines
-	// (8-16 KB vs WebKitGTK's 64-128 KB; WebView2 has none). A single value is
-	// therefore correct everywhere, just conservative off macOS: on Linux it
-	// routes 8-128 KB payloads through HTTP that could have stayed inline,
-	// costing a round trip rather than correctness.
-	maxInlineEventPayload = 8192
-
 	// eventPayloadTTL bounds how long an unfetched payload is held. A page
 	// reload or a window close between dispatch and fetch would otherwise
 	// strand it forever — which would just move the leak into Go.

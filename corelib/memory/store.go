@@ -4667,7 +4667,15 @@ func (s *Store) applyEntryEmbeddingLocked(entryID string, contentHash string, ve
 	}
 	entry.Embedding = append([]float32(nil), vec...)
 	if s.backend != nil {
-		if err := s.backend.UpdateEntry(&entry); err != nil {
+		if eu, ok := s.backend.(interface{ UpdateEntryEmbedding(*Entry) (bool, error) }); ok {
+			updated, err := eu.UpdateEntryEmbedding(&entry)
+			if err != nil {
+				return err
+			}
+			if !updated {
+				return nil
+			}
+		} else if err := s.backend.UpdateEntry(&entry); err != nil {
 			return err
 		}
 		s.noteOwnVersionLocked(entry.Version)

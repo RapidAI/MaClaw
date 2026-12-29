@@ -242,8 +242,6 @@ import { MAX_USER_FAVORITES, normalizeFavoriteEmployeeIds } from './components/s
 import { MainTopHeader } from './components/layout/MainTopHeader';
 import { AppStatusMessageBar, llmLimitReasonCodeOf } from './components/layout/AppStatusMessageBar';
 import { useOpenCloudDriveTab } from './components/layout/useOpenCloudDriveTab';
-import { ThanksModal } from './components/modals/ThanksModal';
-import { AboutPanel } from './components/AboutPanel';
 import { ToolRepairProgressDialog } from './components/modals/ToolRepairProgressDialog';
 import { UpdateModal } from './components/modals/UpdateModal';
 import { useAppUpdateFlow } from './components/layout/useAppUpdateFlow';
@@ -259,7 +257,7 @@ import { DataMigrationOverlay } from './components/DataMigrationOverlay';
 import { EnvCheckSplash } from './components/startup/EnvCheckSplash';
 import { resetIntroState, waitForIntroFirstPass } from './components/startup/hideBootSplash';
 import type { RemoteCenterHubOption, SidebarHubCredits, SidebarLLMProviderSummary, SidebarTokenUsageStat } from './types/appShell';
-import { AIAssistantPanel, TutorialPage, ApiStorePage, ProjectManagerPage, RemoteSessionsPage, AppsPage, SkillsPage, MCPPage, PluginsPage, GossipPage, WorkflowsPage, UtilitiesPage, MobileDocumentsPanel, LatexTemplateLibraryPage, DesktopBotWorkspace, OnboardingWizard } from './appLazyComponents';
+import { AIAssistantPanel, TutorialPage, ApiStorePage, ProjectManagerPage, RemoteSessionsPage, AppsPage, SkillsPage, MCPPage, PluginsPage, GossipPage, WorkflowsPage, UtilitiesPage, MobileDocumentsPanel, LatexTemplateLibraryPage, DesktopBotWorkspace, OnboardingWizard, AboutPanel, ThanksModal } from './appLazyComponents';
 import { bindDesktopBotResultStore } from './components/bots/desktopBotResultStore';
 import { BotsPageErrorBoundary } from './components/bots/BotsPageErrorBoundary';
 import { AIAssistantErrorBoundary } from './components/ai/AIAssistantErrorBoundary';
@@ -370,7 +368,6 @@ const VE_SIDEBAR_LIST_POLL_JITTER_MS = 10_000;
 const VE_SIDEBAR_LIST_EVENT_THROTTLE_MS = 1_500;
 
 function App() {
-    console.log('[startup-trace] App component render begin');
     useStartupPerfProbe();
     const logStartupTrace = (stage: string, extra?: Record<string, unknown>) => {
         const logFn = (window as any).go?.main?.App?.LogFrontendDiagnostic;
@@ -458,6 +455,7 @@ function App() {
     // Keep Utilities alive after its first visit so long-running virtual-repository
     // work continues when the user briefly switches to the AI assistant.
     const [utilitiesPageVisited, setUtilitiesPageVisited] = useState(false);
+    const [appsPageVisited, setAppsPageVisited] = useState(false);
     const [remoteInitialSessionTab, setRemoteInitialSessionTab] = useState<SessionTab>("background");
     const audioDevices = useAudioDevices();
     const [aiPanelMaximized, setAiPanelMaximized] = useState(false);
@@ -566,6 +564,7 @@ function App() {
     const setNavTabNow = useCallback((tab: string) => {
         botOpenEpochRef.current = navigationEpoch(botOpenEpochRef.current, tab, navTabRef.current);
         if (tab === 'utilities' || tab === 'tools') setUtilitiesPageVisited(true);
+        if (tab === 'apps') setAppsPageVisited(true);
         navTabRef.current = tab;
         setNavTab(tab);
     }, []);
@@ -1974,11 +1973,11 @@ function App() {
     useEffect(() => {
         document.documentElement.lang = htmlLang(lang);
     }, [lang]);
-    const translate = (key: string) => translateKey(key, lang);
-    const formatText = (key: string, values: Record<string, string> = {}) => {
+    const translate = useCallback((key: string) => translateKey(key, lang), [lang]);
+    const formatText = useCallback((key: string, values: Record<string, string> = {}) => {
         return Object.entries(values).reduce((text, [name, value]) => text.replaceAll(`{${name}}`, value), translate(key));
-    };
-    const localizeText = (en: string, zhHans: string, zhHant?: string) => textForLang(lang, en, zhHans, zhHant);
+    }, [translate]);
+    const localizeText = useCallback((en: string, zhHans: string, zhHant?: string) => textForLang(lang, en, zhHans, zhHant), [lang]);
     const [toastMessage, setToastMessage] = useState<string>("");
     const [showToast, setShowToast] = useState(false);
     // toastKey remounts stacked toasts to replay the fade; duration overrides .toast's baked-in 3s.
@@ -2230,13 +2229,13 @@ function App() {
         }
     }, [aiPanelMaximized, restoreAIPanelOwnedWindowMaximize]);
 
-    const handleWindowHide = (e: React.MouseEvent) => {
+    const handleWindowHide = useCallback((e: React.MouseEvent) => {
         e.preventDefault();
         e.stopPropagation();
         void callBackend(() => WindowHide());
-    };
+    }, []);
 
-    const handleWindowMaximizeToggle = (e?: React.MouseEvent) => {
+    const handleWindowMaximizeToggle = useCallback((e?: React.MouseEvent) => {
         if (e) {
             e.preventDefault();
             e.stopPropagation();
@@ -2251,9 +2250,12 @@ function App() {
             setWindowMaximized(m => !m); // optimistic update for instant icon feedback
             void toggleMaximiseAndClampWorkArea();
         }
-    };
+    }, [aiPanelMaximized, restoreAIPanelOwnedWindowMaximize, toggleMaximiseAndClampWorkArea]);
 
-    const handleTaskManagementResizeStart = (
+    const taskManagementPaneWidthRef = useRef(taskManagementPaneWidth);
+    taskManagementPaneWidthRef.current = taskManagementPaneWidth;
+
+    const handleTaskManagementResizeStart = useCallback((
         e: React.MouseEvent<HTMLDivElement> | React.PointerEvent<HTMLDivElement> | number,
     ) => {
         if (typeof e === 'number') {
@@ -2263,13 +2265,13 @@ function App() {
         e.preventDefault();
         e.stopPropagation();
         taskManagementResizeStartX.current = e.clientX;
-        taskManagementResizeStartWidth.current = taskManagementPaneWidth;
+        taskManagementResizeStartWidth.current = taskManagementPaneWidthRef.current;
         const nativeEvent = e.nativeEvent as MouseEvent & { pointerId?: number };
         taskManagementResizePointerId.current = typeof nativeEvent.pointerId === 'number' ? nativeEvent.pointerId : null;
         document.body.style.cursor = 'col-resize';
         document.body.style.userSelect = 'none';
         setIsTaskManagementResizing(true);
-    };
+    }, []);
 
     useEffect(() => {
         if (!isTaskManagementResizing) return;
@@ -3068,7 +3070,12 @@ function App() {
         applyLanguage(e.target.value);
     };
 
-    const switchTool = (tool: string) => {
+    const activeToolRef = useRef(activeTool);
+    activeToolRef.current = activeTool;
+    const showToastMessageRef = useRef(showToastMessage);
+    showToastMessageRef.current = showToastMessage;
+
+    const switchTool = useCallback((tool: string) => {
         if (tool === 'bots') {
             const accessRead = beginBotAccessRead();
             const request = ++botOpenEpochRef.current;
@@ -3077,7 +3084,7 @@ function App() {
                 if (request !== botOpenEpochRef.current) return;
                 const decision = botOpenDecision(botOpenEpochRef.current, request, enabled, navTabRef.current);
                 if (decision.toast) {
-                    showToastMessage(message || localizeText('MBot is not enabled on this Hub', '服务器没有开通MBot功能', '伺服器沒有開通 MBot 功能'));
+                    showToastMessageRef.current(message || localizeText('MBot is not enabled on this Hub', '服务器没有开通MBot功能', '伺服器沒有開通 MBot 功能'));
                 }
                 if (decision.leave) {
                     setNavTabNow('ai');
@@ -3119,7 +3126,7 @@ function App() {
                 if (settled) return;
                 settled = true;
                 if (grantedBefore) finishBotOpen(true);
-                else showToastMessage(localizeText('Could not reach the server. Try MBot again in a moment.', '暂时连不上服务器，请稍后再点 MBot。', '暫時連不上伺服器，請稍後再點 MBot。'));
+                else showToastMessageRef.current(localizeText('Could not reach the server. Try MBot again in a moment.', '暂时连不上服务器，请稍后再点 MBot。', '暫時連不上伺服器，請稍後再點 MBot。'));
             });
             return;
         }
@@ -3130,12 +3137,16 @@ function App() {
             setToolDropdownOpen(false);
             return;
         }
+        if (tool === 'apps') {
+            setAppsPageVisited(true);
+        }
         setNavTabNow(tool);
         setToolDropdownOpen(false);
         // The gear and other rail entries open the full settings page, rail included.
         if (tool === 'settings') setSettingsNavSoloTab('');
         if (tool === 'message') {
-            switchTool('ai');
+            setNavTabNow('ai');
+            setToolDropdownOpen(false);
             return;
         }
         if (tool === 'tutorial') {
@@ -3144,16 +3155,16 @@ function App() {
         }
         if (tool === 'skills') {
             setShowModelSettings(false);
-            callBackend(() => ListSkills(activeTool)).then(list => setSkills(list || [])).catch(err => console.error(err));
+            callBackend(() => ListSkills(activeToolRef.current)).then(list => setSkills(list || [])).catch(err => console.error(err));
         }
-    };
+    }, [localizeText, setNavTabNow]);
 
     // Single-click on a task whose tab is already open: focus-only activation.
     // The assistant panel resolves the tab (project by path/cloud id, expert by
     // id) and selects it; no recovery, transcript hydration, or remount runs.
     // An older expert task owns a project tab, so its expert id must not focus
     // the live expert tab instead.
-    const activateTaskInstance = (projectPath: string, task?: { tags?: string[]; working_dir?: string }) => {
+    const activateTaskInstance = useCallback((projectPath: string, task?: { tags?: string[]; working_dir?: string }) => {
         const copied = isExplicitTaskCopy(task?.tags);
         const cloudWorkspaceId = copied ? '' : cloudWorkspaceIdFromTaskFields({ tags: task?.tags, project_path: projectPath, working_dir: task?.working_dir });
         try {
@@ -3165,7 +3176,7 @@ function App() {
             console.warn('[task_management] activate event emit failed:', error);
         }
         switchTool('ai');
-    };
+    }, [switchTool]);
 
     const openBackgroundTaskMonitor = useCallback(() => {
         setRemoteInitialSessionTab('background');
@@ -3665,7 +3676,6 @@ function App() {
         setOnDemandInstallingTool,
     });
 
-    const [groupDiscussionStatus, setGroupDiscussionStatus] = useState<any>(null);
     const groupDiscussionConfig = (config as any)?.group_discussion || {};
     const groupDiscussionConfigReady = Boolean(config);
     const groupDiscussionEnabled = groupDiscussionConfig.enabled;
@@ -3678,10 +3688,9 @@ function App() {
             // Policy processing is best-effort; still show current Hub status if possible.
         }
         try {
-            const nextStatus = await GroupDiscussionStatus();
-            setGroupDiscussionStatus(nextStatus);
-        } catch (error) {
-            setGroupDiscussionStatus((prev: any) => ({ ...(prev || {}), error: String(error) }));
+            await GroupDiscussionStatus();
+        } catch {
+            // Background poll failure is non-fatal.
         }
     }, []);
 
@@ -3689,8 +3698,8 @@ function App() {
         try {
             await GroupDiscussionPublishProfile();
             await refreshGroupDiscussionStatus();
-        } catch (error) {
-            setGroupDiscussionStatus((prev: any) => ({ ...(prev || {}), error: String(error) }));
+        } catch {
+            // Background profile publish failure is non-fatal.
         }
     }, [refreshGroupDiscussionStatus]);
 
@@ -3737,11 +3746,7 @@ function App() {
     }, [setNavTabNow]);
 
     useEffect(() => {
-        if (!groupDiscussionConfigReady) return;
-        if (groupDiscussionEnabled === false) {
-            setGroupDiscussionStatus({ enabled: false, discoverable: false, pending_invites: [] });
-            return;
-        }
+        if (!groupDiscussionConfigReady || groupDiscussionEnabled === false) return;
         refreshGroupDiscussionStatus();
         return startVisibleInterval(refreshGroupDiscussionStatus, 60000);
     }, [groupDiscussionConfigReady, groupDiscussionEnabled, refreshGroupDiscussionStatus]);
@@ -6234,10 +6239,14 @@ function App() {
         }
     };
 
-    const handleAddNewProject = async () => {
-        if (!config) return;
+    const configForAddProjectRef = useRef(config);
+    configForAddProjectRef.current = config;
 
-        const existingProjects = config.projects || [];
+    const handleAddNewProject = useCallback(async () => {
+        const currentConfig = configForAddProjectRef.current;
+        if (!currentConfig) return;
+
+        const existingProjects = currentConfig.projects || [];
         let baseName = "Project";
         let newName = "";
         let i = 1;
@@ -6257,12 +6266,12 @@ function App() {
         };
 
         const newProjects = [...existingProjects, newProject];
-        const newConfig = new corelib.AppConfig({ ...config, projects: newProjects });
+        const newConfig = new corelib.AppConfig({ ...currentConfig, projects: newProjects });
         setConfig(newConfig);
         void callBackend(() => PatchConfigFields({ projects: newProjects })).then((saved) => setConfig(new corelib.AppConfig(saved))).catch((err) => console.error('Failed to save new project:', err));
         setStatus(t("saved"));
         setTimeout(() => setStatus(""), 1500);
-    };
+    }, [t]);
 
     const handleOpenSubscribe = (modelName: string) => {
         const url = subscriptionUrls[modelName];
@@ -7100,7 +7109,7 @@ ${instruction}`;
                         />
                     )}
 
-                    {showAppEntryEnabled && (
+                    {showAppEntryEnabled && (navTab === 'apps' || appsPageVisited) && (
                         <div style={{ display: navTab === 'apps' ? undefined : 'none', height: '100%', minHeight: 0 }} hidden={navTab !== 'apps'}>
                             <Suspense fallback={null}>
                                 <AppsPage lang={lang} onOpenMISDataSettings={openMISDataSettings} onOpenManual={openMaclawAppManualPage} />
@@ -7913,11 +7922,13 @@ ${instruction}`;
 
             {/* Thanks Modal */}
             {showThanksModal && (
-                <ThanksModal
-                    content={thanksContent}
-                    t={t}
-                    onClose={() => setShowThanksModal(false)}
-                />
+                <Suspense fallback={null}>
+                    <ThanksModal
+                        content={thanksContent}
+                        t={t}
+                        onClose={() => setShowThanksModal(false)}
+                    />
+                </Suspense>
             )}
 
             {/* Confirm Dialog */}

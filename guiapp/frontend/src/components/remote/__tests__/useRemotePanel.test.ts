@@ -44,6 +44,7 @@ vi.mock('../../../../wailsjs/go/main/App', () => ({
     GetRemoteToolReadiness: (...args: unknown[]) => getRemoteToolReadinessMock(...args),
     InstallToolOnDemand: (...args: unknown[]) => installToolOnDemandMock(...args),
     LoadConfig: (...args: unknown[]) => loadConfigMock(...args),
+    LoadConfigForUI: (...args: unknown[]) => loadConfigMock(...args),
     ListRemoteSessionSummaries: (...args: unknown[]) => listRemoteSessionsMock(...args),
     ListRemoteToolMetadata: (...args: unknown[]) => listRemoteToolMetadataMock(...args),
     ListValidProviders: (...args: unknown[]) => listValidProvidersMock(...args),

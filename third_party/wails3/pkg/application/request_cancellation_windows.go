@@ -88,8 +88,11 @@ func (c *windowsRequestCancellation) enableSession(session string, done func(err
 			cancellationCommand{method: "Page.enable", params: struct{}{}},
 			cancellationCommand{method: "Page.addScriptToEvaluateOnNewDocument", params: map[string]string{"source": requestKeepaliveScript}},
 			cancellationCommand{method: "Fetch.enable", params: map[string]any{"patterns": []map[string]string{
-				{"urlPattern": "http://wails.localhost/*", "requestStage": "Request"},
-				{"urlPattern": "http://wails.localhost:*/*", "requestStage": "Request"},
+				// Scope CDP pause/resume interception to Wails RPC and stream
+				// endpoints so static assets and boot pings do not pay a
+				// UI-thread JSON round-trip before WebResourceRequested fires.
+				{"urlPattern": "http://wails.localhost/wails/*", "requestStage": "Request"},
+				{"urlPattern": "http://wails.localhost:*/wails/*", "requestStage": "Request"},
 			}}},
 		)
 	} else {

@@ -9,6 +9,8 @@ import (
 	"math"
 	"runtime/debug"
 	"strings"
+	"sync/atomic"
+	"time"
 )
 
 // pngMagicBytes is the 8-byte PNG file header signature.
@@ -241,9 +243,20 @@ func ParseScreenshotOutputOpt(stdout string) (string, bool, error) {
 	return canonical, blank, nil
 }
 
-// ReleaseScreenshotMemory aggressively returns screenshot-related memory to
-// the OS. Call this after the screenshot pipeline completes to avoid holding
-// large image buffers until the next GC cycle (which can take minutes).
+var lastScreenshotMemReleaseUnix atomic.Int64
+
+// ReleaseScreenshotMemory returns screenshot-related memory to the OS while
+// debouncing calls to at most once every 60 seconds so tight screenshot loops
+// (e.g., Computer Use / GUI automation) do not trigger stop-the-world GC pauses
+// and page-fault storms on every capture.
 func ReleaseScreenshotMemory() {
+	now := time.Now().Unix()
+	prev := lastScreenshotMemReleaseUnix.Load()
+	if prev != 0 && now >= prev && now-prev < 60 {
+		return
+	}
+	if !lastScreenshotMemReleaseUnix.CompareAndSwap(prev, now) {
+		return
+	}
 	debug.FreeOSMemory()
 }

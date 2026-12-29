@@ -409,7 +409,12 @@ export function installPerfReporting(options?: { companionWindow?: boolean }): v
     if (typeof window === 'undefined') return;
     if ((window as any).__MACLAW_PERF_INSTALLED) return;
     (window as any).__MACLAW_PERF_INSTALLED = true;
-    if (options?.companionWindow) perfWindowKind = 'file-companion';
+    if (options?.companionWindow) {
+        perfWindowKind = 'file-companion';
+        reportHtmlReady();
+        reportFirstPaint();
+        return;
+    }
     reportHtmlReady();
     reportFirstPaint();
     startLongTaskSampling();

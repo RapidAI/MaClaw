@@ -19,10 +19,18 @@ func (t *EventIPCTransport) DispatchWailsEvent(event *CustomEvent) {
 	}
 	t.app.windowsLock.RUnlock()
 
+	if len(windows) == 0 || event.IsCancelled() {
+		return
+	}
+	payload := event.ToJSON()
 	for _, window := range windows {
 		if event.IsCancelled() {
 			return
 		}
-		window.DispatchWailsEvent(event)
+		if ww, ok := window.(*WebviewWindow); ok {
+			ww.dispatchSerializedWailsEvent(payload)
+		} else {
+			window.DispatchWailsEvent(event)
+		}
 	}
 }

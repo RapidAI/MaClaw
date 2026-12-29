@@ -186,7 +186,7 @@ func NewSQLiteDynamicOperationLedger(path string) (*SQLiteDynamicOperationLedger
 	if err := secureMkdirAll(filepath.Dir(path)); err != nil {
 		return nil, err
 	}
-	dsn := path + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)"
+	dsn := path + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=temp_store(MEMORY)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err

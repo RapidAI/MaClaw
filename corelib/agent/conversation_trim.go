@@ -49,8 +49,7 @@ func EstimateConversationTokens(msgs []interface{}) int {
 	for _, m := range msgs {
 		mm, ok := m.(map[string]interface{})
 		if !ok {
-			data, _ := json.Marshal(m)
-			total += EstimateBytesToTokens(data)
+			total += estimateJSONValueTokens(m)
 			continue
 		}
 		// Check if content is a multimodal array (vision messages).
@@ -73,15 +72,13 @@ func EstimateConversationTokens(msgs []interface{}) int {
 					total += 85
 					continue
 				}
-				// Text or other block — estimate normally.
-				data, _ := json.Marshal(bm)
-				total += EstimateBytesToTokens(data)
+				// Text or other block — estimate normally without JSON allocation.
+				total += estimateJSONValueTokens(bm)
 			}
 			// Also count role and other top-level fields (minus content).
 			total += 10 // rough overhead for role, etc.
 		} else {
-			data, _ := json.Marshal(mm)
-			total += EstimateBytesToTokens(data)
+			total += estimateJSONValueTokens(mm)
 		}
 	}
 	return total
@@ -92,8 +89,11 @@ func EstimateToolsTokens(tools []map[string]interface{}) int {
 	if len(tools) == 0 {
 		return 0
 	}
-	data, _ := json.Marshal(tools)
-	return EstimateBytesToTokens(data)
+	total := 0
+	for _, def := range tools {
+		total += estimateJSONValueTokens(def)
+	}
+	return total
 }
 
 // EstimateTextTokens delegates to corelib.EstimateTextTokens.

@@ -99,15 +99,26 @@ func (i *ICoreWebView2WebResourceResponse) PutContent(content *IStream) error {
 	return nil
 }
 
+// CreateMemStream allocates an in-memory COM IStream populated with content.
+// SHCreateMemStream is thread-safe and can be called off the UI thread so large
+// asset responses do not stall WebView2's STA thread during memcpy.
+func CreateMemStream(content []byte) (*IStream, error) {
+	if len(content) == 0 {
+		return nil, nil
+	}
+	str, err := w32.SHCreateMemStream(content)
+	if err != nil {
+		return nil, err
+	}
+	return (*IStream)(unsafe.Pointer(str)), nil
+}
+
 func (i *ICoreWebView2WebResourceResponse) PutByteContent(content []byte) error {
-	var stream *IStream
-	if len(content) > 0 {
-		// Create stream for response
-		str, err := w32.SHCreateMemStream(content)
-		if err != nil {
-			return err
-		}
-		stream = (*IStream)(unsafe.Pointer(str))
+	stream, err := CreateMemStream(content)
+	if err != nil {
+		return err
+	}
+	if stream != nil {
 		defer stream.Release()
 	}
 

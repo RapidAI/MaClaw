@@ -53,3 +53,6 @@ export const GitHubSettingsPanel = lazy(() => import('./components/settings/GitH
 export const CloudAgentSettingsPanel = lazy(() => import('./components/settings/CloudAgentSettingsPanel').then((module) => ({ default: module.CloudAgentSettingsPanel })));
 export const ThirdPartyAccessSettings = lazy(() => import('./components/settings/ThirdPartyAccessSettings').then((module) => ({ default: module.ThirdPartyAccessSettings })));
 export const BuddySettingsSection = lazy(() => import('./components/settings/BuddySettingsSection').then((module) => ({ default: module.BuddySettingsSection })));
+export const AboutPanel = lazy(() => import('./components/AboutPanel').then((module) => ({ default: module.AboutPanel })));
+export const ThanksModal = lazy(() => import('./components/modals/ThanksModal').then((module) => ({ default: module.ThanksModal })));
+

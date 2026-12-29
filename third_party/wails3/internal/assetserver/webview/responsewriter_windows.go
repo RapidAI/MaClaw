@@ -7,8 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
+
+	"github.com/wailsapp/wails/v3/internal/webview2/pkg/edge"
 )
+
+const maxPreallocResponseBytes = 64 * 1024 * 1024
 
 var _ http.ResponseWriter = &responseWriter{}
 
@@ -48,6 +53,20 @@ func (rw *responseWriter) Write(buf []byte) (int, error) {
 
 	rw.WriteHeader(http.StatusOK)
 
+	if len(buf) == 0 {
+		return 0, nil
+	}
+	if rw.body == nil {
+		rw.body = &bytes.Buffer{}
+		if rw.header != nil {
+			if cl := rw.header.Get("Content-Length"); cl != "" {
+				if n, err := strconv.Atoi(cl); err == nil && n > len(buf) && n <= maxPreallocResponseBytes {
+					rw.body.Grow(n)
+				}
+			}
+		}
+	}
+
 	return rw.body.Write(buf)
 }
 
@@ -56,11 +75,6 @@ func (rw *responseWriter) WriteHeader(code int) {
 		return
 	}
 	rw.wroteHeader = true
-
-	if rw.body == nil {
-		rw.body = &bytes.Buffer{}
-	}
-
 	rw.code = code
 }
 
@@ -84,6 +98,28 @@ func (rw *responseWriter) Finish() error {
 		code = http.StatusInternalServerError
 	}
 
+	// Build the native COM IStream on the worker goroutine before hopping onto
+	// the Windows UI thread, avoiding a large memcpy stall inside invokeSync.
+	// Clear rw.body immediately afterwards so GC can reclaim the Go buffer
+	// without pinning both copies across the blocking UI-thread call.
+	var stream *edge.IStream
+	if rw.body != nil && rw.body.Len() > 0 {
+		var err error
+		stream, err = edge.CreateMemStream(rw.body.Bytes())
+		rw.body = nil
+		if err != nil {
+			errs = append(errs, fmt.Errorf("Resp.CreateMemStream failed: %s", err))
+			code = http.StatusInternalServerError
+			if rw.header != nil {
+				rw.header.Set("Cache-Control", "no-store")
+			}
+		} else if stream != nil {
+			defer stream.Release()
+		}
+	} else {
+		rw.body = nil
+	}
+
 	rw.req.invokeSync(func() {
 		resp := rw.req.response
 
@@ -103,8 +139,8 @@ func (rw *responseWriter) Finish() error {
 			errs = append(errs, fmt.Errorf("Resp.PutStatusCode failed: %s", err))
 		}
 
-		if err := resp.PutByteContent(rw.body.Bytes()); err != nil {
-			errs = append(errs, fmt.Errorf("Resp.PutByteContent failed: %s", err))
+		if err := resp.PutContent(stream); err != nil {
+			errs = append(errs, fmt.Errorf("Resp.PutContent failed: %s", err))
 		}
 
 		if err := rw.req.finishResponse(); err != nil {

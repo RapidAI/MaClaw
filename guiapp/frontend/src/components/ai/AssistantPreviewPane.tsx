@@ -1,7 +1,11 @@
-import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CodePreviewPanel, createCodePreviewTheme, LIGHT_EDITOR_CHROME_BORDER, maximumContrastInkOnFill, type CodePreviewTheme } from "./CodePreviewPanel";
+import React, { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createCodePreviewTheme, LIGHT_EDITOR_CHROME_BORDER, maximumContrastInkOnFill, type CodePreviewTheme } from "./codePreviewTheme";
 import { CodingPlanPreviewApprovalBar } from "./CodingPlanPreviewApprovalBar";
 import { WorkflowDocPreview } from "./WorkflowDocPreview";
+
+const CodePreviewPanel = lazy(() =>
+    import("./CodePreviewPanel").then((m) => ({ default: m.CodePreviewPanel }))
+);
 import { contrastingInkOnFill, type Theme } from "./aiAssistantPanelTheme";
 import { mermaidAccentHex } from "./mermaidDiagramStyle";
 import { markdownPreviewIsDark } from "./markdownPreviewInk";
@@ -812,6 +816,7 @@ function AssistantPreviewPaneImpl({
                         theme={docPreviewTheme}
                     />
                 ) : effectiveMode === "code" || (effectiveMode !== "conflict" && showCodePreview) ? (
+                    <Suspense fallback={null}>
                     <CodePreviewPanel
                         files={codePreviewState.files}
                         activeFilePath={codePreviewState.activeFilePath}
@@ -845,6 +850,7 @@ function AssistantPreviewPaneImpl({
                         theme={codeTheme}
                         lang={lang}
                     />
+                    </Suspense>
                 ) : null}
             </div>
             {/* ── Vertical tab rail on right edge ── */}

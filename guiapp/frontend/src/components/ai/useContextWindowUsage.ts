@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { EventsOn } from "../../../wailsjs/runtime";
 import { normalizeAssistantSessionKey } from "./aiAssistantPanelSessionUtils";
 import { parseWailsEventObject } from "./codingTaskMode";
@@ -79,8 +79,12 @@ function parseBreakdown(raw: unknown): ContextWindowBreakdown | undefined {
 export function useContextWindowUsage(): {
     usageBySession: Record<string, ContextWindowUsage>;
     resetSession: (sessionKey: string) => void;
+    setScopedSessionKey: (sessionKey: string | null) => void;
 } {
     const [usageBySession, setUsageBySession] = useState<Record<string, ContextWindowUsage>>(EMPTY_USAGE_BY_SESSION);
+    const allUsageRef = useRef<Map<string, ContextWindowUsage>>(new Map());
+    const scopedKeyRef = useRef<string | null>(null);
+
     useEffect(() => {
         const applyEvent = (event: Record<string, unknown>, rawKey: string) => {
             const sessionKey = rawKey.startsWith("cloud-agent:") ? rawKey.trim() : normalizeAssistantSessionKey(rawKey);
@@ -93,7 +97,17 @@ export function useContextWindowUsage(): {
             const breakdown = parseBreakdown(event.context_breakdown);
             if (breakdown) next.breakdown = breakdown;
             if (Number.isFinite(rate) && rate > 0) next.cacheHitRate = Math.min(1, rate);
-            setUsageBySession(prev => (contextWindowUsageEqual(prev[sessionKey], next) ? prev : { ...prev, [sessionKey]: next }));
+            const prevStored = allUsageRef.current.get(sessionKey);
+            if (contextWindowUsageEqual(prevStored, next)) return;
+            allUsageRef.current.set(sessionKey, next);
+            const activeOnly = scopedKeyRef.current;
+            if (activeOnly !== null && sessionKey !== activeOnly) return;
+            setUsageBySession(prev => {
+                if (activeOnly !== null) {
+                    return contextWindowUsageEqual(prev[sessionKey], next) ? prev : { [sessionKey]: next };
+                }
+                return contextWindowUsageEqual(prev[sessionKey], next) ? prev : { ...prev, [sessionKey]: next };
+            });
         };
         const off = EventsOn("ai-assistant-context-usage", (payload: unknown) => {
             const event = parseWailsEventObject(payload);
@@ -109,8 +123,37 @@ export function useContextWindowUsage(): {
             if (typeof offRemote === "function") offRemote();
         };
     }, []);
+
     const resetSession = useCallback((sessionKey: string) => {
+        const key = normalizeAssistantSessionKey(sessionKey);
+        if (key) allUsageRef.current.delete(key);
         setUsageBySession(prev => removeContextWindowUsageForSession(prev, sessionKey));
     }, []);
-    return { usageBySession, resetSession };
+
+    const setScopedSessionKey = useCallback((sessionKey: string | null) => {
+        const normalized = sessionKey !== null ? normalizeAssistantSessionKey(sessionKey) : null;
+        if (scopedKeyRef.current === normalized) return;
+        scopedKeyRef.current = normalized;
+        if (normalized === null) {
+            if (allUsageRef.current.size === 0) {
+                setUsageBySession(prev => (Object.keys(prev).length === 0 ? prev : EMPTY_USAGE_BY_SESSION));
+                return;
+            }
+            const all: Record<string, ContextWindowUsage> = {};
+            for (const [k, v] of allUsageRef.current) all[k] = v;
+            setUsageBySession(all);
+            return;
+        }
+        const entry = allUsageRef.current.get(normalized);
+        setUsageBySession(prev => {
+            const prevKeys = Object.keys(prev);
+            if (!entry) return prevKeys.length === 0 ? prev : EMPTY_USAGE_BY_SESSION;
+            if (prevKeys.length === 1 && prevKeys[0] === normalized && contextWindowUsageEqual(prev[normalized], entry)) {
+                return prev;
+            }
+            return { [normalized]: entry };
+        });
+    }, []);
+
+    return { usageBySession, resetSession, setScopedSessionKey };
 }

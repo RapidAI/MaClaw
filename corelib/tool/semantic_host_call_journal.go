@@ -280,7 +280,7 @@ func NewSQLiteHostCallJournal(dbPath string) (*SQLiteHostCallJournal, error) {
 	if err := os.MkdirAll(filepath.Dir(dbPath), 0o700); err != nil {
 		return nil, fmt.Errorf("create host call journal directory: %w", err)
 	}
-	dsn := dbPath + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)"
+	dsn := dbPath + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=temp_store(MEMORY)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
@@ -300,7 +300,7 @@ func (j *SQLiteHostCallJournal) init() error {
 		return fmt.Errorf("host call journal is unavailable")
 	}
 	for _, statement := range []string{
-		`PRAGMA journal_mode=WAL`, `PRAGMA synchronous=FULL`, `PRAGMA busy_timeout=5000`,
+		`PRAGMA journal_mode=WAL`, `PRAGMA synchronous=NORMAL`, `PRAGMA busy_timeout=5000`,
 		`CREATE TABLE IF NOT EXISTS semantic_host_calls (
 				call_key TEXT PRIMARY KEY, protocol TEXT NOT NULL, connection_id TEXT NOT NULL, call_id TEXT NOT NULL, surface_epoch TEXT NOT NULL DEFAULT '',
 			grant_fingerprint TEXT NOT NULL, request_digest TEXT NOT NULL,

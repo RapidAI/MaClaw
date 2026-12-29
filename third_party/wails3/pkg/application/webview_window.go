@@ -1516,28 +1516,39 @@ func (w *WebviewWindow) SetFrameless(frameless bool) Window {
 // listener would leave `w.__eq` permanently rejected and silently stop every
 // later event for that window.
 const (
-	// inline: small enough to splice directly. Dispatches synchronously unless
-	// a fetch is already outstanding, in which case it queues behind it so it
-	// cannot overtake.
-	inlineEventJS = "if(window._wails&&window._wails.dispatchWailsEvent){var w=window._wails;" +
-		"if(w.__eq){w.__eq=w.__eq.then(function(){w.dispatchWailsEvent(%s);}).catch(function(){});}" +
-		"else{w.dispatchWailsEvent(%[1]s);}}"
+	// inline: small enough to splice directly. Passes the payload once via an
+	// IIFE argument instead of duplicating it in both branches (halving Go
+	// string alloc, UTF-16 conversion, IPC transfer, and V8 parse cost).
+	// Dispatches synchronously unless a fetch is currently in flight, in which
+	// case it chains onto w.__eq and clears w.__eq once the tail settles so
+	// subsequent small events return to the synchronous zero-Promise fast path.
+	inlineEventJS = "(function(e){var w=window._wails;if(!w||!w.dispatchWailsEvent)return;" +
+		"if(w.__eq){var p=w.__eq.then(function(){w.dispatchWailsEvent(e);}).catch(function(){});" +
+		"w.__eq=p;p.then(function(){if(w.__eq===p)w.__eq=null;});}" +
+		"else{w.dispatchWailsEvent(e);}})(%s);"
 
 	// ref: the payload is parked host-side; fetch it over the asset server
-	// rather than passing it through evaluateJavaScript. Creating w.__eq is
-	// what makes every subsequent event for this window queue behind it.
-	refEventJS = "if(window._wails&&window._wails.dispatchWailsEvent){var w=window._wails;" +
-		"w.__eq=(w.__eq||Promise.resolve()).then(function(){" +
-		"return fetch(%q,{cache:'no-store'}).then(function(r){return r.json();})" +
-		".then(function(e){w.dispatchWailsEvent(e);});}).catch(function(){});}"
+	// rather than passing it through evaluateJavaScript. Setting w.__eq keeps
+	// subsequent events ordered behind this fetch, and clearing w.__eq when
+	// settled restores the synchronous fast path afterwards.
+	refEventJS = "(function(u){var w=window._wails;if(!w||!w.dispatchWailsEvent)return;" +
+		"var p=(w.__eq||Promise.resolve()).then(function(){" +
+		"return fetch(u,{cache:'no-store'}).then(function(r){return r.json();})" +
+		".then(function(e){w.dispatchWailsEvent(e);});}).catch(function(){});" +
+		"w.__eq=p;p.then(function(){if(w.__eq===p)w.__eq=null;});})(%q);"
 )
 
 func (w *WebviewWindow) DispatchWailsEvent(event *CustomEvent) {
 	if w.impl == nil || w.isDestroyed() {
 		return
 	}
+	w.dispatchSerializedWailsEvent(event.ToJSON())
+}
 
-	payload := event.ToJSON()
+func (w *WebviewWindow) dispatchSerializedWailsEvent(payload string) {
+	if payload == "" || w.impl == nil || w.isDestroyed() {
+		return
+	}
 
 	// Large payloads are delivered by reference. Splicing them into the eval
 	// source makes WebKit transfer them out-of-line via shared memory, and the

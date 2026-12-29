@@ -40746,7 +40746,7 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
   border: 1px solid var(--theme-border, #dce6f2);
   border-radius: var(--radius-lg);
   background: color-mix(in srgb, var(--theme-surface, #ffffff) 94%, transparent);
-  backdrop-filter: blur(24px) saturate(1.4);
+  backdrop-filter: blur(10px) saturate(1.2);
   box-shadow: 0 12px 32px rgba(20, 35, 60, .18);
   color: var(--theme-text-primary, #17212f);
 }

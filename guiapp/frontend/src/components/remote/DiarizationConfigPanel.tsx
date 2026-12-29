@@ -42,8 +42,8 @@ export function DiarizationConfigPanel({ lang }: Props) {
                 void refresh();
             }
         };
-        EventsOn('diarization-download-progress', handler);
-        return () => { EventsOff('diarization-download-progress'); };
+        const off = EventsOn('diarization-download-progress', handler);
+        return () => { if (typeof off === 'function') off(); else EventsOff('diarization-download-progress'); };
     }, [refresh]);
 
     const toggle = async (next: boolean) => {

@@ -236,6 +236,14 @@ func FlushPromptProfileStats() error {
 	return persistPromptProfileStats()
 }
 
+// EstimateFullPromptTokens builds only the full bundle and returns its token
+// estimate, avoiding a redundant rebuild of the light bundle when the caller
+// already built it.
+func EstimateFullPromptTokens(deps SystemPromptDeps, userMessage string, isFirstTurn bool) int {
+	deps.Config.PromptProfile = PromptProfileFull
+	return BuildPromptBundle(deps, userMessage, isFirstTurn).TokenStats().TotalTokens
+}
+
 // EstimatePromptProfileTokens builds light and full bundles and returns
 // estimated totals. Used when light is chosen to measure savings without a
 // second LLM call. deps.Config.PromptProfile is restored to its original value.

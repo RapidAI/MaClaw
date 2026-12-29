@@ -1226,8 +1226,11 @@ func (transport *toolSurfaceReceiptRoundTripper) RoundTrip(request *http.Request
 	}
 	_ = request.Body.Close()
 
-	var payload map[string]interface{}
-	if err := json.Unmarshal(body, &payload); err != nil {
+	// Validate full JSON syntax and extract only the 4 exact case-sensitive
+	// top-level tool-surface keys without allocating maps/slices for multi-MB
+	// conversation/image payloads.
+	payload, parseErr := parseToolSurfaceTopLevelFields(body)
+	if parseErr != nil {
 		return nil, transport.reject("surface_integrity_failure: invalid outbound request JSON", 0, "")
 	}
 	wireTools, toolsPresent, err := toolSurfaceWireDefinitions(payload)
@@ -1238,8 +1241,12 @@ func (transport *toolSurfaceReceiptRoundTripper) RoundTrip(request *http.Request
 	// must not rely on a provider interpreting an omitted tools field as a
 	// replacement for a prior request's surface.
 	if !toolsPresent && transport.manifest.toolCount == 0 {
-		payload["tools"] = []interface{}{}
-		body, err = json.Marshal(payload)
+		var fullPayload map[string]interface{}
+		if err := json.Unmarshal(body, &fullPayload); err != nil {
+			return nil, transport.reject("surface_integrity_failure: invalid outbound request JSON", 0, "")
+		}
+		fullPayload["tools"] = []interface{}{}
+		body, err = json.Marshal(fullPayload)
 		if err != nil {
 			return nil, transport.reject("surface_integrity_failure: marshal explicit empty surface", 0, "")
 		}
@@ -1295,6 +1302,176 @@ func (transport *toolSurfaceReceiptRoundTripper) RoundTrip(request *http.Request
 		return nil, fmt.Errorf("tool_surface_redirect_blocked: tool-bearing request requires a fresh surface")
 	}
 	return response, err
+}
+
+// parseToolSurfaceTopLevelFields validates full RFC 8259 JSON syntax and
+// extracts only the 4 exact case-sensitive top-level tool-surface keys
+// ("tools", "tool_choice", "parallel_tool_calls", "toolConfig") without
+// allocating maps/slices for multi-MB conversation/image payloads. Explicit
+// null values are preserved as present keys with nil values (matching
+// json.Unmarshal into map[string]interface{}).
+func parseToolSurfaceTopLevelFields(body []byte) (map[string]interface{}, error) {
+	if !json.Valid(body) {
+		return nil, fmt.Errorf("invalid outbound request JSON")
+	}
+	i, n := 0, len(body)
+	for i < n && isJSONSpace(body[i]) {
+		i++
+	}
+	if i >= n || body[i] != '{' {
+		return nil, fmt.Errorf("outbound request JSON must be an object")
+	}
+	i++ // consume '{'
+	payload := make(map[string]interface{}, 4)
+	for {
+		for i < n && isJSONSpace(body[i]) {
+			i++
+		}
+		if i >= n {
+			return nil, fmt.Errorf("unexpected end of JSON object")
+		}
+		if body[i] == '}' {
+			return payload, nil
+		}
+		if body[i] != '"' {
+			return nil, fmt.Errorf("expected JSON object key")
+		}
+		keyStart := i
+		keyEnd, hasEscape := scanJSONStringEnd(body, i)
+		if keyEnd < 0 {
+			return nil, fmt.Errorf("unterminated JSON key")
+		}
+		var key string
+		matchedTarget := false
+		if hasEscape {
+			if err := json.Unmarshal(body[keyStart:keyEnd], &key); err != nil {
+				return nil, err
+			}
+			switch key {
+			case "tools", "tool_choice", "parallel_tool_calls", "toolConfig":
+				matchedTarget = true
+			}
+		} else {
+			rawKey := body[keyStart+1 : keyEnd-1]
+			switch string(rawKey) {
+			case "tools":
+				key = "tools"
+				matchedTarget = true
+			case "tool_choice":
+				key = "tool_choice"
+				matchedTarget = true
+			case "parallel_tool_calls":
+				key = "parallel_tool_calls"
+				matchedTarget = true
+			case "toolConfig":
+				key = "toolConfig"
+				matchedTarget = true
+			}
+		}
+		i = keyEnd
+		for i < n && isJSONSpace(body[i]) {
+			i++
+		}
+		if i >= n || body[i] != ':' {
+			return nil, fmt.Errorf("expected ':' after JSON key")
+		}
+		i++
+		for i < n && isJSONSpace(body[i]) {
+			i++
+		}
+		valStart := i
+		valEnd := scanJSONValueEnd(body, valStart)
+		if valEnd < 0 {
+			return nil, fmt.Errorf("invalid JSON value")
+		}
+		if matchedTarget {
+			var v interface{}
+			if err := json.Unmarshal(body[valStart:valEnd], &v); err != nil {
+				return nil, err
+			}
+			payload[key] = v
+		}
+		i = valEnd
+		for i < n && isJSONSpace(body[i]) {
+			i++
+		}
+		if i >= n {
+			return nil, fmt.Errorf("unexpected end of JSON object")
+		}
+		if body[i] == ',' {
+			i++
+			continue
+		}
+		if body[i] == '}' {
+			return payload, nil
+		}
+		return nil, fmt.Errorf("expected ',' or '}' in JSON object")
+	}
+}
+
+func isJSONSpace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\r' || b == '\n'
+}
+
+func scanJSONStringEnd(data []byte, start int) (int, bool) {
+	n := len(data)
+	if start >= n || data[start] != '"' {
+		return -1, false
+	}
+	hasEscape := false
+	for i := start + 1; i < n; i++ {
+		c := data[i]
+		if c == '\\' {
+			hasEscape = true
+			i++
+			continue
+		}
+		if c == '"' {
+			return i + 1, hasEscape
+		}
+	}
+	return -1, hasEscape
+}
+
+func scanJSONValueEnd(data []byte, start int) int {
+	n := len(data)
+	if start >= n {
+		return -1
+	}
+	switch data[start] {
+	case '"':
+		end, _ := scanJSONStringEnd(data, start)
+		return end
+	case '{', '[':
+		depth := 0
+		for i := start; i < n; i++ {
+			switch data[i] {
+			case '"':
+				end, _ := scanJSONStringEnd(data, i)
+				if end < 0 {
+					return -1
+				}
+				i = end - 1
+			case '{', '[':
+				depth++
+			case '}', ']':
+				depth--
+				if depth == 0 {
+					return i + 1
+				}
+			}
+		}
+		return -1
+	default:
+		i := start
+		for i < n && !isJSONSpace(data[i]) && data[i] != ',' && data[i] != '}' && data[i] != ']' {
+			i++
+		}
+		if i == start {
+			return -1
+		}
+		return i
+	}
 }
 
 func isToolSurfaceRedirectResponse(response *http.Response) bool {

@@ -12,8 +12,7 @@ import {
 } from 'react';
 import { KnowledgeImportJobStatus } from '../../../wailsjs/go/main/App';
 import { EventsOn } from '../../../wailsjs/runtime';
-import { normalizeLang } from '../../i18n/langSelect';
-import { surfaceText } from '../../i18n/mnSurface';
+import { normalizeLang } from '../../i18n/langNormalize';
 import { openSettingsTab } from '../../utils/settingsNavigation';
 import { startVisibleInterval } from '../../utils/visibleInterval';
 import {
@@ -28,6 +27,28 @@ import {
 const KnowledgeImportFloatingBar = lazy(() =>
     import('./KnowledgeImportDialog').then((m) => ({ default: m.KnowledgeImportFloatingBar }))
 );
+
+let loadedMnSurfaceText: ((lang: string, en: string, zhHans: string, zhHant?: string) => string) | null = null;
+let mnSurfaceLoadPromise: Promise<void> | null = null;
+
+function ensureMnSurfaceLoaded(onLoaded: () => void): void {
+    if (loadedMnSurfaceText) {
+        onLoaded();
+        return;
+    }
+    if (!mnSurfaceLoadPromise) {
+        mnSurfaceLoadPromise = import('../../i18n/mnSurface')
+            .then((m) => {
+                loadedMnSurfaceText = m.surfaceText;
+            })
+            .catch(() => {
+                mnSurfaceLoadPromise = null;
+            });
+    }
+    void mnSurfaceLoadPromise.then(() => {
+        if (loadedMnSurfaceText) onLoaded();
+    });
+}
 
 const EXPAND_FLAG = 'maclaw.knowledgeImport.expand';
 export const KNOWLEDGE_IMPORT_EXPAND_EVENT = 'maclaw:knowledge-import-expand';
@@ -61,15 +82,11 @@ export function useKnowledgeImportOptional(): KnowledgeImportContextValue | null
 
 function resolveDocT(): KnowledgeImportTFunc {
     const raw = (typeof document !== 'undefined' ? document.documentElement.lang : '') || '';
-    const lang = raw === 'zh-Hans' || raw === 'zh-CN' || raw === 'zh'
-        ? 'zh-Hans'
-        : raw === 'zh-Hant' || raw === 'zh-TW' || raw === 'zh-HK'
-            ? 'zh-Hant'
-            : 'en';
+    const lang = normalizeLang(raw);
     return (en, zhHans, zhHant = zhHans) => {
         if (lang === 'zh-Hans') return zhHans;
         if (lang === 'zh-Hant') return zhHant;
-        if (normalizeLang(raw) === 'mn') return surfaceText(raw || 'mn', en, zhHans, zhHant);
+        if (lang === 'mn' && loadedMnSurfaceText) return loadedMnSurfaceText(raw || 'mn', en, zhHans, zhHant);
         return en;
     };
 }
@@ -177,7 +194,20 @@ export function KnowledgeImportProvider({ children }: { children: ReactNode }) {
         return isKnowledgeImportJobActive(job) || isKnowledgeImportJobTerminal(job);
     }, [job, dialogOpen, dismissedJobId]);
 
-    const t = useMemo(() => resolveDocT(), [job?.status, job?.result?.processed_files]);
+    const [mnSurfaceReady, setMnSurfaceReady] = useState(() => loadedMnSurfaceText !== null);
+    useEffect(() => {
+        if (!showFloat || mnSurfaceReady) return;
+        let cancelled = false;
+        const raw = (typeof document !== 'undefined' ? document.documentElement.lang : '') || '';
+        if (normalizeLang(raw) === 'mn') {
+            ensureMnSurfaceLoaded(() => {
+                if (!cancelled) setMnSurfaceReady(true);
+            });
+        }
+        return () => { cancelled = true; };
+    }, [showFloat, mnSurfaceReady]);
+
+    const t = useMemo(() => resolveDocT(), [job?.status, job?.result?.processed_files, mnSurfaceReady]);
 
     const value = useMemo<KnowledgeImportContextValue>(() => ({
         job,

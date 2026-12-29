@@ -80,6 +80,9 @@ func ensureCurrentKnowledgeMaintenance(ctx context.Context, db *sql.DB) error {
 	if err := ensureKnowledgeBodyParent(ctx, db); err != nil {
 		return err
 	}
+	if err := ensureKnowledgeForeignKeyIndexes(ctx, db); err != nil && !IsSQLiteLockedError(err) {
+		return err
+	}
 	if err := alignCardOwnersFromSources(ctx, db); err != nil && !IsSQLiteLockedError(err) {
 		return err
 	}
@@ -210,4 +213,30 @@ func tableExists(ctx context.Context, db *sql.DB, name string) (bool, error) {
 		return false, fmt.Errorf("knowledge sqlite inspect table %q: %w", name, err)
 	}
 	return count > 0, nil
+}
+
+func ensureKnowledgeForeignKeyIndexes(ctx context.Context, db *sql.DB) error {
+	indexes := []struct {
+		name string
+		ddl  string
+	}{
+		{"idx_cards_source_id", `CREATE INDEX IF NOT EXISTS idx_cards_source_id ON knowledge_cards(source_id)`},
+		{"idx_cards_node_id", `CREATE INDEX IF NOT EXISTS idx_cards_node_id ON knowledge_cards(node_id)`},
+		{"idx_facts_card_id", `CREATE INDEX IF NOT EXISTS idx_facts_card_id ON knowledge_facts(card_id)`},
+		{"idx_facts_source_id", `CREATE INDEX IF NOT EXISTS idx_facts_source_id ON knowledge_facts(source_id)`},
+		{"idx_import_items_source_id", `CREATE INDEX IF NOT EXISTS idx_import_items_source_id ON import_batch_items(source_id)`},
+	}
+	for _, idx := range indexes {
+		var count int
+		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?`, idx.name).Scan(&count); err != nil {
+			return fmt.Errorf("knowledge sqlite inspect index %q: %w", idx.name, err)
+		}
+		if count > 0 {
+			continue
+		}
+		if _, err := db.ExecContext(ctx, idx.ddl); err != nil {
+			return fmt.Errorf("knowledge sqlite create index %q: %w", idx.name, err)
+		}
+	}
+	return nil
 }

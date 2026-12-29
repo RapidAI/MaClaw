@@ -1,6 +1,6 @@
 import { EventsOn } from "../../../wailsjs/runtime";
 import { createContext, createElement, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { createCodePreviewTheme, type CodePreviewTheme } from "../ai/CodePreviewPanel";
+import { createCodePreviewTheme, type CodePreviewTheme } from "../ai/codePreviewTheme";
 import type { Theme } from "../ai/aiAssistantPanelTheme";
 import { getAssistantDarkScheme } from "../ai/assistantDarkSchemes";
 import { getAssistantLightScheme } from "../ai/assistantLightSchemes";

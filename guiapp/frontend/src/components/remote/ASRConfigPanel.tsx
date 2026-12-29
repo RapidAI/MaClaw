@@ -97,8 +97,8 @@ export function ASRConfigPanel({ lang }: Props) {
                 setModelSize(data.downloaded || 0);
             }
         };
-        EventsOn('asr-download-progress', handler);
-        return () => { EventsOff('asr-download-progress'); };
+        const off = EventsOn('asr-download-progress', handler);
+        return () => { if (typeof off === 'function') off(); else EventsOff('asr-download-progress'); };
     }, []);
 
     const handleToggle = async (on: boolean) => {

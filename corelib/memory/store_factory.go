@@ -200,12 +200,14 @@ func newSQLiteStore(dir string) (*Store, error) {
 	jsonPath := filepath.Join(dir, "memories.json")
 	if len(entries) == 0 {
 		if legacyEntries, migErr := loadLegacyJSON(jsonPath); migErr == nil && len(legacyEntries) > 0 {
-			// Migrate legacy entries to SQLite.
+			// Migrate legacy entries to SQLite in a batch transaction.
+			ptrs := make([]*Entry, len(legacyEntries))
 			for i := range legacyEntries {
-				if err := backend.SaveEntry(&legacyEntries[i]); err != nil {
-					backend.Close()
-					return nil, fmt.Errorf("memory: migrate entry %s: %w", legacyEntries[i].ID, err)
-				}
+				ptrs[i] = &legacyEntries[i]
+			}
+			if err := backend.UpdateEntries(ptrs); err != nil {
+				backend.Close()
+				return nil, fmt.Errorf("memory: migrate entries: %w", err)
 			}
 			entries = legacyEntries
 			// Rename legacy file.
@@ -218,11 +220,13 @@ func newSQLiteStore(dir string) (*Store, error) {
 	if len(entries) == 0 {
 		pm := newPartitionManager(dir)
 		if partEntries, ok := pm.loadPartitions(); ok && len(partEntries) > 0 {
+			ptrs := make([]*Entry, len(partEntries))
 			for i := range partEntries {
-				if err := backend.SaveEntry(&partEntries[i]); err != nil {
-					backend.Close()
-					return nil, fmt.Errorf("memory: migrate partition entry: %w", err)
-				}
+				ptrs[i] = &partEntries[i]
+			}
+			if err := backend.UpdateEntries(ptrs); err != nil {
+				backend.Close()
+				return nil, fmt.Errorf("memory: migrate partition entries: %w", err)
 			}
 			entries = partEntries
 			// Rename partition files.

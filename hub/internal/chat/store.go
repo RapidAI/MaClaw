@@ -14,7 +14,8 @@ import (
 
 // Store provides SQLite persistence for the chat module.
 type Store struct {
-	db *sql.DB
+	db     *sql.DB
+	readDB *sql.DB
 }
 
 // NewStore creates a Store and runs migrations.
@@ -24,6 +25,21 @@ func NewStore(db *sql.DB) (*Store, error) {
 		return nil, fmt.Errorf("chat store migrate: %w", err)
 	}
 	return s, nil
+}
+
+// SetReadDB configures a separate read pool for SELECT queries.
+func (s *Store) SetReadDB(readDB *sql.DB) *Store {
+	if s != nil {
+		s.readDB = readDB
+	}
+	return s
+}
+
+func (s *Store) readHandle() *sql.DB {
+	if s != nil && s.readDB != nil {
+		return s.readDB
+	}
+	return s.db
 }
 
 func (s *Store) migrate() error {
@@ -250,7 +266,7 @@ func (s *Store) CreateChannel(ch *Channel) error {
 func (s *Store) GetChannel(channelID string) (*Channel, error) {
 	var ch Channel
 	var createdAt int64
-	err := s.db.QueryRow(
+	err := s.readHandle().QueryRow(
 		`SELECT id, tenant_id, type, name, avatar_url, created_by, created_at, last_seq
 		 FROM chat_channels WHERE id = ?`, channelID,
 	).Scan(&ch.ID, &ch.TenantID, &ch.Type, &ch.Name, &ch.AvatarURL, &ch.CreatedBy, &createdAt, &ch.LastSeq)
@@ -266,7 +282,7 @@ func (s *Store) GetChannelsForUser(userID string) ([]Channel, error) {
 
 func (s *Store) GetChannelsForTenantUser(tenantID, userID string) ([]Channel, error) {
 	tenantID = store.NormalizeTenantID(tenantID)
-	rows, err := s.db.Query(
+	rows, err := s.readHandle().Query(
 		`SELECT c.id, c.tenant_id, c.type, c.name, c.avatar_url, c.created_by, c.created_at, c.last_seq
 		 FROM chat_channels c
 		 JOIN chat_members m ON m.channel_id = c.id
@@ -308,7 +324,7 @@ func (s *Store) AddMember(m *Member) error {
 }
 
 func (s *Store) GetMembers(channelID string) ([]Member, error) {
-	rows, err := s.db.Query(
+	rows, err := s.readHandle().Query(
 		`SELECT channel_id, tenant_id, user_id, role, mute, nickname, joined_at, read_seq
 		 FROM chat_members WHERE channel_id = ?`, channelID,
 	)
@@ -334,7 +350,7 @@ func (s *Store) GetMembers(channelID string) ([]Member, error) {
 
 func (s *Store) IsMember(channelID, userID string) (bool, error) {
 	var count int
-	err := s.db.QueryRow(
+	err := s.readHandle().QueryRow(
 		`SELECT COUNT(*) FROM chat_members WHERE channel_id = ? AND user_id = ?`,
 		channelID, userID,
 	).Scan(&count)
@@ -430,7 +446,7 @@ func (s *Store) GetMessagesBefore(channelID string, beforeSeq int64, limit int) 
 }
 
 func (s *Store) queryMessages(query string, args ...any) ([]Message, error) {
-	rows, err := s.db.Query(query, args...)
+	rows, err := s.readHandle().Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -508,7 +524,7 @@ func (s *Store) GetPushTokens(userID string) ([]PushToken, error) {
 }
 
 func (s *Store) GetPushTokensForTenant(tenantID, userID string) ([]PushToken, error) {
-	rows, err := s.db.Query(
+	rows, err := s.readHandle().Query(
 		`SELECT tenant_id, user_id, platform, token, updated_at FROM chat_push_tokens WHERE tenant_id = ? AND user_id = ?`, store.NormalizeTenantID(tenantID), userID,
 	)
 	if err != nil {
@@ -551,7 +567,7 @@ func (s *Store) GetVoiceCall(callID string) (*VoiceCall, error) {
 	var call VoiceCall
 	var createdAt int64
 	var startedAt, endedAt sql.NullInt64
-	err := s.db.QueryRow(
+	err := s.readHandle().QueryRow(
 		`SELECT id, tenant_id, channel_id, caller_id, call_type, status, created_at, started_at, ended_at
 		 FROM chat_voice_calls WHERE id = ?`, callID,
 	).Scan(&call.ID, &call.TenantID, &call.ChannelID, &call.CallerID, &call.CallType, &call.Status, &createdAt, &startedAt, &endedAt)

@@ -106,14 +106,47 @@ func (m *BrowserAgentManager) syncFromCore() {
 			traceSvc.ReplaceRun(view.RunID, events, evidence)
 		}
 	}
+	now := time.Now()
+	exitedCount := 0
 	for id, view := range m.mapViews {
 		if !alive[id] && view != nil {
-			view.Status = SessionExited
-			view.RuntimeStatus = agentruntime.JobStatusUnknown
-			view.Summary.Status = SessionExited.String()
-			view.Summary.ProgressSummary = "Browser session closed"
-			view.Summary.LastResult = "Browser session closed"
-			view.UpdatedAt = time.Now()
+			if view.Status != SessionExited || view.Summary.ProgressSummary != "Browser session closed" {
+				view.Status = SessionExited
+				view.RuntimeStatus = agentruntime.JobStatusUnknown
+				view.Summary.Status = SessionExited.String()
+				view.Summary.ProgressSummary = "Browser session closed"
+				view.Summary.LastResult = "Browser session closed"
+				if view.UpdatedAt.IsZero() {
+					view.UpdatedAt = now
+				}
+			}
+			view.OutputImages = nil
+			view.LatestRefs = nil
+			view.RawOutputLines = nil
+			if !view.UpdatedAt.IsZero() && now.Sub(view.UpdatedAt) > 30*time.Minute {
+				delete(m.mapViews, id)
+				continue
+			}
+			exitedCount++
+		}
+	}
+	if exitedCount > 32 {
+		// Evict oldest exited sessions above cap to keep mapViews bounded.
+		type exitedEntry struct {
+			id string
+			at time.Time
+		}
+		exited := make([]exitedEntry, 0, exitedCount)
+		for id, view := range m.mapViews {
+			if !alive[id] && view != nil && view.Status == SessionExited {
+				exited = append(exited, exitedEntry{id: id, at: view.UpdatedAt})
+			}
+		}
+		sort.Slice(exited, func(i, j int) bool {
+			return exited[i].at.Before(exited[j].at)
+		})
+		for i := 0; i < len(exited)-32; i++ {
+			delete(m.mapViews, exited[i].id)
 		}
 	}
 }
@@ -127,7 +160,6 @@ func (m *BrowserAgentManager) applyStateLocked(view *BrowserSessionView, state b
 	view.CurrentURL = state.CurrentURL
 	view.CurrentTitle = state.CurrentTitle
 	view.ReadyState = state.ReadyState
-	view.LatestRefs = append([]browser.BrowserElementRef(nil), state.LatestRefs...)
 	view.BrowserTabs = append([]browser.BrowserTabSnapshot(nil), state.Tabs...)
 	view.BrowserFrames = append([]browser.BrowserFrameSnapshot(nil), state.Frames...)
 	view.ActiveTabID = state.ActiveTabID
@@ -135,9 +167,11 @@ func (m *BrowserAgentManager) applyStateLocked(view *BrowserSessionView, state b
 	if state.Alive {
 		view.Status = SessionRunning
 		view.RuntimeStatus = agentruntime.JobStatusRunning
+		view.LatestRefs = append([]browser.BrowserElementRef(nil), state.LatestRefs...)
 	} else {
 		view.Status = SessionExited
 		view.RuntimeStatus = agentruntime.JobStatusUnknown
+		view.LatestRefs = nil
 	}
 	statusText := string(view.Status)
 	previewLines := append([]string{}, state.ActivityLog...)
@@ -170,9 +204,15 @@ func (m *BrowserAgentManager) applyStateLocked(view *BrowserSessionView, state b
 		UpdatedAt:       time.Now().Unix(),
 	}
 	view.Preview = SessionPreview{SessionID: state.ID, OutputSeq: int64(len(previewLines)), PreviewLines: previewLines, UpdatedAt: time.Now().Unix()}
-	view.RawOutputLines = append([]string{}, state.ActivityLog...)
-	view.Events = mapBrowserEvents(state)
-	view.OutputImages = mapBrowserImages(state)
+	if state.Alive {
+		view.RawOutputLines = append([]string{}, state.ActivityLog...)
+		view.Events = mapBrowserEvents(state)
+		view.OutputImages = mapBrowserImages(state)
+	} else {
+		view.RawOutputLines = nil
+		view.Events = mapBrowserEvents(state)
+		view.OutputImages = nil
+	}
 }
 
 func (m *BrowserAgentManager) List() []BrowserSessionView {

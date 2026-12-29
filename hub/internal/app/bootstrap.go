@@ -518,6 +518,7 @@ func BootstrapWithOptions(cfg *config.Config, configPath string, opts BootstrapO
 	if err != nil {
 		return nil, fmt.Errorf("chat store: %w", err)
 	}
+	chatStore.SetReadDB(provider.Read)
 
 	// Push dispatcher: look up tokens from chat store.
 	pushDispatcher := chatpush.NewTenantDispatcher(func(tenantID, userID string) ([]chatpush.TokenInfo, error) {

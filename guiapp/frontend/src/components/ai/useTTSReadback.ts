@@ -194,8 +194,8 @@ export function useTTSReadback(audioOutputDeviceId?: string, lang?: string | nul
                 playNextTTSAudio();
             }).catch(() => {}).finally(() => { ttsEnabledRecheckRef.current = false; });
         };
-        EventsOn("tts:audio", handler);
-        return () => { EventsOff("tts:audio"); };
+        const off = EventsOn("tts:audio", handler);
+        return () => { if (typeof off === "function") off(); else EventsOff("tts:audio"); };
     }, [playNextTTSAudio]);
 
     useEffect(() => {

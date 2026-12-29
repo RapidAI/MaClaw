@@ -67,32 +67,34 @@ const frontendInputAgentJS = `(function(){
   try {
     var w = window;
     if (!w.__MACLAW_INPUT_TRACK) {
-      w.__MACLAW_INPUT_TRACK = { last: Date.now(), reported: 0, evts: [] };
+      w.__MACLAW_INPUT_TRACK = { last: Date.now(), reported: 0, reportedP: 0, evts: [] };
+      var opts = { capture: true, passive: true };
       var upd = function(kind){
         var t = w.__MACLAW_INPUT_TRACK;
         var now = Date.now();
         t.last = now;
-        // Recent-event FIFO for the click-latency matcher: pairing these
-        // client timestamps against native click timestamps measures how late
-        // input delivery is, not just whether it stopped. Events are typed so
-        // the matcher can compare pointer events (clicks) against native
-        // clicks; mouse movement must not inflate click latency.
-        t.evts.push(kind + ':' + now);
-        if (t.evts.length > 8) t.evts.shift();
-        // Prompt echo for the click-echo watchdog: report within ~1s instead
-        // of waiting for the next 30s tick injection. Throttled so a moving
-        // mouse cannot flood the ping channel.
-        if (now - t.reported > 1000) {
+        if (kind === 'p') {
+          t.evts.push('p:' + now);
+          if (t.evts.length > 8) t.evts.shift();
+          if (now - t.reportedP > 1000) {
+            t.reportedP = now;
+            t.reported = now;
+            fetch('/maclaw-boot/ping?stage=input&ts=' + now + (t.evts.length ? '&evts=' + t.evts.join(',') : ''));
+          }
+          return;
+        }
+        if (now - t.reported > 10000) {
           t.reported = now;
-          fetch('/maclaw-boot/ping?stage=input&ts=' + now + '&evts=' + t.evts.join(','));
+          fetch('/maclaw-boot/ping?stage=input&ts=' + now + (t.evts.length ? '&evts=' + t.evts.join(',') : ''));
         }
       };
-      document.addEventListener('pointerdown', function(){ upd('p'); }, true);
-      document.addEventListener('keydown', function(){ upd('k'); }, true);
-      document.addEventListener('wheel', function(){ upd('w'); }, true);
-      document.addEventListener('mousemove', function(){ upd('m'); }, true);
+      document.addEventListener('pointerdown', function(){ upd('p'); }, opts);
+      document.addEventListener('keydown', function(){ upd('k'); }, opts);
+      document.addEventListener('wheel', function(){ upd('w'); }, opts);
+      document.addEventListener('mousemove', function(){ upd('m'); }, opts);
     }
-    fetch('/maclaw-boot/ping?stage=input&ts=' + w.__MACLAW_INPUT_TRACK.last + '&evts=' + w.__MACLAW_INPUT_TRACK.evts.join(','));
+    var tr = w.__MACLAW_INPUT_TRACK;
+    fetch('/maclaw-boot/ping?stage=input&ts=' + tr.last + (tr.evts.length ? '&evts=' + tr.evts.join(',') : ''));
   } catch (e) {}
 })();`
 

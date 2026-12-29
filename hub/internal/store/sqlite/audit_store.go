@@ -20,12 +20,29 @@ const auditTimeFormat = "2006-01-02T15:04:05.000Z"
 // It provides append-only access to the approval_audit_trail table.
 // There are no Update or Delete methods — immutability is enforced by DB triggers.
 type AuditStore struct {
-	db *sql.DB // write DB
+	db     *sql.DB // write DB
+	readDB *sql.DB // optional read pool; falls back to db
 }
 
 // NewAuditStore creates a new AuditStore using the given write database connection.
 func NewAuditStore(db *sql.DB) *AuditStore {
 	return &AuditStore{db: db}
+}
+
+// SetReadDB configures a separate read pool so audit queries do not contend
+// with the single writer connection.
+func (s *AuditStore) SetReadDB(readDB *sql.DB) *AuditStore {
+	if s != nil {
+		s.readDB = readDB
+	}
+	return s
+}
+
+func (s *AuditStore) readHandle() *sql.DB {
+	if s != nil && s.readDB != nil {
+		return s.readDB
+	}
+	return s.db
 }
 
 // Append writes a new audit entry. Entries cannot be modified or deleted.
@@ -66,7 +83,7 @@ func (s *AuditStore) QueryByInstance(ctx context.Context, instanceID string, pag
 		return nil, 0, err
 	}
 
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.readHandle().QueryContext(ctx,
 		`SELECT id, tenant_id, instance_id, node_id, event_type, actor_id, decision, matched_rule, rationale, details_json, timestamp
 		 FROM approval_audit_trail
 		 WHERE tenant_id = ? AND instance_id = ?
@@ -97,7 +114,7 @@ func (s *AuditStore) QueryByApprover(ctx context.Context, approverID string, pag
 		return nil, 0, err
 	}
 
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.readHandle().QueryContext(ctx,
 		`SELECT id, tenant_id, instance_id, node_id, event_type, actor_id, decision, matched_rule, rationale, details_json, timestamp
 		 FROM approval_audit_trail
 		 WHERE tenant_id = ? AND actor_id = ?
@@ -131,7 +148,7 @@ func (s *AuditStore) QueryByTimeRange(ctx context.Context, start, end time.Time,
 		return nil, 0, err
 	}
 
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.readHandle().QueryContext(ctx,
 		`SELECT id, tenant_id, instance_id, node_id, event_type, actor_id, decision, matched_rule, rationale, details_json, timestamp
 		 FROM approval_audit_trail
 		 WHERE tenant_id = ? AND timestamp >= ? AND timestamp <= ?
@@ -162,7 +179,7 @@ func (s *AuditStore) QueryByDecision(ctx context.Context, decision string, page,
 		return nil, 0, err
 	}
 
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.readHandle().QueryContext(ctx,
 		`SELECT id, tenant_id, instance_id, node_id, event_type, actor_id, decision, matched_rule, rationale, details_json, timestamp
 		 FROM approval_audit_trail
 		 WHERE tenant_id = ? AND decision = ?
@@ -188,7 +205,7 @@ func (s *AuditStore) QueryByDecision(ctx context.Context, decision string, page,
 
 // countWhere returns the count of rows matching the given WHERE clause.
 func (s *AuditStore) countWhere(ctx context.Context, where string, args ...any) (int, error) {
-	row := s.db.QueryRowContext(ctx,
+	row := s.readHandle().QueryRowContext(ctx,
 		fmt.Sprintf(`SELECT COUNT(*) FROM approval_audit_trail WHERE %s`, where),
 		args...,
 	)

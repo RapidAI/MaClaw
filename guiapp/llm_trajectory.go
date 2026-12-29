@@ -1183,28 +1183,33 @@ func (r *TrajectoryRecorder) Flush() {
 		return
 	}
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	if r.session == nil || len(r.session.Entries) == 0 {
+		r.mu.Unlock()
 		return
 	}
-	r.session.EndTime = time.Now().Format(time.RFC3339)
+	sess := r.session
+	dir := r.dir
+	pipeline := r.pipeline
+	r.session = nil
+	r.mu.Unlock()
 
-	if err := os.MkdirAll(r.dir, 0755); err != nil {
-		log.Printf("[Trajectory] failed to create dir %s: %v", r.dir, err)
-		r.session = nil
+	sess.EndTime = time.Now().Format(time.RFC3339)
+
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		log.Printf("[Trajectory] failed to create dir %s: %v", dir, err)
 		return
 	}
 
 	// Millisecond timestamp + sanitized session id + short unique suffix so
 	// concurrent flushes (parallel tabs / subagents) never clobber each other.
 	ts := time.Now().Format("2006-01-02_15-04-05.000")
-	safeID := safeFilenameRe.ReplaceAllString(r.session.SessionID, "_")
+	safeID := safeFilenameRe.ReplaceAllString(sess.SessionID, "_")
 	if len(safeID) > 32 {
 		safeID = safeID[:32]
 	}
 	uniq := fmt.Sprintf("%x", time.Now().UnixNano())
 	filename := fmt.Sprintf("%s_%s_%s.json", ts, safeID, uniq)
-	path := filepath.Join(r.dir, filename)
+	path := filepath.Join(dir, filename)
 
 	// The trajectory is exported with the diagnostics bundle, so a password
 	// in it leaves the machine. The goal is the user's own text and the
@@ -1215,40 +1220,20 @@ func (r *TrajectoryRecorder) Flush() {
 	// text-level replacement would swallow the closing quote of a JSON
 	// string and leave the trajectory file unparseable, and a password that
 	// contains "&" or a quote would survive in its escaped form.
-	data, err := json.MarshalIndent(redactTrajectorySession(r.session), "", "  ")
+	data, err := json.Marshal(redactTrajectorySession(sess))
 	if err != nil {
 		log.Printf("[Trajectory] marshal error: %v", err)
-		r.session = nil
 		return
 	}
 	if err := os.WriteFile(path, data, 0644); err != nil {
 		log.Printf("[Trajectory] write error: %v", err)
-		r.session = nil
 		return
 	}
-	log.Printf("[Trajectory] saved %s (%d entries)", path, len(r.session.Entries))
+	log.Printf("[Trajectory] saved %s (%d entries)", path, len(sess.Entries))
 
-	// Trigger skill auto-summary pipeline in background on an isolated copy so
-	// the goroutine cannot observe later session mutations.
-	if r.pipeline != nil {
-		sessionCopy := cloneTrajectorySession(r.session)
-		pipeline := r.pipeline
-		go pipeline.RunPipeline(sessionCopy)
+	// Trigger skill auto-summary pipeline in background; sess is already
+	// detached from TrajectoryRecorder so it cannot be mutated further.
+	if pipeline != nil {
+		go pipeline.RunPipeline(sess)
 	}
-
-	r.session = nil
-}
-
-func cloneTrajectorySession(src *TrajectorySession) *TrajectorySession {
-	if src == nil {
-		return nil
-	}
-	cp := *src
-	if src.Tools != nil {
-		cp.Tools = append([]interface{}(nil), src.Tools...)
-	}
-	if src.Entries != nil {
-		cp.Entries = append([]TrajectoryEntry(nil), src.Entries...)
-	}
-	return &cp
 }

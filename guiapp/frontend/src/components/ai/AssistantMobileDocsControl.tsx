@@ -1,9 +1,12 @@
-import { useEffect, useState, type MouseEvent } from "react";
-import { MobileDocumentsPanel } from "../layout/MobileDocumentsPanel";
+import { lazy, Suspense, useEffect, useState, type MouseEvent } from "react";
 import { localizeText } from "./aiAssistantI18n";
 import { OPEN_FILE_LIBRARY_EVENT, type FileLibraryOpenDetail } from "../../utils/fileLibraryNavigation";
 import { getTitleBarToolButtonStyle, type Theme } from "./aiAssistantPanelTheme";
 import { TitleBarToolIcon } from "./AssistantTitleBarIcons";
+
+const MobileDocumentsPanel = lazy(() =>
+    import("../layout/MobileDocumentsPanel").then((m) => ({ default: m.MobileDocumentsPanel }))
+);
 
 type Props = {
     lang: string;
@@ -50,7 +53,11 @@ export function AssistantMobileDocsControl({ lang, theme: t, inline }: Props) {
             >
                 <TitleBarToolIcon name="mobileDocs" />
             </button>
-            <MobileDocumentsPanel lang={lang} open={open} onClose={() => setOpen(false)} />
+            {open && (
+                <Suspense fallback={null}>
+                    <MobileDocumentsPanel lang={lang} open={open} onClose={() => setOpen(false)} />
+                </Suspense>
+            )}
         </>
     );
 }

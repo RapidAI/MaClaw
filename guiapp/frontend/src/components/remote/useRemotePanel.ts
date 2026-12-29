@@ -1,7 +1,7 @@
 import { EventsOff, EventsOn } from '../../../wailsjs/runtime';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { startVisibleInterval } from '../../utils/visibleInterval';
-import { ActivateRemote, CheckToolsStatus, ClearRemoteActivation, GetLastRemoteSmokeReport, GetRemoteActivationStatus, GetRemoteConnectionStatus, GetRemotePTYProbe, GetRemoteToolLaunchProbe, GetRemoteToolReadiness, InstallToolOnDemand, InterruptRemoteSession as InterruptRemoteSessionAPI, KillRemoteSession as KillRemoteSessionAPI, ListRemoteSessionSummaries, ListRemoteToolMetadata, ListValidProviders, LoadConfig, PatchConfigFields, ProbeRemoteHub, ReconnectRemoteHub, RunRemoteToolSmoke, SendRemoteSessionInput, StartBrowserSession, VerifyRemoteActivation } from '../../../wailsjs/go/main/App';
+import { ActivateRemote, CheckToolsStatus, ClearRemoteActivation, GetLastRemoteSmokeReport, GetRemoteActivationStatus, GetRemoteConnectionStatus, GetRemotePTYProbe, GetRemoteToolLaunchProbe, GetRemoteToolReadiness, InstallToolOnDemand, InterruptRemoteSession as InterruptRemoteSessionAPI, KillRemoteSession as KillRemoteSessionAPI, ListRemoteSessionSummaries, ListRemoteToolMetadata, ListValidProviders, LoadConfigForUI, PatchConfigFields, ProbeRemoteHub, ReconnectRemoteHub, RunRemoteToolSmoke, SendRemoteSessionInput, StartBrowserSession, VerifyRemoteActivation } from '../../../wailsjs/go/main/App';
 import { corelib, main } from '../../../wailsjs/go/models';
 import {
     buildRemoteToolMetaByName,
@@ -180,6 +180,9 @@ export function useRemotePanel(params: UseRemotePanelParams) {
         setOnDemandInstallingTool,
     } = params;
 
+    const configRef = useRef<corelib.AppConfig | null>(config);
+    configRef.current = config;
+
     const [remoteActivationStatus, setRemoteActivationStatus] = useState<RemoteActivationStatus | null>(null);
     const [remoteConnectionStatus, setRemoteConnectionStatus] = useState<RemoteConnectionStatus | null>(null);
     const [remoteToolReadiness, setRemoteToolReadiness] = useState<RemoteToolReadinessView | null>(null);
@@ -349,11 +352,16 @@ export function useRemotePanel(params: UseRemotePanelParams) {
             // backend-persisted fields (like RemoteViewerToken) with empty
             // values — the same race pattern as #11 SSO config overwrite.
             try {
-                const freshConfig = await LoadConfig();
+                const freshConfig = await LoadConfigForUI();
                 const pendingLaunchMode = getPendingDefaultLaunchMode?.() || null;
-                setConfig(pendingLaunchMode
+                const nextConfig = pendingLaunchMode
                     ? new corelib.AppConfig({ ...freshConfig, default_launch_mode: pendingLaunchMode })
-                    : freshConfig);
+                    : new corelib.AppConfig(freshConfig);
+                const nextConfigJson = JSON.stringify(nextConfig);
+                const currentConfig = configRef.current;
+                if (!currentConfig || JSON.stringify(currentConfig) !== nextConfigJson) {
+                    setConfig(nextConfig);
+                }
             } catch {
                 // Config reload failure is non-critical; continue with
                 // stale state rather than blocking the entire panel refresh.
@@ -365,8 +373,10 @@ export function useRemotePanel(params: UseRemotePanelParams) {
                 ListRemoteSessionSummaries(),
                 GetLastRemoteSmokeReport(),
             ]);
-            setRemoteActivationStatus(activation);
-            setRemoteConnectionStatus(connection);
+            const nextActivationJson = JSON.stringify(activation);
+            setRemoteActivationStatus((prev) => (prev && JSON.stringify(prev) === nextActivationJson ? prev : activation));
+            const nextConnectionJson = JSON.stringify(connection);
+            setRemoteConnectionStatus((prev) => (prev && JSON.stringify(prev) === nextConnectionJson ? prev : connection));
             const sessionList = Array.isArray(sessions) ? sessions : [];
             // Remove killed IDs from the tracking set once the backend confirms
             // they are truly inactive (or gone), so the set doesn't grow forever.
@@ -377,20 +387,29 @@ export function useRemotePanel(params: UseRemotePanelParams) {
                 }
             }
             // Filter out sessions that were killed locally but the backend
-            // still reports as active (race condition).
-            setRemoteSessions(
-                sessionList.filter((sess: RemoteSessionView) => {
-                    if (killedSessionIdsRef.current.has(sess.id)) return false;
-                    return true;
-                })
-            );
+            // still reports as active (race condition). Skip state update if
+            // the list is identical (especially when empty) to avoid 10s App re-renders.
+            const filteredSessions = sessionList.filter((sess: RemoteSessionView) => {
+                if (killedSessionIdsRef.current.has(sess.id)) return false;
+                return true;
+            });
+            setRemoteSessions((prev) => {
+                if (prev.length === 0 && filteredSessions.length === 0) return prev;
+                if (prev.length === filteredSessions.length && JSON.stringify(prev) === JSON.stringify(filteredSessions)) {
+                    return prev;
+                }
+                return filteredSessions;
+            });
             if (smokeSnapshot?.exists && smokeSnapshot?.report) {
-                setRemoteSmokeReport(smokeSnapshot.report);
+                const nextReport = smokeSnapshot.report;
+                const nextReportJson = JSON.stringify(nextReport);
+                setRemoteSmokeReport((prev) => (prev && JSON.stringify(prev) === nextReportJson ? prev : nextReport));
             }
 
             // Probe hub for invitation code requirement
-            const hubURL = config?.remote_hub_url?.trim();
-            const email = config?.remote_email?.trim();
+            const latestConfig = configRef.current;
+            const hubURL = latestConfig?.remote_hub_url?.trim();
+            const email = latestConfig?.remote_email?.trim();
             if (hubURL && email && !activation?.activated) {
                 try {
                     const probeResult = await ProbeRemoteHub(hubURL, email);

@@ -23,14 +23,23 @@ func (i *ICoreWebView2_19) AddRef() uintptr {
 	return refCounter
 }
 
+func (i *ICoreWebView2_19) Release() uintptr {
+	refCounter, _, _ := i.Vtbl.Release.Call(uintptr(unsafe.Pointer(i)))
+	return refCounter
+}
+
+var iidICoreWebView2_19 = NewGUID("{6921f954-79b0-437f-a997-c85811897c68}")
+
 func (i *ICoreWebView2) GetICoreWebView2_19() *ICoreWebView2_19 {
 	var result *ICoreWebView2_19
 
-	iidICoreWebView2_19 := NewGUID("{6921f954-79b0-437f-a997-c85811897c68}")
-	_, _, _ = i.Vtbl.QueryInterface.Call(
+	hr, _, _ := i.Vtbl.QueryInterface.Call(
 		uintptr(unsafe.Pointer(i)),
 		uintptr(unsafe.Pointer(iidICoreWebView2_19)),
 		uintptr(unsafe.Pointer(&result)))
+	if windows.Handle(hr) != windows.S_OK {
+		return nil
+	}
 
 	return result
 }

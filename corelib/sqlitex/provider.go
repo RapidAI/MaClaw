@@ -89,6 +89,7 @@ func NewProvider(cfg Config) (*Provider, error) {
 	})
 	if cfg.WAL && !cfg.DisableCheckpointer {
 		p.ckpt = newCheckpointer(readDB, cfg, hooks)
+		p.ckpt.write = writeDB
 		p.ckpt.start()
 	}
 	return p, nil

@@ -113,12 +113,6 @@ func New(appOptions Options) *App {
 
 	middlewares := []assetserver.Middleware{
 		func(next http.Handler) http.Handler {
-			if m := appOptions.Assets.Middleware; m != nil {
-				return m(next)
-			}
-			return next
-		},
-		func(next http.Handler) http.Handler {
 			return http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
 				path := req.URL.Path
 				// Oversized events are parked host-side and fetched here rather
@@ -140,11 +134,13 @@ func New(appOptions Options) *App {
 					// The prelude, where there is one, picks the stream
 					// transport before any module body runs. It cannot be
 					// deferred to custom.js — see stream_prelude_server.go.
+					rw.Header().Set("Cache-Control", "no-store")
 					err := assetserver.ServeFile(rw, path, runtimeJSWithPrelude())
 					if err != nil {
 						result.fatal("unable to serve runtime.js: %w", err)
 					}
 				case "/wails/transport.js":
+					rw.Header().Set("Cache-Control", "no-store")
 					err := assetserver.ServeFile(rw, path, transport.JSClient())
 					if err != nil {
 						result.fatal("unable to serve transport.js: %w", err)
@@ -162,6 +158,12 @@ func New(appOptions Options) *App {
 
 	if handler, ok := transport.(TransportHTTPHandler); ok {
 		middlewares = append(middlewares, handler.Handler())
+	}
+
+	if m := appOptions.Assets.Middleware; m != nil {
+		middlewares = append(middlewares, func(next http.Handler) http.Handler {
+			return m(next)
+		})
 	}
 
 	opts := &assetserver.Options{

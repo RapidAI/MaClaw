@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useDialog } from '../CustomDialog';
-import { darkCodePreviewTheme, lightCodePreviewTheme } from '../ai/CodePreviewPanel';
+import { darkCodePreviewTheme, lightCodePreviewTheme } from '../ai/codePreviewTheme';
 import { StatusGlyph } from '../ai/WorkbenchIcons';
 import { FilePreviewHost } from '../preview/FilePreviewHost';
 import { cloudDriveCompanionAvailable, filePreviewKindFromName, languageFromFileName, previewShouldMaterialize, rewriteMarkdownImageUrls } from '../preview/filePreviewKind';

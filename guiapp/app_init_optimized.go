@@ -528,10 +528,12 @@ func (h *HealthChecker) StartHealthChecking(ctx context.Context) <-chan map[stri
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				_, cancel := context.WithTimeout(ctx, h.timeout)
 				health := h.managers.HealthCheck()
-				resultChan <- health
-				cancel()
+				select {
+				case resultChan <- health:
+				case <-ctx.Done():
+					return
+				}
 			}
 		}
 	}()
@@ -541,8 +543,8 @@ func (h *HealthChecker) StartHealthChecking(ctx context.Context) <-chan map[stri
 
 // CheckHealth performs a single health check
 func (h *HealthChecker) CheckHealth(ctx context.Context) map[string]bool {
-	_, cancel := context.WithTimeout(ctx, h.timeout)
-	defer cancel()
-
+	if ctx != nil && ctx.Err() != nil {
+		return nil
+	}
 	return h.managers.HealthCheck()
 }

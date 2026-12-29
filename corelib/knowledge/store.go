@@ -336,7 +336,7 @@ func (s *SQLiteStore) approximateVectorSearchEnabled() bool {
 }
 
 func knowledgeSQLiteDSN(dbPath string) string {
-	return dbPath + "?_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(1)"
+	return dbPath + "?_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(1)&_pragma=temp_store(MEMORY)&_pragma=cache_size(-16000)&_pragma=mmap_size(67108864)"
 }
 
 func NewSQLiteStore(dbPath string) (*SQLiteStore, error) {
@@ -920,10 +920,15 @@ func createTables(db *sql.DB) error {
 		`CREATE INDEX IF NOT EXISTS idx_source_link_events_source ON knowledge_source_link_events(source_id, created_at DESC)`,
 		`CREATE INDEX IF NOT EXISTS idx_source_link_events_related ON knowledge_source_link_events(related_source_id, created_at DESC)`,
 		`CREATE INDEX IF NOT EXISTS idx_cards_scope ON knowledge_cards(tenant_id, owner_id, project_path, updated_at)`,
+		`CREATE INDEX IF NOT EXISTS idx_cards_source_id ON knowledge_cards(source_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_cards_node_id ON knowledge_cards(node_id) WHERE node_id IS NOT NULL`,
 		`CREATE INDEX IF NOT EXISTS idx_facts_subject ON knowledge_facts(subject)`,
 		`CREATE INDEX IF NOT EXISTS idx_facts_object ON knowledge_facts(object)`,
+		`CREATE INDEX IF NOT EXISTS idx_facts_card_id ON knowledge_facts(card_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_facts_source_id ON knowledge_facts(source_id)`,
 		`CREATE INDEX IF NOT EXISTS idx_coding_experience_recall_outcomes_experience ON coding_experience_recall_outcomes(experience_id, recorded_at DESC)`,
 		`CREATE INDEX IF NOT EXISTS idx_import_items_batch ON knowledge_import_items(batch_id, status)`,
+		`CREATE INDEX IF NOT EXISTS idx_import_items_source_id ON knowledge_import_items(source_id) WHERE source_id IS NOT NULL`,
 		`CREATE INDEX IF NOT EXISTS idx_import_items_hash ON knowledge_import_items(file_hash)`,
 		`CREATE INDEX IF NOT EXISTS idx_url_domain_policies_action ON knowledge_url_domain_policies(action)`,
 	}

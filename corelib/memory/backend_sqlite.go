@@ -43,7 +43,7 @@ func NewSQLiteBackend(dbPath string) (*sqliteBackend, error) {
 	// ever opens a fresh connection.
 	// - WAL + busy_timeout=5000 + synchronous=NORMAL: safe cross-process concurrency
 	// - cache_size=-8000 (8MB) + mmap_size=67108864 (64MB): fast startup reads
-	dsn := dbPath + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=cache_size(-8000)&_pragma=foreign_keys(0)&_pragma=mmap_size(67108864)"
+	dsn := dbPath + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=temp_store(MEMORY)&_pragma=cache_size(-8000)&_pragma=foreign_keys(0)&_pragma=mmap_size(67108864)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("sqlite_backend: open: %w", err)
@@ -98,6 +98,8 @@ CREATE TABLE IF NOT EXISTS memories (
 );
 
 CREATE INDEX IF NOT EXISTS idx_memories_version ON memories(version);
+CREATE INDEX IF NOT EXISTS idx_memories_active_version ON memories(version) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_memories_deleted_version ON memories(version) WHERE deleted_at IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_memories_owner ON memories(owner_id) WHERE owner_id != '';
 CREATE INDEX IF NOT EXISTS idx_memories_category ON memories(category);
 CREATE INDEX IF NOT EXISTS idx_memories_hash ON memories(content_hash) WHERE content_hash != '';
@@ -211,6 +213,55 @@ func (b *sqliteBackend) SaveEntry(entry *Entry) error {
 func (b *sqliteBackend) UpdateEntry(entry *Entry) error {
 	// UpdateEntry is the same as SaveEntry (INSERT OR REPLACE) with a new version.
 	return b.SaveEntry(entry)
+}
+
+// UpdateEntryEmbedding updates only the embedding BLOB and version columns
+// without rewriting all 24 columns, secondary indexes, or memories_fts.
+// Returns updated=false (with rolled-back tx) if the row was deleted or its
+// content changed concurrently.
+func (b *sqliteBackend) UpdateEntryEmbedding(entry *Entry) (bool, error) {
+	if entry == nil || strings.TrimSpace(entry.ID) == "" {
+		return false, nil
+	}
+	tx, err := b.db.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	version, err := sqliteNextVersionTx(tx)
+	if err != nil {
+		return false, err
+	}
+	embBlob := encodeEmbedding(entry.Embedding)
+	var (
+		res sql.Result
+	)
+	if entry.ContentHash != "" {
+		res, err = tx.Exec(
+			`UPDATE memories SET embedding = ?, version = ? WHERE id = ? AND deleted_at IS NULL AND (content_hash = ? OR content_hash = '')`,
+			embBlob, version, entry.ID, entry.ContentHash,
+		)
+	} else {
+		res, err = tx.Exec(
+			`UPDATE memories SET embedding = ?, version = ? WHERE id = ? AND deleted_at IS NULL`,
+			embBlob, version, entry.ID,
+		)
+	}
+	if err != nil {
+		return false, fmt.Errorf("sqlite_backend: update embedding: %w", err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("sqlite_backend: update embedding rows affected: %w", err)
+	}
+	if affected == 0 {
+		return false, nil
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	entry.Version = version
+	return true, nil
 }
 
 func (b *sqliteBackend) UpdateEntries(entries []*Entry) error {

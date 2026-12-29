@@ -1662,7 +1662,10 @@ func (w *windowsWebviewWindow) show() {
 
 	// Show WebView if navigation has completed
 	if w.webviewNavigationCompleted {
-		w.chromium.Show()
+		if w.chromium != nil {
+			_ = w.chromium.Show()
+			_ = w.chromium.SetMemoryUsageTargetLevel(false)
+		}
 		// Cancel timeout since we can show immediately
 		if w.visibilityTimeout != nil {
 			w.visibilityTimeout.Stop()
@@ -1671,14 +1674,21 @@ func (w *windowsWebviewWindow) show() {
 	} else {
 		// Start timeout to show WebView if navigation is delayed (fallback for efficiency mode)
 		if w.visibilityTimeout == nil {
-			w.visibilityTimeout = time.AfterFunc(3*time.Second, func() {
-				// Show WebView even if navigation hasn't completed
-				// This prevents permanent invisibility in efficiency mode
-				if !w.webviewNavigationCompleted && w.chromium != nil {
-					w.chromium.Show()
-				}
-				w.visibilityTimeout = nil
+			var timer *time.Timer
+			timer = time.AfterFunc(3*time.Second, func() {
+				// Marshal onto the Windows UI thread: WebView2 COM objects are STA.
+				InvokeAsync(func() {
+					if w.visibilityTimeout != timer {
+						return
+					}
+					w.visibilityTimeout = nil
+					if !w.webviewNavigationCompleted && (w.windowShown || w.showRequested) && !w.parent.isDestroyed() && w.chromium != nil {
+						_ = w.chromium.Show()
+						_ = w.chromium.SetMemoryUsageTargetLevel(false)
+					}
+				})
 			})
+			w.visibilityTimeout = timer
 		}
 	}
 }
@@ -1694,19 +1704,26 @@ func (w *windowsWebviewWindow) showNoActivate() {
 	if w.chromium != nil {
 		if w.webviewNavigationCompleted {
 			_ = w.chromium.Show()
+			_ = w.chromium.SetMemoryUsageTargetLevel(false)
 			if w.visibilityTimeout != nil {
 				w.visibilityTimeout.Stop()
 				w.visibilityTimeout = nil
 			}
 		} else if w.visibilityTimeout == nil {
-			w.visibilityTimeout = time.AfterFunc(3*time.Second, func() {
+			var timer *time.Timer
+			timer = time.AfterFunc(3*time.Second, func() {
 				InvokeAsync(func() {
-					if !w.webviewNavigationCompleted && w.chromium != nil {
-						_ = w.chromium.Show()
+					if w.visibilityTimeout != timer {
+						return
 					}
 					w.visibilityTimeout = nil
+					if !w.webviewNavigationCompleted && (w.windowShown || w.showRequested) && !w.parent.isDestroyed() && w.chromium != nil {
+						_ = w.chromium.Show()
+						_ = w.chromium.SetMemoryUsageTargetLevel(false)
+					}
 				})
 			})
+			w.visibilityTimeout = timer
 		}
 	}
 }
@@ -1745,6 +1762,9 @@ func (w *windowsWebviewWindow) hide() {
 	// message pump), so guard like the other controller call sites do.
 	if w.chromium != nil && w.chromium.GetController() != nil {
 		_ = w.chromium.Hide()
+		// Hint Chromium/V8 to reclaim idle memory while this WebView is hidden
+		// without suspending background JS/audio.
+		_ = w.chromium.SetMemoryUsageTargetLevel(true)
 	}
 
 	// Cancel any pending visibility timeout
@@ -2264,6 +2284,7 @@ func (w *windowsWebviewWindow) WndProc(msg uint32, wparam, lparam uintptr) uintp
 				if (w.windowShown || w.showRequested) && w.webviewNavigationCompleted &&
 					w.chromium != nil && w.chromium.GetController() != nil {
 					_ = w.chromium.Show()
+					_ = w.chromium.SetMemoryUsageTargetLevel(false)
 				}
 				w.parent.emit(events.Windows.WindowUnMinimise)
 			}
@@ -2297,6 +2318,7 @@ func (w *windowsWebviewWindow) WndProc(msg uint32, wparam, lparam uintptr) uintp
 				if (w.windowShown || w.showRequested) && w.webviewNavigationCompleted &&
 					w.chromium != nil && w.chromium.GetController() != nil {
 					_ = w.chromium.Show()
+					_ = w.chromium.SetMemoryUsageTargetLevel(false)
 				}
 				w.parent.emit(events.Windows.WindowUnMinimise)
 			}
@@ -2323,6 +2345,7 @@ func (w *windowsWebviewWindow) WndProc(msg uint32, wparam, lparam uintptr) uintp
 			// the other controller call sites.
 			if w.chromium != nil && w.chromium.GetController() != nil {
 				_ = w.chromium.Hide()
+				_ = w.chromium.SetMemoryUsageTargetLevel(true)
 			}
 		}
 		w.lastSizeWParam = wparam
@@ -2347,7 +2370,6 @@ func (w *windowsWebviewWindow) WndProc(msg uint32, wparam, lparam uintptr) uintp
 			height := int32((lparam >> 16) & 0xFFFF)
 			bounds := &edge.Rect{Left: 0, Top: 0, Right: width, Bottom: height}
 			InvokeSync(func() {
-				time.Sleep(1 * time.Nanosecond)
 				if w.keepRenderingHidden {
 					// Re-assert the collapsed bounds so a PutBounds call that
 					// failed transiently at hide time self-heals here too.
@@ -3154,8 +3176,16 @@ func (w *windowsWebviewWindow) setupChromium(recovering bool) (ready bool) {
 	if !hasPermissionPolicy {
 		chromium.SetGlobalPermission(edge.CoreWebView2PermissionStateAllow)
 	}
-	if err := chromium.AddWebResourceRequestedFilterWithError("*", edge.COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL); err != nil {
-		return w.setupChromiumConfigError(recovering, err)
+	if globalApplication.assets == nil {
+		if err := chromium.AddWebResourceRequestedFilterWithError("*", edge.COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL); err != nil {
+			return w.setupChromiumConfigError(recovering, err)
+		}
+	} else {
+		for _, pattern := range []string{"http://wails.localhost/*", "http://wails.localhost:*/*"} {
+			if err := chromium.AddWebResourceRequestedFilterWithError(pattern, edge.COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL); err != nil {
+				return w.setupChromiumConfigError(recovering, err)
+			}
+		}
 	}
 
 	w.startRequestCancellation(w.navigateInitialPage)
@@ -3308,6 +3338,9 @@ func (w *windowsWebviewWindow) navigationCompleted(
 	// flip it, so these two flags alone identify both cases.
 	if !w.windowShown && !w.showRequested && w.chromium != nil {
 		_ = w.chromium.Hide()
+		_ = w.chromium.SetMemoryUsageTargetLevel(true)
+	} else if w.chromium != nil {
+		_ = w.chromium.SetMemoryUsageTargetLevel(false)
 	}
 }
 

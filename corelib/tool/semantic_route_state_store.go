@@ -1472,7 +1472,7 @@ func NewSQLiteRouteStateStore(dbPath string) (*SQLiteRouteStateStore, error) {
 	if err := os.MkdirAll(filepath.Dir(dbPath), 0o700); err != nil {
 		return nil, fmt.Errorf("create route state store directory: %w", err)
 	}
-	dsn := dbPath + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)"
+	dsn := dbPath + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=temp_store(MEMORY)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
@@ -1492,7 +1492,7 @@ func (s *SQLiteRouteStateStore) init() error {
 		return fmt.Errorf("route state store is unavailable")
 	}
 	for _, statement := range []string{
-		`PRAGMA journal_mode=WAL`, `PRAGMA synchronous=FULL`, `PRAGMA busy_timeout=5000`,
+		`PRAGMA journal_mode=WAL`, `PRAGMA synchronous=NORMAL`, `PRAGMA busy_timeout=5000`,
 		`CREATE TABLE IF NOT EXISTS semantic_route_states (
 			route_key TEXT PRIMARY KEY, version TEXT NOT NULL, tenant_id TEXT NOT NULL CHECK(length(trim(tenant_id)) > 0), root_task_id TEXT NOT NULL, plan_id TEXT NOT NULL,
 			session_id TEXT NOT NULL, turn_id TEXT NOT NULL, principal_id TEXT NOT NULL,
