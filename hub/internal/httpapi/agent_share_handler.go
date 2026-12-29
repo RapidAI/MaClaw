@@ -651,13 +651,30 @@ type agentShareRelayRespHeader struct {
 	ResolvedModel string `json:"resolved_model,omitempty"`
 }
 
+func readRelayBodyBounded(r io.Reader, contentLength, maxBytes int64) ([]byte, error) {
+	lr := io.LimitReader(r, maxBytes+1)
+	if contentLength > 0 {
+		capHint := contentLength
+		if capHint > maxBytes+1 {
+			capHint = maxBytes + 1
+		}
+		var buf bytes.Buffer
+		buf.Grow(int(capHint))
+		if _, err := buf.ReadFrom(lr); err != nil {
+			return nil, err
+		}
+		return buf.Bytes(), nil
+	}
+	return io.ReadAll(lr)
+}
+
 func (h *agentShareHTTPHandler) handleOpenAIChatCompletions(w http.ResponseWriter, r *http.Request) {
 	rel, ok := h.authenticateOpenAI(w, r, false)
 	if !ok {
 		return
 	}
 	const maxRelayBodyBytes = 16 << 20
-	body, err := io.ReadAll(io.LimitReader(r.Body, maxRelayBodyBytes+1))
+	body, err := readRelayBodyBounded(r.Body, r.ContentLength, maxRelayBodyBytes)
 	if err != nil {
 		writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", "read_body_failed", "Failed to read request body")
 		return
@@ -687,12 +704,14 @@ func (h *agentShareHTTPHandler) handleOpenAIChatCompletions(w http.ResponseWrite
 	defer unregisterStream()
 
 	key := localRelayKey(rel.TenantID, rel.ProviderUserID)
-	stream, _, err := localRelay.OpenOn(streamCtx, key, rel.ProviderMachineID, localrelay.Request{
+	// Pipeline wireBody immediately behind the OpAgentShareChat header line (0-RTT),
+	// eliminating a full Hub<->Provider WAN round-trip before the provider calls upstream LLM.
+	stream, _, err := localRelay.OpenOnWithPayload(streamCtx, key, rel.ProviderMachineID, localrelay.Request{
 		Op:       localrelay.OpAgentShareChat,
 		ShareID:  rel.ID,
 		Size:     int64(len(wireBody)),
 		Encoding: wireEncoding,
-	})
+	}, wireBody)
 	if err != nil {
 		// Strict routing when ProviderMachineID is pinned (essential for multi-instance same-account sharing:
 		// never fall back to a different instance that might be the consumer itself or hold different models).
@@ -711,11 +730,6 @@ func (h *agentShareHTTPHandler) handleOpenAIChatCompletions(w http.ResponseWrite
 		case <-done:
 		}
 	}()
-
-	if _, err := stream.Write(wireBody); err != nil {
-		writeOpenAIError(w, http.StatusBadGateway, "api_error", "agent_share_relay_write_failed", "转发请求到对方失败")
-		return
-	}
 
 	br := agentShareBufReaderPool.Get().(*bufio.Reader)
 	br.Reset(stream)

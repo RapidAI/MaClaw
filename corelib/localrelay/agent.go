@@ -1,6 +1,7 @@
 package localrelay
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -315,17 +316,37 @@ func respondErr(w io.Writer, err error) {
 	_ = WriteLine(w, Response{Code: e.Code, Error: e.Message})
 }
 
+var agentStreamBufReaderPool = sync.Pool{
+	New: func() any { return bufio.NewReaderSize(nil, 32<<10) },
+}
+
 // ServeStream handles one stream until it is done and closes it.
 func (a *Agent) ServeStream(ctx context.Context, stream net.Conn) {
 	defer stream.Close()
+	br := agentStreamBufReaderPool.Get().(*bufio.Reader)
+	br.Reset(stream)
 	var req Request
 	_ = stream.SetReadDeadline(time.Now().Add(30 * time.Second))
-	if err := ReadLine(stream, &req); err != nil {
+	readErr := ReadLineBuffered(br, &req)
+	var prefetched []byte
+	if readErr == nil {
+		if n := br.Buffered(); n > 0 {
+			prefetched = make([]byte, n)
+			_, _ = io.ReadFull(br, prefetched)
+		}
+	}
+	br.Reset(nil)
+	agentStreamBufReaderPool.Put(br)
+	if readErr != nil {
 		return
 	}
 	_ = stream.SetReadDeadline(time.Time{})
+	conn := stream
+	if len(prefetched) > 0 {
+		conn = &bufConn{Conn: stream, buf: prefetched}
+	}
 	started := time.Now()
-	err := a.handle(ctx, stream, req)
+	err := a.handle(ctx, conn, req)
 	fields := []string{"op", req.Op, "run", req.RunID, "ms", strconv.FormatInt(time.Since(started).Milliseconds(), 10)}
 	if req.Path != "" {
 		fields = append(fields, "path", req.Path)
@@ -543,6 +564,18 @@ func whitelistFor(class string, p Prompt) WhitelistEntry {
 }
 
 func (a *Agent) handle(ctx context.Context, stream net.Conn, req Request) error {
+	// Fast-path OpAgentShareChat before loading local file/network/ACP settings:
+	// Agent Share enforces its own local grant + quota rules in corelib/agentshare
+	// and does not consult bot_local_access.json or ACP target probes.
+	if req.Op == OpAgentShareChat {
+		if a.AgentShare == nil {
+			return &Err{Code: CodeDisabled, Message: "agent share is not available on this computer"}
+		}
+		if err := WriteLine(stream, Response{OK: true}); err != nil {
+			return err
+		}
+		return a.AgentShare(ctx, req, stream)
+	}
 	s := a.settings()
 	caller := CallerOf(req.Caller)
 	// The caller's own switch comes first: a caller that is turned off is
@@ -628,14 +661,6 @@ func (a *Agent) handle(ctx context.Context, stream net.Conn, req Request) error 
 		return a.mcp(ctx, stream, s, req)
 	case OpCheckACP, OpACP:
 		return a.acp(ctx, stream, s, req)
-	case OpAgentShareChat:
-		if a.AgentShare == nil {
-			return &Err{Code: CodeDisabled, Message: "agent share is not available on this computer"}
-		}
-		if err := WriteLine(stream, Response{OK: true}); err != nil {
-			return err
-		}
-		return a.AgentShare(ctx, req, stream)
 	}
 	return &Err{Code: CodeInvalid, Message: "unknown request " + req.Op}
 }

@@ -457,15 +457,22 @@ func (a *App) ListAgentShareProviderItems(statusFilter string) ([]AgentShareProv
 	out := make([]AgentShareProviderItemDTO, 0, len(resp.Items))
 	for _, rel := range resp.Items {
 		if rel.Status == "revoked" {
-			// Ensure provider-side instance/models are cleared even if the WS revoke event was missed while offline.
-			_ = st.DeleteGrant(ctx, rel.ID)
+			// Ensure provider-side instance/models are cleared even if the WS revoke event was missed while offline,
+			// using GetGrant's negative cache to avoid redundant SQLite DELETE transactions on every UI refresh.
+			if cur, _ := st.GetGrant(ctx, rel.ID); cur != nil {
+				_ = st.DeleteGrant(ctx, rel.ID)
+			}
 			continue
 		}
 		if rel.Status == "rejected" {
-			_ = st.DeleteGrant(ctx, rel.ID)
+			if cur, _ := st.GetGrant(ctx, rel.ID); cur != nil {
+				_ = st.DeleteGrant(ctx, rel.ID)
+			}
 		} else {
 			liveIDs[rel.ID] = true
 		}
+		var rules []agentshare.ModelRule
+		var usages []agentshare.UsageSnapshot
 		if rel.Status == "active" || rel.Status == "paused" {
 			label := rel.ConsumerName
 			if label == "" {
@@ -477,9 +484,9 @@ func (a *App) ListAgentShareProviderItems(statusFilter string) ([]AgentShareProv
 				ConsumerLabel:  label,
 				Status:         rel.Status,
 			})
+			rules, _ = st.ListGrantModels(ctx, rel.ID)
+			usages, _ = st.GetShareRulesUsage(ctx, rel.ID, rules)
 		}
-		rules, _ := st.ListGrantModels(ctx, rel.ID)
-		usages, _ := st.GetShareRulesUsage(ctx, rel.ID, rules)
 		out = append(out, AgentShareProviderItemDTO{
 			Relation: rel,
 			Rules:    rules,

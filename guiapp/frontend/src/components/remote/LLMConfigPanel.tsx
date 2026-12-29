@@ -1550,41 +1550,96 @@ export function LLMConfigPanel({ lang, onStatusChange, onProviderChanged, onRequ
                                 {/* Compact two-column form: 连接配置 | 认证与模型. One column
                                     stays when only the model section renders (imported agent). */}
                                 {dlgProvider.is_agent_share ? (
-                                    <div style={{ display: "flex", flexDirection: "column", gap: 10, fontSize: "0.82rem" }}>
-                                        <div>
-                                            <span style={{ color: colors.textMuted, marginRight: 8 }}>{t("Peer:", "分享方:", "分享方:")}</span>
-                                            <strong>{dlgProvider.agent_share_peer_label || dlgProvider.name}</strong>
+                                    <div style={{ display: "flex", flexDirection: "column", gap: 14, fontSize: "0.8rem" }}>
+                                        <div
+                                            style={{
+                                                display: "grid",
+                                                gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))",
+                                                gap: "10px 16px",
+                                                padding: "12px 14px",
+                                                borderRadius: 8,
+                                                background: "var(--theme-surface-muted)",
+                                                border: "1px solid var(--theme-border-subtle)",
+                                            }}
+                                        >
+                                            <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
+                                                <span style={{ fontSize: "0.7rem", color: colors.textMuted }}>{t("Peer", "分享方", "分享方")}</span>
+                                                <strong style={{ fontSize: "0.84rem", wordBreak: "break-word" }}>{dlgProvider.agent_share_peer_label || dlgProvider.name}</strong>
+                                            </div>
+                                            <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
+                                                <span style={{ fontSize: "0.7rem", color: colors.textMuted }}>{t("Protocol", "协议", "協議")}</span>
+                                                <span>OpenAI Compatible ({t("read-only relay", "只读中继", "唯讀中繼")})</span>
+                                            </div>
+                                            <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
+                                                <span style={{ fontSize: "0.7rem", color: colors.textMuted }}>{t("Default Model", "默认模型", "預設模型")}</span>
+                                                <span style={{ fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace", fontSize: "0.78rem", fontWeight: 600 }}>
+                                                    {dlgProvider.model || t("Not configured by peer yet", "对方尚未配置可用模型", "對方尚未配置可用模型")}
+                                                </span>
+                                            </div>
+                                            <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
+                                                <span style={{ fontSize: "0.7rem", color: colors.textMuted }}>{t("Context / Max Output", "上下文 / 最大输出", "上下文 / 最大輸出")}</span>
+                                                <span style={{ fontVariantNumeric: "tabular-nums" }}>
+                                                    {dlgProvider.context_length && dlgProvider.context_length > 0 ? dlgProvider.context_length.toLocaleString() : t("Default", "系统默认", "系統預設")}
+                                                    {" / "}
+                                                    {dlgProvider.max_output_tokens && dlgProvider.max_output_tokens > 0 ? dlgProvider.max_output_tokens.toLocaleString() : t("Default", "系统默认", "系統預設")}
+                                                </span>
+                                            </div>
                                         </div>
-                                        <div>
-                                            <span style={{ color: colors.textMuted, marginRight: 8 }}>{t("Protocol:", "协议:", "協議:")}</span>
-                                            <span>OpenAI Chat Completions ({t("read-only relay", "只读中继", "唯讀中繼")})</span>
-                                        </div>
-                                        <div>
-                                            <span style={{ color: colors.textMuted, marginRight: 8 }}>{t("Default model:", "默认模型:", "預設模型:")}</span>
-                                            <span>{dlgProvider.model || t("Not configured by peer yet", "对方尚未配置可用模型", "對方尚未配置可用模型")}</span>
-                                        </div>
-                                        <div>
-                                            <span style={{ color: colors.textMuted, marginRight: 8 }}>{t("Context Window:", "上下文窗口:", "上下文視窗:")}</span>
-                                            <span>{dlgProvider.context_length && dlgProvider.context_length > 0 ? dlgProvider.context_length.toLocaleString() : t("System default", "系统默认", "系統預設")}</span>
-                                        </div>
-                                        <div>
-                                            <span style={{ color: colors.textMuted, marginRight: 8 }}>{t("Max Output:", "最大输出长度:", "最大輸出長度:")}</span>
-                                            <span>{dlgProvider.max_output_tokens && dlgProvider.max_output_tokens > 0 ? dlgProvider.max_output_tokens.toLocaleString() : t("System default", "系统默认", "系統預設")}</span>
-                                        </div>
-                                        <div>
-                                            <span style={{ color: colors.textMuted, marginRight: 8 }}>{t("Available models:", "可用模型:", "可用模型:")}</span>
-                                            <span>
-                                                {(dlgProvider.models || []).length > 0
-                                                    ? (dlgProvider.models || []).map((m) => {
-                                                        const lim = (dlgProvider.model_limits || []).find((x) => x.model?.toLowerCase() === m.toLowerCase());
-                                                        const parts: string[] = [];
-                                                        if (lim?.context_length && lim.context_length > 0) parts.push(`ctx ${lim.context_length.toLocaleString()}`);
-                                                        if (lim?.max_output_tokens && lim.max_output_tokens > 0) parts.push(`out ${lim.max_output_tokens.toLocaleString()}`);
-                                                        return parts.length > 0 ? `${m} (${parts.join(", ")})` : m;
-                                                    }).join(", ")
-                                                    : "-"}
-                                            </span>
-                                        </div>
+
+                                        {(() => {
+                                            const uniqueModels = Array.from(new Set((dlgProvider.models || []).filter(Boolean)));
+                                            return (
+                                                <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                                                    <span style={{ fontSize: "0.72rem", fontWeight: 600, color: colors.textMuted }}>
+                                                        {t("Available Models", "可用模型列表", "可用模型列表")} ({uniqueModels.length})
+                                                    </span>
+                                                    {uniqueModels.length > 0 ? (
+                                                        <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                                                            {uniqueModels.map((m) => {
+                                                                const isDef = m === dlgProvider.model;
+                                                                const lim = (dlgProvider.model_limits || []).find((x) => x.model?.toLowerCase() === m.toLowerCase());
+                                                                const parts: string[] = [];
+                                                                if (lim?.context_length && lim.context_length > 0) parts.push(`ctx ${lim.context_length >= 1000 ? `${Math.round(lim.context_length / 1000)}K` : lim.context_length}`);
+                                                                if (lim?.max_output_tokens && lim.max_output_tokens > 0) parts.push(`out ${lim.max_output_tokens >= 1000 ? `${Math.round(lim.max_output_tokens / 1000)}K` : lim.max_output_tokens}`);
+                                                                return (
+                                                                    <span
+                                                                        key={m}
+                                                                        style={{
+                                                                            display: "inline-flex",
+                                                                            alignItems: "center",
+                                                                            gap: 6,
+                                                                            padding: "4px 9px",
+                                                                            borderRadius: 6,
+                                                                            fontSize: "0.74rem",
+                                                                            fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
+                                                                            background: isDef ? "var(--mc-btn-primary-bg, var(--theme-primary-soft))" : "var(--theme-surface-muted)",
+                                                                            border: isDef ? "1px solid var(--mc-btn-primary-border, var(--theme-border))" : "1px solid var(--theme-border)",
+                                                                            color: "var(--theme-text-primary)",
+                                                                        }}
+                                                                    >
+                                                                        <span style={{ fontWeight: isDef ? 600 : 500 }}>{m}</span>
+                                                                        {isDef && (
+                                                                            <span style={{ fontSize: "0.66rem", fontFamily: "inherit", fontWeight: 600, color: "var(--mc-btn-primary-ink, var(--theme-text-primary))" }}>
+                                                                                {t("Default", "默认", "預設")}
+                                                                            </span>
+                                                                        )}
+                                                                        {parts.length > 0 && (
+                                                                            <span style={{ fontSize: "0.66rem", fontFamily: "inherit", color: colors.textMuted }}>
+                                                                                {parts.join(" · ")}
+                                                                            </span>
+                                                                        )}
+                                                                    </span>
+                                                                );
+                                                            })}
+                                                        </div>
+                                                    ) : (
+                                                        <span style={{ fontSize: "0.76rem", color: colors.textMuted }}>
+                                                            {t("Waiting for the peer to assign models.", "等待对方配置可用模型。", "等待對方配置可用模型。")}
+                                                        </span>
+                                                    )}
+                                                </div>
+                                            );
+                                        })()}
                                     </div>
                                 ) : isACPProvider(dlgProvider) ? (
                                     <LLMConfigACPFields

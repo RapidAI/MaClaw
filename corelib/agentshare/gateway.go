@@ -24,21 +24,49 @@ import (
 const (
 	defaultCooldownDuration  = 45 * time.Second
 	defaultReserveTokens     = 256
-	defaultSSECoalesceWindow = 25 * time.Millisecond
+	defaultSSECoalesceWindow = 16 * time.Millisecond
 	defaultSSECoalesceBytes  = 256
 	defaultSSEKeepAlive      = 15 * time.Second
 	maxDecodedRequestBytes   = 16 << 20
 )
 
-var sharedUpstreamTransport = &http.Transport{
-	Proxy:                 http.ProxyFromEnvironment,
-	DialContext:           (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-	ForceAttemptHTTP2:     true,
-	MaxIdleConns:          64,
-	MaxIdleConnsPerHost:   16,
-	IdleConnTimeout:       90 * time.Second,
-	TLSHandshakeTimeout:   15 * time.Second,
-	ExpectContinueTimeout: 1 * time.Second,
+var agentShareGzipReaderPool sync.Pool
+
+func decompressGzipRequestBody(wireBody []byte) ([]byte, int, string, string) {
+	var (
+		gz  *gzip.Reader
+		err error
+	)
+	if pooled := agentShareGzipReaderPool.Get(); pooled != nil {
+		gz = pooled.(*gzip.Reader)
+		err = gz.Reset(bytes.NewReader(wireBody))
+	} else {
+		gz, err = gzip.NewReader(bytes.NewReader(wireBody))
+	}
+	if err != nil {
+		return nil, http.StatusBadRequest, "invalid_gzip", "无效的 gzip 压缩请求体"
+	}
+	defer func() {
+		_ = gz.Close()
+		agentShareGzipReaderPool.Put(gz)
+	}()
+
+	estCap := len(wireBody) * 4
+	if estCap < 4096 {
+		estCap = 4096
+	}
+	if estCap > maxDecodedRequestBytes+1 {
+		estCap = maxDecodedRequestBytes + 1
+	}
+	var out bytes.Buffer
+	out.Grow(estCap)
+	if _, err := out.ReadFrom(io.LimitReader(gz, maxDecodedRequestBytes+1)); err != nil {
+		return nil, http.StatusBadRequest, "invalid_gzip", "解压请求体失败"
+	}
+	if out.Len() > maxDecodedRequestBytes {
+		return nil, http.StatusRequestEntityTooLarge, "invalid_request_size", "解压后的请求体大小超出限制"
+	}
+	return out.Bytes(), 0, "", ""
 }
 
 // ProviderResolver resolves a local MaclawLLMProvider ID into a runnable MaclawLLMConfig.
@@ -258,28 +286,9 @@ func (g *Gateway) HandleRelayStreamWithEncoding(ctx context.Context, shareID str
 	if _, err := io.ReadFull(stream, wireBody); err != nil {
 		return err
 	}
-	rawBody := wireBody
-	if strings.EqualFold(strings.TrimSpace(encoding), "gzip") {
-		gz, err := gzip.NewReader(bytes.NewReader(wireBody))
-		if err != nil {
-			return writeRelayError(stream, http.StatusBadRequest, "invalid_request_error", "invalid_gzip", "无效的 gzip 压缩请求体")
-		}
-		decoded, rerr := io.ReadAll(io.LimitReader(gz, maxDecodedRequestBytes+1))
-		_ = gz.Close()
-		if rerr != nil {
-			return writeRelayError(stream, http.StatusBadRequest, "invalid_request_error", "invalid_gzip", "解压请求体失败")
-		}
-		if len(decoded) > maxDecodedRequestBytes {
-			return writeRelayError(stream, http.StatusRequestEntityTooLarge, "invalid_request_error", "invalid_request_size", "解压后的请求体大小超出限制")
-		}
-		rawBody = decoded
-	}
 
-	var req OpenAIChatRequest
-	if err := json.Unmarshal(rawBody, &req); err != nil {
-		return writeRelayError(stream, http.StatusBadRequest, "invalid_request_error", "invalid_json", "无效的 OpenAI 请求 JSON")
-	}
-
+	// Verify local grant status (served from LocalStore's in-memory cache) before
+	// spending CPU decompressing gzip or unmarshaling up to 16 MiB of chat JSON.
 	grant, err := g.Store.GetGrant(ctx, shareID)
 	if err != nil || grant == nil {
 		return writeRelayError(stream, http.StatusUnauthorized, "authentication_error", "agent_share_revoked", "该 Agent Share 已被对方停用")
@@ -289,6 +298,20 @@ func (g *Gateway) HandleRelayStreamWithEncoding(ctx context.Context, shareID str
 	}
 	if grant.Status != GrantStatusActive {
 		return writeRelayError(stream, http.StatusForbidden, "permission_error", "agent_share_inactive", "Agent Share 当前不可用")
+	}
+
+	rawBody := wireBody
+	if strings.EqualFold(strings.TrimSpace(encoding), "gzip") {
+		decoded, errStatus, errCode, errMsg := decompressGzipRequestBody(wireBody)
+		if errStatus != 0 {
+			return writeRelayError(stream, errStatus, "invalid_request_error", errCode, errMsg)
+		}
+		rawBody = decoded
+	}
+
+	var req OpenAIChatRequest
+	if err := json.Unmarshal(rawBody, &req); err != nil {
+		return writeRelayError(stream, http.StatusBadRequest, "invalid_request_error", "invalid_json", "无效的 OpenAI 请求 JSON")
 	}
 
 	rules, err := g.Store.ListGrantModels(ctx, shareID)
@@ -391,7 +414,8 @@ func (g *Gateway) HandleRelayStreamWithEncoding(ctx context.Context, shareID str
 			return nil
 		}
 
-		// Non-streaming invocation.
+		// Non-streaming invocation: flush the OpenAI response to the peer before
+		// persisting the usage ledger row so SQLite commit never adds to response latency.
 		res, ierr := invoker.Invoke(reqCtx, cfg, req, nil)
 		g.releaseQuota(rule)
 		if ierr != nil {
@@ -402,8 +426,9 @@ func (g *Gateway) HandleRelayStreamWithEncoding(ctx context.Context, shareID str
 			lastErr = ierr
 			continue
 		}
+		werr := writeOpenAINonStreamResponse(stream, reqID, created, rule.ExposedModelID, res)
 		g.recordUsage(context.Background(), shareID, rule, reqID, rawBody, res, "ok")
-		return writeOpenAINonStreamResponse(stream, reqID, created, rule.ExposedModelID, res)
+		return werr
 	}
 
 	var errType, errCode, errMsg string
@@ -462,6 +487,7 @@ type sseCoalescer struct {
 	encodeBuf  bytes.Buffer
 	lastFlush  time.Time
 	timer      *time.Timer
+	timerGen   uint64
 	writeErr   error
 }
 
@@ -478,20 +504,22 @@ func newSSECoalescer(w io.Writer, reqID string, created int64, model string, hea
 	}
 }
 
-func (c *sseCoalescer) ensureHeaderLocked() error {
+func (c *sseCoalescer) appendHeaderLocked(buf *bytes.Buffer) error {
 	if c.headerWritten != nil && *c.headerWritten {
 		return nil
 	}
-	if c.headerWritten != nil {
-		*c.headerWritten = true
-	}
-	if err := writeRelayHeader(c.w, RelayRespHeader{
+	raw, err := json.Marshal(RelayRespHeader{
 		Status:        http.StatusOK,
 		ContentType:   "text/event-stream; charset=utf-8",
 		ResolvedModel: c.model,
-	}); err != nil {
-		c.setWriteErrLocked(err)
+	})
+	if err != nil {
 		return err
+	}
+	buf.Write(raw)
+	buf.WriteByte('\n')
+	if c.headerWritten != nil {
+		*c.headerWritten = true
 	}
 	return nil
 }
@@ -502,6 +530,14 @@ func (c *sseCoalescer) setWriteErrLocked(err error) {
 		if c.onWriteErr != nil {
 			c.onWriteErr()
 		}
+	}
+}
+
+func (c *sseCoalescer) stopTimerLocked() {
+	c.timerGen++
+	if c.timer != nil {
+		c.timer.Stop()
+		c.timer = nil
 	}
 }
 
@@ -534,9 +570,14 @@ func (c *sseCoalescer) pushDelta(kind sseDeltaKind, delta string) error {
 		return c.flushLocked()
 	}
 	if c.timer == nil {
+		c.timerGen++
+		gen := c.timerGen
 		c.timer = time.AfterFunc(c.window, func() {
 			c.mu.Lock()
 			defer c.mu.Unlock()
+			if c.timerGen != gen {
+				return
+			}
 			c.timer = nil
 			if !c.closed && c.writeErr == nil && c.buf.Len() > 0 {
 				_ = c.flushLocked()
@@ -546,20 +587,52 @@ func (c *sseCoalescer) pushDelta(kind sseDeltaKind, delta string) error {
 	return nil
 }
 
+func (c *sseCoalescer) appendPendingDeltaLocked(buf *bytes.Buffer) (bool, error) {
+	c.stopTimerLocked()
+	if c.buf.Len() == 0 {
+		return false, nil
+	}
+	var delta openAISSEDelta
+	switch c.kind {
+	case sseDeltaContent:
+		delta.Content = c.buf.String()
+	case sseDeltaReasoning:
+		delta.ReasoningContent = c.buf.String()
+	}
+	c.buf.Reset()
+	c.kind = sseDeltaNone
+	c.firstSent = true
+	if err := appendOpenAISSEChunkBuf(buf, c.reqID, c.created, c.model, delta, nil, nil); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 func (c *sseCoalescer) writeDirectChunk(delta openAISSEDelta, finishReason *string, usage *openAIUsage) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if err := c.flushLocked(); err != nil {
+	if c.writeErr != nil {
+		return c.writeErr
+	}
+	c.encodeBuf.Reset()
+	if err := c.appendHeaderLocked(&c.encodeBuf); err != nil {
+		c.setWriteErrLocked(err)
 		return err
 	}
-	if err := c.ensureHeaderLocked(); err != nil {
+	if _, err := c.appendPendingDeltaLocked(&c.encodeBuf); err != nil {
+		c.setWriteErrLocked(err)
 		return err
 	}
-	if err := writeOpenAISSEChunkBuf(c.w, &c.encodeBuf, c.reqID, c.created, c.model, delta, finishReason, usage); err != nil {
+	if err := appendOpenAISSEChunkBuf(&c.encodeBuf, c.reqID, c.created, c.model, delta, finishReason, usage); err != nil {
+		c.setWriteErrLocked(err)
+		return err
+	}
+	if _, err := c.w.Write(c.encodeBuf.Bytes()); err != nil {
 		c.setWriteErrLocked(err)
 		return err
 	}
 	c.outputSent = true
+	c.firstSent = true
 	c.lastFlush = time.Now()
 	return nil
 }
@@ -573,10 +646,13 @@ func (c *sseCoalescer) writeKeepAlive(minIdle time.Duration) error {
 	if !c.lastFlush.IsZero() && time.Since(c.lastFlush) < minIdle {
 		return nil
 	}
-	if err := c.ensureHeaderLocked(); err != nil {
+	c.encodeBuf.Reset()
+	if err := c.appendHeaderLocked(&c.encodeBuf); err != nil {
+		c.setWriteErrLocked(err)
 		return err
 	}
-	if _, err := io.WriteString(c.w, ": keep-alive\n\n"); err != nil {
+	c.encodeBuf.WriteString(": keep-alive\n\n")
+	if _, err := c.w.Write(c.encodeBuf.Bytes()); err != nil {
 		c.setWriteErrLocked(err)
 		return err
 	}
@@ -584,22 +660,46 @@ func (c *sseCoalescer) writeKeepAlive(minIdle time.Duration) error {
 	return nil
 }
 
-func (c *sseCoalescer) writeDone() error {
+// finish flushes any buffered delta together with the final finish_reason/usage
+// chunk and the SSE [DONE] sentinel in a single yamux/WebSocket write.
+func (c *sseCoalescer) finish(finishReason string, usage *openAIUsage) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.stopTimerLocked()
 	if c.writeErr != nil {
 		return c.writeErr
 	}
-	if _, err := io.WriteString(c.w, "data: [DONE]\n\n"); err != nil {
+	c.closed = true
+	c.encodeBuf.Reset()
+	if err := c.appendHeaderLocked(&c.encodeBuf); err != nil {
 		c.setWriteErrLocked(err)
 		return err
 	}
+	if _, err := c.appendPendingDeltaLocked(&c.encodeBuf); err != nil {
+		c.setWriteErrLocked(err)
+		return err
+	}
+	if err := appendOpenAISSEChunkBuf(&c.encodeBuf, c.reqID, c.created, c.model, openAISSEDelta{}, &finishReason, usage); err != nil {
+		c.setWriteErrLocked(err)
+		return err
+	}
+	c.encodeBuf.WriteString("data: [DONE]\n\n")
+	if _, err := c.w.Write(c.encodeBuf.Bytes()); err != nil {
+		c.setWriteErrLocked(err)
+		return err
+	}
+	c.outputSent = true
+	c.lastFlush = time.Now()
 	return nil
 }
 
 func (c *sseCoalescer) close() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.stopTimerLocked()
+	if c.closed {
+		return c.writeErr
+	}
 	err := c.flushLocked()
 	c.closed = true
 	return err
@@ -616,21 +716,17 @@ func (c *sseCoalescer) flushLocked() error {
 	if c.buf.Len() == 0 {
 		return nil
 	}
-	if err := c.ensureHeaderLocked(); err != nil {
+	c.encodeBuf.Reset()
+	if err := c.appendHeaderLocked(&c.encodeBuf); err != nil {
+		c.setWriteErrLocked(err)
 		return err
 	}
-	var delta openAISSEDelta
-	switch c.kind {
-	case sseDeltaContent:
-		delta.Content = c.buf.String()
-	case sseDeltaReasoning:
-		delta.ReasoningContent = c.buf.String()
+	if _, err := c.appendPendingDeltaLocked(&c.encodeBuf); err != nil {
+		c.setWriteErrLocked(err)
+		return err
 	}
-	c.buf.Reset()
-	c.kind = sseDeltaNone
-	c.firstSent = true
 	c.lastFlush = time.Now()
-	if err := writeOpenAISSEChunkBuf(c.w, &c.encodeBuf, c.reqID, c.created, c.model, delta, nil, nil); err != nil {
+	if _, err := c.w.Write(c.encodeBuf.Bytes()); err != nil {
 		c.setWriteErrLocked(err)
 		return err
 	}
@@ -726,8 +822,8 @@ func (g *Gateway) executeStreamingCandidate(
 
 	res, err := invoker.Invoke(ctx, cfg, req, cb)
 	stopKeepAlive()
-	_ = coalescer.close()
 	if err != nil {
+		_ = coalescer.close()
 		if res == nil {
 			res = &InvokeResult{Content: streamedText.String()}
 		}
@@ -777,8 +873,7 @@ func (g *Gateway) executeStreamingCandidate(
 			TotalTokens:      total,
 		}
 	}
-	_ = coalescer.writeDirectChunk(openAISSEDelta{}, &finishReason, usage)
-	_ = coalescer.writeDone()
+	_ = coalescer.finish(finishReason, usage)
 	return true, res, nil
 }
 
@@ -822,15 +917,6 @@ func (g *Gateway) recordUsage(ctx context.Context, shareID string, rule ModelRul
 	})
 }
 
-func writeRelayHeader(w io.Writer, hdr RelayRespHeader) error {
-	raw, err := json.Marshal(hdr)
-	if err != nil {
-		return err
-	}
-	_, err = w.Write(append(raw, '\n'))
-	return err
-}
-
 func writeOpenAISSEError(w io.Writer, errType, code, msg string) error {
 	raw, err := json.Marshal(map[string]any{
 		"error": map[string]any{
@@ -842,24 +928,41 @@ func writeOpenAISSEError(w io.Writer, errType, code, msg string) error {
 	if err != nil {
 		return err
 	}
-	_, err = fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", raw)
+	var buf bytes.Buffer
+	buf.Grow(len(raw) + 24)
+	buf.WriteString("data: ")
+	buf.Write(raw)
+	buf.WriteString("\n\ndata: [DONE]\n\n")
+	_, err = w.Write(buf.Bytes())
 	return err
 }
 
 func writeRelayError(w io.Writer, status int, errType, code, msg string) error {
-	if err := writeRelayHeader(w, RelayRespHeader{
+	hdrRaw, err := json.Marshal(RelayRespHeader{
 		Status:      status,
 		ContentType: "application/json",
-	}); err != nil {
+	})
+	if err != nil {
 		return err
 	}
-	return json.NewEncoder(w).Encode(map[string]any{
+	bodyRaw, err := json.Marshal(map[string]any{
 		"error": map[string]any{
 			"message": msg,
 			"type":    errType,
 			"code":    code,
 		},
 	})
+	if err != nil {
+		return err
+	}
+	var buf bytes.Buffer
+	buf.Grow(len(hdrRaw) + len(bodyRaw) + 2)
+	buf.Write(hdrRaw)
+	buf.WriteByte('\n')
+	buf.Write(bodyRaw)
+	buf.WriteByte('\n')
+	_, err = w.Write(buf.Bytes())
+	return err
 }
 
 type openAISSEToolCallFunc struct {
@@ -901,7 +1004,7 @@ type openAISSEChunk struct {
 	Usage   *openAIUsage      `json:"usage,omitempty"`
 }
 
-func writeOpenAISSEChunkBuf(w io.Writer, buf *bytes.Buffer, id string, created int64, model string, delta openAISSEDelta, finishReason *string, usage *openAIUsage) error {
+func appendOpenAISSEChunkBuf(buf *bytes.Buffer, id string, created int64, model string, delta openAISSEDelta, finishReason *string, usage *openAIUsage) error {
 	chunk := openAISSEChunk{
 		ID:      id,
 		Object:  "chat.completion.chunk",
@@ -918,13 +1021,11 @@ func writeOpenAISSEChunkBuf(w io.Writer, buf *bytes.Buffer, id string, created i
 	if err != nil {
 		return err
 	}
-	buf.Reset()
 	buf.Grow(len(raw) + 8)
 	buf.WriteString("data: ")
 	buf.Write(raw)
 	buf.WriteString("\n\n")
-	_, err = w.Write(buf.Bytes())
-	return err
+	return nil
 }
 
 type openAINonStreamMessage struct {
@@ -950,11 +1051,12 @@ type openAINonStreamResponse struct {
 }
 
 func writeOpenAINonStreamResponse(w io.Writer, id string, created int64, model string, res *InvokeResult) error {
-	if err := writeRelayHeader(w, RelayRespHeader{
+	hdrRaw, err := json.Marshal(RelayRespHeader{
 		Status:        http.StatusOK,
 		ContentType:   "application/json",
 		ResolvedModel: model,
-	}); err != nil {
+	})
+	if err != nil {
 		return err
 	}
 	msg := openAINonStreamMessage{Role: "assistant"}
@@ -993,7 +1095,18 @@ func writeOpenAINonStreamResponse(w io.Writer, id string, created int64, model s
 			TotalTokens:      totalTok,
 		},
 	}
-	return json.NewEncoder(w).Encode(payload)
+	bodyRaw, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	var buf bytes.Buffer
+	buf.Grow(len(hdrRaw) + len(bodyRaw) + 2)
+	buf.Write(hdrRaw)
+	buf.WriteByte('\n')
+	buf.Write(bodyRaw)
+	buf.WriteByte('\n')
+	_, err = w.Write(buf.Bytes())
+	return err
 }
 
 func quotaWindowLabel(win string) string {
@@ -1030,10 +1143,10 @@ func (defaultLLMInvoker) Invoke(ctx context.Context, cfg corelib.MaclawLLMConfig
 		}
 		timeout = t
 	}
-	httpClient := &http.Client{
-		Timeout:   timeout,
-		Transport: sharedUpstreamTransport,
-	}
+	// Reuse the process-wide shared LLM transport so Agent Share benefits from
+	// warm HTTP/2 + TLS connections already established by MaClaw GUI.
+	httpClient := llm.NewSharedHTTPClient()
+	httpClient.Timeout = timeout
 	var tools []map[string]any
 	for _, t := range req.Tools {
 		if m, ok := t.(map[string]any); ok {

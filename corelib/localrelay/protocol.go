@@ -13,6 +13,7 @@
 package localrelay
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -457,4 +458,44 @@ func ReadLine(r io.Reader, v any) error {
 		}
 	}
 	return json.Unmarshal(buf.Bytes(), v)
+}
+
+// ReadLineBuffered reads one newline-delimited JSON header line from br into v,
+// bounding line length to MaxLine while preserving any subsequent pipelined bytes
+// inside br for the caller.
+func ReadLineBuffered(br *bufio.Reader, v any) error {
+	var buf []byte
+	for {
+		frag, err := br.ReadSlice('\n')
+		if len(frag) > 0 {
+			line := frag
+			if err == nil && len(line) > 0 && line[len(line)-1] == '\n' {
+				line = line[:len(line)-1]
+			}
+			if len(buf) == 0 && err == nil {
+				if len(line) > MaxLine {
+					return fmt.Errorf("localrelay: header line is too long")
+				}
+				return json.Unmarshal(line, v)
+			}
+			if len(buf)+len(line) > MaxLine {
+				return fmt.Errorf("localrelay: header line is too long")
+			}
+			buf = append(buf, line...)
+		}
+		if err == nil {
+			break
+		}
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
+		if errors.Is(err, io.EOF) {
+			if len(buf) == 0 {
+				return io.ErrUnexpectedEOF
+			}
+			break
+		}
+		return err
+	}
+	return json.Unmarshal(buf, v)
 }

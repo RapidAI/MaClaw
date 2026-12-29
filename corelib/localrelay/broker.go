@@ -1,6 +1,7 @@
 package localrelay
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -244,6 +245,20 @@ func (b *Broker) Open(ctx context.Context, key string, req Request) (net.Conn, R
 // is also what Grant.Machine promises: the bytes follow the approval that
 // granted them.
 func (b *Broker) OpenOn(ctx context.Context, key, machine string, req Request) (net.Conn, Response, error) {
+	return b.OpenOnWithPayload(ctx, key, machine, req, nil)
+}
+
+// maxInlinePipelineBytes is the payload size threshold below which the request
+// header line and payload are concatenated into a single yamux write (well
+// below yamux's 1 MiB initial stream window, eliminating a full Hub<->GUI RTT).
+const maxInlinePipelineBytes = 512 << 10
+
+// OpenOnWithPayload opens a stream on the named computer like OpenOn, and when
+// payload is non-empty pipelines it immediately after the JSON request line
+// without waiting for the peer's ready response line first. This saves a full
+// WAN round-trip for latency-sensitive streaming ops (e.g. OpAgentShareChat)
+// while remaining 100% wire-compatible with older agents.
+func (b *Broker) OpenOnWithPayload(ctx context.Context, key, machine string, req Request, payload []byte) (net.Conn, Response, error) {
 	if machine == "" {
 		// The caller may name the computer in the request itself.
 		machine = strings.TrimSpace(req.Machine)
@@ -270,7 +285,7 @@ func (b *Broker) OpenOn(ctx context.Context, key, machine string, req Request) (
 		if time.Now().After(deadline) {
 			break
 		}
-		st, resp, err := b.openOn(ctx, req, l, deadline)
+		st, resp, err := b.openOn(ctx, req, payload, l, deadline)
 		if err == nil {
 			return st, resp, nil
 		}
@@ -334,8 +349,12 @@ func (b *Broker) requestDeadline(ctx context.Context) time.Time {
 	return deadline
 }
 
+var brokerRespBufReaderPool = sync.Pool{
+	New: func() any { return bufio.NewReaderSize(nil, 4<<10) },
+}
+
 // openOn is one attempt on one link.
-func (b *Broker) openOn(ctx context.Context, req Request, l *hubLink, deadline time.Time) (net.Conn, Response, error) {
+func (b *Broker) openOn(ctx context.Context, req Request, payload []byte, l *hubLink, deadline time.Time) (net.Conn, Response, error) {
 	if l == nil || l.sess == nil || l.sess.IsClosed() {
 		return nil, Response{}, &linkError{err: ErrOffline}
 	}
@@ -346,13 +365,60 @@ func (b *Broker) openOn(ctx context.Context, req Request, l *hubLink, deadline t
 	_ = st.SetDeadline(deadline)
 	stop := context.AfterFunc(ctx, func() { st.Close() })
 	defer stop()
-	if err := WriteLine(st, req); err != nil {
-		st.Close()
-		return nil, Response{}, &linkError{err: &Err{Code: CodeFailed, Message: "the link to the person's computer broke: " + err.Error()}}
+
+	var writeErrCh chan error
+	if len(payload) == 0 {
+		if err := WriteLine(st, req); err != nil {
+			st.Close()
+			return nil, Response{}, &linkError{err: &Err{Code: CodeFailed, Message: "the link to the person's computer broke: " + err.Error()}}
+		}
+	} else {
+		hdr, merr := json.Marshal(req)
+		if merr != nil {
+			st.Close()
+			return nil, Response{}, merr
+		}
+		if len(hdr)+1 > MaxLine {
+			st.Close()
+			return nil, Response{}, fmt.Errorf("localrelay: header line is too long")
+		}
+		if len(payload) <= maxInlinePipelineBytes {
+			// Single combined write: header line + payload go out in one yamux DATA frame
+			// and one WebSocket binary message, saving an entire WAN round-trip.
+			combined := make([]byte, len(hdr)+1+len(payload))
+			copy(combined, hdr)
+			combined[len(hdr)] = '\n'
+			copy(combined[len(hdr)+1:], payload)
+			if _, err := st.Write(combined); err != nil {
+				st.Close()
+				return nil, Response{}, &linkError{err: &Err{Code: CodeFailed, Message: "the link to the person's computer broke: " + err.Error()}}
+			}
+		} else {
+			// Large payload exceeds safe single-window inline limit: stream concurrently
+			// while awaiting the peer's ready line so an early peer error can never deadlock.
+			hdr = append(hdr, '\n')
+			if _, err := st.Write(hdr); err != nil {
+				st.Close()
+				return nil, Response{}, &linkError{err: &Err{Code: CodeFailed, Message: "the link to the person's computer broke: " + err.Error()}}
+			}
+			writeErrCh = make(chan error, 1)
+			go func() {
+				_, werr := st.Write(payload)
+				writeErrCh <- werr
+			}()
+		}
 	}
+
+	br := brokerRespBufReaderPool.Get().(*bufio.Reader)
+	br.Reset(st)
 	var resp Response
-	if err := ReadLine(st, &resp); err != nil {
+	if err := ReadLineBuffered(br, &resp); err != nil {
 		st.Close()
+		br.Reset(nil)
+		brokerRespBufReaderPool.Put(br)
+		if writeErrCh != nil {
+			<-writeErrCh
+		}
 		if ctx.Err() != nil || isTimeout(err) {
 			return nil, Response{}, &Err{Code: CodeTimeout, Message: "the person's computer did not answer in time"}
 		}
@@ -361,9 +427,36 @@ func (b *Broker) openOn(ctx context.Context, req Request, l *hubLink, deadline t
 	resp.Machine = l.machine
 	if err := resp.AsErr(); err != nil {
 		st.Close()
+		br.Reset(nil)
+		brokerRespBufReaderPool.Put(br)
+		if writeErrCh != nil {
+			<-writeErrCh
+		}
 		return nil, resp, err
 	}
+	// Handshake succeeded: clear the handshake deadline before awaiting a large
+	// pipelined body write so slow WAN uploads of multi-MB prompts don't trip
+	// the 30s handshake timeout (ctx cancellation still closes st immediately).
 	_ = st.SetDeadline(time.Time{})
+	var prefetched []byte
+	if n := br.Buffered(); n > 0 {
+		prefetched = make([]byte, n)
+		_, _ = io.ReadFull(br, prefetched)
+	}
+	br.Reset(nil)
+	brokerRespBufReaderPool.Put(br)
+
+	if writeErrCh != nil {
+		if werr := <-writeErrCh; werr != nil {
+			st.Close()
+			return nil, Response{}, &linkError{err: &Err{Code: CodeFailed, Message: "the link to the person's computer broke: " + werr.Error()}}
+		}
+	}
+	if len(prefetched) > 0 {
+		// Preserve bytes already sent right behind the response line (e.g. RelayRespHeader)
+		// without keeping a second bufio.Reader layer for the rest of the stream.
+		return &bufConn{Conn: st, buf: prefetched}, resp, nil
+	}
 	return st, resp, nil
 }
 
@@ -618,10 +711,24 @@ func writeConnectErr(w http.ResponseWriter, err error) {
 
 type bufConn struct {
 	net.Conn
-	r io.Reader
+	r   io.Reader
+	buf []byte
 }
 
-func (c *bufConn) Read(p []byte) (int, error) { return c.r.Read(p) }
+func (c *bufConn) Read(p []byte) (int, error) {
+	if len(c.buf) > 0 {
+		n := copy(p, c.buf)
+		c.buf = c.buf[n:]
+		if len(c.buf) == 0 {
+			c.buf = nil
+		}
+		return n, nil
+	}
+	if c.r != nil {
+		return c.r.Read(p)
+	}
+	return c.Conn.Read(p)
+}
 
 func (c *bufConn) CloseWrite() error {
 	if hc, ok := c.Conn.(interface{ CloseWrite() error }); ok {

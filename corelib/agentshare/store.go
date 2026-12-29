@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -92,6 +93,11 @@ type UsageLedgerEntry struct {
 type LocalStore struct {
 	db  *sql.DB
 	now func() time.Time
+
+	cacheMu    sync.RWMutex
+	cacheGen   uint64
+	grantCache map[string]*LocalGrant // nil value means known-absent
+	rulesCache map[string][]ModelRule
 }
 
 // OpenLocalStore opens (or creates) <path> in WAL mode with foreign keys enabled.
@@ -109,11 +115,16 @@ func OpenLocalStore(path string) (*LocalStore, error) {
 		return nil, fmt.Errorf("agentshare open sqlite: %w", err)
 	}
 	db.SetMaxOpenConns(1)
-	if _, err := db.Exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;`); err != nil {
+	if _, err := db.Exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-8000;`); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("agentshare pragma: %w", err)
 	}
-	st := &LocalStore{db: db, now: time.Now}
+	st := &LocalStore{
+		db:         db,
+		now:        time.Now,
+		grantCache: make(map[string]*LocalGrant),
+		rulesCache: make(map[string][]ModelRule),
+	}
 	if err := st.InitSchema(context.Background()); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -121,6 +132,21 @@ func OpenLocalStore(path string) (*LocalStore, error) {
 	// Prune ledger rows older than 60 days on open to keep the local database compact.
 	_ = st.PruneOldUsage(context.Background(), 60*24*time.Hour)
 	return st, nil
+}
+
+func (s *LocalStore) invalidateGrantCache(shareID string) {
+	s.cacheMu.Lock()
+	s.cacheGen++
+	delete(s.grantCache, shareID)
+	s.cacheMu.Unlock()
+}
+
+func (s *LocalStore) invalidateShareCaches(shareID string) {
+	s.cacheMu.Lock()
+	s.cacheGen++
+	delete(s.grantCache, shareID)
+	delete(s.rulesCache, shareID)
+	s.cacheMu.Unlock()
 }
 
 func (s *LocalStore) Close() error {
@@ -180,8 +206,12 @@ func (s *LocalStore) InitSchema(ctx context.Context) error {
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_as_usage_window
 			ON agent_share_usage_ledger(model_rule_id, created_at)`,
+		`CREATE INDEX IF NOT EXISTS idx_as_usage_window_cov
+			ON agent_share_usage_ledger(model_rule_id, created_at, total_tokens)`,
 		`CREATE INDEX IF NOT EXISTS idx_as_usage_share_time
 			ON agent_share_usage_ledger(share_id, created_at)`,
+		`CREATE INDEX IF NOT EXISTS idx_as_usage_share_cov
+			ON agent_share_usage_ledger(share_id, created_at, model_rule_id, total_tokens)`,
 	}
 	for _, stmt := range stmts {
 		if _, err := s.db.ExecContext(ctx, stmt); err != nil {
@@ -210,6 +240,9 @@ func (s *LocalStore) UpsertGrant(ctx context.Context, g LocalGrant) error {
 			updated_at = excluded.updated_at`,
 		g.ShareID, g.ConsumerUserID, g.ConsumerLabel, g.Status, g.CreatedAt, g.UpdatedAt,
 	)
+	if err == nil {
+		s.invalidateGrantCache(g.ShareID)
+	}
 	return err
 }
 
@@ -237,11 +270,17 @@ func (s *LocalStore) SetGrantStatus(ctx context.Context, shareID, status string)
 		UPDATE agent_share_local_grants SET status = ?, updated_at = ? WHERE share_id = ?`,
 		status, s.currentTime().UnixMilli(), shareID,
 	)
+	if err == nil {
+		s.invalidateGrantCache(shareID)
+	}
 	return err
 }
 
 func (s *LocalStore) DeleteGrant(ctx context.Context, shareID string) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM agent_share_local_grants WHERE share_id = ?`, shareID)
+	if err == nil {
+		s.invalidateShareCaches(shareID)
+	}
 	return err
 }
 
@@ -269,17 +308,39 @@ func (s *LocalStore) ListGrantIDs(ctx context.Context) ([]string, error) {
 }
 
 func (s *LocalStore) GetGrant(ctx context.Context, shareID string) (*LocalGrant, error) {
+	s.cacheMu.RLock()
+	cached, ok := s.grantCache[shareID]
+	gen := s.cacheGen
+	s.cacheMu.RUnlock()
+	if ok {
+		if cached == nil {
+			return nil, nil
+		}
+		cp := *cached
+		return &cp, nil
+	}
 	var g LocalGrant
 	err := s.db.QueryRowContext(ctx, `
 		SELECT share_id, consumer_user_id, consumer_label, status, created_at, updated_at
 		FROM agent_share_local_grants WHERE share_id = ?`, shareID,
 	).Scan(&g.ShareID, &g.ConsumerUserID, &g.ConsumerLabel, &g.Status, &g.CreatedAt, &g.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
+		s.cacheMu.Lock()
+		if s.grantCache != nil && s.cacheGen == gen {
+			s.grantCache[shareID] = nil
+		}
+		s.cacheMu.Unlock()
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
+	cp := g
+	s.cacheMu.Lock()
+	if s.grantCache != nil && s.cacheGen == gen {
+		s.grantCache[shareID] = &cp
+	}
+	s.cacheMu.Unlock()
 	return &g, nil
 }
 
@@ -365,10 +426,25 @@ func (s *LocalStore) ReplaceGrantModels(ctx context.Context, shareID string, rul
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.cacheMu.Lock()
+	s.cacheGen++
+	delete(s.rulesCache, shareID)
+	s.cacheMu.Unlock()
+	return nil
 }
 
 func (s *LocalStore) ListGrantModels(ctx context.Context, shareID string) ([]ModelRule, error) {
+	s.cacheMu.RLock()
+	if cached, ok := s.rulesCache[shareID]; ok {
+		s.cacheMu.RUnlock()
+		return append([]ModelRule(nil), cached...), nil
+	}
+	gen := s.cacheGen
+	s.cacheMu.RUnlock()
+
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, share_id, local_provider_id, local_model, exposed_model_id,
 		       is_default, limit_5h_tokens, limit_daily_tokens, limit_monthly_tokens,
@@ -396,7 +472,15 @@ func (s *LocalStore) ListGrantModels(ctx context.Context, shareID string) ([]Mod
 		r.Enabled = en != 0
 		out = append(out, r)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	s.cacheMu.Lock()
+	if s.rulesCache != nil && s.cacheGen == gen {
+		s.rulesCache[shareID] = append([]ModelRule(nil), out...)
+	}
+	s.cacheMu.Unlock()
+	return out, nil
 }
 
 func (s *LocalStore) RecordUsage(ctx context.Context, rec UsageRecord) error {

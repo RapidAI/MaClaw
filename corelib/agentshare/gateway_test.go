@@ -732,3 +732,158 @@ func TestGatewayFailoverAfterKeepAliveBeforeFirstToken(t *testing.T) {
 		t.Fatalf("expected seamless failover after keep-alive, got body: %s", body)
 	}
 }
+
+type writeRecordingConn struct {
+	net.Conn
+	writes [][]byte
+}
+
+func (c *writeRecordingConn) Write(p []byte) (int, error) {
+	cp := make([]byte, len(p))
+	copy(cp, p)
+	c.writes = append(c.writes, cp)
+	return c.Conn.Write(p)
+}
+
+func TestGatewaySingleWriteFramingAndLocalStoreCache(t *testing.T) {
+	st, err := OpenLocalStore(":memory:")
+	if err != nil {
+		t.Fatalf("OpenLocalStore: %v", err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+
+	// Verify LocalStore cache hits return defensive copies and invalidate on mutations.
+	if err := st.UpsertGrant(ctx, LocalGrant{
+		ShareID:        "as_frame",
+		ConsumerUserID: "u-a",
+		ConsumerLabel:  "Alice",
+		Status:         GrantStatusActive,
+	}); err != nil {
+		t.Fatalf("UpsertGrant: %v", err)
+	}
+	g1, err := st.GetGrant(ctx, "as_frame")
+	if err != nil || g1 == nil || g1.Status != GrantStatusActive {
+		t.Fatalf("GetGrant 1: %+v err=%v", g1, err)
+	}
+	g1.Status = "mutated-by-caller"
+	g2, _ := st.GetGrant(ctx, "as_frame")
+	if g2 == nil || g2.Status != GrantStatusActive {
+		t.Fatalf("caller mutation leaked into cache: %+v", g2)
+	}
+
+	if err := st.ReplaceGrantModels(ctx, "as_frame", []ModelRule{
+		{ID: "r_f1", ShareID: "as_frame", LocalProviderID: "p1", LocalModel: "m1", ExposedModelID: "m1", IsDefault: true, Enabled: true},
+	}); err != nil {
+		t.Fatalf("ReplaceGrantModels: %v", err)
+	}
+	rules1, _ := st.ListGrantModels(ctx, "as_frame")
+	if len(rules1) != 1 {
+		t.Fatalf("expected 1 rule, got %d", len(rules1))
+	}
+	rules1[0].ExposedModelID = "mutated"
+	rules2, _ := st.ListGrantModels(ctx, "as_frame")
+	if rules2[0].ExposedModelID != "m1" {
+		t.Fatalf("caller slice mutation leaked into rules cache: %+v", rules2)
+	}
+
+	gw := NewGateway(st, func(string) (corelib.MaclawLLMConfig, bool) {
+		return corelib.MaclawLLMConfig{URL: "https://p1.test", Protocol: "openai"}, true
+	})
+	gw.Invoker = stubInvoker{fn: func(_ context.Context, _ corelib.MaclawLLMConfig, req OpenAIChatRequest, cb *StreamCallbacks) (*InvokeResult, error) {
+		if req.Stream && cb != nil {
+			_ = cb.OnContentDelta("first")
+			_ = cb.OnContentDelta(" second")
+		}
+		return &InvokeResult{
+			Content:      "first second",
+			FinishReason: "stop",
+			TotalTokens:  10,
+		}, nil
+	}}
+
+	// 1. Streaming: first write merges RelayRespHeader + first SSE chunk; last write merges trailing delta + finish + [DONE].
+	rawStream, _ := json.Marshal(OpenAIChatRequest{
+		Model:    "m1",
+		Messages: []any{map[string]any{"role": "user", "content": "hi"}},
+		Stream:   true,
+	})
+	c1, c2 := net.Pipe()
+	rec := &writeRecordingConn{Conn: c2}
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- gw.HandleRelayStream(ctx, "as_frame", int64(len(rawStream)), rec)
+		_ = c2.Close()
+	}()
+	_, _ = c1.Write(rawStream)
+	_, _ = io.ReadAll(c1)
+	_ = c1.Close()
+	if err := <-errCh; err != nil {
+		t.Fatalf("stream HandleRelayStream err: %v", err)
+	}
+	if len(rec.writes) != 2 {
+		t.Fatalf("expected 2 coalesced stream writes (header+first, trailing+finish+DONE), got %d", len(rec.writes))
+	}
+	firstWrite := string(rec.writes[0])
+	if !strings.Contains(firstWrite, `"text/event-stream`) || !strings.Contains(firstWrite, `"first"`) {
+		t.Fatalf("first write should coalesce header + first token, got: %q", firstWrite)
+	}
+	lastWrite := string(rec.writes[len(rec.writes)-1])
+	if !strings.Contains(lastWrite, `" second"`) || !strings.Contains(lastWrite, `"stop"`) || !strings.Contains(lastWrite, "data: [DONE]") {
+		t.Fatalf("last write should coalesce trailing delta + finish + DONE, got: %q", lastWrite)
+	}
+
+	// 2. Non-streaming: header + JSON body delivered in 1 single write.
+	rawNonStream, _ := json.Marshal(OpenAIChatRequest{
+		Model:    "m1",
+		Messages: []any{map[string]any{"role": "user", "content": "hi"}},
+		Stream:   false,
+	})
+	c3, c4 := net.Pipe()
+	rec2 := &writeRecordingConn{Conn: c4}
+	go func() {
+		errCh <- gw.HandleRelayStream(ctx, "as_frame", int64(len(rawNonStream)), rec2)
+		_ = c4.Close()
+	}()
+	_, _ = c3.Write(rawNonStream)
+	_, _ = io.ReadAll(c3)
+	_ = c3.Close()
+	if err := <-errCh; err != nil {
+		t.Fatalf("non-stream HandleRelayStream err: %v", err)
+	}
+	if len(rec2.writes) != 1 {
+		t.Fatalf("expected 1 single write for non-stream header+body, got %d", len(rec2.writes))
+	}
+
+	// 3. DeleteGrant invalidates both grant and rules caches.
+	if err := st.DeleteGrant(ctx, "as_frame"); err != nil {
+		t.Fatalf("DeleteGrant: %v", err)
+	}
+	if gAfter, _ := st.GetGrant(ctx, "as_frame"); gAfter != nil {
+		t.Fatalf("expected nil grant after DeleteGrant, got %+v", gAfter)
+	}
+	if rAfter, _ := st.ListGrantModels(ctx, "as_frame"); len(rAfter) != 0 {
+		t.Fatalf("expected 0 rules after DeleteGrant, got %+v", rAfter)
+	}
+
+	// 4. Revoked grant short-circuits before gzip decompression (garbage gzip still yields 401 revoked, not 400 invalid_gzip).
+	badGzip := []byte("not-a-valid-gzip-stream")
+	c5, c6 := net.Pipe()
+	rec3 := &writeRecordingConn{Conn: c6}
+	go func() {
+		errCh <- gw.HandleRelayStreamWithEncoding(ctx, "as_frame", int64(len(badGzip)), "gzip", rec3)
+		_ = c6.Close()
+	}()
+	_, _ = c5.Write(badGzip)
+	respBytes, _ := io.ReadAll(c5)
+	_ = c5.Close()
+	if err := <-errCh; err != nil {
+		t.Fatalf("revoked HandleRelayStreamWithEncoding err: %v", err)
+	}
+	if len(rec3.writes) != 1 {
+		t.Fatalf("expected 1 single write for relay error header+body, got %d", len(rec3.writes))
+	}
+	if !strings.Contains(string(respBytes), `"agent_share_revoked"`) {
+		t.Fatalf("expected agent_share_revoked before gzip decode, got: %s", string(respBytes))
+	}
+}
