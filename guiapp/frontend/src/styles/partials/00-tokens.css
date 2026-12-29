@@ -85,6 +85,9 @@
     --theme-switch-thumb-shadow: 0 1px 3px rgba(15, 23, 42, 0.28), 0 0 0 1px rgba(15, 23, 42, 0.06);
     /* Nested wells/chips on cards — slightly lifted vs surface in dark mode. */
     --theme-control-well: color-mix(in srgb, var(--theme-text-muted) 15%, var(--theme-surface));
+    --theme-surface-hover: color-mix(in srgb, var(--theme-text-primary) 4%, var(--theme-surface));
+    --theme-accent: var(--theme-primary);
+    --focus-ring: 0 0 0 2px color-mix(in srgb, var(--theme-primary) 26%, transparent);
     /* UI polish motion tokens (used by the "UI Polish" section at file end). */
     --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
     --dur-fast: 140ms;
@@ -137,6 +140,9 @@
     --theme-text-tertiary: color-mix(in srgb, var(--theme-text-muted) 72%, var(--theme-surface));
     --theme-switch-track-off: color-mix(in srgb, var(--theme-text-muted) 42%, var(--theme-surface));
     --theme-control-well: color-mix(in srgb, var(--theme-text-muted) 15%, var(--theme-surface));
+    --theme-surface-hover: color-mix(in srgb, var(--theme-text-primary) 4%, var(--theme-surface));
+    --theme-accent: var(--theme-primary);
+    --focus-ring: 0 0 0 2px color-mix(in srgb, var(--theme-primary) 26%, transparent);
     /*
      * Pale house style for every solid-fill button (primary / danger /
      * success): a tinted panel, a hairline accent border and a tinted-ink

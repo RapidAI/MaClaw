@@ -735,10 +735,6 @@
     color: var(--mc-btn-danger-ink);
 }
 
-[data-ai-theme='dark'] .mc-cloud-overview__action--confirm-danger {
-    color: #1c1212;
-}
-
 .mc-cloud-overview__action:disabled,
 .mc-cloud-overview__task-delete:disabled {
     opacity: 0.5;

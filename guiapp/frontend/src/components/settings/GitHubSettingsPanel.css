@@ -191,13 +191,25 @@
     background: transparent;
     color: var(--theme-text-muted);
     font-family: inherit;
-    font-size: 0.78rem;
+    font-size: var(--font-size-sm);
+    font-weight: 500;
     cursor: pointer;
+    transition: background-color var(--transition-fast), color var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.gh-settings-seg__item:hover:not([aria-pressed="true"]) {
+    color: var(--theme-text-primary);
+}
+
+.gh-settings-seg__item:focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
 }
 
 .gh-settings-seg__item[aria-pressed="true"] {
     background: var(--theme-surface);
-    color: var(--theme-primary);
+    color: var(--theme-text-primary);
+    box-shadow: var(--shadow-sm);
     font-weight: 600;
     box-shadow: var(--shadow-sm);
 }

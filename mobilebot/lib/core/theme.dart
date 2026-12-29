@@ -28,13 +28,12 @@ abstract final class AppRadius {
 /// Central Material 3 theme — one source for light & dark so every screen
 /// shares the same surfaces, radii and component styling.
 class AppTheme {
-  static const seedColor = Color(0xFF5B8DEF);
+  static const seedColor = Color(0xFF2563EB);
 
   /// The mobile bot reads like a mobile AI workspace, not a settings app:
-  /// a warm off-white canvas, white sheets floating on it, and one deep
-  /// indigo for every action. Both lightness levels share the same hue
-  /// family so a screenshot of either is recognisably the same product.
-  static const canvasLight = Color(0xFFF6F7FB);
+  /// a calm neutral canvas, crisp white sheets floating on it, and one
+  /// restrained steel-blue accent matching the desktop & web workbenches.
+  static const canvasLight = Color(0xFFF5F7FA);
   static const canvasDark = Color(0xFF0A0C10);
   static const sheetDark = Color(0xFF14161B);
   static const navDark = Color(0xFF0E1015);
@@ -48,7 +47,7 @@ class AppTheme {
       seedColor: seedColor,
       brightness: brightness,
     ).copyWith(
-      primary: isDark ? const Color(0xFF9DB7F5) : const Color(0xFF2F5BD8),
+      primary: isDark ? const Color(0xFF93B4F8) : const Color(0xFF2563EB),
       onPrimary: isDark ? const Color(0xFF0C1630) : Colors.white,
       surface: isDark ? canvasDark : canvasLight,
     );

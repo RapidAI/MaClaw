@@ -268,7 +268,7 @@ export function MarkdownExternalLink({
                     borderRadius: 6,
                     border: "1px solid currentColor",
                     background: "transparent",
-                    color: color || "var(--theme-accent, #2563eb)",
+                    color: color || "var(--theme-link-color)",
                     fontSize: "0.92em",
                     fontWeight: 500,
                     lineHeight: 1.4,

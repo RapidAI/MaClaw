@@ -7061,7 +7061,7 @@
 .apps-result-contract-designer__delivery input {
     width: 14px;
     height: 14px;
-    accent-color: var(--theme-accent);
+    accent-color: var(--theme-primary);
 }
 .apps-enterprise-ui-designer {
     display: grid;
@@ -7225,12 +7225,12 @@
     display: inline-flex;
     align-items: center;
     padding: 0 7px;
-    border: 1px solid color-mix(in srgb, var(--theme-accent) 26%, var(--theme-border-subtle));
+    border: 1px solid color-mix(in srgb, var(--theme-primary) 26%, var(--theme-border-subtle));
     border-radius: var(--radius-sm);
-    background: color-mix(in srgb, var(--theme-accent) 8%, var(--theme-surface));
+    background: color-mix(in srgb, var(--theme-primary) 8%, var(--theme-surface));
     color: var(--theme-text-primary);
     font-size: var(--apps-font-xs);
-    font-weight: 700;
+    font-weight: 600;
 }
 .apps-test-protocol textarea {
     min-height: 104px;

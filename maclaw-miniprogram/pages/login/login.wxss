@@ -76,7 +76,7 @@
   height: 64rpx;
   line-height: 64rpx;
   border-radius: 999rpx;
-  background: rgba(242, 98, 46, 0.1);
+  background: rgba(37, 99, 235, 0.1);
   color: var(--brand);
   font-size: 26rpx;
   white-space: nowrap;

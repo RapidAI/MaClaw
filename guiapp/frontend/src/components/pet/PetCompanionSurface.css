@@ -5,11 +5,13 @@
     z-index: 40;
     max-width: 280px;
     padding: 8px 12px;
+    border: 1px solid var(--theme-border);
     border-radius: var(--radius-lg);
-    background: rgba(20, 20, 20, 0.82);
-    color: #fff;
-    font-size: 14px;
-    line-height: 1.4;
+    background: color-mix(in srgb, var(--theme-surface) 94%, transparent);
+    color: var(--theme-text-primary);
+    box-shadow: var(--shadow-md);
+    font-size: var(--font-size-md);
+    line-height: 1.45;
     pointer-events: none;
 }
 
@@ -20,7 +22,7 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    background: rgba(0, 0, 0, 0.28);
+    background: var(--theme-overlay);
 }
 
 .pet-companion-sheet-card {
@@ -30,10 +32,11 @@
     flex-direction: column;
     gap: 12px;
     padding: 16px;
+    border: 1px solid var(--theme-border);
     border-radius: var(--radius-xl);
-    background: var(--ai-surface, #fff);
-    color: var(--ai-text, #111);
-    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.18);
+    background: var(--theme-surface);
+    color: var(--theme-text-primary);
+    box-shadow: var(--shadow-xl);
 }
 
 .pet-companion-sheet-card header {
@@ -41,6 +44,8 @@
     align-items: center;
     justify-content: space-between;
     gap: 8px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--theme-border-subtle);
 }
 
 /* The bug report control hugs the 关闭 button on the right; space-between

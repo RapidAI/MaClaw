@@ -1101,9 +1101,9 @@ button.knowledge-chip:disabled {
 .ve-btn--link {
     background: transparent;
     border: none;
-    color: var(--theme-accent, #2e75cb);
+    color: var(--theme-link-color);
     padding: 0;
-    font-size: 0.78rem;
+    font-size: var(--font-size-sm);
     cursor: pointer;
 }
 
@@ -1438,7 +1438,7 @@ button.knowledge-chip:disabled {
     cursor: pointer;
 }
 
-.expert-market-overlay { position: fixed; z-index: 119000; inset: 0; display: grid; place-items: center; padding: 20px; background: color-mix(in srgb, #111827 44%, transparent); animation: pet-store-fade-in 160ms ease-out; }
+.expert-market-overlay { position: fixed; z-index: 119000; inset: 0; display: grid; place-items: center; padding: 20px; background: var(--theme-overlay); animation: pet-store-fade-in 160ms ease-out; }
 .expert-market-shell { display: flex; width: min(1120px, 100%); max-height: min(760px, calc(100vh - 40px)); flex-direction: column; overflow: hidden; border: 1px solid var(--theme-border); border-radius: var(--radius-lg); background: var(--theme-surface); box-shadow: var(--shadow-xl); animation: pet-store-shell-in 200ms cubic-bezier(.22,1,.36,1); }
 .expert-market-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 18px 22px 14px; border-bottom: 1px solid var(--theme-border); }
 .expert-market-header h2 { margin: 0; font-size: 1.15rem; letter-spacing: -.01em; }.expert-market-header p { margin: 4px 0 0; color: var(--theme-text-secondary); font-size: .8rem; }
@@ -1455,7 +1455,7 @@ button.knowledge-chip:disabled {
     display: grid;
     place-items: center;
     padding: 20px;
-    background: color-mix(in srgb, #111827 44%, transparent);
+    background: var(--theme-overlay);
     animation: pet-store-fade-in 160ms ease-out;
 }
 

@@ -16535,7 +16535,7 @@ textarea.file-companion-queue-edit-input:focus-visible {
   height: 6px;
   margin-left: 4px;
   border-radius: 999px;
-  background: var(--theme-accent, #3b6cff);
+  background: var(--theme-primary);
   vertical-align: 1px;
 }
 .file-companion-talk-text {

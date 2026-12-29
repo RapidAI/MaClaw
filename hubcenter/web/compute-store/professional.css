@@ -1,22 +1,22 @@
 :root {
-  --bg: #f5f7fb;
+  --bg: #f5f7fa;
   --panel: #ffffff;
   --panel-muted: #f8fafc;
   --ink: #172033;
-  --muted: #5d6b82;
-  --faint: #667386;
-  --line: #d7e0ec;
-  --line-strong: #b9c8d9;
+  --muted: #526075;
+  --faint: #64748b;
+  --line: #d9e2ec;
+  --line-strong: #bcc8d8;
   --primary: #2563eb;
   --primary-dark: #1d4ed8;
-  --primary-soft: #eaf1ff;
-  --green: #11765d;
-  --green-soft: #ecfdf5;
-  --warn: #9a6b14;
-  --warn-soft: #fffbeb;
-  --danger: #b42318;
-  --shadow: 0 16px 34px rgba(15, 23, 42, .075);
-  --soft-shadow: 0 8px 18px rgba(15, 23, 42, .045);
+  --primary-soft: #eef5ff;
+  --green: #15803d;
+  --green-soft: #ecfdf3;
+  --warn: #b45309;
+  --warn-soft: #fff7ed;
+  --danger: #dc2626;
+  --shadow: 0 10px 28px -6px rgba(15, 23, 42, .08);
+  --soft-shadow: 0 1px 3px rgba(15, 23, 42, .04), 0 4px 12px -2px rgba(15, 23, 42, .04);
   --radius: 10px;
 }
 
@@ -26,9 +26,8 @@ html { background: var(--bg); scrollbar-gutter: stable; }
 body {
   margin: 0;
   color: var(--ink);
-  background:
-    linear-gradient(180deg, #fbfcff 0%, #f5f7fb 44%, #eef3f8 100%);
-  font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  background: var(--bg);
+  font-family: "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
   font-size: 14px;
   line-height: 1.55;
 }

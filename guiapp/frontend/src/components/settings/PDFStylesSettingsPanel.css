@@ -5,24 +5,31 @@
     min-width: 0;
 }
 
+.pdf-styles-head {
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--theme-border-subtle);
+}
+
 .pdf-styles-head h2 {
-    margin: 0 0 6px;
-    font-size: 18px;
+    margin: 0 0 4px;
+    font-size: var(--font-size-xl);
+    font-weight: 600;
+    letter-spacing: -0.01em;
     color: var(--theme-text-primary);
 }
 
 .pdf-styles-head p,
 .pdf-style-summary {
     margin: 0;
-    color: var(--theme-text-secondary, var(--theme-text-muted));
+    color: var(--theme-text-secondary);
     line-height: 1.5;
-    font-size: 13px;
+    font-size: var(--font-size-sm);
 }
 
 .pdf-styles-error {
     margin: 0;
-    color: var(--theme-danger, #b42318);
-    font-size: 13px;
+    color: var(--theme-danger);
+    font-size: var(--font-size-sm);
 }
 
 .pdf-styles-status {
@@ -45,14 +52,20 @@
     gap: 8px;
     min-width: 0;
     padding: 10px;
-    border: 1px solid var(--theme-border-subtle, var(--theme-border));
+    border: 1px solid var(--theme-border);
     border-radius: var(--radius-lg);
     background: var(--theme-surface);
+    transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.pdf-style-card:hover {
+    border-color: color-mix(in srgb, var(--theme-primary) 36%, var(--theme-border));
+    box-shadow: var(--shadow-sm);
 }
 
 .pdf-style-card.active {
-    border-color: var(--theme-accent, #0e2a47);
-    box-shadow: inset 0 0 0 1px var(--theme-accent, #0e2a47);
+    border-color: var(--theme-primary);
+    box-shadow: inset 0 0 0 1px var(--theme-primary);
 }
 
 .pdf-style-pick {
@@ -295,16 +308,18 @@
 
 .pdf-style-badge {
     flex: none;
-    padding: 1px 6px;
+    padding: 2px 8px;
     border-radius: var(--radius-pill);
-    background: var(--theme-surface-muted, #f4f4f5);
-    color: var(--theme-text-secondary, var(--theme-text-muted));
-    font-size: 11px;
+    background: var(--theme-surface-muted);
+    color: var(--theme-text-secondary);
+    font-size: var(--font-size-2xs);
+    font-weight: 500;
 }
 
 .pdf-style-card.active .pdf-style-badge {
-    background: var(--theme-accent, #0e2a47);
-    color: #fff;
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
+    font-weight: 600;
 }
 
 .pdf-style-delete {
@@ -319,21 +334,37 @@
 
 .pdf-styles-create label {
     color: var(--theme-text-primary);
-    font-size: 13px;
+    font-size: var(--font-size-sm);
+    font-weight: 600;
 }
 
 .pdf-styles-create textarea {
     width: 100%;
     box-sizing: border-box;
     padding: 8px 10px;
-    border: 1px solid var(--theme-border-subtle, var(--theme-border));
+    border: 1px solid var(--theme-border);
     border-radius: var(--radius-md);
     background: var(--theme-surface);
     color: var(--theme-text-primary);
     font: inherit;
+    font-size: var(--font-size-md);
     resize: vertical;
+    transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.pdf-styles-create textarea:focus {
+    outline: none;
+    border-color: var(--theme-primary);
+    box-shadow: var(--focus-ring);
 }
 
 .pdf-styles-create button {
     align-self: flex-start;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .pdf-style-card,
+    .pdf-styles-create textarea {
+        transition: none;
+    }
 }

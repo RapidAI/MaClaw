@@ -13,7 +13,7 @@
   },
   "tabBar": {
     "color": "#8a8f98",
-    "selectedColor": "#f2622e",
+    "selectedColor": "#2563eb",
     "list": [
       { "pagePath": "pages/chat/chat", "text": "对话" },
       { "pagePath": "pages/pair/pair", "text": "我的设备" }

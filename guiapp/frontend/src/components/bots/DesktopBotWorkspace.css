@@ -2009,10 +2009,10 @@
     padding: 8px 10px;
     max-height: 220px;
     overflow: auto;
-    border: 1px solid var(--border-color, rgba(127, 127, 127, 0.35));
+    border: 1px solid var(--theme-border);
     border-radius: var(--radius-md);
-    background: var(--surface-muted, rgba(127, 127, 127, 0.06));
-    font-size: 12px;
+    background: var(--theme-surface-muted);
+    font-size: var(--font-size-xs);
     line-height: 1.5;
     white-space: pre-wrap;
     word-break: break-word;
@@ -4586,8 +4586,8 @@
     overflow: visible;
     font-size: 9px;
     font-weight: 700;
-    color: #fff;
-    background: var(--theme-accent, #475467);
+    color: var(--theme-on-primary);
+    background: var(--theme-primary);
 }
 
 .desktop-bot-workspace .desktop-bot-panel__note {
@@ -7490,20 +7490,20 @@ button.desktop-bot-feed__file { cursor: pointer; }
 }
 
 /* Bot collaboration: status row, prompts, said bubbles, rooms */
-.bot-collab { display: flex; flex-direction: column; gap: 6px; padding: 6px 16px; border-bottom: 1px solid var(--border-color, rgba(127,127,127,.2)); font-size: 12px; }
+.bot-collab { display: flex; flex-direction: column; gap: 6px; padding: 6px 16px; border-bottom: 1px solid var(--theme-border-subtle); font-size: var(--font-size-xs); }
 .bot-collab__row { display: flex; align-items: center; gap: 8px; width: 100%; background: none; border: 0; padding: 2px 0; color: inherit; text-align: left; cursor: pointer; font: inherit; }
 .bot-collab__row > span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.bot-collab__row > i { width: 7px; height: 7px; border-radius: 50%; background: #9aa0a6; flex: none; }
-.bot-collab__row > i.is-working { background: #34a853; }
-.bot-collab__row > small { opacity: .7; }
+.bot-collab__row > i { width: 7px; height: 7px; border-radius: 50%; background: var(--theme-text-muted); flex: none; }
+.bot-collab__row > i.is-working { background: var(--theme-success); }
+.bot-collab__row > small { color: var(--theme-text-muted); }
 .bot-collab__list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; max-height: 220px; overflow: auto; }
-.bot-collab__list li { display: flex; flex-wrap: wrap; gap: 4px 8px; padding: 6px 8px; border-radius: var(--radius-md); background: rgba(127,127,127,.08); }
-.bot-collab__list small { width: 100%; opacity: .8; }
-.bot-collab__state { padding: 0 6px; border-radius: var(--radius-sm); background: rgba(127,127,127,.18); }
-.bot-collab__state--completed { background: rgba(52,168,83,.18); }
-.bot-collab__state--blocked, .bot-collab__state--failed { background: rgba(234,67,53,.18); }
-.bot-collab__state--waiting_human, .bot-collab__state--needs_login, .bot-collab__state--held { background: rgba(251,188,4,.25); }
-.bot-collab__prompt { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border-radius: var(--radius-md); background: rgba(251,188,4,.16); border: 1px solid rgba(251,188,4,.5); }
+.bot-collab__list li { display: flex; flex-wrap: wrap; gap: 4px 8px; padding: 6px 8px; border: 1px solid var(--theme-border-subtle); border-radius: var(--radius-md); background: var(--theme-surface-muted); }
+.bot-collab__list small { width: 100%; color: var(--theme-text-secondary); }
+.bot-collab__state { padding: 1px 6px; border-radius: var(--radius-sm); background: var(--theme-control-well); color: var(--theme-text-secondary); font-weight: 500; }
+.bot-collab__state--completed { background: var(--theme-success-bg); color: var(--theme-success); }
+.bot-collab__state--blocked, .bot-collab__state--failed { background: var(--theme-danger-bg); color: var(--theme-danger); }
+.bot-collab__state--waiting_human, .bot-collab__state--needs_login, .bot-collab__state--held { background: var(--theme-warning-bg); color: var(--theme-warning); }
+.bot-collab__prompt { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border-radius: var(--radius-md); background: var(--theme-warning-bg); border: 1px solid color-mix(in srgb, var(--theme-warning) 36%, var(--theme-border)); color: var(--theme-text-primary); }
 .bot-said__who { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; opacity: .85; margin-bottom: 2px; }
 .bot-said__who time { opacity: .6; }
 /* 群聊 dialog (BotRoomsDialog): card list, member editor, room chat.
@@ -8212,10 +8212,10 @@ button.desktop-bot-feed__file { cursor: pointer; }
     max-width: 100%;
     margin: 0 2px;
     padding: 1px 8px;
-    border: 1px solid var(--border-color, rgba(127, 127, 127, 0.35));
-    border-radius: 999px;
-    background: var(--surface-muted, rgba(127, 127, 127, 0.08));
-    color: inherit;
+    border: 1px solid var(--theme-border);
+    border-radius: var(--radius-pill);
+    background: var(--theme-surface-muted);
+    color: var(--theme-text-primary);
     font: inherit;
     font-size: 0.92em;
     line-height: 1.5;
@@ -8225,19 +8225,20 @@ button.desktop-bot-feed__file { cursor: pointer; }
     white-space: nowrap;
     vertical-align: baseline;
     cursor: pointer;
+    transition: border-color var(--transition-fast), background-color var(--transition-fast);
 }
 
-.desktop-bot-chat__chip--link::before { content: "🔗"; margin-right: 4px; }
+.desktop-bot-chat__chip--link::before { content: "↗"; margin-right: 4px; color: var(--theme-link-color); }
 .desktop-bot-chat__chip--nav {
     font-weight: 500;
-    color: var(--theme-accent, #2563eb);
-    border-color: color-mix(in srgb, var(--theme-accent, #2563eb) 45%, transparent);
-    background: color-mix(in srgb, var(--theme-accent, #2563eb) 8%, transparent);
+    color: var(--theme-link-color);
+    border-color: color-mix(in srgb, var(--theme-link-color) 38%, var(--theme-border));
+    background: color-mix(in srgb, var(--theme-link-color) 8%, var(--theme-surface));
 }
 .desktop-bot-chat__chip--nav::before { content: "↗"; margin-right: 4px; }
-.desktop-bot-chat__chip--path::before { content: "📄"; margin-right: 4px; }
-.desktop-bot-chat__chip--commit { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-.desktop-bot-chat__chip:hover { border-color: currentColor; }
+.desktop-bot-chat__chip--path { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.88em; }
+.desktop-bot-chat__chip--commit { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.88em; }
+.desktop-bot-chat__chip:hover { border-color: color-mix(in srgb, var(--theme-primary) 42%, var(--theme-border)); background: var(--theme-primary-soft); }
 
 /* Local relay: Bot 管理 → 设置 → 本地访问, transfer chips, and the access question. */
 .bot-local-dialog__permission { display: flex; flex-direction: column; gap: 10px; }

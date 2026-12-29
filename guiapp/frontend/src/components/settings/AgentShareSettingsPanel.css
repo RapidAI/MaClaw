@@ -1,45 +1,28 @@
-/* Scoped semantic accent tokens (steel-blue per PRODUCT.md, adapts cleanly to light/dark themes) */
+/* Scoped semantic tokens derived from the active MaClaw theme (00-tokens.css). */
 .as-panel {
-    --as-accent: #2563eb;
-    --as-accent-strong: #1d4ed8;
-    --as-accent-soft: color-mix(in srgb, #2563eb 9%, var(--theme-surface));
-    --as-accent-border: color-mix(in srgb, #2563eb 24%, var(--theme-border));
-    --as-accent-ink: #1d4ed8;
-    --as-success: #15803d;
-    --as-success-soft: rgba(21, 128, 61, 0.09);
-    --as-success-border: rgba(21, 128, 61, 0.22);
-    --as-warning: #b45309;
-    --as-warning-soft: rgba(180, 83, 9, 0.09);
-    --as-warning-border: rgba(180, 83, 9, 0.26);
-    --as-danger: #dc2626;
-    --as-danger-soft: rgba(220, 38, 38, 0.07);
-    --as-danger-border: rgba(220, 38, 38, 0.25);
+    --as-accent: var(--theme-primary);
+    --as-accent-strong: var(--theme-primary-strong);
+    --as-accent-soft: var(--theme-primary-soft);
+    --as-accent-border: color-mix(in srgb, var(--theme-primary) 28%, var(--theme-border));
+    --as-accent-ink: var(--mc-btn-primary-ink);
+    --as-success: var(--theme-success);
+    --as-success-soft: var(--theme-success-bg);
+    --as-success-border: color-mix(in srgb, var(--theme-success) 26%, var(--theme-border));
+    --as-warning: var(--theme-warning);
+    --as-warning-soft: var(--theme-warning-bg);
+    --as-warning-border: color-mix(in srgb, var(--theme-warning) 28%, var(--theme-border));
+    --as-danger: var(--theme-danger);
+    --as-danger-soft: var(--theme-danger-bg);
+    --as-danger-border: color-mix(in srgb, var(--theme-danger) 28%, var(--theme-border));
     --as-card-bg: var(--theme-surface);
     --as-subtle-bg: color-mix(in srgb, var(--theme-surface-muted) 68%, var(--theme-surface));
 
     display: flex;
     flex-direction: column;
-    gap: 18px;
+    gap: 16px;
     width: 100%;
     min-width: 0;
     color: var(--theme-text-primary);
-}
-
-.main-container[data-ai-theme='dark'] .as-panel {
-    --as-accent: #3b82f6;
-    --as-accent-strong: #2563eb;
-    --as-accent-soft: rgba(59, 130, 246, 0.14);
-    --as-accent-border: rgba(96, 165, 250, 0.34);
-    --as-accent-ink: #93c5fd;
-    --as-success: #4ade80;
-    --as-success-soft: rgba(74, 222, 128, 0.12);
-    --as-success-border: rgba(74, 222, 128, 0.26);
-    --as-warning: #fbbf24;
-    --as-warning-soft: rgba(251, 191, 36, 0.12);
-    --as-warning-border: rgba(251, 191, 36, 0.28);
-    --as-danger: #f87171;
-    --as-danger-soft: rgba(248, 113, 113, 0.12);
-    --as-danger-border: rgba(248, 113, 113, 0.28);
 }
 
 .as-panel *,
@@ -72,10 +55,10 @@ body.as-dragging {
 }
 
 .as-header__icon {
-    width: 40px;
-    height: 40px;
+    width: 36px;
+    height: 36px;
     flex-shrink: 0;
-    border-radius: 10px;
+    border-radius: var(--radius-md);
     background: var(--as-accent-soft);
     border: 1px solid var(--as-accent-border);
     color: var(--as-accent-ink);
@@ -171,15 +154,15 @@ body.as-dragging {
 }
 
 .as-panel .as-btn--primary {
-    background: var(--as-accent);
-    border-color: var(--as-accent);
-    color: #ffffff;
+    background: var(--mc-btn-primary-bg);
+    border-color: var(--mc-btn-primary-border);
+    color: var(--mc-btn-primary-ink);
     font-weight: 600;
 }
 
 .as-panel .as-btn--primary:hover:not(:disabled) {
-    background: var(--as-accent-strong);
-    border-color: var(--as-accent-strong);
+    background: var(--mc-btn-primary-bg-hover);
+    border-color: var(--mc-btn-primary-border);
 }
 
 .as-panel .as-btn--soft {
@@ -844,8 +827,8 @@ body.as-dragging {
 }
 
 .as-badge--paused {
-    background: rgba(194, 65, 12, 0.11);
-    color: #c2410c;
+    background: var(--as-warning-soft);
+    color: var(--as-warning);
 }
 
 .as-badge--rejected {

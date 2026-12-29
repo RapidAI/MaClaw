@@ -5206,7 +5206,7 @@ function ImageResultThumbnail({ assetID, title }: { assetID: string; title: stri
                         position: 'fixed',
                         inset: 0,
                         zIndex: 9999,
-                        background: 'rgba(0, 0, 0, 0.72)',
+                        background: 'var(--theme-overlay)',
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'center',
@@ -5216,16 +5216,17 @@ function ImageResultThumbnail({ assetID, title }: { assetID: string; title: stri
                     <div
                         onClick={event => event.stopPropagation()}
                         style={{
-                            background: 'var(--bg-primary, #1e1e1e)',
-                            color: 'var(--text-primary, #f5f5f5)',
-                            borderRadius: '10px',
+                            background: 'var(--theme-surface)',
+                            color: 'var(--theme-text-primary)',
+                            border: '1px solid var(--theme-border)',
+                            borderRadius: 'var(--radius-lg)',
                             padding: '16px',
                             maxWidth: '90vw',
                             maxHeight: '88vh',
                             display: 'flex',
                             flexDirection: 'column',
                             gap: '12px',
-                            boxShadow: '0 12px 40px rgba(0,0,0,0.45)',
+                            boxShadow: 'var(--shadow-xl)',
                         }}
                     >
                         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '16px' }}>

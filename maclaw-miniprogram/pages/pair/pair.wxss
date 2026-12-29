@@ -16,7 +16,7 @@
   height: 48rpx;
   flex: 0 0 48rpx;
   border-radius: 50%;
-  background: rgba(242, 98, 46, 0.12);
+  background: rgba(37, 98, 235, 0.12);
   color: var(--brand);
   font-size: 26rpx;
   text-align: center;

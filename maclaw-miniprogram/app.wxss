@@ -1,11 +1,12 @@
 page {
-  --brand: #f2622e;
-  --brand-dark: #d94f1e;
-  --ink: #16161a;
-  --ink-2: #5b6069;
-  --ink-3: #9aa0a8;
-  --line: #e9ebef;
-  --bg: #f6f7f9;
+  --brand: #2563eb;
+  --brand-dark: #1d4ed8;
+  --danger: #dc2626;
+  --ink: #172033;
+  --ink-2: #526075;
+  --ink-3: #8391a7;
+  --line: #d9e2ec;
+  --bg: #f5f7fa;
   background: var(--bg);
   color: var(--ink);
   font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", Helvetica, "Microsoft YaHei", sans-serif;
@@ -24,9 +25,10 @@ view, text, input, button, scroll-view {
 
 .card {
   background: #ffffff;
-  border-radius: 24rpx;
+  border: 1rpx solid var(--line);
+  border-radius: 20rpx;
   padding: 32rpx;
-  box-shadow: 0 8rpx 32rpx rgba(22, 22, 26, 0.05);
+  box-shadow: 0 4rpx 16rpx rgba(15, 23, 42, 0.04);
 }
 
 .hint {
@@ -46,6 +48,7 @@ view, text, input, button, scroll-view {
   color: #ffffff;
   border-radius: 999rpx;
   font-size: 32rpx;
+  font-weight: 600;
   padding: 0;
   height: 96rpx;
   line-height: 96rpx;
@@ -54,18 +57,19 @@ view, text, input, button, scroll-view {
 }
 
 .btn-primary[disabled] {
-  background: #f0b6a1;
+  background: #93b4f8;
   color: #ffffff;
 }
 
 .btn-ghost {
   background: #ffffff;
   color: var(--brand);
-  border: 2rpx solid rgba(242, 98, 46, 0.35);
+  border: 2rpx solid rgba(37, 99, 235, 0.35);
   border-radius: 999rpx;
   height: 88rpx;
   line-height: 88rpx;
   font-size: 30rpx;
+  font-weight: 600;
   text-align: center;
 }
 
@@ -78,8 +82,9 @@ view, text, input, button, scroll-view {
   margin-top: 20rpx;
   padding: 20rpx 24rpx;
   border-radius: 16rpx;
-  background: #fff1ec;
-  color: var(--brand-dark);
+  background: #fef2f2;
+  border: 1rpx solid #fecaca;
+  color: var(--danger);
   font-size: 26rpx;
   line-height: 1.6;
   word-break: break-all;
