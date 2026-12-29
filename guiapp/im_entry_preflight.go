@@ -1,6 +1,7 @@
 package guiapp
 
 import (
+	"log"
 	"net/http"
 	"time"
 
@@ -42,6 +43,19 @@ func (h *IMMessageHandler) prepareIMMessagePreflight(msg *IMUserMessage, trimmed
 
 	result.EntriesBeforeClear = sanitizeVEGroupExecutorHistory(msg.UserID, h.memory.Load(msg.UserID))
 	result.UnfinishedSlot = h.memory.GetUnfinishedSlot(msg.UserID)
+
+	// Background/teammate turns on an interactive owner cannot answer a pending
+	// recovery card and do not retire it. Fail fast before spending an LLM call
+	// that would otherwise crash on the first pre-tool checkpoint with
+	// ErrInFlightCheckpointRunConflict.
+	if msg.IsBackground && result.UnfinishedSlot != nil && unfinishedSlotNeedsDecision(result.UnfinishedSlot) && !isScheduledTaskConversationOwner(msg.UserID) {
+		log.Printf("[InFlightTask] skipped background turn due to pending recovery slot user=%q slot=%q", msg.UserID, result.UnfinishedSlot.SlotID)
+		result.Handled = true
+		result.Response = &IMAgentResponse{
+			Text: "当前会话存在未决的恢复任务，后台消息已暂缓自动执行；请先确认恢复或放弃前序任务。",
+		}
+		return result
+	}
 
 	if !msg.IsBackground {
 		h.extractSessionStartMemoryAsync(msg.UserID, result.EntriesBeforeClear)

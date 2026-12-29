@@ -451,12 +451,23 @@ func writeRegisteredSkillsSection(b *strings.Builder, skills []NLSkillDefinition
 	if len(guided) == 0 && len(runnable) == 0 {
 		return
 	}
+	const maxDetailedRunnableSkills = 20
 	b.WriteString("\n## 已注册 Skill\n")
 	if len(runnable) > 0 {
 		b.WriteString("调用方式：manage_skill(action=\"run\", name=\"Skill名称\", args={...})\n")
 		b.WriteString("**Skill 运行规则**：直接调用 manage_skill(action=\"run\") 即可。禁止事先用 bash 检测 Python/Node 等依赖——Skill Runner 内置依赖预检，缺少依赖时会返回明确的安装指引。只有 Runner 报错后才需要根据错误信息处理。\n")
-		for _, s := range runnable {
+		detailed, compact := partitionRegisteredSkillsByUsage(runnable, maxDetailedRunnableSkills)
+		for _, s := range detailed {
 			writeRegisteredSkillLine(b, s)
+		}
+		if len(compact) > 0 {
+			names := make([]string, 0, len(compact))
+			for _, s := range compact {
+				names = append(names, strings.TrimSpace(s.Name))
+			}
+			b.WriteString("- 其余已注册 Skill（可用 manage_skill(action=\"list\") 查看参数与说明）：")
+			b.WriteString(strings.Join(names, "、"))
+			b.WriteString("\n")
 		}
 	}
 	if len(guided) > 0 {
@@ -466,6 +477,45 @@ func writeRegisteredSkillsSection(b *strings.Builder, skills []NLSkillDefinition
 			writeRegisteredSkillLine(b, s)
 		}
 	}
+}
+
+func partitionRegisteredSkillsByUsage(skills []NLSkillDefinition, maxDetailed int) (detailed, compact []NLSkillDefinition) {
+	if maxDetailed <= 0 || len(skills) <= maxDetailed {
+		return skills, nil
+	}
+	type indexedSkill struct {
+		idx   int
+		skill NLSkillDefinition
+	}
+	ranked := make([]indexedSkill, len(skills))
+	for i, s := range skills {
+		ranked[i] = indexedSkill{idx: i, skill: s}
+	}
+	// Pick top-K by UsageCount (preserving original order for ties).
+	for i := 0; i < maxDetailed; i++ {
+		best := i
+		for j := i + 1; j < len(ranked); j++ {
+			if ranked[j].skill.UsageCount > ranked[best].skill.UsageCount ||
+				(ranked[j].skill.UsageCount == ranked[best].skill.UsageCount && ranked[j].idx < ranked[best].idx) {
+				best = j
+			}
+		}
+		ranked[i], ranked[best] = ranked[best], ranked[i]
+	}
+	selected := make(map[int]bool, maxDetailed)
+	for i := 0; i < maxDetailed; i++ {
+		selected[ranked[i].idx] = true
+	}
+	detailed = make([]NLSkillDefinition, 0, maxDetailed)
+	compact = make([]NLSkillDefinition, 0, len(skills)-maxDetailed)
+	for i, s := range skills {
+		if selected[i] {
+			detailed = append(detailed, s)
+		} else {
+			compact = append(compact, s)
+		}
+	}
+	return detailed, compact
 }
 
 func writeRegisteredSkillLine(b *strings.Builder, s NLSkillDefinition) {

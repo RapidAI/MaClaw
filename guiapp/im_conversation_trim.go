@@ -896,6 +896,13 @@ func previousCompactionSummary(entries []agent.ConversationEntry) string {
 		// second compaction does not discard the conversation it described.
 		if next := pendingCompactionMaterial(entry.CompactionSource); next != "" {
 			pending = next
+			continue
+		}
+		// Reloaded synchronous placeholders may have empty CompactionSource
+		// after persistence/restart; extract any visible handoff body so
+		// progress is not silently dropped when old placeholders are merged.
+		if fallback := compactionPlaceholderBody(entry); fallback != "" {
+			pending = capCompactionText(fallback, 12000)
 		}
 	}
 	switch {
@@ -908,6 +915,42 @@ func previousCompactionSummary(entries []agent.ConversationEntry) string {
 		return finished
 	default:
 		return pending
+	}
+}
+
+func compactionPlaceholderBody(entry agent.ConversationEntry) string {
+	text, ok := entry.Content.(string)
+	if !ok {
+		return ""
+	}
+	trimmed := strings.TrimSpace(text)
+	if !strings.HasPrefix(trimmed, compactionPlaceholder) {
+		return ""
+	}
+	body := strings.TrimSpace(strings.TrimPrefix(trimmed, compactionPlaceholder))
+	if idx := strings.Index(body, "\n[tool_result_handle]"); idx >= 0 {
+		body = strings.TrimSpace(body[:idx])
+	} else if idx := strings.Index(body, "[tool_result_handle]"); idx >= 0 {
+		body = strings.TrimSpace(body[:idx])
+	}
+	body = stripTaggedSection(body, compactionReadOpen, compactionReadClose)
+	body = stripTaggedSection(body, compactionModifiedOpen, compactionModifiedClose)
+	return strings.TrimSpace(body)
+}
+
+func stripTaggedSection(s, open, close string) string {
+	for {
+		i := strings.Index(s, open)
+		if i < 0 {
+			return s
+		}
+		rest := s[i+len(open):]
+		j := strings.Index(rest, close)
+		if j < 0 {
+			return strings.TrimSpace(s[:i])
+		}
+		s = strings.TrimSpace(s[:i]) + "\n\n" + strings.TrimSpace(rest[j+len(close):])
+		s = strings.TrimSpace(s)
 	}
 }
 
@@ -1372,12 +1415,28 @@ func trimHistoryWithSummaryPrecomputed(entries []agent.ConversationEntry, summar
 		droppedEntries = append(droppedEntries, entries[i])
 	}
 	structuredInput := buildCompactionSummarizerInput(droppedEntries)
-	// Only material that is actually leaving the transcript. A handoff that
-	// tier-1 kept is already visible, and its source must not be copied again.
+	recentSlice := groupAlignedSlice(entries, recentStart)
+	var cleanedRecent []agent.ConversationEntry
 	var carried []agent.ConversationEntry
 	for i := 0; i < recentStart; i++ {
 		if !outsideSet[i] {
 			carried = append(carried, entries[i])
+		}
+	}
+	// Absorb any older compaction entry that happened to fall inside the recent
+	// tail (plus its paired synthetic assistant ack) so the compacted history
+	// strictly maintains at most one compaction separator.
+	if len(recentSlice) > 0 {
+		cleanedRecent = make([]agent.ConversationEntry, 0, len(recentSlice))
+		for i := 0; i < len(recentSlice); i++ {
+			if isCompactionHandoffEntry(recentSlice[i]) {
+				carried = append(carried, recentSlice[i])
+				if i+1 < len(recentSlice) && isSyntheticCompactionAck(recentSlice[i+1]) {
+					i++
+				}
+				continue
+			}
+			cleanedRecent = append(cleanedRecent, recentSlice[i])
 		}
 	}
 	previous := previousCompactionSummary(carried)
@@ -1403,7 +1462,7 @@ func trimHistoryWithSummaryPrecomputed(entries []agent.ConversationEntry, summar
 	})
 	// Append the recent window, aligned to group boundaries so we never
 	// start with orphaned tool messages from a split group.
-	result = append(result, groupAlignedSlice(entries, recentStart)...)
+	result = append(result, cleanedRecent...)
 
 	return result
 }
@@ -1462,7 +1521,7 @@ func finalizeRecentCut(entries []agent.ConversationEntry, recentStart, maxTokens
 	if maxTokens <= 0 {
 		return entries, alignRecentStartDropGroup(entries, recentStart)
 	}
-	keepBudget := maxTokens * 3 / 10
+	keepBudget := maxTokens * 45 / 100
 	if keepBudget < 400 {
 		keepBudget = 400
 	}
@@ -1882,6 +1941,12 @@ func extractTurnBoundaryIndices(entries []agent.ConversationEntry, maxCount int)
 	prevRole := ""
 	lastUserWasSynthetic := false // tracks whether the most recent user msg was synthetic
 	for i, e := range entries {
+		// Compaction handoff/placeholder blocks (and their paired synthetic
+		// assistant ack) must never be pinned as tier-1 anchors; otherwise
+		// repeated compactions stack old placeholders forever.
+		if isCompactionHandoffEntry(e) || isSyntheticCompactionAck(e) {
+			continue
+		}
 		switch e.Role {
 		case "user":
 			if prevRole != "user" {
@@ -1962,6 +2027,30 @@ func isSyntheticUserMessage(e agent.ConversationEntry) bool {
 		return false
 	}
 	return corelib.IsSyntheticUserContent(text)
+}
+
+func isSyntheticCompactionAck(e agent.ConversationEntry) bool {
+	if e.Role != "assistant" || e.ToolCalls != nil {
+		return false
+	}
+	text, ok := e.Content.(string)
+	return ok && strings.TrimSpace(text) == "好的，我已了解之前的工作摘要。"
+}
+
+// historyHasSubstantialToolLoop reports whether entries contain a multi-round
+// tool-calling loop where a fixed 40-entry cap would prematurely fire after
+// ~13 rounds. Such sessions should be governed primarily by token budget.
+func historyHasSubstantialToolLoop(entries []agent.ConversationEntry) bool {
+	toolCount := 0
+	for _, e := range entries {
+		if e.Role == "tool" {
+			toolCount++
+			if toolCount >= 4 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // isCompactionHandoffEntry is a checkpoint or summary placeholder. After the

@@ -90,7 +90,8 @@ func (h *CompressionHook) TransformConversation(conversation []interface{}) []in
 			before += n
 		}
 		threshold := checkpointEffectiveThresholdPct(h.Checkpoint.ThresholdPct)
-		if !checkpointTriggerExceeded(before, systemTokens, budget, threshold, h.Checkpoint.ThresholdPct) {
+		if !checkpointTriggerExceeded(before, systemTokens, budget, threshold, h.Checkpoint.ThresholdPct) &&
+			!MicroCompactThresholdExceeded(before, systemTokens, budget, DefaultMicroCompactThresholdPct, DefaultMicroCompactTriggerTokenCap) {
 			return nil
 		}
 	} else {
@@ -115,6 +116,10 @@ func (h *CompressionHook) TransformConversation(conversation []interface{}) []in
 			return checkpoint.Conversation
 		}
 		switch checkpoint.Reason {
+		case "micro_compacted":
+			log.Printf("[auto-compress] stage=micro %d→%d tokens (%d messages)",
+				checkpoint.BeforeTokens, checkpoint.AfterTokens, len(checkpoint.Conversation))
+			return checkpoint.Conversation
 		case "below_threshold", "protected_window", "no_savings", "opaque_content", "nothing_to_drop", "pending_ask":
 			if len(checkpoint.Conversation) == len(conversation) &&
 				(len(conversation) == 0 || &checkpoint.Conversation[0] == &conversation[0]) {

@@ -2177,10 +2177,11 @@ type sharedAgentLoopCallbacks struct {
 	// real user message counts, so an earlier turn cannot skip the ladder.
 	// The nudge counts are per step. Repeated prose before memory must not
 	// spend the reminder that knowledge_search still needs.
-	contentRetrievalMemoryDone      bool
-	contentRetrievalKnowledgeDone   bool
-	contentRetrievalMemoryNudges    int
-	contentRetrievalKnowledgeNudges int
+	contentRetrievalMemoryDone                bool
+	contentRetrievalKnowledgeDone             bool
+	contentRetrievalMemoryNudges              int
+	contentRetrievalKnowledgeNudges           int
+	contentRetrievalKnowledgeUnavailableCount int
 	// contentRetrievalHostMemoryRan and contentRetrievalHostKnowledgeRan
 	// record that this turn already attempted the host-owned read. A knowledge
 	// store error does not set contentRetrievalKnowledgeDone. Without the
@@ -13000,9 +13001,13 @@ func (c *sharedAgentLoopCallbacks) trimCheckpointHistory() []agent.ConversationE
 	if c == nil {
 		return nil
 	}
+	maxEntries := agent.MaxConversationTurns
+	if historyHasSubstantialToolLoop(c.checkpointHistory) {
+		maxEntries = 180
+	}
 	trimmed := trimHistoryWithSummaryPrecomputed(
 		c.checkpointHistory, nil, nil,
-		agent.MaxConversationTurns, agent.MaxMemoryTokenEstimate, 0,
+		maxEntries, agent.MaxMemoryTokenEstimate, 0,
 		confirmationOriginalTexts(c.handler, c.userID),
 	)
 	c.checkpointHistory = providerValidCheckpointHistory(trimmed)
@@ -13054,19 +13059,21 @@ func isCompactionSeparator(entry agent.ConversationEntry) bool {
 }
 
 func visibleCheckpointHandoff(entry agent.ConversationEntry) string {
+	const maxVisibleCheckpointRunes = 4000
 	text, _ := entry.Content.(string)
 	// Include the carried previous summary as well as the newly dropped
 	// section. The previous part is otherwise only in CompactionSource,
 	// which is not sent to the model. Checkpoint saves run on every tool
-	// batch, so the same source must not be appended twice.
+	// batch, so the same source must not be appended twice and must remain
+	// strictly bounded so raw un-summarized dumps never bloat the prompt.
 	extra := pendingCompactionMaterial(entry.CompactionSource)
 	if extra == "" || strings.Contains(text, extra) {
-		return text
+		return capCompactionText(text, maxVisibleCheckpointRunes)
 	}
 	if strings.TrimSpace(text) == "" {
-		return extra
+		return capCompactionText(extra, maxVisibleCheckpointRunes)
 	}
-	return text + "\n\n" + extra
+	return capCompactionText(text+"\n\n"+extra, maxVisibleCheckpointRunes)
 }
 
 func (c *sharedAgentLoopCallbacks) OnEmptyResponse(iteration int) bool {

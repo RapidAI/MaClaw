@@ -16,20 +16,19 @@ import (
 )
 
 const (
-	defaultCheckpointThresholdPct  = 50
+	defaultCheckpointThresholdPct  = 70
 	defaultCheckpointKeepGroups    = 12
 	defaultCheckpointPreviewLimit  = 4096
 	defaultCheckpointTailTargetPct = 80
-	// defaultCheckpointTriggerTokenCap caps automatic checkpoint triggering on
-	// large-context models (e.g. 256K-1M windows) so accumulated history is
-	// structurally compacted around ~48K tokens instead of waiting until 320K+,
-	// reserving the rest of the context window for user inputs and documents.
-	defaultCheckpointTriggerTokenCap = 48_000
+	// defaultCheckpointTriggerTokenCap caps automatic Stage 2 checkpoint
+	// triggering on large-context models (e.g. 256K-1M windows) after Stage 1
+	// micro-compaction (~55% / 56K) has already folded stale tool outputs.
+	defaultCheckpointTriggerTokenCap = 80_000
 	// defaultCheckpointTailTokenCap caps the kept recent history tail after
 	// automatic compaction on large-window models (in addition to system prompt
 	// and preview; the newest group always stays intact even if it carries a
 	// huge user document).
-	defaultCheckpointTailTokenCap = 20_000
+	defaultCheckpointTailTokenCap = 28_000
 	// defaultCheckpointHysteresisTokens guarantees headroom between the compact
 	// target (system + tail) and the next trigger so large system prompts never
 	// repeatedly enter group scanning only to return protected_window.
@@ -175,6 +174,37 @@ func CheckpointConversation(conversation []interface{}, opts ContextCheckpointOp
 		systemTokens = msgTokens[0]
 	}
 	result.SystemTokens = systemTokens
+
+	// Stage 1: batch micro-compaction of older large tool outputs (read_file,
+	// bash, grep, web_fetch, knowledge_search) at ~55% / 56K before Stage 2
+	// full checkpointing. Respects opts.DryRun (shadow mode stays read-only).
+	stage1Pruned := false
+	stage1BeforeTokens := result.BeforeTokens
+	if !opts.DryRun && MicroCompactThresholdExceeded(result.BeforeTokens, systemTokens, budget, DefaultMicroCompactThresholdPct, DefaultMicroCompactTriggerTokenCap) {
+		if pruned, didPrune := FoldOldToolOutputs(conversation, FoldToolOutputsOptions{
+			KeepRecentGroups: defaultMicroCompactKeepGroups,
+			MinPayloadBytes:  defaultMicroCompactMinPayloadBytes,
+		}); didPrune {
+			prunedMsgTokens := checkpointMessageTokens(pruned)
+			afterPrune := 0
+			for _, n := range prunedMsgTokens {
+				afterPrune += n
+			}
+			if afterPrune < result.BeforeTokens {
+				stage1Pruned = true
+				conversation = pruned
+				result.Conversation = pruned
+				msgTokens = prunedMsgTokens
+				if !checkpointTriggerExceeded(afterPrune, systemTokens, budget, threshold, opts.ThresholdPct) {
+					result.AfterTokens = afterPrune
+					result.Reason = "micro_compacted"
+					return result
+				}
+				result.BeforeTokens = afterPrune
+			}
+		}
+	}
+
 	if !checkpointTriggerExceeded(result.BeforeTokens, systemTokens, budget, threshold, opts.ThresholdPct) {
 		result.Reason = "below_threshold"
 		return result
@@ -210,6 +240,12 @@ func CheckpointConversation(conversation []interface{}, opts ContextCheckpointOp
 			}
 			if !checkpointTriggerExceeded(nonInputTokens, systemTokens, budget, threshold, opts.ThresholdPct) {
 				if preInputTokens < defaultCheckpointPreInputCompactMinTokens {
+					if stage1Pruned {
+						result.AfterTokens = result.BeforeTokens
+						result.BeforeTokens = stage1BeforeTokens
+						result.Reason = "micro_compacted"
+						return result
+					}
 					result.Reason = "below_threshold"
 					return result
 				}

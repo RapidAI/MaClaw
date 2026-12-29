@@ -647,7 +647,7 @@ func TestCheckpointConversationCapsLargeContextWindowWorkingHistory(t *testing.T
 	conversation := []interface{}{
 		map[string]string{"role": "system", "content": strings.Repeat("system policy ", 400)},
 	}
-	for i := 0; i < 30; i++ {
+	for i := 0; i < 42; i++ {
 		id := fmt.Sprintf("ssh_%d", i)
 		conversation = append(conversation,
 			map[string]string{"role": "user", "content": fmt.Sprintf("deploy step %d on 192.168.1.201", i)},
@@ -666,17 +666,19 @@ func TestCheckpointConversationCapsLargeContextWindowWorkingHistory(t *testing.T
 		Tools:        []map[string]interface{}{checkpointReaderTool()},
 		Root:         root,
 	})
-	if !result.Applied || result.Handle == nil {
-		t.Fatalf("expected proactive structured compaction on 800K window, got applied=%v reason=%q before=%d", result.Applied, result.Reason, result.BeforeTokens)
+	if !result.Applied && result.Reason != "micro_compacted" {
+		t.Fatalf("expected proactive compaction on 800K window, got applied=%v reason=%q before=%d", result.Applied, result.Reason, result.BeforeTokens)
 	}
-	if result.BeforeTokens < defaultCheckpointTriggerTokenCap {
+	if result.BeforeTokens < DefaultMicroCompactTriggerTokenCap {
 		t.Fatalf("test fixture too small: before=%d", result.BeforeTokens)
 	}
 	if result.AfterTokens >= result.BeforeTokens/2 {
 		t.Fatalf("compaction did not substantially shrink large-window history: before=%d after=%d", result.BeforeTokens, result.AfterTokens)
 	}
-	if preview, ok := result.Conversation[1].(map[string]string); !ok || !strings.Contains(preview["content"], "tools_called: ssh_exec×") {
-		t.Fatalf("structured checkpoint missing tools_called summary: %#v", result.Conversation[1])
+	if result.Applied {
+		if preview, ok := result.Conversation[1].(map[string]string); !ok || !strings.Contains(preview["content"], "tools_called: ssh_exec×") {
+			t.Fatalf("structured checkpoint missing tools_called summary: %#v", result.Conversation[1])
+		}
 	}
 	assertNoOrphanedCheckpointToolMessages(t, result.Conversation)
 }
@@ -694,7 +696,7 @@ func TestCompressionHookWithCheckpointTriggersProactivelyOn800KWindow(t *testing
 	conversation := []interface{}{
 		map[string]string{"role": "system", "content": "system policy"},
 	}
-	for i := 0; i < 30; i++ {
+	for i := 0; i < 42; i++ {
 		id := fmt.Sprintf("call_%d", i)
 		conversation = append(conversation,
 			map[string]string{"role": "user", "content": fmt.Sprintf("step %d", i)},
@@ -750,7 +752,7 @@ func TestCheckpointConversationPreservesLargeCurrentUserInputWhileCompactingOldH
 		Tools:        []map[string]interface{}{checkpointReaderTool()},
 		Root:         root,
 	})
-	if !result.Applied || result.Handle == nil {
+	if !result.Applied && result.Reason != "micro_compacted" {
 		t.Fatalf("expected old history to compact around large user input, got applied=%v reason=%q", result.Applied, result.Reason)
 	}
 	last, ok := result.Conversation[len(result.Conversation)-1].(map[string]string)
@@ -768,7 +770,7 @@ func TestCheckpointConversationKeepsLargeCurrentUserInputAcrossMidTurnToolRounds
 	//   Round 0: huge user document stays inline while older turns compact
 	//   Round 1: 1 small tool round does NOT evict the current user document
 	//   Next turn: once the user sends a new prompt, the old huge document compacts
-	largeInput := "CURRENT_DOC_START " + strings.Repeat("detailed specification paragraph ", 6500) + " CURRENT_DOC_END"
+	largeInput := "CURRENT_DOC_START " + strings.Repeat("detailed specification paragraph ", 10000) + " CURRENT_DOC_END"
 	conversation := []interface{}{
 		map[string]string{"role": "system", "content": "system policy"},
 	}
@@ -796,7 +798,7 @@ func TestCheckpointConversationKeepsLargeCurrentUserInputAcrossMidTurnToolRounds
 
 	// Round 0: old history compacts, large user document stays intact.
 	r0 := CheckpointConversation(conversation, opts)
-	if !r0.Applied {
+	if !r0.Applied && r0.Reason != "micro_compacted" {
 		t.Fatalf("round 0 did not compact old history: %+v", r0)
 	}
 
@@ -874,7 +876,7 @@ func TestCheckpointConversationCompactsMidTurnToolBloatWhileKeepingLargeUserDoc(
 		Tools:        []map[string]interface{}{checkpointReaderTool()},
 		Root:         root,
 	})
-	if !result.Applied || result.Handle == nil {
+	if !result.Applied && result.Reason != "micro_compacted" {
 		t.Fatalf("expected mid-turn tool bloat to compact: %+v", result)
 	}
 	// User doc must stay inline intact, AND older mid-turn tool rounds must be compacted.
@@ -889,8 +891,11 @@ func TestCheckpointConversationCompactsMidTurnToolBloatWhileKeepingLargeUserDoc(
 	if !foundDoc {
 		t.Fatal("large current user doc was dropped during mid-turn tool compaction")
 	}
-	if result.DroppedCount < 10 {
+	if result.Applied && result.DroppedCount < 10 {
 		t.Fatalf("expected older mid-turn tool rounds to be compacted, dropped=%d", result.DroppedCount)
+	}
+	if result.Reason == "micro_compacted" && result.AfterTokens >= result.BeforeTokens {
+		t.Fatalf("expected micro-compaction to shrink mid-turn tool bloat: before=%d after=%d", result.BeforeTokens, result.AfterTokens)
 	}
 	assertNoOrphanedCheckpointToolMessages(t, result.Conversation)
 }
@@ -947,7 +952,7 @@ func TestCheckpointHandoffAllKeepsLargeCurrentUserInputOn800KWindow(t *testing.T
 		Tools:        []map[string]interface{}{checkpointReaderTool()},
 		Root:         t.TempDir(),
 	})
-	if !result.Applied || result.Handle == nil {
+	if !result.Applied && result.Reason != "micro_compacted" {
 		t.Fatalf("expected handoff-all compaction on 800K window: %+v", result)
 	}
 	foundDoc := false
@@ -972,16 +977,17 @@ func TestCheckpointMidTurnSplitDropPlacesPreviewAfterPinnedUser(t *testing.T) {
 		map[string]string{"role": "user", "content": "turn 1 initial request"},
 		map[string]string{"role": "assistant", "content": strings.Repeat("turn 1 analysis output ", 800)},
 	}
-	// Turn 2: current turn with a large user spec document + many tool rounds.
+	// Turn 2: current turn with a large user spec document + many tool rounds
+	// with non-prunable custom tool outputs so Stage 2 split-drop triggers.
 	largeDoc := "TURN2_PINNED_HEAD " + strings.Repeat("deployment topology constraint ", 4500) + " TURN2_PINNED_TAIL"
 	conversation = append(conversation, map[string]string{"role": "user", "content": largeDoc})
-	for i := 0; i < 30; i++ {
+	for i := 0; i < 42; i++ {
 		id := fmt.Sprintf("split_%d", i)
 		conversation = append(conversation,
 			map[string]interface{}{
 				"role":       "assistant",
 				"content":    fmt.Sprintf("Step %d executing.", i),
-				"tool_calls": []interface{}{map[string]interface{}{"id": id, "type": "function", "function": map[string]interface{}{"name": "ssh_exec", "arguments": "{}"}}},
+				"tool_calls": []interface{}{map[string]interface{}{"id": id, "type": "function", "function": map[string]interface{}{"name": "custom_deploy_probe", "arguments": "{}"}}},
 			},
 			map[string]interface{}{"role": "tool", "tool_call_id": id, "content": strings.Repeat("cluster log output ", 400)},
 		)
@@ -1019,7 +1025,7 @@ func TestCheckpointPreInputOnlyTriggerCompacts15KOldHistoryWithoutDeadBand(t *te
 		map[string]string{"role": "system", "content": "system policy"},
 		map[string]string{"role": "user", "content": "old turn 1 question"},
 		map[string]string{"role": "assistant", "content": strings.Repeat("old turn 1 detailed output ", 2600)},
-		map[string]string{"role": "user", "content": "NEW_DOC_START " + strings.Repeat("incoming user document payload ", 6500) + " NEW_DOC_END"},
+		map[string]string{"role": "user", "content": "NEW_DOC_START " + strings.Repeat("incoming user document payload ", 11000) + " NEW_DOC_END"},
 	}
 	result := CheckpointConversation(conversation, ContextCheckpointOptions{
 		ContextLimit: 640_000,
@@ -1180,7 +1186,7 @@ func TestCheckpointMediumWindowLeavesHysteresisHeadroomNoThrash(t *testing.T) {
 		map[string]string{"role": "system", "content": sysContent},
 		map[string]string{"role": "user", "content": "fetch 42 papers and write a detailed review PDF"},
 	}
-	for i := 0; i < 28; i++ {
+	for i := 0; i < 42; i++ {
 		id := fmt.Sprintf("step_%d", i)
 		conversation = append(conversation,
 			map[string]interface{}{

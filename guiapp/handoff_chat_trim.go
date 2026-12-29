@@ -35,6 +35,8 @@ func trimHistoryWithHandoffMemo(entries []agent.ConversationEntry, summarizer fu
 	limit := agent.MaxConversationTurns
 	if maxEntries > 0 {
 		limit = maxEntries
+	} else if historyHasSubstantialToolLoop(entries) {
+		limit = 180
 	}
 	tok := precomputed
 	if tok <= 0 && (maxTokens > 0 || len(entries) > limit) {

@@ -995,6 +995,11 @@ func TruncateToolResult(s string) string {
 // since its content is already windowed inside the handler and carries
 // continuation metadata that must survive truncation.
 const (
+	// GoalMaxToolResult keeps structured goal state (objective, step statuses,
+	// and acceptance criteria) inline instead of truncating at 4 KiB and forcing
+	// an extra read_tool_result round-trip.
+	GoalMaxToolResult = 12 * 1024
+
 	WebFetchMaxToolResult = 32768
 
 	// ComputerObserveMaxToolResult keeps eN refs in the latest observe.
@@ -1133,6 +1138,7 @@ const (
 	ToolResultBudgetToolsSearch     ToolResultBudgetClass = "tools_search"
 	ToolResultBudgetCodeNavigation  ToolResultBudgetClass = "code_navigation"
 	ToolResultBudgetKnowledgeRead   ToolResultBudgetClass = "knowledge_read"
+	ToolResultBudgetGoal            ToolResultBudgetClass = "goal"
 )
 
 var (
@@ -1189,6 +1195,8 @@ func ToolResultBudgetClassFor(toolName string) ToolResultBudgetClass {
 		return ToolResultBudgetCodeNavigation
 	case "semantic_read_trusted_knowledge", "knowledge_search", "knowledge_context_pack", "coding_knowledge_search":
 		return ToolResultBudgetKnowledgeRead
+	case "goal":
+		return ToolResultBudgetGoal
 	default:
 		if strings.HasPrefix(name, "ssh") {
 			return ToolResultBudgetTerminal
@@ -1239,6 +1247,8 @@ func toolResultPreviewLimitForContext(toolName string, contextTokens int) int {
 		return CodeNavigationMaxToolResult
 	case ToolResultBudgetKnowledgeRead:
 		return KnowledgeReadMaxToolResult
+	case ToolResultBudgetGoal:
+		return GoalMaxToolResult
 	default:
 		if strings.HasPrefix(name, "browser") {
 			return max(MaxToolResultLen, 4096)

@@ -53,11 +53,17 @@ func (h *IMMessageHandler) saveConversationHistoryTimed(userID string, history [
 	// (e.g. 800K context) so context capacity stays available for current user
 	// inputs and documents rather than carrying 100K+ tokens of stale history.
 	const (
-		maxPersistedHistoryEntries = 48
-		maxPersistedHistoryTokens  = 48_000
-		minPersistedHistoryTokens  = 12_000
+		maxPersistedHistoryEntries     = 48
+		maxPersistedToolHistoryEntries = 180
+		maxPersistedHistoryTokens      = 64_000
+		minPersistedHistoryTokens      = 12_000
 	)
 	dynamicLimit := agent.MaxConversationTurns // 40 default
+	if historyHasSubstantialToolLoop(history) {
+		// Tool-heavy coding/debugging loops should be governed by token budget
+		// rather than a 40-entry cap (which fires after ~13 tool rounds).
+		dynamicLimit = maxPersistedToolHistoryEntries
+	}
 	dynamicTokenLimit := maxPersistedHistoryTokens
 	if h.app != nil {
 		cfg := h.app.GetMaclawLLMConfig()
@@ -69,7 +75,7 @@ func (h *IMMessageHandler) saveConversationHistoryTimed(userID string, history [
 			if scaled > dynamicLimit {
 				dynamicLimit = scaled
 			}
-			// Keep persisted history under 45% of effective window and never above 48K.
+			// Keep persisted history under 45% of effective window and never above 64K.
 			tokenCap := ect * 45 / 100
 			if tokenCap < minPersistedHistoryTokens {
 				tokenCap = minPersistedHistoryTokens

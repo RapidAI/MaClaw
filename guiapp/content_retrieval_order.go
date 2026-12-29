@@ -534,12 +534,21 @@ func (c *sharedAgentLoopCallbacks) runContentKnowledgeSearch(argsJSON string) st
 	if err != nil {
 		// An error is not an empty library. Recording it as consulted used to
 		// open ssh and the network, which is the skip this ladder exists to stop.
-		// The no-progress stop ends a store that keeps failing. Neither the
-		// empty flag nor the facts flag is set: a bare done bit is not a miss,
-		// and a failure is not a fact. Gaps stay unset: a failed read did not
-		// name a subject the network should answer.
+		// Neither the empty flag nor the facts flag is set: a bare done bit is
+		// not a miss, and a failure is not a fact. Gaps stay unset: a failed
+		// read did not name a subject the network should answer.
+		// Fail fast after 2 consecutive store-unavailable errors so the loop
+		// does not burn 10 iterations waiting for no_progress.
+		if strings.Contains(err.Error(), "trusted_knowledge_read_unavailable") {
+			c.contentRetrievalKnowledgeUnavailableCount++
+			if c.contentRetrievalKnowledgeUnavailableCount >= 2 {
+				c.contentRetrievalKnowledgeNudges = 2
+				return "[system rejected] " + err.Error() + "\n本地知识库连续多次不可用，无法继续检索。请直接向用户说明本地知识库当前不可用并建议检查知识库状态，不要继续重试 knowledge_search，也不要使用网络、craft_tool、本机文件或 ssh。"
+			}
+		}
 		return "[system rejected] " + err.Error() + "\n知识库这一步没有完成。请重试 knowledge_search。完成前不要用网络、craft_tool、本机文件或 ssh。"
 	}
+	c.contentRetrievalKnowledgeUnavailableCount = 0
 	c.contentRetrievalKnowledgeDone = true
 	c.contentRetrievalKnowledgeGaps = gaps
 	if strings.TrimSpace(hits) == "" {

@@ -543,6 +543,10 @@ func codingAgentResumeReady(entries []agent.ConversationEntry) []agent.Conversat
 		}
 		break
 	}
+	cleaned, _ = agent.FoldOldToolOutputEntries(cleaned, agent.FoldToolOutputsOptions{
+		KeepRecentGroups: 6,
+		MinPayloadBytes:  1024,
+	})
 	trimmed := agent.TrimHistory(cleaned)
 	for len(trimmed) > 0 && trimmed[0].Role == "tool" {
 		trimmed = trimmed[1:]

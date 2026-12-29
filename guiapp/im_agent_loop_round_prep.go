@@ -528,6 +528,10 @@ func (h *IMMessageHandler) compactAgentLoopConversation(ctx *LoopContext, userID
 	// so handing the original bytes to trim would leave them inline.
 	folded := checkpoint.Conversation
 	switch checkpoint.Reason {
+	case "micro_compacted":
+		log.Printf("[context-checkpoint] stage=micro mode=%s owner=%q before=%d after=%d system=%d tools=%d limit=%d",
+			mode, sessionKey, checkpoint.BeforeTokens, checkpoint.AfterTokens, checkpoint.SystemTokens, toolsTokenBudget, effectiveTokenLimit)
+		return folded
 	case "below_threshold", "protected_window", "no_savings", "opaque_content", "nothing_to_drop", "pending_ask":
 		// below_threshold and protected_window already fit. no_savings means
 		// the checkpoint preview was larger than the prefix it would replace,

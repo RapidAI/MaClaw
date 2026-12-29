@@ -336,3 +336,52 @@ func TestTruncateToolResult_Bash_NoErrors_StillTruncates(t *testing.T) {
 		t.Error("should contain tail")
 	}
 }
+
+func TestProjectToolResult_PreservesPaginatedReadFileAndReadToolResult(t *testing.T) {
+	c := &codingSubAgentCallbacks{
+		subagent: &CodingSubAgent{},
+	}
+
+	// Regression for 2026-12-29 explorer loop: a 240-line read_file (~13 KB)
+	// was previously crushed to 4 KiB (~43 lines) + [tool_result_handle],
+	// forcing 16+ read_file calls per file and triggering compaction amnesia.
+	var sb strings.Builder
+	for i := 1; i <= 240; i++ {
+		fmt.Fprintf(&sb, "%4d | # cmake rule line %03d with realistic target_link_libraries(qmstamp_reg)\n", i, i)
+	}
+	readBody := sb.String()
+	if len(readBody) <= 10*1024 {
+		t.Fatalf("fixture should exceed 10KB, got %d", len(readBody))
+	}
+	gotRead := c.ProjectToolResult("read_file", agent.ToolExecutionResult{
+		Result:  readBody,
+		Outcome: agent.ToolExecutionOutcomeOK,
+	})
+	if gotRead != readBody {
+		t.Fatalf("240-line read_file (~%dB) was truncated/spilled to %dB", len(readBody), len(gotRead))
+	}
+	if strings.Contains(gotRead, "[tool_result_handle]") {
+		t.Fatalf("240-line read_file must stay inline without spilling")
+	}
+
+	// read_tool_result pages (up to 32 KiB) must never be re-spilled back into
+	// a 4 KiB [tool_result_handle].
+	pageBody := "[tool_result_read]\nid: h1\ntruncated: false\n\n" + strings.Repeat("match line\n", 1800)
+	gotPage := c.ProjectToolResult("read_tool_result", agent.ToolExecutionResult{
+		Result:  pageBody,
+		Outcome: agent.ToolExecutionOutcomeOK,
+	})
+	if gotPage != pageBody {
+		t.Fatalf("read_tool_result page (%dB) was re-truncated/spilled to %dB", len(pageBody), len(gotPage))
+	}
+
+	// web_fetch pages (up to 32 KiB) must keep continuation metadata inline.
+	webBody := strings.Repeat("doc line\n", 2000) + "\nhas_more: true\nnext_offset: 18000\n"
+	gotWeb := c.ProjectToolResult("web_fetch", agent.ToolExecutionResult{
+		Result:  webBody,
+		Outcome: agent.ToolExecutionOutcomeOK,
+	})
+	if gotWeb != webBody {
+		t.Fatalf("web_fetch page (%dB) was truncated/spilled to %dB", len(webBody), len(gotWeb))
+	}
+}

@@ -79,13 +79,17 @@ func extractKeyDataRefsFromText(text string) []string {
 			// Windows path: drive letter + colon + backslash
 			if len(cleaned) >= 3 && cleaned[1] == ':' && (cleaned[2] == '\\' || cleaned[2] == '/') &&
 				((cleaned[0] >= 'A' && cleaned[0] <= 'Z') || (cleaned[0] >= 'a' && cleaned[0] <= 'z')) {
-				refs = append(refs, "鏂囦欢璺緞: "+cleaned)
+				if isValidExtractedPath(cleaned) {
+					refs = append(refs, "文件路径: "+cleaned)
+				}
 				continue
 			}
 			// Unix absolute path (skip short ones like "/n" or "/")
 			if len(cleaned) > 4 && cleaned[0] == '/' && cleaned[1] != '/' &&
 				(strings.Contains(cleaned, "/") && strings.Count(cleaned, "/") >= 2) {
-				refs = append(refs, "鏂囦欢璺緞: "+cleaned)
+				if isValidExtractedPath(cleaned) {
+					refs = append(refs, "文件路径: "+cleaned)
+				}
 				continue
 			}
 			// URL
@@ -103,22 +107,48 @@ func extractKeyDataRefsFromText(text string) []string {
 			}
 		}
 
-		// Pattern 4: Data statistics 鈥?lines containing numbers + Chinese
-		// quantity words (绡?鏉?涓?浠?椤? near keywords (璁烘枃/璇勮/鏁版嵁/鏂囦欢).
+		// Pattern 4: Data statistics — lines containing numbers + Chinese/English
+		// quantity words (篇/条/个/份/项/次/行/页) near keywords (论文/评论/数据/文件).
 		if len(refs) < maxRefsPerText && containsDataStatistic(line) {
 			runes := []rune(line)
 			if len(runes) > 150 {
 				line = string(runes[:150]) + "..."
 			}
-			refs = append(refs, "鏁版嵁缁熻: "+line)
+			refs = append(refs, "数据统计: "+line)
 		}
 	}
 	return refs
 }
 
+// isValidExtractedPath filters out truncated error fragments and prose
+// attached to file paths (e.g. PowerShell error messages or unclosed CJK parens).
+func isValidExtractedPath(p string) bool {
+	if p == "" || len([]rune(p)) > 260 {
+		return false
+	}
+	// Reject prose/error tails concatenated onto a path without whitespace.
+	for _, bad := range []string{"，因为", "，无法", "，请", "，错误", "：", "；"} {
+		if strings.Contains(p, bad) {
+			return false
+		}
+	}
+	// Reject unclosed CJK parentheses such as "dd_play2.py（10418".
+	if strings.Contains(p, "（") && !strings.Contains(p, "）") {
+		return false
+	}
+	if strings.Contains(p, "(") && !strings.Contains(p, ")") {
+		return false
+	}
+	return true
+}
+
 // containsDataStatistic returns true if a line contains a data statistic
-// pattern: a number followed by a Chinese quantity word near a data keyword.
+// pattern: a number followed by a quantity word near a data keyword.
 func containsDataStatistic(line string) bool {
+	// Skip shell/PowerShell error lines that mention file paths.
+	if strings.Contains(line, "禁止运行脚本") || strings.Contains(line, "无法加载文件") {
+		return false
+	}
 	// Must contain a digit
 	hasDigit := false
 	for _, r := range line {
@@ -130,22 +160,38 @@ func containsDataStatistic(line string) bool {
 	if !hasDigit {
 		return false
 	}
-	// Must contain a quantity word
-	quantityWords := []string{"paper", "item", "file", "record", "result"}
+	// Must contain a quantity word (CJK substring or standalone English word
+	// so substrings like "profile.ps1" do not match "file").
+	cjkQuantity := []string{"篇", "条", "个", "份", "项", "次", "行", "页"}
+	engQuantity := []string{"paper", "papers", "item", "items", "file", "files", "record", "records", "result", "results"}
 	hasQuantity := false
-	for _, w := range quantityWords {
+	for _, w := range cjkQuantity {
 		if strings.Contains(line, w) {
 			hasQuantity = true
 			break
 		}
 	}
 	if !hasQuantity {
+		for _, w := range engQuantity {
+			if containsASCIIWord(line, w) {
+				hasQuantity = true
+				break
+			}
+		}
+	}
+	if !hasQuantity {
 		return false
 	}
 	// Must contain a data keyword
-	dataKeywords := []string{"璁烘枃", "璇勮", "鏁版嵁", "鏂囦欢", "璁板綍", "缁撴灉", "鎶ュ憡", "鍥剧墖", "瑙嗛", "paper", "comment", "file", "record"}
-	for _, kw := range dataKeywords {
+	cjkKeywords := []string{"论文", "评论", "数据", "文件", "记录", "结果", "报告", "图片", "视频"}
+	engKeywords := []string{"paper", "papers", "comment", "comments", "file", "files", "record", "records"}
+	for _, kw := range cjkKeywords {
 		if strings.Contains(line, kw) {
+			return true
+		}
+	}
+	for _, kw := range engKeywords {
+		if containsASCIIWord(line, kw) {
 			return true
 		}
 	}
@@ -326,6 +372,8 @@ func extractKeyToolArg(toolName, argsJSON string) string {
 				return v
 			}
 		}
+		// Never fall through to generic fallback (which would treat "query" as a file path).
+		return ""
 	case agentToolKindGeneratePDF:
 		if v, ok := args["title"].(string); ok {
 			return truncateStr(v, 80)

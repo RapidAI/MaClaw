@@ -1159,6 +1159,39 @@ func TestReadOnlyMidWaveConvergenceNudgeAndObservedFilesRead(t *testing.T) {
 		}
 	})
 
+	t.Run("search-heavy post-compaction churn triggers convergence nudge", func(t *testing.T) {
+		compactor := &SubAgentCompactor{compactionCount: 1}
+		cb := &codingSubAgentCallbacks{
+			subagent:  &CodingSubAgent{projectPath: t.TempDir(), nestDepth: 1, role: codingRoleExplorer},
+			task:      &TaskItem{Index: 1, Title: "盘点 SDK 结构", Kind: v2.TaskKindExplore},
+			compactor: compactor,
+		}
+		for i := 0; i < codingSubAgentExploreChurnCalls; i++ {
+			cb.searchesRun = append(cb.searchesRun, CodingSubAgentSearchResult{Tool: "ripgrep", Query: "q"})
+		}
+		cb.TurnIterationCeiling(30)
+		if nudge := cb.pendingMidWaveExplorationNudge(); nudge == "" {
+			t.Fatalf("expected search-heavy post-compaction read-only convergence nudge")
+		}
+	})
+
+	t.Run("verify task running new commands is exempt from read-only convergence nudge", func(t *testing.T) {
+		cb := &codingSubAgentCallbacks{
+			subagent: &CodingSubAgent{projectPath: t.TempDir()},
+			task:     &TaskItem{Index: 2, Title: "运行构建与测试", Kind: v2.TaskKindVerify},
+			commandsRun: []CodingSubAgentCommandResult{
+				{Command: "ctest --output-on-failure", WorkingDir: ".", Succeeded: true},
+			},
+		}
+		for i := 0; i < codingSubAgentExploreMidWaveRepeatReadLimit; i++ {
+			cb.noteWaveFileRead("build/Testing/Temporary/LastTest.log")
+		}
+		cb.TurnIterationCeiling(20)
+		if nudge := cb.pendingMidWaveExplorationNudge(); nudge != "" {
+			t.Fatalf("verify wave with new commands must not get read-only convergence nudge, got %q", nudge)
+		}
+	})
+
 	t.Run("observed files read includes windowed seenReadFiles for compaction", func(t *testing.T) {
 		cb := &codingSubAgentCallbacks{
 			subagent: &CodingSubAgent{projectPath: t.TempDir(), nestDepth: 1, role: codingRoleExplorer},

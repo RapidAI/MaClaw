@@ -2748,8 +2748,19 @@ func (c *codingSubAgentCallbacks) pendingReadOnlyMidWaveNudge() string {
 		c.mu.Unlock()
 		return ""
 	}
+	// Mirror explorationWaveIsStalled: a verify/check wave actively executing
+	// new commands (builds, tests, probes) is making real progress and must
+	// not be nudged to stop early.
+	if uniqueCodingCommandsCount(c.commandsRun) > c.waveCommandsWatermark {
+		c.mu.Unlock()
+		return ""
+	}
 	lastIter := c.lastLoopIteration
-	waveReads := c.waveReadCalls
+	searchCalls := len(c.searchesRun) - c.waveSearchesWatermark
+	if searchCalls < 0 {
+		searchCalls = 0
+	}
+	readSearchCalls := c.waveReadCalls + searchCalls
 	compactedInWave := c.compactor != nil && c.compactor.compactionCount > c.waveCompactionsWatermark
 	var topFile string
 	var topCount int
@@ -2760,11 +2771,13 @@ func (c *codingSubAgentCallbacks) pendingReadOnlyMidWaveNudge() string {
 		}
 	}
 	wantRepeat := lastIter >= codingSubAgentMidWaveRepeatReadMinIdle && topCount >= codingSubAgentExploreMidWaveRepeatReadLimit
-	wantCompactionChurn := compactedInWave && waveReads >= codingSubAgentExploreChurnCalls
+	wantCompactionChurn := compactedInWave && readSearchCalls >= codingSubAgentExploreChurnCalls
 	if !wantRepeat && !wantCompactionChurn {
 		c.mu.Unlock()
 		return ""
 	}
+	log.Printf("[coding-subagent-compaction] re_read_after_compact compacted_in_wave=%v top_file=%q top_count=%d read_search_calls=%d",
+		compactedInWave, topFile, topCount, readSearchCalls)
 	c.exploreMidWaveNudgeSent = true
 	c.mu.Unlock()
 	lang := c.codingResponseLanguage()
@@ -2772,7 +2785,7 @@ func (c *codingSubAgentCallbacks) pendingReadOnlyMidWaveNudge() string {
 		log.Printf("[coding-subagent] read-only mid-wave convergence nudge injected (top_read=%q x%d, iter=%d)", topFile, topCount, lastIter)
 		return codingSubAgentExploreMidWaveNudgeForLang(lang, topFile, topCount, compactedInWave)
 	}
-	log.Printf("[coding-subagent] read-only post-compaction convergence nudge injected (wave_reads=%d, iter=%d)", waveReads, lastIter)
+	log.Printf("[coding-subagent] read-only post-compaction convergence nudge injected (read_search_calls=%d, iter=%d)", readSearchCalls, lastIter)
 	return codingSubAgentExploreMidWaveNudgeForLang(lang, "", 0, true)
 }
 
@@ -4240,24 +4253,36 @@ func (c *codingSubAgentCallbacks) ProjectToolResult(name string, result agent.To
 		return result.Result
 	}
 	toolName := canonicalCodingSubAgentToolName(name)
-	// Document readers have their own offset-based paging contract. Preserve a
-	// larger context-aware page instead of applying the code-oriented line
-	// reducer used for ordinary read_file results.
-	if toolName == "read_document" || toolName == "office" {
-		sessionKey := ""
-		if c != nil && c.subagent != nil && c.subagent.handler != nil {
-			sessionKey = c.subagent.handler.currentRuntimeOrLegacyPolicyOwnerID()
-		}
-		contextTokens := 0
-		if c != nil && c.subagent != nil {
-			contextTokens = c.subagent.cfg.EffectiveContextTokens()
-		}
-		proj, err := agent.ProjectToolResultWithContext(toolName, sessionKey, result.Result, contextTokens)
-		if err == nil || proj.Preview != "" {
-			if c != nil {
-				noteSpilledCodingToolResult(&c.spilledToolResultReader, proj.Preview)
+	// Paginated readers (read_file, read_document, office, read_tool_result,
+	// web_fetch, knowledge_search) have their own paging/windowing contracts
+	// registered in agent.ToolResultBudgetClassFor. Project them with the
+	// shared context-aware budget (matching remoteCodingCallbacks) instead of
+	// the 4 KiB generic cap, which otherwise slices a 200-line read_file down
+	// to ~43 lines (multiplying round-trips and triggering compaction-amnesia
+	// loops) and re-spills read_tool_result pages back into another handle.
+	// Codegraph JSON surveys returned through read_file keep the dedicated
+	// codegraph projector below.
+	if !codegraphToolResult(result.Result) {
+		switch agent.ToolResultBudgetClassFor(toolName) {
+		case agent.ToolResultBudgetDocument,
+			agent.ToolResultBudgetToolResultRead,
+			agent.ToolResultBudgetWebFetch,
+			agent.ToolResultBudgetKnowledgeRead:
+			sessionKey := ""
+			if c != nil && c.subagent != nil && c.subagent.handler != nil {
+				sessionKey = c.subagent.handler.currentRuntimeOrLegacyPolicyOwnerID()
 			}
-			return proj.Preview
+			contextTokens := 0
+			if c != nil && c.subagent != nil {
+				contextTokens = c.subagent.cfg.EffectiveContextTokens()
+			}
+			proj, err := agent.ProjectToolResultWithContext(toolName, sessionKey, result.Result, contextTokens)
+			if err == nil || proj.Preview != "" {
+				if c != nil {
+					noteSpilledCodingToolResult(&c.spilledToolResultReader, proj.Preview)
+				}
+				return proj.Preview
+			}
 		}
 	}
 	if toolName == "computer_observe" {
@@ -7722,6 +7747,9 @@ func (c *codingSubAgentCallbacks) getFilesRead() []string {
 // so edit snapshots are not populated). Used by compaction so the model sees
 // all already-inspected files instead of re-reading them after compaction.
 func (c *codingSubAgentCallbacks) getObservedFilesRead() []string {
+	if c == nil {
+		return nil
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	seen := make(map[string]struct{}, len(c.filesRead)+len(c.seenReadFiles))

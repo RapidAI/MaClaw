@@ -16,6 +16,8 @@ const (
 	semanticTrustedKnowledgeReadImplementation = "trusted-knowledge-read-v1"
 	semanticTrustedKnowledgeReadLimit          = 8
 	semanticTrustedKnowledgeReadTimeout        = 10 * time.Second
+	semanticTrustedKnowledgeMinScore           = 0.25
+	semanticTrustedKnowledgeMaxProjectionBytes = 6 * 1024
 )
 
 func semanticUnpublishedLegacyKnowledgeReadProvider(registered RegisteredTool) bool {
@@ -114,6 +116,9 @@ func (h *IMMessageHandler) readTrustedKnowledge(principalID, query string) (stri
 	owned := make([]knowledge.SearchResult, 0, len(results))
 	isDesktop := trustedDesktopPrincipal(principalID)
 	for _, item := range results {
+		if item.Score > 0 && item.Score < semanticTrustedKnowledgeMinScore {
+			continue
+		}
 		if trustedKnowledgeSourceOwned(item.Source, principalID) || (isDesktop && strings.TrimSpace(item.LibraryID) != "") {
 			owned = append(owned, item)
 		}
@@ -152,6 +157,10 @@ func semanticTrustedKnowledgeReadProjectionWithAssets(results []knowledge.Search
 	var b strings.Builder
 	fmt.Fprintf(&b, "Found %d knowledge hits:\n", len(projected))
 	for i, item := range projected {
+		if b.Len() >= semanticTrustedKnowledgeMaxProjectionBytes {
+			fmt.Fprintf(&b, "\n... (其余 %d 条低优先级命中已省略)", len(projected)-i)
+			break
+		}
 		title := strings.TrimSpace(item.CardTitle)
 		if title == "" {
 			title = strings.TrimSpace(item.Source.Title)
@@ -164,6 +173,21 @@ func semanticTrustedKnowledgeReadProjectionWithAssets(results []knowledge.Search
 		}
 		fmt.Fprintf(&b, "%d. %s\n", i+1, title)
 		if body := strings.TrimSpace(knowledge.SearchEvidenceText(item)); body != "" && body != title {
+			remaining := semanticTrustedKnowledgeMaxProjectionBytes - b.Len()
+			if remaining <= 0 {
+				fmt.Fprintf(&b, "\n... (其余 %d 条低优先级命中已省略)", len(projected)-i)
+				break
+			}
+			if len(body) > remaining {
+				runes := []rune(body)
+				capRunes := remaining / 3
+				if capRunes < 40 {
+					capRunes = 40
+				}
+				if len(runes) > capRunes {
+					body = string(runes[:capRunes]) + "..."
+				}
+			}
 			fmt.Fprintf(&b, "   %s\n", body)
 		}
 		if assetBaseDir != "" && (item.NodeType == knowledge.NodeTypeImage || item.Source.Kind == knowledge.SourceKindImage) {

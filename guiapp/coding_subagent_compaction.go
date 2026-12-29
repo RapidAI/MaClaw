@@ -1,12 +1,16 @@
 package guiapp
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log"
+	"net/http"
 	"strings"
 	"sync/atomic"
+	"time"
 
+	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/agent"
 	"github.com/RapidAI/CodeClaw/corelib/llm"
 	"github.com/RapidAI/CodeClaw/corelib/toolresult"
@@ -39,29 +43,26 @@ const (
 	subAgentCompactionTriggerRatio = 0.75
 
 	// subAgentHandoffTriggerRatio is the coding/all flag threshold.
-	subAgentHandoffTriggerRatio = 0.45
+	subAgentHandoffTriggerRatio = 0.65
 
 	// subAgentCompactionMaxTriggerTokens caps proactive mid-task compaction on
-	// huge-context models (e.g. 256K-800K) so coding loops compact stale file
-	// reads/tool outputs around 64K (or 48K under handoff mode) instead of
-	// running at 200K-480K tokens.
-	subAgentCompactionMaxTriggerTokens = 64_000
-	subAgentHandoffMaxTriggerTokens    = 48_000
+	// huge-context models (e.g. 256K-800K) after Stage 1 micro-compaction has
+	// already folded stale file/bash outputs.
+	subAgentCompactionMaxTriggerTokens = 96_000
+	subAgentHandoffMaxTriggerTokens    = 72_000
 
 	// subAgentCompactionMaxKeepTokens caps the fitted recent window on huge
-	// models so Compact actually shrinks back below the trigger instead of
-	// allowing 30% of 640K (= 192K) to stay inline and defeat the 64K cap.
-	subAgentCompactionMaxKeepTokens = 24_000
-	subAgentHandoffMaxKeepTokens    = 16_000
+	// models so Compact shrinks cleanly below the trigger while preserving
+	// enough recent coding context.
+	subAgentCompactionMaxKeepTokens = 36_000
+	subAgentHandoffMaxKeepTokens    = 28_000
 
 	// Read-only exploration/review/verify tasks lose verbatim evidence on
-	// every compaction (no filesystem edits reflect completed work). On ~102K
-	// windows such as deepseek-v4-flash, slightly higher caps avoid thrashing
-	// compaction every ~45s while still leaving 26K+ output headroom.
-	subAgentReadOnlyMaxTriggerTokens        = 76_000
-	subAgentReadOnlyHandoffMaxTriggerTokens = 60_000
-	subAgentReadOnlyMaxKeepTokens           = 32_000
-	subAgentReadOnlyHandoffMaxKeepTokens    = 20_000
+	// every compaction (no filesystem edits reflect completed work).
+	subAgentReadOnlyMaxTriggerTokens        = 108_000
+	subAgentReadOnlyHandoffMaxTriggerTokens = 84_000
+	subAgentReadOnlyMaxKeepTokens           = 40_000
+	subAgentReadOnlyHandoffMaxKeepTokens    = 32_000
 
 	// subAgentCompactionHysteresisTokens guarantees headroom above the kept
 	// fixed base (system + user task prompt) + recent tail so a large coding
@@ -72,7 +73,7 @@ const (
 	subAgentCompactionRecencyWindow = 5
 
 	// subAgentHandoffRecencyWindow is the live tail when the handoff flag is on.
-	subAgentHandoffRecencyWindow = 2
+	subAgentHandoffRecencyWindow = 4
 
 	// subAgentCompactionMarker is the flag-off summary lead. A later compact
 	// replaces the previous block instead of appending another one.
@@ -132,6 +133,8 @@ type SubAgentCompactor struct {
 	sessionKey        string
 	onSpill           func(string)
 	taskPrompt        string
+	summarizeFn       func(string) string
+	lastSummaryMode   string
 }
 
 // SetTaskPrompt records the current turn's authoritative user prompt so
@@ -334,7 +337,7 @@ func (c *SubAgentCompactor) keepTokenCap() int {
 	maxKeep := subAgentCompactionMaxKeepTokens
 	readOnly := c.isReadOnlyTask()
 	if agent.HandoffMemoCoding() {
-		keepTokens = window * 15 / 100
+		keepTokens = window * 25 / 100
 		maxKeep = subAgentHandoffMaxKeepTokens
 		if readOnly {
 			maxKeep = subAgentReadOnlyHandoffMaxKeepTokens
@@ -462,6 +465,61 @@ func codingPromptFill(prev, next, window int) int {
 		return prev
 	}
 	return next
+}
+
+// MicroCompact performs Stage 1 batch folding of older large tool outputs
+// (read_file, bash, grep, etc.) at ~55%-60% of the window before Stage 2 full
+// compaction. It preserves all assistant reasoning/tool_calls, clears stale
+// prompt pressure when it shrinks under Stage 2's trigger, and intentionally
+// never increments compactionCount or triggers stalled.
+func (c *SubAgentCompactor) MicroCompact(conversation []interface{}) ([]interface{}, bool) {
+	if c == nil || c.stalled || len(conversation) < 6 {
+		return conversation, false
+	}
+	window := c.triggerWindow()
+	if window <= 0 {
+		return conversation, false
+	}
+	microCap := 60_000
+	if c.isReadOnlyTask() {
+		microCap = 68_000
+	}
+	microTrigger := int(float64(window) * 0.58)
+	if microTrigger > microCap {
+		microTrigger = microCap
+	}
+	if stage2 := c.effectiveTriggerThreshold(conversation); stage2 > 0 && microTrigger >= stage2 {
+		microTrigger = stage2 * 4 / 5
+	}
+	beforeTokens := estimateConversationTokensForSubAgent(conversation)
+	_, known := c.contextLimit()
+	overPrompt := known && c.lastPromptTokens >= microTrigger
+	if !c.forceCompact && !overPrompt && beforeTokens < microTrigger {
+		return conversation, false
+	}
+	pruned, didPrune := agent.FoldOldToolOutputs(conversation, agent.FoldToolOutputsOptions{
+		KeepRecentGroups: 6,
+		MinPayloadBytes:  1024,
+	})
+	if !didPrune {
+		return conversation, false
+	}
+	afterTokens := estimateConversationTokensForSubAgent(pruned)
+	if afterTokens >= beforeTokens {
+		return conversation, false
+	}
+	c.sealedEstimate = 0
+	c.forceCompact = false
+	if afterTokens <= c.effectiveTriggerThreshold(pruned) {
+		c.lastPromptTokens = 0
+	}
+	savedPct := 0
+	if beforeTokens > 0 {
+		savedPct = (beforeTokens - afterTokens) * 100 / beforeTokens
+	}
+	log.Printf("[coding-subagent-compaction] stage=micro before=%d after=%d saved_pct=%d%%",
+		beforeTokens, afterTokens, savedPct)
+	return pruned, true
 }
 
 // Compact performs in-place compaction of the conversation.
@@ -681,9 +739,16 @@ func (c *SubAgentCompactor) finishCompact(before, after []interface{}, middle in
 		c.lastPromptTokens = 0
 	}
 	c.compactionCount++
-	log.Printf("[coding-subagent-compaction] triggering compaction #%d (conversation_len=%d)", c.compactionCount, len(before))
-	log.Printf("[coding-subagent-compaction] compacted: %d -> %d entries (middle=%d summarized)",
-		len(before), len(after), middle)
+	savedPct := 0
+	if beforeTokens > 0 {
+		savedPct = (beforeTokens - afterTokens) * 100 / beforeTokens
+	}
+	summaryMode := c.lastSummaryMode
+	if summaryMode == "" {
+		summaryMode = "static_fallback"
+	}
+	log.Printf("[coding-subagent-compaction] stage=full compaction=#%d summary_mode=%s before=%d after=%d saved_pct=%d%% entries=%d->%d middle=%d",
+		c.compactionCount, summaryMode, beforeTokens, afterTokens, savedPct, len(before), len(after), middle)
 	return after
 }
 
@@ -913,6 +978,18 @@ func (c *SubAgentCompactor) buildCompactionSummary(middleSection []interface{}, 
 		b.WriteString("这是一个只读探查/复核任务，没有文件系统修改。此前收集的关键证据与进度摘要如下，请不要重复从头读取已检查过的文件。\n\n")
 	}
 
+	c.lastSummaryMode = "static_fallback"
+	if c.summarizeFn != nil && len(middleSection) > 0 {
+		if prompt := buildSubAgentSemanticHandoffPrompt(middleSection); prompt != "" {
+			if sem := strings.TrimSpace(c.summarizeFn(prompt)); sem != "" && !compactionSummaryUnusable(sem, "") {
+				b.WriteString("## 语义交接摘要\n")
+				b.WriteString(sem)
+				b.WriteString("\n\n")
+				c.lastSummaryMode = "llm"
+			}
+		}
+	}
+
 	// File anchors. Read paths accumulate with any list already written
 	// into the task message by an earlier compaction.
 	readFiles := mergeSubAgentPaths(callStringList(c.filesReadFn), filePathsFromSection(taskContent, "已读取文件"))
@@ -1003,27 +1080,31 @@ func (c *SubAgentCompactor) buildCompactionSummary(middleSection []interface{}, 
 		}
 	}
 
-	// For read-only exploration tasks, preserve prior assistant notes/findings
-	// and failed tool calls (e.g. non-existent paths, invalid regexes) across
-	// compactions so the explorer accumulates knowledge instead of forgetting
-	// everything and re-reading the same files after every compaction.
-	if !expectsMutation {
-		notes := collectReadOnlyCompactionNotes(taskContent, middleSection, 8, 220)
-		if len(notes) > 0 {
-			b.WriteString("## 此前已记录的探查结论与笔记\n")
-			for _, n := range notes {
-				b.WriteString(fmt.Sprintf("- %s\n", n))
-			}
-			b.WriteString("\n")
+	// Preserve prior assistant notes/findings and failed tool calls (e.g.
+	// non-existent paths, invalid regexes, unmatched edit_file targets) across
+	// compactions for both read-only and mutation coding tasks so the agent
+	// accumulates conclusions instead of repeating failed reads or edits.
+	noteLimit := 8
+	failedToolLimit := 8
+	if expectsMutation {
+		noteLimit = 6
+		failedToolLimit = 6
+	}
+	notes := collectReadOnlyCompactionNotes(taskContent, middleSection, noteLimit, 220)
+	if len(notes) > 0 {
+		b.WriteString("## 此前已记录的探查结论与笔记\n")
+		for _, n := range notes {
+			b.WriteString(fmt.Sprintf("- %s\n", n))
 		}
-		failedTools := collectCompactionFailedToolCalls(taskContent, middleSection, 8, 180)
-		if len(failedTools) > 0 {
-			b.WriteString("## 此前已失败的工具调用（勿重复探测）\n")
-			for _, ft := range failedTools {
-				b.WriteString(fmt.Sprintf("- %s\n", ft))
-			}
-			b.WriteString("\n")
+		b.WriteString("\n")
+	}
+	failedTools := collectCompactionFailedToolCalls(taskContent, middleSection, failedToolLimit, 180)
+	if len(failedTools) > 0 {
+		b.WriteString("## 此前已失败的工具调用（勿重复探测）\n")
+		for _, ft := range failedTools {
+			b.WriteString(fmt.Sprintf("- %s\n", ft))
 		}
+		b.WriteString("\n")
 	}
 
 	// Middle section statistics
@@ -1109,12 +1190,19 @@ func looksLikeCompactionFailedToolResult(fullText, firstLine string) bool {
 		"invalid regex:",
 		"no navigation matches for",
 		"error: tool call ",
+		"edit_file failed",
+		"edit failed:",
+		"old_string not found",
+		"target not found",
+		"multiple matches",
+		"write_file failed",
+		"permission denied",
 	} {
 		if strings.HasPrefix(lowerFirst, prefix) {
 			return true
 		}
 	}
-	// Only match substring OS errors on short error-only tool responses.
+	// Only match substring OS/edit errors on short error-only tool responses.
 	if len(fullText) > 600 {
 		return false
 	}
@@ -1123,6 +1211,12 @@ func looksLikeCompactionFailedToolResult(fullText, firstLine string) bool {
 		"cannot find the path specified",
 		"cannot find the file specified",
 		"路径不存在或无法访问",
+		"未找到目标",
+		"匹配到多处",
+		"old_string not found",
+		"access is denied",
+		"permission denied",
+		"read-only file system",
 	} {
 		if strings.Contains(lowerFirst, marker) {
 			return true
@@ -1301,10 +1395,16 @@ func (h *codingSubAgentHooks) TransformConversation(conversation []interface{}) 
 			}
 		}
 	}
-	if !didCollapse && h != nil && h.compactor != nil && h.compactor.ShouldCompact(out) {
-		if compacted := h.compactor.Compact(out); compacted != nil {
-			out = compacted
+	if !didCollapse && h != nil && h.compactor != nil {
+		if pruned, didPrune := h.compactor.MicroCompact(out); didPrune {
+			out = pruned
 			changed = true
+		}
+		if h.compactor.ShouldCompact(out) {
+			if compacted := h.compactor.Compact(out); compacted != nil {
+				out = compacted
+				changed = true
+			}
 		}
 	}
 	if h != nil && h.midWaveNudgeFn != nil {
@@ -1372,6 +1472,7 @@ func (s *CodingSubAgent) buildLoopHooks(cb *codingSubAgentCallbacks) *codingSubA
 	}
 	if s != nil && s.handler != nil {
 		compactor.sessionKey = s.handler.currentRuntimeOrLegacyPolicyOwnerID()
+		compactor.summarizeFn = makeBoundedCodingCompactionSummarizer(s.handler)
 	}
 	if cb != nil {
 		compactor.onSpill = func(preview string) {
@@ -1689,4 +1790,72 @@ func filterSubAgentAssistantCalls(assistant interface{}, keptTools []interface{}
 	default:
 		return assistant, false
 	}
+}
+
+const subAgentSemanticHandoffPromptPrefix = `你是编程任务上下文交接摘要器。请根据以下被压缩的历史执行片段，输出一份精炼、准确的结构化编程交接单（总字数不超过 600 字），严格使用以下 5 个标题：
+1. **当前目标与验收标准**
+2. **已确认根因与关键代码位置**（精确到文件与符号/行号）
+3. **已修改文件与变更意图**
+4. **已尝试但失败的路径（Dead Ends）**
+5. **下一步精确动作**
+
+要求：直接引用精确的文件路径、函数名和报错信息；不要粘贴原始文件内容或冗长日志。
+
+待压缩片段：
+`
+
+func buildSubAgentSemanticHandoffPrompt(middleSection []interface{}) string {
+	var b strings.Builder
+	for _, msg := range middleSection {
+		role := subAgentMsgRole(msg)
+		text := strings.TrimSpace(agent.StripThinkingTags(subAgentMsgText(msg)))
+		if text == "" {
+			continue
+		}
+		if role == "tool" {
+			text = truncateRunesForSubAgent(text, 240)
+		} else {
+			text = truncateRunesForSubAgent(text, 400)
+		}
+		b.WriteString("[")
+		b.WriteString(role)
+		b.WriteString("] ")
+		b.WriteString(text)
+		b.WriteString("\n")
+		if b.Len() >= 12000 {
+			break
+		}
+	}
+	material := strings.TrimSpace(b.String())
+	if material == "" {
+		return ""
+	}
+	return subAgentSemanticHandoffPromptPrefix + truncateRunesForSubAgent(material, 6000)
+}
+
+func makeBoundedCodingCompactionSummarizer(h *IMMessageHandler) func(string) string {
+	if h == nil {
+		return nil
+	}
+	return func(prompt string) string {
+		if h == nil || h.client == nil {
+			return ""
+		}
+		return summarizeSubAgentHandoff(h.getMaclawLLMConfig(), h.client, prompt)
+	}
+}
+
+func summarizeSubAgentHandoff(cfg corelib.MaclawLLMConfig, client *http.Client, prompt string) string {
+	if client == nil || strings.TrimSpace(cfg.URL) == "" || strings.TrimSpace(cfg.Model) == "" || strings.TrimSpace(prompt) == "" {
+		return ""
+	}
+	msgs := []interface{}{
+		map[string]string{"role": "user", "content": prompt},
+	}
+	ctx := llm.WithRequestTrace(context.Background(), llm.RequestTrace{Caller: "coding-subagent-compaction-summary"})
+	res, err := doSimpleLLMRequest(ctx, attachLightweightHubHint(cfg, llm.TaskSummary), msgs, client, 4*time.Second)
+	if err != nil || res == nil || compactionSummaryUnusable(res.Content, res.FinishReason) {
+		return ""
+	}
+	return strings.TrimSpace(res.Content)
 }
