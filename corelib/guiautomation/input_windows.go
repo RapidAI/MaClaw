@@ -129,11 +129,8 @@ func sendMouseAbsoluteMove(x, y int) error {
 		vw = systemMetric(smCXScreen)
 		vh = systemMetric(smCYScreen)
 	}
-	if vw <= 1 {
-		vw = 1
-	}
-	if vh <= 1 {
-		vh = 1
+	if vw < 2 || vh < 2 {
+		return fmt.Errorf("SendInput mouse: invalid screen size %dx%d", vw, vh)
 	}
 	dx := int32(math.Round(float64(x-vx) * 65535.0 / float64(vw-1)))
 	dy := int32(math.Round(float64(y-vy) * 65535.0 / float64(vh-1)))
