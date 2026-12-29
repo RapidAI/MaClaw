@@ -3179,16 +3179,18 @@ if (typeof I18N_ZH !== 'undefined') {
       : '';
     return '<div><label for="llmPrvAuth">' + esc(t('fieldAuth')) + '</label><select id="llmPrvAuth" onchange="onProviderAuthChange()">' + options + '</select></div>'
       + '<div id="llmPrvWorkBuddy" class="grid-span-all" hidden>'
-      + '<div style="display:flex;gap:8px;align-items:center;margin-bottom:8px;">'
-      + '<button class="btn-ghost" type="button" id="llmPrvOAuthModeLogin" onclick="setProviderOAuthInputMode(\'login\')">OAuth 授权登录</button>'
-      + '<button class="btn-ghost" type="button" id="llmPrvOAuthModeManual" onclick="setProviderOAuthInputMode(\'manual\')">手工输入 Token</button>'
+      + '<div role="radiogroup" aria-label="凭据获取方式" style="display:flex;gap:16px;align-items:center;margin-bottom:10px;font-size:13px;">'
+      + '<label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;margin:0;font-weight:500;">'
+      + '<input type="radio" name="llmPrvOAuthMode" id="llmPrvOAuthModeLogin" value="login" checked onchange="setProviderOAuthInputMode(\'login\')" style="width:auto;margin:0;"> OAuth 授权登录</label>'
+      + '<label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;margin:0;font-weight:500;">'
+      + '<input type="radio" name="llmPrvOAuthMode" id="llmPrvOAuthModeManual" value="manual" onchange="setProviderOAuthInputMode(\'manual\')" style="width:auto;margin:0;"> 手工输入 Token</label>'
       + refreshBtn
       + '</div>'
       + '<div id="llmPrvOAuthLoginBox">'
       + '<div class="hint">' + esc(t('vendorHint')) + '</div>'
       + '<div class="provider-model-tools"><button class="btn-ghost provider-probe-btn" type="button" id="llmPrvWorkBuddyLogin" onclick="startWorkBuddyLogin()">' + esc(t('vendorLogin')) + '</button></div>'
       + '<div id="llmPrvWorkBuddyStatus" class="provider-probe-status"></div>'
-      + '<div id="llmPrvOAuthCodeRow" class="provider-model-tools" style="margin-top:8px;" hidden>'
+      + '<div id="llmPrvOAuthCodeRow" class="provider-model-tools" style="display:none;margin-top:8px;" hidden>'
       + '<input id="llmPrvOAuthCode" placeholder="粘贴浏览器跳转后的回调 URL 或授权码" autocomplete="off">'
       + '<button class="btn-ghost provider-probe-btn" type="button" id="llmPrvOAuthSubmit" onclick="submitProviderOAuthCode()">提交授权码</button></div>'
       + '<div id="llmPrvWorkBuddyChoices" class="provider-model-results"></div>'
@@ -3202,16 +3204,22 @@ if (typeof I18N_ZH !== 'undefined') {
       + '<div><label for="llmPrvManualEmail">账号标识（可选）</label><input id="llmPrvManualEmail" value="' + esc(p && p.oauth_email ? p.oauth_email : '') + '"></div>'
       + '</div></div></div>';
   }
+  function setProviderOAuthCodeRowVisible(visible) {
+    var codeRow = document.getElementById('llmPrvOAuthCodeRow');
+    if (!codeRow) return;
+    codeRow.hidden = !visible;
+    codeRow.style.display = visible ? 'flex' : 'none';
+  }
   window.setProviderOAuthInputMode = function(mode) {
     var isManual = mode === 'manual';
     var loginBox = document.getElementById('llmPrvOAuthLoginBox');
     var manualBox = document.getElementById('llmPrvOAuthManualBox');
     if (loginBox) loginBox.hidden = isManual;
     if (manualBox) manualBox.hidden = !isManual;
-    var loginBtn = document.getElementById('llmPrvOAuthModeLogin');
-    var manualBtn = document.getElementById('llmPrvOAuthModeManual');
-    if (loginBtn) loginBtn.className = isManual ? 'btn-ghost' : 'btn-primary';
-    if (manualBtn) manualBtn.className = isManual ? 'btn-primary' : 'btn-ghost';
+    var loginRadio = document.getElementById('llmPrvOAuthModeLogin');
+    var manualRadio = document.getElementById('llmPrvOAuthModeManual');
+    if (loginRadio) loginRadio.checked = !isManual;
+    if (manualRadio) manualRadio.checked = isManual;
   };
   window.refreshProviderOAuthToken = async function(id) {
     try {
@@ -3294,7 +3302,6 @@ if (typeof I18N_ZH !== 'undefined') {
     if (!preset) return;
     var status = document.getElementById('llmPrvWorkBuddyStatus');
     var button = document.getElementById('llmPrvWorkBuddyLogin');
-    var codeRow = document.getElementById('llmPrvOAuthCodeRow');
     stopWorkBuddyLoginPoll();
     var gen = workBuddyPollGen;
     var baseEndpoint = preset.unified ? '/api/admin/llm/providers/oauth/login' : ('/api/admin/llm/providers/' + preset.slug + '/login');
@@ -3304,7 +3311,7 @@ if (typeof I18N_ZH !== 'undefined') {
     }
     workBuddyModels = [];
     renderWorkBuddyModelChoices();
-    if (codeRow) codeRow.hidden = true;
+    setProviderOAuthCodeRowVisible(false);
     if (status) status.textContent = t('vendorWaiting');
     if (button) button.disabled = true;
     try {
@@ -3325,7 +3332,7 @@ if (typeof I18N_ZH !== 'undefined') {
       } else if (status) {
         status.textContent = msg;
       }
-      if (codeRow) codeRow.hidden = !started.needs_callback_paste;
+      setProviderOAuthCodeRowVisible(!!started.needs_callback_paste);
       pollWorkBuddyLogin(gen, baseEndpoint);
     } catch (e) {
       if (status) status.textContent = t('vendorFailed') + ': ' + e.message;
@@ -3349,8 +3356,7 @@ if (typeof I18N_ZH !== 'undefined') {
       renderWorkBuddyModelChoices();
       if (data.default_model && !val('llmPrvModels')) setCSVValues('llmPrvModels', [data.default_model]);
       if (status) status.textContent = t('vendorReady');
-      var codeRow = document.getElementById('llmPrvOAuthCodeRow');
-      if (codeRow) codeRow.hidden = true;
+      setProviderOAuthCodeRowVisible(false);
       var loginBtn = document.getElementById('llmPrvWorkBuddyLogin');
       if (loginBtn) loginBtn.disabled = false;
     } catch (e) {
@@ -3376,8 +3382,7 @@ if (typeof I18N_ZH !== 'undefined') {
           if (data.catalog_warning || data.warning) note += ' ' + t('vendorCatalogWarn');
           if (status) status.textContent = note;
           if (button) button.disabled = false;
-          var codeRow = document.getElementById('llmPrvOAuthCodeRow');
-          if (codeRow) codeRow.hidden = true;
+          setProviderOAuthCodeRowVisible(false);
           return;
         }
         if (data.status === 'error') {

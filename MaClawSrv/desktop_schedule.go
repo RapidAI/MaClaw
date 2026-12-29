@@ -1182,7 +1182,11 @@ func desktopBotScheduleTurnText(task *scheduler.ScheduledTask, noDesktop bool, l
 	if last = strings.TrimSpace(last); last != "" {
 		text += "\n上一轮你已经告诉过这个人：\n" + last
 	}
-	return text + "\n" + desktopScheduleDeliverEachTurn
+	text += "\n" + desktopScheduleDeliverEachTurn
+	if task != nil && strings.TrimSpace(task.ID) != "" {
+		text += "\n如果当前定时任务（ID: " + strings.TrimSpace(task.ID) + "）只是为等待条件恢复而设的一次性补做/重试任务，且目标已在上一轮或本轮全部完成，请调用 manage_schedule(action=\"delete\", id=\"" + strings.TrimSpace(task.ID) + "\") 删除它，避免反复重跑已完成的一次性工作；若是常规周期巡检或定期播报，则保留该任务。"
+	}
+	return text
 }
 
 // desktopScheduleLastRoundText is what the person was told last time. The

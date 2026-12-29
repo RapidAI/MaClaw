@@ -873,16 +873,18 @@
       + '<div class="bot-field" id="botLLMPKeyField"><label id="botLLMPKeyLabel" for="botLLMPKey"></label><input id="botLLMPKey" type="password" autocomplete="new-password">'
       + '<p class="bot-field-note" id="botLLMPKeyHint"></p></div>'
       + '<div class="bot-field bot-field-wide" id="botLLMPOAuthPanel" hidden>'
-      + '<div style="display:flex;gap:8px;align-items:center;margin-bottom:8px;">'
-      + '<button type="button" class="btn-secondary" id="botLLMPOAuthModeLogin">OAuth 登录</button>'
-      + '<button type="button" class="btn-secondary" id="botLLMPOAuthModeManual">手工输入 Token</button>'
+      + '<div role="radiogroup" aria-label="凭据获取方式" style="display:flex;gap:16px;align-items:center;margin-bottom:10px;font-size:13px;">'
+      + '<label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;margin:0;font-weight:500;text-transform:none;letter-spacing:0;">'
+      + '<input type="radio" name="botLLMPOAuthMode" id="botLLMPOAuthModeLogin" value="login" checked style="width:auto;min-height:0;margin:0;"> OAuth 登录</label>'
+      + '<label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;margin:0;font-weight:500;text-transform:none;letter-spacing:0;">'
+      + '<input type="radio" name="botLLMPOAuthMode" id="botLLMPOAuthModeManual" value="manual" style="width:auto;min-height:0;margin:0;"> 手工输入 Token</label>'
       + '</div>'
       + '<div id="botLLMPOAuthLoginBox">'
       + '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">'
       + '<button type="button" class="btn-primary" id="botLLMPOAuthStart">发起 OAuth 登录</button>'
       + '<span class="bot-field-note" id="botLLMPOAuthStatus" style="margin:0;"></span>'
       + '</div>'
-      + '<div id="botLLMPOAuthCodeRow" style="display:flex;gap:8px;margin-top:8px;" hidden>'
+      + '<div id="botLLMPOAuthCodeRow" style="display:none;gap:8px;margin-top:8px;">'
       + '<input id="botLLMPOAuthCode" placeholder="粘贴浏览器跳转后的完整回调 URL 或授权码" autocomplete="off" style="flex:1;">'
       + '<button type="button" class="btn-secondary" id="botLLMPOAuthSubmit">提交授权码</button>'
       + '</div>'
@@ -978,8 +980,8 @@
     byID('botLLMPSave').addEventListener('click', saveLLMProviderDialog);
     byID('botLLMPFetch').addEventListener('click', fetchLLMDialogModels);
     byID('botLLMPAuth').addEventListener('change', onBotLLMPAuthChange);
-    byID('botLLMPOAuthModeLogin').addEventListener('click', function () { setBotLLMPOAuthMode('login'); });
-    byID('botLLMPOAuthModeManual').addEventListener('click', function () { setBotLLMPOAuthMode('manual'); });
+    byID('botLLMPOAuthModeLogin').addEventListener('change', function () { setBotLLMPOAuthMode('login'); });
+    byID('botLLMPOAuthModeManual').addEventListener('change', function () { setBotLLMPOAuthMode('manual'); });
     byID('botLLMPOAuthStart').addEventListener('click', startBotLLMPOAuthLogin);
     byID('botLLMPOAuthSubmit').addEventListener('click', submitBotLLMPOAuthCode);
     byID('botLLMPModal').addEventListener('input', onLLMPDialogEdit);
@@ -2822,21 +2824,38 @@
   // current foreground route. The role select can move the route while the
   // provider rows stay mounted (a rebuild would drop focus), so the chips
   // travel without repainting the list.
-  function syncLLMRowChips() {
+  function llmRowTagsHTML(item, inUse) {
     var t = text();
+    var protocol = item.protocol === 'anthropic' ? 'anthropic' : (item.protocol === 'google_interactions' ? 'google_interactions' : 'openai');
+    var protoLabel = protocol === 'anthropic' ? 'Anthropic' : (protocol === 'google_interactions' ? 'Gemini' : 'OpenAI');
+    var isOAuth = item.auth_kind && item.auth_kind !== 'api_key';
+    var oauthTag = '';
+    if (isOAuth) {
+      var expLabel = '';
+      if (item.token_expires_at > 0) {
+        var remainMin = Math.floor((item.token_expires_at * 1000 - Date.now()) / 60000);
+        expLabel = remainMin <= 0 ? ' · 已过期' : (' · ' + (remainMin >= 60 ? Math.floor(remainMin / 60) + 'h' : remainMin + 'm'));
+      } else if (item.login_session_id && !item.key_set) {
+        expLabel = ' · 已授权(待保存)';
+      } else if (item.manual_access_token && !item.key_set) {
+        expLabel = ' · 已录入(待保存)';
+      }
+      oauthTag = '<span class="bot-llm-tag bot-llm-tag-ok">OAuth · ' + escapeHtml(item.auth_kind) + escapeHtml(expLabel) + '</span>';
+    }
+    return (inUse ? '<span class="bot-llm-tag bot-llm-tag-use">' + escapeHtml(t.llmTagInUse) + '</span>' : '')
+      + '<span class="bot-llm-tag">' + protoLabel + '</span>'
+      + (isOAuth ? oauthTag : (item.key_set ? '<span class="bot-llm-tag bot-llm-tag-ok">' + escapeHtml(t.llmKeySet) + '</span>' : ''));
+  }
+
+  function syncLLMRowChips() {
     var draft = llmDraft();
     var foreground = llmForegroundProvider(draft);
     (draft.providers || []).forEach(function (item) {
       var tags = byID('botLLMTags_' + item.id);
       var row = byID('botLLMRow_' + item.id);
       if (!tags && !row) return;
-      var protocol = item.protocol === 'anthropic' ? 'anthropic' : 'openai';
       var inUse = foreground === item.id;
-      if (tags) {
-        tags.innerHTML = (inUse ? '<span class="bot-llm-tag bot-llm-tag-use">' + escapeHtml(t.llmTagInUse) + '</span>' : '')
-          + '<span class="bot-llm-tag">' + (protocol === 'anthropic' ? 'Anthropic' : 'OpenAI') + '</span>'
-          + (item.key_set ? '<span class="bot-llm-tag bot-llm-tag-ok">' + escapeHtml(t.llmKeySet) + '</span>' : '');
-      }
+      if (tags) tags.innerHTML = llmRowTagsHTML(item, inUse);
       if (row) row.className = 'bot-llm-row' + (inUse ? ' bot-llm-row-active' : '');
     });
   }
@@ -2876,19 +2895,9 @@
       var id = escapeHtml(item.id);
       var protocol = item.protocol === 'anthropic' ? 'anthropic' : (item.protocol === 'google_interactions' ? 'google_interactions' : 'openai');
       var isOAuth = item.auth_kind && item.auth_kind !== 'api_key';
-      var protoLabel = protocol === 'anthropic' ? 'Anthropic' : (protocol === 'google_interactions' ? 'Gemini' : 'OpenAI');
       // The foreground route is the one chat actually uses; surface it so the
       // administrator can tell a parked provider from the active one.
       var inUse = draft.current === item.id;
-      var oauthTag = '';
-      if (isOAuth) {
-        var expLabel = '';
-        if (item.token_expires_at > 0) {
-          var remainMin = Math.floor((item.token_expires_at * 1000 - Date.now()) / 60000);
-          expLabel = remainMin <= 0 ? ' · 已过期' : (' · ' + (remainMin >= 60 ? Math.floor(remainMin / 60) + 'h' : remainMin + 'm'));
-        }
-        oauthTag = '<span class="bot-llm-tag bot-llm-tag-ok">OAuth · ' + escapeHtml(item.auth_kind) + escapeHtml(expLabel) + '</span>';
-      }
       var refreshBtn = (isOAuth && item.supports_refresh && item.has_refresh_token)
         ? '<button type="button" class="btn-secondary" id="botLLMRefresh_' + id + '">刷新Token</button>'
         : '';
@@ -2898,10 +2907,7 @@
         + '<strong class="bot-llm-row-name" id="botLLMUse_' + id + '">' + escapeHtml(item.name || t.llmName) + '</strong>'
         + '<span class="bot-llm-row-url">' + escapeHtml(item.url) + (item.account_label ? ' · ' + escapeHtml(item.account_label) : '') + '</span>'
         + '</span>'
-        + '<span class="bot-llm-tags" id="botLLMTags_' + id + '">'
-        + (inUse ? '<span class="bot-llm-tag bot-llm-tag-use">' + escapeHtml(t.llmTagInUse) + '</span>' : '')
-        + '<span class="bot-llm-tag">' + protoLabel + '</span>'
-        + (isOAuth ? oauthTag : (item.key_set ? '<span class="bot-llm-tag bot-llm-tag-ok">' + escapeHtml(t.llmKeySet) + '</span>' : '')) + '</span>'
+        + '<span class="bot-llm-tags" id="botLLMTags_' + id + '">' + llmRowTagsHTML(item, inUse) + '</span>'
         + '<span class="bot-llm-row-actions">'
         + refreshBtn
         + '<button type="button" class="btn-secondary" id="botLLMEdit_' + id + '">' + escapeHtml(t.llmEdit) + '</button>'
@@ -2993,19 +2999,24 @@
     if (!panel || !item) return;
     if (panel._llmFetchBusy && panel._llmFetchBusy[id]) return;
     var url = String(item.url || '').trim();
-    var key = String(item.key || '').trim();
+    var isOAuth = item.auth_kind && item.auth_kind !== 'api_key';
+    var key = isOAuth ? String(item.manual_access_token || item.key || '').trim() : String(item.key || '').trim();
+    var sessionId = isOAuth ? String(item.login_session_id || '').trim() : '';
+    var proto = item.protocol === 'anthropic' ? 'anthropic' : (item.protocol === 'google_interactions' ? 'google_interactions' : 'openai');
     if (!validServiceUrl(url)) {
       showToast(text().llmBadURL, 'error');
       return;
     }
-    if (!key && !item.key_set) {
+    if (!key && !item.key_set && !sessionId && proto !== 'google_interactions') {
       showToast(text().llmFetchNeedURL, 'error');
       return;
     }
     var body = {
-      protocol: item.protocol === 'anthropic' ? 'anthropic' : 'openai',
+      protocol: proto,
       url: url
     };
+    if (isOAuth) body.auth_kind = String(item.auth_kind);
+    if (sessionId) body.login_session_id = sessionId;
     if (item.key_set) body.provider_id = id;
     if (key) body.key = key;
     panel._llmFetchBusy = panel._llmFetchBusy || {};
@@ -3091,7 +3102,6 @@
       + '<input id="botLLMRoleModel_' + key + '" list="botLLMRoleModelList_' + key + '" value="' + value + '" placeholder="' + escapeHtml(placeholder) + '" autocomplete="off" spellcheck="false"' + disabled + '>'
       + '<datalist id="botLLMRoleModelList_' + key + '">' + options + '</datalist>'
       + fetch
-      + roleVisionHTML(draft, key, state.official)
       + '</div>';
   }
 
@@ -3434,6 +3444,13 @@
     if (d) d.oauthPollGen = (d.oauthPollGen || 0) + 1;
   }
 
+  function setBotLLMPOAuthCodeRowVisible(visible) {
+    var codeRow = byID('botLLMPOAuthCodeRow');
+    if (!codeRow) return;
+    codeRow.hidden = !visible;
+    codeRow.style.display = visible ? 'flex' : 'none';
+  }
+
   function setBotLLMPOAuthMode(mode) {
     var panel = byID('tab-bots');
     var d = panel && panel._llmDialog;
@@ -3443,10 +3460,10 @@
     var manualBox = byID('botLLMPOAuthManualBox');
     if (loginBox) loginBox.hidden = isManual;
     if (manualBox) manualBox.hidden = !isManual;
-    var loginBtn = byID('botLLMPOAuthModeLogin');
-    var manualBtn = byID('botLLMPOAuthModeManual');
-    if (loginBtn) loginBtn.className = isManual ? 'btn-secondary' : 'btn-primary';
-    if (manualBtn) manualBtn.className = isManual ? 'btn-primary' : 'btn-secondary';
+    var loginRadio = byID('botLLMPOAuthModeLogin');
+    var manualRadio = byID('botLLMPOAuthModeManual');
+    if (loginRadio) loginRadio.checked = !isManual;
+    if (manualRadio) manualRadio.checked = isManual;
   }
 
   function onBotLLMPAuthChange() {
@@ -3479,8 +3496,8 @@
     if (urlEl) urlEl.readOnly = !!(preset && preset.url_locked);
     var status = byID('botLLMPOAuthStatus');
     if (status) status.textContent = '';
-    var codeRow = byID('botLLMPOAuthCodeRow');
-    if (codeRow) codeRow.hidden = true;
+    setBotLLMPOAuthMode('login');
+    setBotLLMPOAuthCodeRowVisible(false);
     var modelsBox = byID('botLLMPOAuthModels');
     if (modelsBox) modelsBox.innerHTML = '';
   }
@@ -3532,8 +3549,7 @@
       } else if (status) {
         status.textContent = msg;
       }
-      var codeRow = byID('botLLMPOAuthCodeRow');
-      if (codeRow) codeRow.hidden = !started.needs_callback_paste;
+      setBotLLMPOAuthCodeRowVisible(!!started.needs_callback_paste);
       if (startBtn) startBtn.disabled = false;
       pollBotLLMPOAuthLogin(gen, d.oauthSessionId);
     }).catch(function (err) {
@@ -3562,8 +3578,7 @@
             byID('botLLMPModelList').innerHTML = data.models.map(function (m) { return '<option value="' + escapeHtml(m) + '"></option>'; }).join('');
           }
           if (status) status.textContent = '授权成功' + (data.account_label ? '（' + data.account_label + '）' : '') + '，点击保存即可生效。';
-          var codeRow = byID('botLLMPOAuthCodeRow');
-          if (codeRow) codeRow.hidden = true;
+          setBotLLMPOAuthCodeRowVisible(false);
           return;
         }
         if (data.status === 'error') {
@@ -3602,8 +3617,7 @@
       }
       if (Array.isArray(data.models) && data.models.length) renderBotLLMPOAuthModels(data.models);
       if (status) status.textContent = '授权成功，点击保存即可生效。';
-      var codeRow = byID('botLLMPOAuthCodeRow');
-      if (codeRow) codeRow.hidden = true;
+      setBotLLMPOAuthCodeRowVisible(false);
     }).catch(function (err) {
       if (btn) btn.disabled = false;
       if (status) status.textContent = '提交授权码失败：' + messageOf(err);
@@ -3674,7 +3688,7 @@
     if (byID('botLLMPManualExpires')) byID('botLLMPManualExpires').value = (item && item.manual_expires_at) ? String(item.manual_expires_at) : '';
     if (byID('botLLMPManualEmail')) byID('botLLMPManualEmail').value = (item && (item.manual_email || item.account_label)) || '';
     if (byID('botLLMPOAuthStatus')) byID('botLLMPOAuthStatus').textContent = (isOAuth && item && item.key_set) ? '已保存 OAuth 凭据（留空保持不变，或重新登录/手工更新）' : '';
-    if (byID('botLLMPOAuthCodeRow')) byID('botLLMPOAuthCodeRow').hidden = true;
+    setBotLLMPOAuthCodeRowVisible(false);
     if (byID('botLLMPOAuthCode')) byID('botLLMPOAuthCode').value = '';
     if (byID('botLLMPOAuthModels')) byID('botLLMPOAuthModels').innerHTML = '';
     var cache = item ? llmModelCacheOf(item.id) : null;
@@ -3762,7 +3776,10 @@
     var draft = llmDraft();
     var protoVal = (byID('botLLMPProtocol').value || 'openai').toLowerCase();
     if (protoVal !== 'anthropic' && protoVal !== 'google_interactions') protoVal = 'openai';
-    var authKind = (dialog.authKind && dialog.authKind !== 'api_key') ? dialog.authKind : 'api_key';
+    var selPreset = byID('botLLMPAuth') ? findBotLLMPresetById(byID('botLLMPAuth').value) : null;
+    var authKind = (selPreset && selPreset.category === 'oauth')
+      ? selPreset.auth_kind
+      : ((dialog.authKind && dialog.authKind !== 'api_key') ? dialog.authKind : 'api_key');
     var isOAuth = authKind !== 'api_key';
     var manualAccess = isOAuth && byID('botLLMPManualAccess') ? (byID('botLLMPManualAccess').value || '').trim() : '';
     var manualRefresh = isOAuth && byID('botLLMPManualRefresh') ? (byID('botLLMPManualRefresh').value || '').trim() : '';
@@ -3823,7 +3840,10 @@
     if (!panel || !modal || modal.hidden) return;
     var dialog = panel._llmDialog || { mode: 'create' };
     var url = (byID('botLLMPUrl').value || '').trim();
-    var authKind = (dialog.authKind && dialog.authKind !== 'api_key') ? dialog.authKind : 'api_key';
+    var selPreset = byID('botLLMPAuth') ? findBotLLMPresetById(byID('botLLMPAuth').value) : null;
+    var authKind = (selPreset && selPreset.category === 'oauth')
+      ? selPreset.auth_kind
+      : ((dialog.authKind && dialog.authKind !== 'api_key') ? dialog.authKind : 'api_key');
     var isOAuth = authKind !== 'api_key';
     var key = isOAuth
       ? (byID('botLLMPManualAccess') ? (byID('botLLMPManualAccess').value || '').trim() : '')
