@@ -126,7 +126,13 @@ func (h *IMMessageHandler) tryDispatchPluginSlashCommand(msg IMUserMessage, trim
 			workspace = goModuleProjectPath(h.app.PeekConfig())
 		}
 	}
-	resp, err := runner.RunCommand(context.Background(), item.PluginID, item.Command.Name, rawInput, msg.UserID, workspace)
+	cmdCtx := context.Background()
+	if providedLoopCtx != nil {
+		var cancel context.CancelFunc
+		cmdCtx, cancel = providedLoopCtx.Context()
+		defer cancel()
+	}
+	resp, err := runner.RunCommand(cmdCtx, item.PluginID, item.Command.Name, rawInput, msg.UserID, workspace)
 	if err != nil {
 		return &IMAgentResponse{Error: "plugin command failed: " + err.Error()}, true
 	}
