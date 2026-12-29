@@ -299,3 +299,161 @@ func TestListBotTasksAdminBackfillsTitleFromSessionMessages(t *testing.T) {
 		t.Fatalf("control_input leaked into run_ctrl title = %q", got.Items[1].Title)
 	}
 }
+
+func TestListBotTasksAdminClassifiesTerminalPausedRunsAsIncomplete(t *testing.T) {
+	baseTime := time.Date(2026, 12, 27, 7, 0, 0, 0, time.UTC)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/auth/token":
+			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "bearer-alice", "principal": map[string]string{"user_id": "user_alice"}})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/instances/inst_1/runs":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"items": []map[string]any{
+					{
+						"id":         "run_live_paused",
+						"status":     "running",
+						"paused":     true,
+						"started_at": baseTime.Add(2 * time.Hour),
+						"metadata":   map[string]string{"bot_id": "bot_1", "bot_task": "手动暂停中的活跃任务"},
+					},
+					{
+						"id":           "run_newer_done",
+						"status":       "succeeded",
+						"started_at":   baseTime.Add(1 * time.Hour),
+						"completed_at": baseTime.Add(1*time.Hour + 20*time.Second),
+						"metadata":     map[string]string{"bot_id": "bot_1", "bot_task": "刚完成的任务"},
+					},
+					{
+						"id":              "run_old_unverified",
+						"status":          "paused",
+						"waiting_for_user": true,
+						"started_at":      baseTime,
+						"completed_at":    baseTime.Add(5 * time.Minute),
+						"metadata": map[string]string{
+							"bot_id":       "bot_1",
+							"bot_task":     "DLP 市场简报",
+							"task_outcome": "unverified",
+						},
+					},
+					{
+						"id":              "run_old_blocked",
+						"status":          "paused",
+						"waiting_for_user": true,
+						"started_at":      baseTime.Add(-10 * time.Minute),
+						"completed_at":    baseTime.Add(-5 * time.Minute),
+						"metadata": map[string]string{
+							"bot_id":       "bot_1",
+							"bot_task":     "北京天气早报",
+							"task_outcome": "blocked",
+							"outcome_next": "improve",
+						},
+					},
+					{
+						"id":              "run_old_ask",
+						"status":          "paused",
+						"waiting_for_user": true,
+						"response_source": "ask_user",
+						"started_at":      baseTime.Add(-20 * time.Minute),
+						"completed_at":    baseTime.Add(-15 * time.Minute),
+						"metadata": map[string]string{
+							"bot_id":          "bot_1",
+							"bot_task":        "自动继续上一步",
+							"task_outcome":    "awaiting_user",
+							"outcome_unblock": "浏览器重新有响应，或你接手这一步",
+						},
+					},
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/commitments":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"items": []map[string]any{
+					{
+						"id":            "cmt_ask_override",
+						"bot_id":        "bot_1",
+						"title":         "需要你确认推送方式",
+						"status":        "waiting",
+						"wait_reason":   "user_input",
+						"open_question": "改到聊天里收早报还是继续推微信？",
+						"active_run_id": "run_old_ask",
+						"created_at":    baseTime.Add(-20 * time.Minute),
+						"updated_at":    baseTime.Add(3 * time.Hour),
+					},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	mem := &memSettings{}
+	raw, err := json.Marshal(record{
+		BaseURL:     srv.URL,
+		AccessToken: "svc-tok",
+		AdminSecret: "admin-secret",
+		Principals: []ownerPrincipal{{
+			HubUserID: "alice", TenantID: "maclaw-tenant", UserID: "user_alice", APIKey: "key-alice", APISecret: "sec-alice",
+		}},
+		Bots: []Bot{
+			{ID: "bot_1", Name: "Bot 1", OwnerUserID: "alice", InstanceID: "inst_1"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := mem.Set(ctx, storageKey("tenant-a"), string(raw)); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(mem)
+
+	all, err := svc.ListBotTasksAdmin(ctx, "tenant-a", "bot_1", 1, 20, "all")
+	if err != nil {
+		t.Fatalf("ListBotTasksAdmin all: %v", err)
+	}
+	if all.Total != 5 {
+		t.Fatalf("all.Total = %d, want 5", all.Total)
+	}
+	// Active waiting commitment (merged into run_old_ask) and active paused run stay first;
+	// newer completed run sorts ahead of older terminal paused runs.
+	wantOrder := []struct {
+		id     string
+		status string
+	}{
+		{"run_old_ask", "waiting"},
+		{"run_live_paused", "paused"},
+		{"run_newer_done", "completed"},
+		{"run_old_unverified", "incomplete"},
+		{"run_old_blocked", "incomplete"},
+	}
+	for i, want := range wantOrder {
+		if all.Items[i].ID != want.id || all.Items[i].Status != want.status {
+			t.Fatalf("item[%d] = (%s, %s), want (%s, %s)", i, all.Items[i].ID, all.Items[i].Status, want.id, want.status)
+		}
+	}
+	if all.Items[0].Summary != "改到聊天里收早报还是继续推微信？" {
+		t.Fatalf("commitment open_question should override run summary, got %q", all.Items[0].Summary)
+	}
+	if all.Items[3].Outcome != "unverified" || all.Items[3].Summary != "" {
+		t.Fatalf("unverified item = (%q, %q), want outcome=unverified and empty summary", all.Items[3].Outcome, all.Items[3].Summary)
+	}
+	if all.Items[4].Outcome != "blocked_retry" || all.Items[4].Summary != "" {
+		t.Fatalf("blocked item = (%q, %q), want outcome=blocked_retry and empty summary", all.Items[4].Outcome, all.Items[4].Summary)
+	}
+
+	active, err := svc.ListBotTasksAdmin(ctx, "tenant-a", "bot_1", 1, 20, "active")
+	if err != nil {
+		t.Fatalf("ListBotTasksAdmin active: %v", err)
+	}
+	if active.Total != 2 || active.Items[0].ID != "run_old_ask" || active.Items[1].ID != "run_live_paused" {
+		t.Fatalf("active = %+v, want run_old_ask + run_live_paused", active.Items)
+	}
+
+	incomplete, err := svc.ListBotTasksAdmin(ctx, "tenant-a", "bot_1", 1, 20, "incomplete")
+	if err != nil {
+		t.Fatalf("ListBotTasksAdmin incomplete: %v", err)
+	}
+	if incomplete.Total != 2 {
+		t.Fatalf("incomplete.Total = %d, want 2", incomplete.Total)
+	}
+}

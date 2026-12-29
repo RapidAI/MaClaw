@@ -21,7 +21,7 @@ const (
 
 // AdminBotTask is one task item shown in the Hub admin MBot tasks dialog.
 // Status is normalized to one of: running, queued, waiting, paused,
-// completed, failed, cancelled.
+// incomplete, completed, failed, cancelled.
 type AdminBotTask struct {
 	ID           string     `json:"id"`
 	RunID        string     `json:"run_id,omitempty"`
@@ -29,6 +29,7 @@ type AdminBotTask struct {
 	BotID        string     `json:"bot_id"`
 	Title        string     `json:"title"`
 	Status       string     `json:"status"`
+	Outcome      string     `json:"outcome,omitempty"`
 	Source       string     `json:"source"`
 	Summary      string     `json:"summary,omitempty"`
 	Error        string     `json:"error,omitempty"`
@@ -58,6 +59,7 @@ type adminSrvRunRow struct {
 	UserMessageID  string            `json:"user_message_id,omitempty"`
 	Status         string            `json:"status"`
 	Error          string            `json:"error,omitempty"`
+	ResponseSource string            `json:"response_source,omitempty"`
 	WaitingForUser bool              `json:"waiting_for_user,omitempty"`
 	Paused         bool              `json:"paused,omitempty"`
 	DurationMs     int64             `json:"duration_ms,omitempty"`
@@ -214,6 +216,8 @@ func normalizeAdminTaskStatus(raw, waitReason string, waitingForUser, paused boo
 		return "queued"
 	case "paused":
 		return "paused"
+	case "incomplete":
+		return "incomplete"
 	case "waiting", "waiting_for_user":
 		switch w {
 		case "user_pause":
@@ -240,6 +244,67 @@ func normalizeAdminTaskStatus(raw, waitReason string, waitingForUser, paused boo
 	}
 }
 
+// normalizeAdminRunStatus maps a MaClawSrv run row into an admin task status.
+// In agentservice, RunStatusPaused ("paused") is a terminal run that finished
+// execution without reaching verified completion (e.g. unverified, blocked,
+// partial, or ask_user). Only a still-active run paused by the user stays in
+// the active "paused" bucket; terminal paused runs are classified as
+// "incomplete" so they sort with historical records instead of pinning above
+// completed tasks as if they were still in progress.
+func normalizeAdminRunStatus(run adminSrvRunRow, livePaused bool) string {
+	s := strings.ToLower(strings.TrimSpace(run.Status))
+	if s == "paused" {
+		if (run.CompletedAt == nil || run.CompletedAt.IsZero()) && livePaused {
+			return "paused"
+		}
+		return "incomplete"
+	}
+	return normalizeAdminTaskStatus(run.Status, "", run.WaitingForUser, livePaused)
+}
+
+func adminRunOutcomeCode(run adminSrvRunRow, status string) string {
+	meta := run.Metadata
+	outcome := strings.ToLower(strings.TrimSpace(meta["task_outcome"]))
+	next := strings.ToLower(strings.TrimSpace(meta["outcome_next"]))
+	askUser := strings.EqualFold(strings.TrimSpace(run.ResponseSource), "ask_user")
+
+	switch outcome {
+	case "blocked":
+		if next == "improve" {
+			return "blocked_retry"
+		}
+		return "blocked"
+	case "awaiting_user", "unverified", "partial", "not_submitted", "unconfirmed":
+		return outcome
+	}
+	if askUser && status == "incomplete" {
+		return "awaiting_user"
+	}
+	return ""
+}
+
+// adminRunOutcomeSummary returns only concrete run-specific detail (such as an
+// unblock hint or unverified reason), leaving generic status copy to the
+// localized frontend and avoiding shadowing a commitment's open_question.
+func adminRunOutcomeSummary(run adminSrvRunRow, status string) string {
+	meta := run.Metadata
+	outcome := strings.ToLower(strings.TrimSpace(meta["task_outcome"]))
+	unblock := strings.TrimSpace(meta["outcome_unblock"])
+	next := strings.ToLower(strings.TrimSpace(meta["outcome_next"]))
+	unverifiedReason := strings.TrimSpace(meta["commitment_unverified_reason"])
+
+	if outcome == "blocked" && next == "improve" {
+		return ""
+	}
+	if unblock != "" && unblock != "我换一种做法再试" {
+		return unblock
+	}
+	if outcome == "unverified" && unverifiedReason != "" {
+		return unverifiedReason
+	}
+	return ""
+}
+
 func adminTaskStatusRank(status string) int {
 	switch status {
 	case "running":
@@ -252,12 +317,14 @@ func adminTaskStatusRank(status string) int {
 		return 3
 	case "failed":
 		return 4
-	case "completed":
+	case "incomplete":
 		return 5
-	case "cancelled":
+	case "completed":
 		return 6
-	default:
+	case "cancelled":
 		return 7
+	default:
+		return 8
 	}
 }
 
@@ -403,6 +470,9 @@ func (s *Service) ListBotTasksAdmin(ctx context.Context, tenantID, botID string,
 
 		paused := row.RunID != "" && row.Status == "running" && s.desktopRunPaused(tenantID, bot.OwnerUserID, bot.ID, row.RunID, now)
 		st := normalizeAdminTaskStatus(row.Status, "", false, paused)
+		if st == "paused" && !paused {
+			st = "incomplete"
+		}
 		summary := firstNonEmptyString(strings.TrimSpace(row.WhereWeAre), strings.TrimSpace(row.Text))
 		item := AdminBotTask{
 			ID:         firstNonEmptyString(row.RunID, cmid),
@@ -548,13 +618,21 @@ func (s *Service) ListBotTasksAdmin(ctx context.Context, tenantID, botID string,
 					strings.TrimSpace(run.Metadata["title"]),
 				))
 				paused := run.Paused || s.desktopRunPaused(tenantID, bot.OwnerUserID, bot.ID, id, now)
-				st := normalizeAdminTaskStatus(run.Status, "", run.WaitingForUser, paused)
+				st := normalizeAdminRunStatus(run, paused)
+				outcome := adminRunOutcomeCode(run, st)
+				summary := clipDesktopRunes(adminRunOutcomeSummary(run, st), 300)
 				if idx, ok := idxByRun[id]; ok {
 					existing := &items[idx]
 					if existing.Title == "" || existing.Title == id {
 						if title != "" {
 							existing.Title = title
 						}
+					}
+					if existing.Outcome == "" && outcome != "" {
+						existing.Outcome = outcome
+					}
+					if existing.Summary == "" && summary != "" {
+						existing.Summary = summary
 					}
 					if existing.Error == "" && run.Error != "" {
 						existing.Error = clipDesktopRunes(strings.TrimSpace(run.Error), 300)
@@ -588,7 +666,9 @@ func (s *Service) ListBotTasksAdmin(ctx context.Context, tenantID, botID string,
 					BotID:      bot.ID,
 					Title:      firstNonEmptyString(title, id),
 					Status:     st,
+					Outcome:    outcome,
 					Source:     "run",
+					Summary:    summary,
 					Error:      clipDesktopRunes(strings.TrimSpace(run.Error), 300),
 					StartedAt:  startedPtr,
 					FinishedAt: finishedPtr,
@@ -639,7 +719,9 @@ func (s *Service) ListBotTasksAdmin(ctx context.Context, tenantID, botID string,
 						if strings.TrimSpace(c.Title) != "" && (existing.Title == "" || existing.Title == runID) {
 							existing.Title = strings.TrimSpace(c.Title)
 						}
-						if existing.Summary == "" && summary != "" {
+						if strings.TrimSpace(c.OpenQuestion) != "" {
+							existing.Summary = clipDesktopRunes(strings.TrimSpace(c.OpenQuestion), 300)
+						} else if existing.Summary == "" && summary != "" {
 							existing.Summary = clipDesktopRunes(summary, 300)
 						}
 						if existing.Error == "" && strings.TrimSpace(c.Blocker) != "" {
