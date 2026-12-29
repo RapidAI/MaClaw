@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/edgelink"
+	"github.com/RapidAI/CodeClaw/corelib/httpgzip"
 	"github.com/RapidAI/CodeClaw/corelib/llm"
 	"github.com/RapidAI/CodeClaw/corelib/localrelay"
 	"github.com/RapidAI/CodeClaw/hub/internal/auth"
@@ -2154,5 +2155,5 @@ func NewRouterWithReadDB(
 			go repoMaintSvc.StartSweeper()
 		}
 	}
-	return mux
+	return httpgzip.Middleware(mux)
 }

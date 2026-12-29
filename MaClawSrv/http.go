@@ -26,6 +26,7 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/codingruntime"
 	coreconfig "github.com/RapidAI/CodeClaw/corelib/config"
 	"github.com/RapidAI/CodeClaw/corelib/database"
+	"github.com/RapidAI/CodeClaw/corelib/httpgzip"
 	"github.com/RapidAI/CodeClaw/corelib/qqbot"
 	cskill "github.com/RapidAI/CodeClaw/corelib/skill"
 	"github.com/RapidAI/CodeClaw/corelib/weixin"
@@ -309,7 +310,7 @@ func (s *HTTPServer) Handler() http.Handler {
 	if s == nil {
 		return http.NewServeMux()
 	}
-	return withRequestID(s.mux)
+	return httpgzip.Middleware(withRequestID(s.mux))
 }
 
 func (s *HTTPServer) routes() {

@@ -1,8 +1,6 @@
 package ha
 
 import (
-	"bytes"
-	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/RapidAI/CodeClaw/corelib/httpgzip"
 	"github.com/RapidAI/CodeClaw/corelib/lograte"
 	"github.com/RapidAI/CodeClaw/corelib/remote"
 	"github.com/RapidAI/CodeClaw/hubcenter/internal/store"
@@ -37,47 +36,9 @@ const (
 	// keeps the base cadence so a peer that just became quiet is not slowed
 	// down early; every further idle pass doubles the delay up to
 	// maxIdlePullInterval. Any pulled op or error resets to the base interval.
-	idlePullBackoffAfter   = 2
-	maxIdlePullInterval    = 60 * time.Second
-	haPullBufferMaxPoolCap = 4 << 20
+	idlePullBackoffAfter = 2
+	maxIdlePullInterval  = 60 * time.Second
 )
-
-type pooledGzipReader struct {
-	zr *gzip.Reader
-}
-
-var (
-	haGzipReaderPool = sync.Pool{New: func() any { return &pooledGzipReader{} }}
-	haPullBufferPool = sync.Pool{New: func() any {
-		return bytes.NewBuffer(make([]byte, 0, 32<<10))
-	}}
-)
-
-func (p *pooledGzipReader) reset(r io.Reader) error {
-	if p.zr == nil {
-		zr, err := gzip.NewReader(r)
-		if err != nil {
-			return err
-		}
-		p.zr = zr
-		return nil
-	}
-	return p.zr.Reset(r)
-}
-
-func getHAPullBuffer() *bytes.Buffer {
-	buf := haPullBufferPool.Get().(*bytes.Buffer)
-	buf.Reset()
-	return buf
-}
-
-func putHAPullBuffer(buf *bytes.Buffer) {
-	if buf == nil || buf.Cap() > haPullBufferMaxPoolCap {
-		return
-	}
-	buf.Reset()
-	haPullBufferPool.Put(buf)
-}
 
 // errPullResponseBodyTooLarge reports that the pull response body reached the
 // client's read limit, so the JSON payload is truncated and undecodable. The
@@ -553,7 +514,7 @@ func (s *Syncer) pullPath(ctx context.Context, peer *PeerRuntimeState, path stri
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Accept-Encoding", "gzip")
+	req.Header.Set("Accept-Encoding", httpgzip.DefaultClientAcceptEncoding)
 	req.Header.Set(ProtocolHeader, strconv.Itoa(ProtocolVersion))
 	if secret := strings.TrimSpace(s.svc.ClusterSecret()); secret != "" {
 		req.Header.Set("Authorization", "Bearer "+secret)
@@ -590,24 +551,16 @@ func (s *Syncer) pullPath(ctx context.Context, peer *PeerRuntimeState, path stri
 		return nil, fmt.Errorf("%w: limit=%d batch=%d", errPullResponseBodyTooLarge, s.pullBodyLimit(), limit)
 	}
 	var out PullOpsResponse
-	if strings.EqualFold(resp.Header.Get("Content-Encoding"), "gzip") {
-		pr := haGzipReaderPool.Get().(*pooledGzipReader)
-		if err := pr.reset(bytes.NewReader(body)); err != nil {
-			haGzipReaderPool.Put(pr)
+	if ce := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Encoding"))); ce != "" && ce != "identity" {
+		decoded, decErr := httpgzip.DecompressPayloadWithLimit(body, ce, s.pullBodyLimit())
+		if decErr != nil {
+			if errors.Is(decErr, httpgzip.ErrDecompressedTooLarge) {
+				return nil, fmt.Errorf("%w: decompressed limit=%d batch=%d", errPullResponseBodyTooLarge, s.pullBodyLimit(), limit)
+			}
+			return nil, decErr
+		}
+		if err := json.Unmarshal(decoded, &out); err != nil {
 			return nil, err
-		}
-		outBuf := getHAPullBuffer()
-		_, readErr := outBuf.ReadFrom(pr.zr)
-		_ = pr.zr.Close()
-		haGzipReaderPool.Put(pr)
-		if readErr != nil {
-			putHAPullBuffer(outBuf)
-			return nil, readErr
-		}
-		decodeErr := json.Unmarshal(outBuf.Bytes(), &out)
-		putHAPullBuffer(outBuf)
-		if decodeErr != nil {
-			return nil, decodeErr
 		}
 		return &out, nil
 	}

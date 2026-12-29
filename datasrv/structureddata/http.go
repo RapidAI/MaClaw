@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/RapidAI/CodeClaw/corelib/httpgzip"
 )
 
 const maxBodyBytes int64 = 4 << 20
@@ -39,7 +41,7 @@ func NewHTTPServerWithAPIKeys(svc *Service, token, version string, apiKeys []API
 	return s
 }
 
-func (s *HTTPServer) Handler() http.Handler { return s.mux }
+func (s *HTTPServer) Handler() http.Handler { return httpgzip.Middleware(s.mux) }
 
 func (s *HTTPServer) routes() {
 	s.mux.HandleFunc("GET /", s.handleWebConsoleV2)

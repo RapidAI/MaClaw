@@ -62,7 +62,6 @@ func remoteControlRelayPost(ctx context.Context, endpoint string, payload any) (
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept-Encoding", "identity")
 	resp, err := remoteControlFederationClient.Do(req)
 	if err != nil {
 		return nil, err

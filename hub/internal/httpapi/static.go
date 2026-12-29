@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"github.com/RapidAI/CodeClaw/corelib/brand"
+	"github.com/RapidAI/CodeClaw/corelib/httpgzip"
 )
 
 // staticContentCache memoizes brand-processed admin static responses
@@ -113,7 +114,7 @@ func registerAdminStaticRoutes(mux *http.ServeMux, staticDir string, routePrefix
 					_, _ = w.Write(data)
 					return
 				}
-				http.ServeFile(w, r, candidate)
+				httpgzip.ServeFile(w, r, candidate)
 				return
 			}
 			ext := strings.ToLower(filepath.Ext(relPath))
@@ -389,7 +390,7 @@ func serveStaticIndexFallback(w http.ResponseWriter, r *http.Request, staticDir 
 		if strings.ToLower(filepath.Ext(relPath)) == ".html" || relPath == "index.html" {
 			w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
 		}
-		http.ServeFile(w, r, candidate)
+		httpgzip.ServeFile(w, r, candidate)
 		return
 	}
 
@@ -401,7 +402,7 @@ func serveStaticIndexFallback(w http.ResponseWriter, r *http.Request, staticDir 
 
 	if _, err := os.Stat(indexPath); err == nil {
 		w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
-		http.ServeFile(w, r, indexPath)
+		httpgzip.ServeFile(w, r, indexPath)
 		return
 	}
 

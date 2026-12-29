@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/RapidAI/CodeClaw/corelib/httpgzip"
 	"github.com/RapidAI/CodeClaw/hubcenter/internal/ha"
 	"github.com/RapidAI/CodeClaw/hubcenter/internal/store"
 )
@@ -312,16 +313,14 @@ func recordPeerPullAck(r *http.Request, svc haSyncReader, afterSeq int64) {
 	_ = afterSeq
 }
 
-func acceptsGzip(r *http.Request) bool {
+func shouldHandleHAGzipDirectly(r *http.Request) bool {
 	if r == nil {
 		return false
 	}
-	for _, part := range strings.Split(r.Header.Get("Accept-Encoding"), ",") {
-		if strings.EqualFold(strings.TrimSpace(part), "gzip") {
-			return true
-		}
-	}
-	return false
+	// Let the outer httpgzip.Middleware compress when the peer supports
+	// higher-ratio codings (zstd/br); only engage the local pooled gzip path
+	// for gzip-only peers or direct handler calls.
+	return httpgzip.NegotiateRequestEncoding(r) == httpgzip.EncodingGzip
 }
 
 func writeJSONMaybeGzip(w http.ResponseWriter, r *http.Request, status int, data any) {
@@ -337,7 +336,7 @@ func writeJSONMaybeGzip(w http.ResponseWriter, r *http.Request, status int, data
 	payload := buf.Bytes()
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Add("Vary", "Accept-Encoding")
-	if !acceptsGzip(r) || len(payload) < haGzipMinBytes {
+	if !shouldHandleHAGzipDirectly(r) || len(payload) < haGzipMinBytes {
 		w.WriteHeader(status)
 		_, _ = w.Write(payload)
 		putHAJSONBuffer(buf)
@@ -367,7 +366,7 @@ func writeJSONMaybeGzip(w http.ResponseWriter, r *http.Request, status int, data
 func writeJSONStreamMaybeGzip(w http.ResponseWriter, r *http.Request, status int, estimatedBytes int, payload any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Add("Vary", "Accept-Encoding")
-	if !acceptsGzip(r) || estimatedBytes < haGzipMinBytes {
+	if !shouldHandleHAGzipDirectly(r) || estimatedBytes < haGzipMinBytes {
 		w.WriteHeader(status)
 		bw := bufio.NewWriterSize(w, 32<<10)
 		enc := getHAJSONWriterEncoder(bw)

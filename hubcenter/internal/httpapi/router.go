@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib"
+	"github.com/RapidAI/CodeClaw/corelib/httpgzip"
 	"github.com/RapidAI/CodeClaw/hubcenter/internal/auth"
 	"github.com/RapidAI/CodeClaw/hubcenter/internal/entry"
 	"github.com/RapidAI/CodeClaw/hubcenter/internal/ha"
@@ -1432,7 +1433,7 @@ func NewRouter(adminService *auth.AdminService, hubService *hubs.Service, entryS
 		llmRouteHook(mux, adminService, hubService, smHandlers)
 	}
 
-	return withInboundTraceParent(adminOpaqueHubIDCompat(mux, adminService, hubService))
+	return httpgzip.Middleware(withInboundTraceParent(adminOpaqueHubIDCompat(mux, adminService, hubService)))
 }
 
 func adminOpaqueHubIDCompat(next http.Handler, adminService *auth.AdminService, hubService *hubs.Service) http.Handler {

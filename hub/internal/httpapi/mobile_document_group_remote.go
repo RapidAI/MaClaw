@@ -384,7 +384,6 @@ func companionPostJSON(ctx context.Context, endpoint string, payload any) (int, 
 		return 0, nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept-Encoding", "identity")
 	resp, err := companionFederationClient.Do(req)
 	if err != nil {
 		return 0, nil, err
@@ -402,7 +401,6 @@ func companionGet(ctx context.Context, endpoint, secret string) (int, []byte, er
 	if err != nil {
 		return 0, nil, err
 	}
-	req.Header.Set("Accept-Encoding", "identity")
 	if companionReaderGrantPattern.MatchString(secret) {
 		req.Header.Set(companionReaderGrantHeader, secret)
 	}

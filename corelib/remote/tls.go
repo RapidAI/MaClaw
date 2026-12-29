@@ -10,6 +10,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/RapidAI/CodeClaw/corelib/httpgzip"
 )
 
 const (
@@ -133,13 +135,15 @@ func (t *hubTransport) Base() *http.Transport {
 	return t.base
 }
 
-// NewHubTransport applies Hub URL policy to a custom HTTP/1.1 or HTTP/2 transport.
+// NewHubTransport applies Hub URL policy and default zstd/br/gzip negotiation
+// to a custom HTTP/1.1 or HTTP/2 transport.
 func NewHubTransport(base *http.Transport) http.RoundTripper {
-	return &hubTransport{base: base}
+	return httpgzip.WrapTransport(&hubTransport{base: base})
 }
 
-// NewHubHTTPClient creates a pooled Hub client. Invalid TLS configuration
-// fails every request explicitly; it never falls back to skipping verification.
+// NewHubHTTPClient creates a pooled Hub client with default zstd/br/gzip
+// compression negotiation. Invalid TLS configuration fails every request
+// explicitly; it never falls back to skipping verification.
 func NewHubHTTPClient() *http.Client {
 	tlsConfig, err := HubTLSConfig()
 	if err != nil {
@@ -163,6 +167,6 @@ func NewHubHTTPClient() *http.Client {
 	return &http.Client{
 		Timeout:       30 * time.Second,
 		CheckRedirect: SameOriginRedirect,
-		Transport:     &hubTransport{base: transport},
+		Transport:     httpgzip.WrapTransport(&hubTransport{base: transport}),
 	}
 }

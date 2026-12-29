@@ -15,6 +15,7 @@ import (
 
 	"github.com/RapidAI/CodeClaw/corelib/desktop"
 	"github.com/RapidAI/CodeClaw/corelib/desktopbot"
+	"github.com/RapidAI/CodeClaw/corelib/httpgzip"
 )
 
 // Handler is the Docker service API Hub calls, plus the /admin operator
@@ -779,7 +780,15 @@ func Handler(svc *Service, token, stateDir string, proxyKeys *ProxyKeySource, eg
 		}
 		mux.ServeHTTP(w, r)
 	})
-	return authorizeDesktopBody(authOK, withBotID(guardDesktopTenant(svc, tunnel)))
+	opts := httpgzip.DefaultOptions()
+	opts.SkipFunc = func(r *http.Request) bool {
+		if r.URL == nil {
+			return false
+		}
+		p := r.URL.Path
+		return strings.HasPrefix(p, viewerPrefix) || strings.HasPrefix(p, localPrefix) || strings.HasPrefix(p, tunnelPrefix)
+	}
+	return httpgzip.MiddlewareWithOptions(opts, authorizeDesktopBody(authOK, withBotID(guardDesktopTenant(svc, tunnel))))
 }
 
 func authorizeDesktopBody(authOK func(*http.Request) bool, next http.Handler) http.Handler {
