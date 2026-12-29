@@ -9,24 +9,32 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"github.com/RapidAI/CodeClaw/corelib/remote"
 	"github.com/RapidAI/CodeClaw/hubcenter/internal/store"
 	"golang.org/x/text/width"
 )
 
 var ErrIPBlocked = errors.New("ip blocked")
 
+// ClusterEndpointResolver resolves healthy multi-domain endpoints for a logical Hub cluster.
+type ClusterEndpointResolver interface {
+	ClientEndpointsForHub(ctx context.Context, hubID string) (clusterID string, bestBaseURL string, endpoints []remote.ClusterEndpoint, err error)
+}
+
 type HubAccessView struct {
-	HubID                  string `json:"hub_id"`
-	TenantID               string `json:"tenant_id,omitempty"`
-	TenantName             string `json:"tenant_name,omitempty"`
-	Name                   string `json:"name"`
-	BaseURL                string `json:"base_url"`
-	Visibility             string `json:"visibility"`
-	EnrollmentMode         string `json:"enrollment_mode"`
-	CorporateEmailDomain   string `json:"corporate_email_domain,omitempty"`
-	Status                 string `json:"status"`
-	InvitationCodeRequired bool   `json:"invitation_code_required"`
-	RouteKind              string `json:"route_kind,omitempty"`
+	HubID                  string                   `json:"hub_id"`
+	ClusterID              string                   `json:"cluster_id,omitempty"`
+	TenantID               string                   `json:"tenant_id,omitempty"`
+	TenantName             string                   `json:"tenant_name,omitempty"`
+	Name                   string                   `json:"name"`
+	BaseURL                string                   `json:"base_url"`
+	Endpoints              []remote.ClusterEndpoint `json:"endpoints,omitempty"`
+	Visibility             string                   `json:"visibility"`
+	EnrollmentMode         string                   `json:"enrollment_mode"`
+	CorporateEmailDomain   string                   `json:"corporate_email_domain,omitempty"`
+	Status                 string                   `json:"status"`
+	InvitationCodeRequired bool                     `json:"invitation_code_required"`
+	RouteKind              string                   `json:"route_kind,omitempty"`
 }
 
 type ResolveResult struct {
@@ -74,6 +82,7 @@ type Service struct {
 	blockedIPs           store.BlockedIPRepository
 	invitationCodeRoutes store.InvitationCodeRouteRepository
 	settings             store.SystemSettingsRepository
+	clusterEndpoints     ClusterEndpointResolver
 	snapshot             atomic.Pointer[routeSnapshot]
 	adminSnapshot        atomic.Pointer[routeSnapshot]
 }
@@ -88,6 +97,51 @@ func NewService(hubs store.HubRepository, links store.HubUserLinkRepository, rou
 
 func (s *Service) SetInvitationCodeRoutes(repo store.InvitationCodeRouteRepository) {
 	s.invitationCodeRoutes = repo
+}
+
+func (s *Service) SetClusterEndpointResolver(resolver ClusterEndpointResolver) {
+	s.clusterEndpoints = resolver
+}
+
+func (s *Service) enrichResolveResult(ctx context.Context, res *ResolveResult) *ResolveResult {
+	if s == nil || s.clusterEndpoints == nil || res == nil || len(res.Hubs) == 0 {
+		return res
+	}
+	type cached struct {
+		cid     string
+		bestURL string
+		eps     []remote.ClusterEndpoint
+		ok      bool
+	}
+	var seen map[string]cached
+	if len(res.Hubs) > 1 {
+		seen = make(map[string]cached, len(res.Hubs))
+	}
+	for i := range res.Hubs {
+		hid := res.Hubs[i].HubID
+		var c cached
+		if seen != nil {
+			if prev, hit := seen[hid]; hit {
+				c = prev
+			} else {
+				cid, bestURL, eps, err := s.clusterEndpoints.ClientEndpointsForHub(ctx, hid)
+				c = cached{cid: cid, bestURL: bestURL, eps: eps, ok: err == nil && len(eps) > 0}
+				seen[hid] = c
+			}
+		} else {
+			cid, bestURL, eps, err := s.clusterEndpoints.ClientEndpointsForHub(ctx, hid)
+			c = cached{cid: cid, bestURL: bestURL, eps: eps, ok: err == nil && len(eps) > 0}
+		}
+		if !c.ok {
+			continue
+		}
+		res.Hubs[i].ClusterID = c.cid
+		res.Hubs[i].Endpoints = c.eps
+		if c.bestURL != "" {
+			res.Hubs[i].BaseURL = c.bestURL
+		}
+	}
+	return res
 }
 
 // EmailHasHubTenantLink reports whether an email has an explicit normal-user
@@ -424,7 +478,11 @@ func (s *Service) ResolveByEmailFromIP(ctx context.Context, email string, client
 	if len(invitationCode) > 0 {
 		code = strings.TrimSpace(invitationCode[0])
 	}
-	return snap.resolve(email, clientIP, code)
+	res, err := snap.resolve(email, clientIP, code)
+	if err != nil {
+		return nil, err
+	}
+	return s.enrichResolveResult(ctx, res), nil
 }
 
 func (s *Service) ResolveAdminByEmail(ctx context.Context, email string) (*ResolveResult, error) {
@@ -442,7 +500,7 @@ func (s *Service) ResolveAdminByEmail(ctx context.Context, email string) (*Resol
 	if snap == nil {
 		return &ResolveResult{Email: email, Mode: "none", Message: "No available hubs found"}, nil
 	}
-	return snap.resolveAdminEmail(email), nil
+	return s.enrichResolveResult(ctx, snap.resolveAdminEmail(email)), nil
 }
 
 func (s *Service) ResolveAdminByEmailPattern(ctx context.Context, pattern string) (*ResolveResult, error) {
@@ -457,7 +515,7 @@ func (s *Service) ResolveAdminByEmailPattern(ctx context.Context, pattern string
 	if snap == nil {
 		return &ResolveResult{Email: pattern, Mode: "none", Message: "No available hubs found"}, nil
 	}
-	return snap.resolveAdminEmailPattern(pattern), nil
+	return s.enrichResolveResult(ctx, snap.resolveAdminEmailPattern(pattern)), nil
 }
 
 func (s *Service) ResolveAdminByDomain(ctx context.Context, domain string) (*ResolveResult, error) {
@@ -472,7 +530,7 @@ func (s *Service) ResolveAdminByDomain(ctx context.Context, domain string) (*Res
 	if snap == nil {
 		return &ResolveResult{Email: domain, Mode: "none", Message: "No available hubs found"}, nil
 	}
-	return snap.resolveAdminDomain(domain), nil
+	return s.enrichResolveResult(ctx, snap.resolveAdminDomain(domain)), nil
 }
 
 func (s *Service) ResolveByDomain(ctx context.Context, domain string) (*ResolveResult, error) {
@@ -489,7 +547,7 @@ func (s *Service) ResolveByDomain(ctx context.Context, domain string) (*ResolveR
 	if snap == nil {
 		return &ResolveResult{Email: domain, Mode: "none", Message: "No available hubs found"}, nil
 	}
-	return snap.resolveDomain(domain), nil
+	return s.enrichResolveResult(ctx, snap.resolveDomain(domain)), nil
 }
 
 func normalizeViewTenantID(tenantID string) string {

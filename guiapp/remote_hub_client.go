@@ -47,18 +47,22 @@ type RemoteHubClient struct {
 	app     *App
 	manager *RemoteSessionManager
 
-	mu               sync.Mutex
-	conn             *websocket.Conn
-	hubURL           string
-	machineID        string
-	machineToken     string
-	legacyMachineIDs []string
-	connected        bool
-	lastError        string
-	dial             func(urlStr string) (*websocket.Conn, error)
-	reconnectCh      chan struct{}
-	reconnecting     atomic.Bool
-	allowReconnect   atomic.Bool
+	mu                   sync.Mutex
+	conn                 *websocket.Conn
+	hubURL               string
+	primaryConfigHubURL  string
+	primaryConfigURLsKey string
+	activeHubURL         string
+	endpointSelector     *remote.ClusterEndpointSelector
+	machineID           string
+	machineToken        string
+	legacyMachineIDs    []string
+	connected           bool
+	lastError           string
+	dial                func(urlStr string) (*websocket.Conn, error)
+	reconnectCh         chan struct{}
+	reconnecting        atomic.Bool
+	allowReconnect      atomic.Bool
 
 	// Completion notices from IM /startmenu must survive a transient Hub
 	// disconnect. Keep a small in-memory FIFO and flush it after reconnect.
@@ -552,8 +556,88 @@ func (c *RemoteHubClient) persistViewerToken(token string) {
 	log.Printf("[hub-client] viewer token persisted from auth.ok response")
 }
 
+func (c *RemoteHubClient) ensureEndpointSelectorLocked(primary string, extras []string) *remote.ClusterEndpointSelector {
+	if c.endpointSelector == nil {
+		c.endpointSelector = remote.NewClusterEndpointSelector(remote.NewHubHTTPClient(), nil)
+	}
+	seeds := make([]string, 0, 1+len(extras))
+	if primary != "" {
+		seeds = append(seeds, primary)
+	}
+	seeds = append(seeds, extras...)
+	c.endpointSelector.AddSeeds(seeds)
+	return c.endpointSelector
+}
+
+func (c *RemoteHubClient) dialWithFailoverLocked() (*websocket.Conn, string, error) {
+	primary := c.hubURL
+	wsURL := c.toWebSocketURL(primary) + "/ws"
+	conn, err := c.dial(wsURL)
+	if err == nil {
+		if c.endpointSelector != nil {
+			c.endpointSelector.RecordOutcome(primary, true)
+		}
+		return conn, wsURL, nil
+	}
+	if c.endpointSelector == nil {
+		return nil, wsURL, err
+	}
+	c.endpointSelector.RecordOutcome(primary, false)
+
+	tried := map[string]bool{strings.TrimRight(primary, "/"): true}
+	lastURL := wsURL
+	lastErr := err
+	for attempt := 0; attempt < 4; attempt++ {
+		nextEp, ok := c.endpointSelector.SelectExcluding("", tried)
+		cand := strings.TrimRight(nextEp.BaseURL, "/")
+		if !ok || cand == "" || tried[cand] {
+			break
+		}
+		tried[cand] = true
+		altWSURL := c.toWebSocketURL(cand) + "/ws"
+		log.Printf("[hub-client] Hub %s dial failed (%v); failing over to sibling %s", primary, lastErr, cand)
+		altConn, altErr := c.dial(altWSURL)
+		if altErr == nil {
+			c.endpointSelector.RecordOutcome(cand, true)
+			c.hubURL = cand
+			c.activeHubURL = cand
+			return altConn, altWSURL, nil
+		}
+		c.endpointSelector.RecordOutcome(cand, false)
+		lastURL = altWSURL
+		lastErr = altErr
+	}
+	return nil, lastURL, lastErr
+}
+
+func (c *RemoteHubClient) discoverClusterEndpointsAsync() {
+	c.mu.Lock()
+	sel := c.endpointSelector
+	c.mu.Unlock()
+	if sel == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	sel.ProbeAll(ctx)
+}
+
 func (c *RemoteHubClient) applyConfig(cfg corelib.AppConfig) error {
-	c.hubURL = strings.TrimRight(cfg.RemoteHubURL, "/")
+	primary := strings.TrimRight(strings.TrimSpace(cfg.RemoteHubURL), "/")
+	urlsKey := strings.Join(cfg.RemoteHubURLs, "\x00")
+	if primary != c.primaryConfigHubURL || urlsKey != c.primaryConfigURLsKey {
+		// Operator changed primary RemoteHubURL or cluster sibling list — reset failover override and stale pool.
+		c.primaryConfigHubURL = primary
+		c.primaryConfigURLsKey = urlsKey
+		c.activeHubURL = ""
+		c.endpointSelector = nil
+	}
+	c.ensureEndpointSelectorLocked(primary, cfg.RemoteHubURLs)
+	if c.activeHubURL != "" {
+		c.hubURL = c.activeHubURL
+	} else {
+		c.hubURL = primary
+	}
 	c.machineID = cfg.RemoteMachineID
 	c.machineToken = cfg.RemoteMachineToken
 	c.legacyMachineIDs = legacyHardwareMachineIDs(cfg)
@@ -595,6 +679,7 @@ func (c *RemoteHubClient) Connect() error {
 	c.mu.Unlock()
 
 	c.app.emitRemoteStateChanged()
+	go c.discoverClusterEndpointsAsync()
 	go c.readLoop()
 	go c.heartbeatLoop()
 	go c.SyncSessions()
@@ -800,9 +885,8 @@ func (c *RemoteHubClient) connectLocked() error {
 	}
 	log.Printf("[onboarding] RemoteHubClient.connectLocked load_config=%s", time.Since(loadCfgStart))
 
-	wsURL := c.toWebSocketURL(c.hubURL) + "/ws"
 	dialStart := time.Now()
-	conn, err := c.dial(wsURL)
+	conn, wsURL, err := c.dialWithFailoverLocked()
 	if err != nil {
 		c.lastError = err.Error()
 		return err
@@ -910,9 +994,8 @@ func (c *RemoteHubClient) connectAuthOnlyLocked() error {
 		return err
 	}
 
-	wsURL := c.toWebSocketURL(c.hubURL) + "/ws"
 	dialStart := time.Now()
-	conn, err := c.dial(wsURL)
+	conn, wsURL, err := c.dialWithFailoverLocked()
 	if err != nil {
 		c.lastError = err.Error()
 		return err
@@ -1007,6 +1090,7 @@ func (c *RemoteHubClient) ConnectAuthOnly() error {
 	c.mu.Unlock()
 
 	c.app.emitRemoteStateChanged()
+	go c.discoverClusterEndpointsAsync()
 	go c.readLoop()
 	go c.heartbeatLoop()
 	go c.SyncSessions()
@@ -4370,6 +4454,28 @@ func (c *RemoteHubClient) triggerReconnect() {
 	go c.reconnectLoop()
 }
 
+// rotateHubEndpointAfterGracefulClose selects a healthy sibling Hub endpoint
+// when the current Hub sent close(1001) during a cluster drain/restart.
+// Returns (true, jitterDelay) when a distinct sibling was chosen; returns
+// (false, 0) for single-node Hubs so existing 100ms fast reconnect is preserved.
+func (c *RemoteHubClient) rotateHubEndpointAfterGracefulClose() (bool, time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.endpointSelector == nil || c.hubURL == "" {
+		return false, 0
+	}
+	failedURL := c.hubURL
+	c.endpointSelector.RecordOutcome(failedURL, false)
+	nextEp, ok := c.endpointSelector.Select("", failedURL)
+	if !ok || nextEp.BaseURL == "" || nextEp.BaseURL == failedURL {
+		return false, 0
+	}
+	c.activeHubURL = nextEp.BaseURL
+	c.hubURL = nextEp.BaseURL
+	log.Printf("[hub-client] reconnectLoop: Hub %s draining (close 1001), rotating to sibling %s", failedURL, nextEp.BaseURL)
+	return true, c.endpointSelector.ReconnectDelay(true, 0)
+}
+
 func (c *RemoteHubClient) reconnectLoop() {
 	defer func() {
 		if r := recover(); r != nil {
@@ -4387,12 +4493,21 @@ func (c *RemoteHubClient) reconnectLoop() {
 	backoff := hubReconnectMinBackoff
 	maxBackoff := hubReconnectMaxBackoff
 	// Fast reconnect: when Hub sent close(1001) indicating planned shutdown,
-	// use minimal backoff so the client reconnects within ~100-200ms of the
-	// new Hub instance becoming available.
+	// rotate to a healthy cluster sibling with anti-thundering-herd jitter if
+	// available, or use minimal 100ms backoff for single-node restarts.
 	if c.reconnectImmediate.Swap(false) {
 		backoff = 100 * time.Millisecond
 		maxBackoff = 2 * time.Second // cap low — new instance will be ready shortly
-		log.Printf("[hub-client] reconnectLoop: fast reconnect mode (Hub planned shutdown)")
+		if rotated, jitterDelay := c.rotateHubEndpointAfterGracefulClose(); rotated && jitterDelay > 0 {
+			timer := time.NewTimer(jitterDelay)
+			select {
+			case <-c.reconnectCh:
+			case <-timer.C:
+			}
+			timer.Stop()
+		} else {
+			log.Printf("[hub-client] reconnectLoop: fast reconnect mode (Hub planned shutdown)")
+		}
 	}
 	consecutiveAuthFailures := 0
 	const maxAuthFailuresBeforeClear = 3 // require 3 consecutive definitive rejections before clearing

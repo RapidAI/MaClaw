@@ -157,6 +157,13 @@ type registerHubRequest struct {
 	CorporateEmailDomains []string       `json:"corporate_email_domains,omitempty"`
 	AcceptPublicSignup    bool           `json:"accept_public_signup"`
 	Capabilities          map[string]any `json:"capabilities"`
+	ClusterID             string         `json:"cluster_id,omitempty"`
+	NodeID                string         `json:"node_id,omitempty"`
+	ShardID               string         `json:"shard_id,omitempty"`
+	NodeFQDN              string         `json:"node_fqdn,omitempty"`
+	NodeRole              string         `json:"node_role,omitempty"`
+	CanonicalPublicURL    string         `json:"canonical_public_url,omitempty"`
+	ClusterDomains        []string       `json:"cluster_domains,omitempty"`
 }
 
 type registerHubResponse struct {
@@ -330,6 +337,10 @@ type Service struct {
 	heartbeatOKLogMu  sync.Mutex
 	heartbeatOKLogSig string
 	heartbeatOKLogAt  time.Time
+
+	clusterReporterGuard      func(context.Context) bool
+	clusterDomainsProvider    func(context.Context) []string
+	clusterNodeStatusProvider func() (qualityScore int, activeConns int, maxConns int, draining bool, status string)
 }
 
 type invitationCodeAck struct {
@@ -800,6 +811,27 @@ func (s *Service) Register(ctx context.Context, ownerEmail string) (*Registratio
 		AcceptPublicSignup:    acceptPublicSignup,
 		Capabilities:          s.registrationCapabilities(ctx),
 	}
+	if s.cfg != nil && s.cfg.Cluster.Enabled {
+		cCfg := s.cfg.Cluster
+		_ = cCfg.Normalize()
+		reqBody.ClusterID = cCfg.ClusterID
+		reqBody.NodeID = cCfg.NodeID
+		reqBody.ShardID = cCfg.ShardID
+		reqBody.NodeFQDN = cCfg.SelfFQDN
+		reqBody.NodeRole = cCfg.Role
+		reqBody.CanonicalPublicURL = cCfg.CanonicalPublicURL
+		if reqBody.RecoverySecret == "" && strings.TrimSpace(record.HubSecret) != "" {
+			reqBody.RecoverySecret = strings.TrimSpace(record.HubSecret)
+		}
+		if nodePub := strings.TrimRight(strings.TrimSpace(cCfg.PublicURL), "/"); nodePub != "" {
+			reqBody.BaseURL = nodePub
+		}
+		if s.clusterDomainsProvider != nil {
+			reqBody.ClusterDomains = s.clusterDomainsProvider(ctx)
+		} else {
+			reqBody.ClusterDomains = cCfg.PublicDomains
+		}
+	}
 
 	payload, err := json.Marshal(reqBody)
 	if err != nil {
@@ -941,7 +973,7 @@ func (s *Service) StartBackgroundSync() {
 	if (record.Registered || record.PendingConfirmation) && record.HubID != "" && record.HubSecret != "" {
 		s.triggerDeviceCredentialRecovery()
 	}
-	if (record.Registered || record.PendingConfirmation || record.Disabled) && record.HubID != "" && record.HubSecret != "" {
+	if ((record.Registered || record.PendingConfirmation || record.Disabled) && record.HubID != "" && record.HubSecret != "") || s.cfg.Cluster.Enabled {
 		s.startHeartbeatLoop()
 	}
 }
@@ -951,6 +983,9 @@ func (s *Service) StartBackgroundSync() {
 // it can be restored after the Hub's local database is re-created.
 func (s *Service) BackupDeviceCredentials(ctx context.Context, snapshot string) error {
 	if s == nil || !s.cfg.Center.Enabled || strings.TrimSpace(snapshot) == "" {
+		return nil
+	}
+	if s.cfg.Cluster.Enabled && s.clusterReporterGuard != nil && !s.clusterReporterGuard(ctx) {
 		return nil
 	}
 	if len(snapshot) > deviceCredentialBackupSnapshotMaxBytes {
@@ -2833,6 +2868,68 @@ func (s *Service) tenantAdminInventoryRevision(ctx context.Context) string {
 	return s.adminRevision.revisionFor(adminEmails)
 }
 
+// SetClusterHooks wires cluster-aware multi-domain registration, per-node heartbeat
+// telemetry, and the single-writer center_reporter Lease guard.
+func (s *Service) SetClusterHooks(
+	reporterGuard func(context.Context) bool,
+	domainsProvider func(context.Context) []string,
+	nodeStatusProvider func() (qualityScore int, activeConns int, maxConns int, draining bool, status string),
+) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.clusterReporterGuard = reporterGuard
+	s.clusterDomainsProvider = domainsProvider
+	s.clusterNodeStatusProvider = nodeStatusProvider
+	s.mu.Unlock()
+}
+
+func (s *Service) sendClusterNodeHeartbeat(ctx context.Context, baseURLs []string, record *registrationRecord) {
+	if s == nil || s.cfg == nil || !s.cfg.Cluster.Enabled || record == nil || record.HubID == "" || record.HubSecret == "" {
+		return
+	}
+	cCfg := s.cfg.Cluster
+	_ = cCfg.Normalize()
+	qScore, activeConns, maxConns, draining, status := 100, 0, cCfg.MaxConnections, false, "online"
+	if s.clusterNodeStatusProvider != nil {
+		qScore, activeConns, maxConns, draining, status = s.clusterNodeStatusProvider()
+	}
+	body, err := json.Marshal(map[string]any{
+		"hub_secret":    record.HubSecret,
+		"cluster_id":    cCfg.ClusterID,
+		"node_id":       cCfg.NodeID,
+		"shard_id":      cCfg.ShardID,
+		"fqdn":          cCfg.SelfFQDN,
+		"base_url":      cCfg.PublicURL,
+		"role":          cCfg.Role,
+		"status":        status,
+		"draining":      draining,
+		"quality_score": qScore,
+		"active_conns":  activeConns,
+		"max_conns":     maxConns,
+	})
+	if err != nil {
+		return
+	}
+	for _, baseURL := range baseURLs {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(baseURL, "/")+"/api/hubs/"+url.PathEscape(record.HubID)+"/node-heartbeat", bytes.NewReader(body))
+		if err != nil {
+			continue
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+record.HubSecret)
+		resp, err := s.client.Do(req)
+		if err == nil {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			_ = resp.Body.Close()
+			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+				return
+			}
+		}
+	}
+}
+
 func (s *Service) sendHeartbeat(ctx context.Context) error {
 	return s.sendHeartbeatWithUsers(ctx, nil)
 }
@@ -2851,6 +2948,16 @@ func (s *Service) sendHeartbeatWithUsers(ctx context.Context, preloadedUsers []*
 	}
 	if len(baseURLs) == 0 {
 		return fmt.Errorf("hub center base url is required")
+	}
+
+	// Dual-layer Hub->HubCenter reporting:
+	// 1) Every cluster node independently reports its own node-heartbeat (liveness & load).
+	// 2) Only the single Lease("cluster:center_reporter") holder sends aggregate inventory/usage heartbeats.
+	if s.cfg != nil && s.cfg.Cluster.Enabled {
+		s.sendClusterNodeHeartbeat(ctx, baseURLs, &record)
+		if s.clusterReporterGuard != nil && !s.clusterReporterGuard(ctx) {
+			return nil
+		}
 	}
 
 	invCodeRequired, _ := s.invitationCodeRequired(ctx)

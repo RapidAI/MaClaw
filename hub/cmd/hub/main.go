@@ -162,10 +162,25 @@ func runServer(args []string) error {
 		os.Exit(1)
 	}()
 
-	// Step 1: Send close(1001) to all WebSocket clients so they fast-reconnect
-	// to the new instance instead of entering exponential backoff.
+	// Step 1: In cluster mode, run the 4-step Graceful Drain sequence
+	// (mark draining -> release Quorum Leases -> flush unacked CDC tail ->
+	// close(1001) all WebSocket clients so desktops switch in <500ms).
+	// In single-node mode, send close(1001) directly.
+	var closeWS func()
 	if a.DeviceService != nil {
-		a.DeviceService.GracefulCloseAll()
+		closeWS = a.DeviceService.GracefulCloseAll
+	}
+	if a.ClusterBridge != nil && a.ClusterBridge.Engine() != nil {
+		drainCtx, drainCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		if err := a.ClusterBridge.Engine().Drain(drainCtx, closeWS); err != nil {
+			log.Printf("[hub] cluster drain warning: %v", err)
+		}
+		drainCancel()
+		if closeWS != nil {
+			time.Sleep(500 * time.Millisecond)
+		}
+	} else if closeWS != nil {
+		closeWS()
 		// Brief pause to allow close frames to be written to the network.
 		time.Sleep(500 * time.Millisecond)
 	}

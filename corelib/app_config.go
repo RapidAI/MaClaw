@@ -259,6 +259,7 @@ type AppConfig struct {
 	RemoteEnabled                bool     `json:"remote_enabled"`
 	RemoteHubID                  string   `json:"remote_hub_id,omitempty"`
 	RemoteHubURL                 string   `json:"remote_hub_url"`
+	RemoteHubURLs                []string `json:"remote_hub_urls,omitempty"`
 	RemoteHubCenterURL           string   `json:"remote_hubcenter_url"`
 	RemoteHubCenterURLs          []string `json:"remote_hubcenter_urls,omitempty"`
 	RemoteEmail                  string   `json:"remote_email"`

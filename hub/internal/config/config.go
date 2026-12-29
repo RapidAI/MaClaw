@@ -1,6 +1,9 @@
 package config
 
-import "github.com/RapidAI/CodeClaw/corelib/remote"
+import (
+	"github.com/RapidAI/CodeClaw/corelib/cluster"
+	"github.com/RapidAI/CodeClaw/corelib/remote"
+)
 
 type Config struct {
 	Server struct {
@@ -147,6 +150,11 @@ type Config struct {
 		SharedSecret string        `yaml:"shared_secret"`
 		Peers        []ReplicaPeer `yaml:"peers"`
 	} `yaml:"replica"`
+
+	// Cluster configures the unified Hub redundancy & horizontal scaling substrate
+	// (corelib/cluster: Shard x Replica topology, CDC replication, Quorum Leases,
+	// SoftState/TopicRelay mesh, BlobStore, and multi-domain HubCenter binding).
+	Cluster cluster.Config `yaml:"cluster"`
 }
 
 type ReplicaPeer struct {

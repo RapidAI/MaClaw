@@ -464,6 +464,13 @@ func runServer(args []string) error {
 
 	select {
 	case <-ctx.Done():
+		if a.ClusterBridge != nil && a.ClusterBridge.Engine() != nil {
+			drainCtx, drainCancel := context.WithTimeout(context.Background(), 10*time.Second)
+			if err := a.ClusterBridge.Engine().Drain(drainCtx, nil); err != nil {
+				log.Printf("[hubcenter] cluster drain warning: %v", err)
+			}
+			drainCancel()
+		}
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		if err := server.Shutdown(shutdownCtx); err != nil {

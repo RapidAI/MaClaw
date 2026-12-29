@@ -1,0 +1,98 @@
+# Example MaClaw Hub Cluster Configuration (1x3 Vertical Redundancy + Multi-Domain Registration)
+# Share this identical file across all Hub cluster nodes; only change cluster.self_fqdn per host.
+# To scale horizontally later, add shard-1 nodes or stateless gateway_edge/worker nodes via seed_urls.
+
+server:
+  listen_host: 0.0.0.0
+  listen_port: 9399
+  public_base_url: https://hub1.example.com
+
+database:
+  driver: sqlite
+  dsn: ./data/maclaw-hub.db
+  wal: true
+
+center:
+  enabled: true
+  base_url: https://hubs.mypapers.top
+  base_urls:
+    - https://hubs.mypapers.top
+    - https://hubs.maclaw.top
+    - https://hubs2.maclaw.top
+  installation_id: hub-prod-install-01
+  register_on_startup: true
+  heartbeat_interval_sec: 30
+
+hub:
+  name: MaClaw Hub Cluster
+  visibility: private
+
+cluster:
+  enabled: true
+  cluster_id: hub-prod-01
+  self_fqdn: hub1.example.com
+  private_key_path: ./data/cluster_node_key.pem
+  cluster_secret: replace-with-a-long-random-shared-secret
+  # Optional canonical domain for persistent share/login links (falls back to healthiest node endpoint).
+  canonical_public_url: https://hub.example.com
+  public_domains:
+    - https://hub.example.com
+    - https://hub1.example.com
+    - https://hub2.example.com
+    - https://hub3.example.com
+  max_connections: 10000
+
+  lease:
+    ttl_ms: 15000
+    renew_interval_ms: 5000
+    guard_ms: 2000
+    # Optional for 2-node (1x2) deployments: point witness_url to HubCenter's Witness endpoint
+    # witness_url: https://hubs.mypapers.top/api/hubs/<hub_id>/cluster/witness/vote
+    # witness_auth_token: replace-with-hub-secret
+
+  sync:
+    push_debounce_ms: 300
+    pull_interval_ms: 3000
+    pull_batch_size: 500
+    max_retained_ops: 8000
+    peer_lag_grace_minutes: 360
+    offload_threshold_bytes: 65536
+
+  blob:
+    mode: peer_replicated
+    root_dir: ./data/cluster_blobs
+    replication_factor: 2
+    max_sync_bandwidth_mbps: 20
+
+  # Dynamic Seed-Join: newly added nodes only need seed_urls instead of editing every host's YAML.
+  # seed_urls:
+  #   - https://hub1.example.com
+
+  nodes:
+    - fqdn: hub1.example.com
+      node_id: hub-s0-n1
+      node_name: hub-1
+      shard_id: shard-0
+      advertise_url: https://hub1.example.com
+      public_url: https://hub1.example.com
+      role: active
+      priority: 100
+      enabled: true
+    - fqdn: hub2.example.com
+      node_id: hub-s0-n2
+      node_name: hub-2
+      shard_id: shard-0
+      advertise_url: https://hub2.example.com
+      public_url: https://hub2.example.com
+      role: active
+      priority: 100
+      enabled: true
+    - fqdn: hub3.example.com
+      node_id: hub-s0-n3
+      node_name: hub-3
+      shard_id: shard-0
+      advertise_url: https://hub3.example.com
+      public_url: https://hub3.example.com
+      role: active
+      priority: 100
+      enabled: true

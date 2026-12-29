@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/RapidAI/CodeClaw/corelib/cluster"
 	"github.com/RapidAI/CodeClaw/hubcenter/internal/dbmaint"
 )
 
@@ -18,6 +19,9 @@ type Config struct {
 	} `yaml:"server"`
 
 	HA HAConfig `yaml:"ha"`
+
+	// Cluster configures the unified corelib/cluster capability base shared with Hub.
+	Cluster cluster.Config `yaml:"cluster"`
 
 	Database struct {
 		Driver                  string `yaml:"driver"`

@@ -15,6 +15,7 @@ import (
 	"github.com/RapidAI/CodeClaw/hubcenter/internal/auth"
 	"github.com/RapidAI/CodeClaw/hubcenter/internal/entry"
 	"github.com/RapidAI/CodeClaw/hubcenter/internal/ha"
+	"github.com/RapidAI/CodeClaw/hubcenter/internal/hubcluster"
 	"github.com/RapidAI/CodeClaw/hubcenter/internal/hubs"
 	"github.com/RapidAI/CodeClaw/hubcenter/internal/llmservice"
 	"github.com/RapidAI/CodeClaw/hubcenter/internal/mail"
@@ -896,6 +897,8 @@ func NewRouter(adminService *auth.AdminService, hubService *hubs.Service, entryS
 	var userUsageRepo store.HubUserUsageRepository
 	var notifService *notification.Service
 	var llmSvc *llmservice.Service
+	var hubClusterStore *hubcluster.Store
+	var hubClusterWitness *hubcluster.WitnessService
 	for _, svc := range optionalSvcs {
 		switch v := svc.(type) {
 		case *ha.Service:
@@ -910,6 +913,10 @@ func NewRouter(adminService *auth.AdminService, hubService *hubs.Service, entryS
 			if llmSvc == nil {
 				llmSvc = v
 			}
+		case *hubcluster.Store:
+			hubClusterStore = v
+		case *hubcluster.WitnessService:
+			hubClusterWitness = v
 		}
 	}
 	if notifService != nil && llmSvc != nil {
@@ -959,6 +966,10 @@ func NewRouter(adminService *auth.AdminService, hubService *hubs.Service, entryS
 	mux.HandleFunc("POST /api/admin/hubs/{id}/digital-employee-authorization", RequireAdmin(adminService, UpdateDigitalEmployeeAuthorizationHandler(hubService)))
 	mux.HandleFunc("POST /api/admin/hubs/disable", RequireAdmin(adminService, DisableHubHandler(hubService)))
 	mux.HandleFunc("POST /api/admin/hubs/{id}/disable", RequireAdmin(adminService, DisableHubHandler(hubService)))
+	if hubClusterStore != nil {
+		mux.HandleFunc("GET /api/admin/hubs/{id}/cluster/endpoints", RequireAdmin(adminService, HubClusterEndpointsHandler(hubClusterStore)))
+		mux.HandleFunc("POST /api/admin/hubs/{id}/cluster/nodes/{nodeId}/drain", RequireAdmin(adminService, AdminHubClusterNodeDrainHandler(hubClusterStore)))
+	}
 	mux.HandleFunc("POST /api/admin/hubs/enable", RequireAdmin(adminService, EnableHubHandler(hubService)))
 	mux.HandleFunc("POST /api/admin/hubs/{id}/enable", RequireAdmin(adminService, EnableHubHandler(hubService)))
 	mux.HandleFunc("POST /api/admin/hubs/confirm", RequireAdmin(adminService, ConfirmHubHandler(hubService)))
@@ -980,6 +991,13 @@ func NewRouter(adminService *auth.AdminService, hubService *hubs.Service, entryS
 	mux.HandleFunc("GET /api/hubs/{id}/device-credentials", HubDeviceCredentialBackupHandler(hubService))
 	mux.HandleFunc("PUT /api/hubs/{id}/device-credentials", HubDeviceCredentialBackupHandler(hubService))
 	mux.HandleFunc("POST /api/hubs/{id}/heartbeat", HubHeartbeatHandler(hubService, haSvc))
+	if hubClusterStore != nil {
+		mux.HandleFunc("POST /api/hubs/{id}/node-heartbeat", HubNodeHeartbeatHandler(hubService, hubClusterStore))
+		mux.HandleFunc("GET /api/hubs/{id}/cluster/endpoints", HubClusterEndpointsHandler(hubClusterStore))
+	}
+	if hubClusterWitness != nil {
+		mux.HandleFunc("POST /api/hubs/{id}/cluster/witness/vote", HubClusterWitnessVoteHandler(hubService, hubClusterWitness))
+	}
 	mux.HandleFunc("POST /api/hubs/{id}/inventory", HubInventoryHandler(hubService))
 	mux.HandleFunc("POST /api/hubs/{id}/user-links/sync", HubUserLinkSyncHandler(hubService))
 	mux.HandleFunc("POST /api/hubs/{id}/tenant-admin-links/sync", HubTenantAdminLinkSyncHandler(hubService))

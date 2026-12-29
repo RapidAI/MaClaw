@@ -1,0 +1,78 @@
+# Hub Center Unified Cluster Configuration Example (corelib/cluster substrate)
+# Coexists cleanly with legacy ha: config for zero-downtime rolling migration.
+# Share this identical file across all Hub Center nodes; only change cluster.self_fqdn per host.
+
+server:
+  listen_host: "0.0.0.0"
+  listen_port: 9388
+  public_base_url: "https://hubcenter-1.example.com"
+
+database:
+  dsn: "./data/hubcenter.db"
+  wal: true
+  busy_timeout_ms: 5000
+
+cluster:
+  enabled: true
+  cluster_id: "hubcenter-prod"
+  self_fqdn: "hubcenter-1.example.com"
+  private_key_path: "./data/cluster_node_key.pem"
+  cluster_secret: "replace-with-strong-32byte-secret"
+  canonical_public_url: "https://hubcenter.example.com"
+  public_domains:
+    - "https://hubcenter-1.example.com"
+    - "https://hubcenter-2.example.com"
+    - "https://hubcenter-3.example.com"
+  max_connections: 10000
+
+  lease:
+    ttl_ms: 15000
+    renew_interval_ms: 5000
+    guard_ms: 2000
+
+  sync:
+    push_debounce_ms: 300
+    pull_interval_ms: 1500
+    pull_batch_size: 500
+    max_retained_ops: 8000
+    peer_lag_grace_minutes: 360
+    offload_threshold_bytes: 65536
+
+  blob:
+    mode: "peer_replicated"
+    root_dir: "./data/cluster_blobs"
+    replication_factor: 2
+    max_sync_bandwidth_mbps: 100
+
+  # Dynamic Seed-Join: newly added Hub Center nodes only need seed_urls.
+  # seed_urls:
+  #   - "https://hc1-internal.example.com"
+
+  nodes:
+    - fqdn: "hubcenter-1.example.com"
+      node_id: "hc-node-1"
+      node_name: "HubCenter Tokyo-1"
+      shard_id: "shard-0"
+      advertise_url: "https://hc1-internal.example.com"
+      public_url: "https://hubcenter-1.example.com"
+      role: "active"
+      priority: 100
+      enabled: true
+    - fqdn: "hubcenter-2.example.com"
+      node_id: "hc-node-2"
+      node_name: "HubCenter Tokyo-2"
+      shard_id: "shard-0"
+      advertise_url: "https://hc2-internal.example.com"
+      public_url: "https://hubcenter-2.example.com"
+      role: "active"
+      priority: 100
+      enabled: true
+    - fqdn: "hubcenter-3.example.com"
+      node_id: "hc-node-3"
+      node_name: "HubCenter Singapore-1"
+      shard_id: "shard-0"
+      advertise_url: "https://hc3-internal.example.com"
+      public_url: "https://hubcenter-3.example.com"
+      role: "active"
+      priority: 100
+      enabled: true

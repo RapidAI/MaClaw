@@ -13,11 +13,13 @@ import (
 
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/bgsched"
+	"github.com/RapidAI/CodeClaw/corelib/cluster"
 	"github.com/RapidAI/CodeClaw/corelib/remote"
 	"github.com/RapidAI/CodeClaw/hub/internal/auth"
 	"github.com/RapidAI/CodeClaw/hub/internal/center"
 	"github.com/RapidAI/CodeClaw/hub/internal/chat"
 	chatpush "github.com/RapidAI/CodeClaw/hub/internal/chat/push"
+	"github.com/RapidAI/CodeClaw/hub/internal/clusterbridge"
 	"github.com/RapidAI/CodeClaw/hub/internal/config"
 	"github.com/RapidAI/CodeClaw/hub/internal/device"
 	"github.com/RapidAI/CodeClaw/hub/internal/diagnostics"
@@ -154,7 +156,9 @@ func BootstrapWithOptions(cfg *config.Config, configPath string, opts BootstrapO
 			return out, nil
 		},
 	})
-	deviceService.ResetStaleOnlineStatus(context.Background())
+	if !cfg.Cluster.Enabled {
+		deviceService.ResetStaleOnlineStatus(context.Background())
+	}
 	sessionCache := session.NewCache()
 	sessionService := session.NewService(sessionCache, st.Sessions)
 	centerService.SetStatsProviders(identityService, deviceService, sessionService)
@@ -805,10 +809,114 @@ func BootstrapWithOptions(cfg *config.Config, configPath string, opts BootstrapO
 		st.KnowledgeShares,
 		st.Tenants,
 	)
+	// Post-Bootstrap Cluster Barrier: all Hub SQLite tables (migrations, chat, security,
+	// industryexpert, content_audit_logs) are now initialized; attach unified CDC Engine
+	// with Strict Coverage Gate when cfg.Cluster.Enabled is true (zero overhead when false).
+	var clusterBridge *clusterbridge.Bridge
+	if cfg.Cluster.Enabled {
+		cCfg := cfg.Cluster
+		if cCfg.Blob.RootDir == "" {
+			cCfg.Blob.RootDir = filepath.Join(hubRuntimeDataDir(cfg, configPath), "cluster_blobs")
+		}
+		if cCfg.PrivateKeyPath == "" {
+			cCfg.PrivateKeyPath = filepath.Join(hubRuntimeDataDir(cfg, configPath), "cluster_node_key.pem")
+		}
+		var cbErr error
+		clusterBridge, cbErr = clusterbridge.NewBridge(context.Background(), provider.Write, provider.Read, cCfg, cluster.EngineOptions{
+			ActiveConns: func() int {
+				if deviceService == nil {
+					return 0
+				}
+				return len(deviceService.ListOnlineMachineIDs())
+			},
+		})
+		if cbErr != nil {
+			return nil, fmt.Errorf("init hub cluster bridge: %w", cbErr)
+		}
+		centerService.SetClusterHooks(
+			clusterBridge.IsCenterReporter,
+			clusterBridge.ClusterDomainsForRegistration,
+			func() (int, int, int, bool, string) {
+				q := clusterBridge.Engine().QualityView()
+				draining := q.ServiceStatus == "draining"
+				st := "online"
+				if !q.Routable {
+					st = "offline"
+				} else if q.ServiceStatus == "degraded" {
+					st = "degraded"
+				}
+				return q.QualityScore, q.ActiveConns, q.MaxConns, draining, st
+			},
+		)
+		clusterBridge.WireRelayHandlers(clusterbridge.RelayHandlers{
+			DeliverLocalMachine: func(machineID string, msg any) error {
+				if deviceService == nil {
+					return device.ErrMachineOffline
+				}
+				return deviceService.SendLocalOnlineMachine(machineID, msg)
+			},
+			HandleLocalAgentResponse: func(requestID string, raw json.RawMessage) {
+				if wsResponder != nil {
+					wsResponder.HandleLocalAgentResponse(requestID, raw)
+				}
+			},
+			HandleLocalAgentProgress: func(requestID string, text string) {
+				if wsResponder != nil {
+					wsResponder.HandleLocalAgentProgress(requestID, text)
+				}
+			},
+			DeliverLocalIMOutbound: func(ctx context.Context, p clusterbridge.IMDeliverPayload) error {
+				if proactiveSender == nil {
+					return fmt.Errorf("proactive sender not initialized")
+				}
+				return proactiveSender.SendProactiveMessageToTarget(ctx, p.TenantID, p.UserID, p.Platform, p.PlatformUID, p.Text)
+			},
+		})
+		if deviceService != nil {
+			deviceService.SetClusterHooks(device.ClusterHooks{
+				OnOnline:       clusterBridge.MarkMachineOnlineLocal,
+				OnOffline:      clusterBridge.MarkMachineOfflineLocal,
+				IsRemoteOnline: clusterBridge.IsRemoteMachineOnline,
+				SendRemote:     clusterBridge.SendToRemoteMachine,
+			})
+		}
+		if messageRouter != nil {
+			messageRouter.SetRequestIDTagger(clusterBridge.TagRequestID)
+		}
+		if wsResponder != nil {
+			wsResponder.RemoteResponseRelay = clusterBridge.RouteAgentResponseBack
+			wsResponder.RemoteProgressRelay = clusterBridge.RouteAgentProgressBack
+		}
+	}
+
+	var finalHandler http.Handler = router
+	if clusterBridge != nil {
+		clusterMux := http.NewServeMux()
+		clusterBridge.RegisterHTTPRoutes(clusterMux, func(next http.Handler) http.Handler {
+			return httpapi.RequireAdmin(adminService, next.ServeHTTP)
+		}, func() {
+			if deviceService != nil {
+				deviceService.GracefulCloseAll()
+			}
+		})
+		finalHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			p := r.URL.Path
+			if strings.HasPrefix(p, "/api/internal/cluster/") ||
+				strings.HasPrefix(p, "/api/admin/cluster/") ||
+				p == "/api/client/quality" ||
+				p == "/api/client/endpoints" {
+				clusterMux.ServeHTTP(w, r)
+				return
+			}
+			router.ServeHTTP(w, r)
+		})
+	}
+
 	return &App{
 		Config:          cfg,
 		ConfigPath:      configPath,
 		Provider:        provider,
+		ClusterBridge:   clusterBridge,
 		AdminService:    adminService,
 		IdentityService: identityService,
 		CenterService:   centerService,
@@ -816,7 +924,7 @@ func BootstrapWithOptions(cfg *config.Config, configPath string, opts BootstrapO
 		SessionService:  sessionService,
 		Mailer:          mailer,
 		WSGateway:       gateway,
-		HTTPHandler:     router,
+		HTTPHandler:     finalHandler,
 		KnowledgeShares: st.KnowledgeShares,
 		LLMBilling:      st.LLMBillingLedger,
 		FailureRecorder: failureRecorder,

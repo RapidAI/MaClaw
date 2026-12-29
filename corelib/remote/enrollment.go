@@ -63,11 +63,13 @@ type EnrollResult struct {
 	VEQuota             int    `json:"ve_quota,omitempty"` // Digital employee quota approved by HubCenter (0-10000)
 
 	// Resolved metadata — not from the enroll response, filled by the client.
-	HubID          string   // the hub_id selected by HubCenter resolve, when known
-	HubURL         string   // the hub URL actually used for enrollment
-	HubCenterURL   string   // the hub center URL that resolved the hub
-	DiscoveredURLs []string // all discovered hub center URLs (for persistence)
-	ClientID       string   // the client_id used (may be newly generated)
+	HubID          string            // the hub_id selected by HubCenter resolve, when known
+	HubClusterID   string            // logical cluster_id when resolved hub is a multi-node cluster
+	HubURL         string            // the hub URL actually used for enrollment
+	HubEndpoints   []ClusterEndpoint // all cluster endpoints returned by HubCenter resolve
+	HubCenterURL   string            // the hub center URL that resolved the hub
+	DiscoveredURLs []string          // all discovered hub center URLs (for persistence)
+	ClientID       string            // the client_id used (may be newly generated)
 }
 
 // HubCenterResolveResult mirrors the JSON returned by POST /api/entry/resolve.
@@ -82,13 +84,15 @@ type HubCenterResolveResult struct {
 
 // HubCenterResolveHub describes a single hub returned by the resolve endpoint.
 type HubCenterResolveHub struct {
-	HubID          string `json:"hub_id"`
-	TenantID       string `json:"tenant_id,omitempty"`
-	Name           string `json:"name"`
-	BaseURL        string `json:"base_url"`
-	Visibility     string `json:"visibility"`
-	EnrollmentMode string `json:"enrollment_mode"`
-	Status         string `json:"status"`
+	HubID          string            `json:"hub_id"`
+	ClusterID      string            `json:"cluster_id,omitempty"`
+	TenantID       string            `json:"tenant_id,omitempty"`
+	Name           string            `json:"name"`
+	BaseURL        string            `json:"base_url"`
+	Endpoints      []ClusterEndpoint `json:"endpoints,omitempty"`
+	Visibility     string            `json:"visibility"`
+	EnrollmentMode string            `json:"enrollment_mode"`
+	Status         string            `json:"status"`
 }
 
 // EnrollmentClient performs the full HubCenter discovery → Hub resolve → Enroll flow.
@@ -216,6 +220,8 @@ func (c *EnrollmentClient) Enroll(ctx context.Context, cfg EnrollConfig) (*Enrol
 	hubURL := strings.TrimRight(strings.TrimSpace(cfg.HubURL), "/")
 	var discoveredURLs []string
 	var usedCenterURL string
+	var resolvedClusterID string
+	var resolvedEndpoints []ClusterEndpoint
 	resolvedHubID := strings.TrimSpace(cfg.HubID)
 	resolvedTenantID := strings.TrimSpace(cfg.TenantID) // tenant_id from invitation code routing
 
@@ -245,10 +251,12 @@ func (c *EnrollmentClient) Enroll(ctx context.Context, cfg EnrollConfig) (*Enrol
 		} else {
 			hubURL = resolved.hubURL
 			resolvedHubID = resolved.hubID
+			resolvedClusterID = resolved.clusterID
+			resolvedEndpoints = resolved.endpoints
 			resolvedTenantID = resolved.tenantID
 			discoveredURLs = resolved.discoveredURLs
 			usedCenterURL = resolved.usedCenterURL
-			log.Printf("[enrollment] resolved hub=%s tenant=%s center=%s duration=%s", hubURL, resolvedTenantID, usedCenterURL, time.Since(start))
+			log.Printf("[enrollment] resolved hub=%s cluster=%s endpoints=%d tenant=%s center=%s duration=%s", hubURL, resolvedClusterID, len(resolvedEndpoints), resolvedTenantID, usedCenterURL, time.Since(start))
 		}
 	}
 
@@ -304,40 +312,81 @@ func (c *EnrollmentClient) Enroll(ctx context.Context, cfg EnrollConfig) (*Enrol
 		return nil, fmt.Errorf("marshal enroll request: %w", err)
 	}
 
-	// --- Step 5: Send enroll request ---
+	// --- Step 5: Send enroll request (with automatic failover across Hub cluster endpoints) ---
 	enrollPath := "/api/enroll/start"
 	if strings.TrimSpace(cfg.VerificationCode) != "" {
 		enrollPath = "/api/enroll/email/verify-and-start"
 	} else if cfg.SkipEmailVerification && strings.TrimSpace(cfg.InvitationCode) != "" {
 		enrollPath = "/api/enroll/email/start-with-invitation"
 	}
-	enrollURL := strings.TrimRight(hubURL, "/") + enrollPath
+
+	candidateHubURLs := buildEnrollCandidateHubURLs(hubURL, resolvedEndpoints)
 	enrollTimeout := c.enrollTimeout()
-	enrollCtx, cancel := context.WithTimeout(ctx, enrollTimeout)
-	defer cancel()
-
-	log.Printf("[enrollment] POST %s", enrollURL)
-	req, err := http.NewRequestWithContext(enrollCtx, http.MethodPost, enrollURL, bytes.NewReader(data))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-
-	resp, err := httpClient.Do(req)
-	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) || isTimeoutError(err) {
-			return nil, fmt.Errorf("registration timed out after %s", enrollTimeout)
+	var (
+		resp        *http.Response
+		respBody    []byte
+		usedHubURL  = hubURL
+		lastCallErr error
+	)
+	for idx, candHub := range candidateHubURLs {
+		enrollURL := strings.TrimRight(candHub, "/") + enrollPath
+		enrollCtx, cancel := context.WithTimeout(ctx, enrollTimeout)
+		log.Printf("[enrollment] POST %s", enrollURL)
+		req, reqErr := http.NewRequestWithContext(enrollCtx, http.MethodPost, enrollURL, bytes.NewReader(data))
+		if reqErr != nil {
+			cancel()
+			return nil, reqErr
 		}
-		return nil, fmt.Errorf("enroll request failed: %w", err)
+		req.Header.Set("Content-Type", "application/json")
+
+		r, doErr := httpClient.Do(req)
+		if doErr != nil {
+			cancel()
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			if errors.Is(doErr, context.DeadlineExceeded) || isTimeoutError(doErr) {
+				lastCallErr = fmt.Errorf("registration timed out after %s", enrollTimeout)
+			} else {
+				lastCallErr = fmt.Errorf("enroll request failed: %w", doErr)
+			}
+			if idx+1 < len(candidateHubURLs) {
+				log.Printf("[enrollment] hub %s failed (%v); failing over to sibling endpoint", candHub, lastCallErr)
+				continue
+			}
+			return nil, lastCallErr
+		}
+		bodyBytes, readErr := io.ReadAll(r.Body)
+		r.Body.Close()
+		cancel()
+		if readErr != nil {
+			lastCallErr = fmt.Errorf("read enroll response: %w", readErr)
+			if idx+1 < len(candidateHubURLs) {
+				continue
+			}
+			return nil, lastCallErr
+		}
+		// Retry sibling cluster endpoint on 502/503/504 gateway/draining errors.
+		if (r.StatusCode == http.StatusBadGateway || r.StatusCode == http.StatusServiceUnavailable || r.StatusCode == http.StatusGatewayTimeout) && idx+1 < len(candidateHubURLs) {
+			log.Printf("[enrollment] hub %s returned HTTP %d; failing over to sibling endpoint", candHub, r.StatusCode)
+			resp = r
+			respBody = bodyBytes
+			continue
+		}
+		resp = r
+		respBody = bodyBytes
+		usedHubURL = candHub
+		break
 	}
-	defer resp.Body.Close()
+	if resp == nil {
+		if lastCallErr != nil {
+			return nil, lastCallErr
+		}
+		return nil, fmt.Errorf("no reachable hub endpoint")
+	}
+	hubURL = usedHubURL
 
 	// --- Step 6: Parse response ---
-	respBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("read enroll response: %w", err)
-	}
-
 	// Handle non-2xx responses first. Hub/proxy may return HTML or plain text
 	// error pages (e.g. Nginx 502 "The server is temporarily unavailable")
 	// that cannot be JSON-decoded.
@@ -385,7 +434,9 @@ func (c *EnrollmentClient) Enroll(ctx context.Context, cfg EnrollConfig) (*Enrol
 
 	// Fill resolved metadata.
 	enrollResp.HubID = resolvedHubID
+	enrollResp.HubClusterID = resolvedClusterID
 	enrollResp.HubURL = hubURL
+	enrollResp.HubEndpoints = resolvedEndpoints
 	// Never report a loopback address as the HubCenterURL — it would be
 	// persisted to config and displayed in the "About" panel. Promote the
 	// first public URL from discovered list instead.
@@ -418,10 +469,31 @@ func (c *EnrollmentClient) Enroll(ctx context.Context, cfg EnrollConfig) (*Enrol
 	return &enrollResp, nil
 }
 
+func buildEnrollCandidateHubURLs(primary string, endpoints []ClusterEndpoint) []string {
+	seen := make(map[string]bool)
+	var out []string
+	add := func(u string) {
+		u = strings.TrimRight(strings.TrimSpace(u), "/")
+		if u != "" && !seen[u] {
+			seen[u] = true
+			out = append(out, u)
+		}
+	}
+	add(primary)
+	for _, ep := range endpoints {
+		if ep.Routable {
+			add(ep.BaseURL)
+		}
+	}
+	return out
+}
+
 // resolveResult holds the output of hub center discovery + resolve.
 type resolveResult struct {
 	hubURL         string
 	hubID          string
+	clusterID      string
+	endpoints      []ClusterEndpoint
 	tenantID       string // tenant_id from invitation code routing (empty if not code-routed)
 	usedCenterURL  string
 	discoveredURLs []string
@@ -449,9 +521,24 @@ func (c *EnrollmentClient) resolveHubURL(ctx context.Context, httpClient *http.C
 		return nil, err
 	}
 
+	var clusterID string
+	var endpoints []ClusterEndpoint
+	normHubURL := strings.TrimRight(strings.TrimSpace(hubURL), "/")
+	for _, h := range result.Hubs {
+		if (hubID != "" && h.HubID == hubID) || strings.TrimRight(strings.TrimSpace(h.BaseURL), "/") == normHubURL {
+			clusterID = h.ClusterID
+			if len(h.Endpoints) > 0 {
+				endpoints = append([]ClusterEndpoint(nil), h.Endpoints...)
+			}
+			break
+		}
+	}
+
 	return &resolveResult{
 		hubURL:         hubURL,
 		hubID:          hubID,
+		clusterID:      clusterID,
+		endpoints:      endpoints,
 		tenantID:       tenantID,
 		usedCenterURL:  usedCenter,
 		discoveredURLs: ordered,

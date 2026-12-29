@@ -4,18 +4,22 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/RapidAI/CodeClaw/corelib/cluster"
 	"github.com/RapidAI/CodeClaw/hubcenter/internal/auth"
+	"github.com/RapidAI/CodeClaw/hubcenter/internal/clusterbridge"
 	"github.com/RapidAI/CodeClaw/hubcenter/internal/config"
 	"github.com/RapidAI/CodeClaw/hubcenter/internal/dbmaint"
 	"github.com/RapidAI/CodeClaw/hubcenter/internal/diagnostics"
 	"github.com/RapidAI/CodeClaw/hubcenter/internal/entry"
 	"github.com/RapidAI/CodeClaw/hubcenter/internal/ha"
 	"github.com/RapidAI/CodeClaw/hubcenter/internal/httpapi"
+	"github.com/RapidAI/CodeClaw/hubcenter/internal/hubcluster"
 	"github.com/RapidAI/CodeClaw/hubcenter/internal/hubs"
 	"github.com/RapidAI/CodeClaw/hubcenter/internal/llmservice"
 	"github.com/RapidAI/CodeClaw/hubcenter/internal/mail"
@@ -118,11 +122,21 @@ func Bootstrap(cfg *config.Config) (*App, error) {
 
 	adminService := auth.NewAdminService(st.Admins, systemSettings, st.AdminAudit)
 	mailer := mail.New(*cfg, systemSettings)
+	hubClusterStore, err := hubcluster.NewStore(context.Background(), provider.Write, provider.Read, nil)
+	if err != nil {
+		return nil, fmt.Errorf("init hub cluster store: %w", err)
+	}
+	hubClusterWitness, err := hubcluster.NewWitnessService(context.Background(), provider.Write, provider.Read, nil)
+	if err != nil {
+		return nil, fmt.Errorf("init hub cluster witness: %w", err)
+	}
 	hubService := hubs.NewService(st.Hubs, st.HubUserLinks, st.HubDomainRoutes, st.BlockedEmails, st.BlockedIPs, systemSettings, mailer, cfg.Server.PublicBaseURL)
 	hubService.SetFailureEventRecorder(failureRecorder)
 	hubService.SetInvitationCodeRoutes(st.InvitationCodeRoutes)
+	hubService.SetClusterStore(hubClusterStore)
 	entryService := entry.NewService(st.Hubs, st.HubUserLinks, st.HubDomainRoutes, st.BlockedEmails, st.BlockedIPs, systemSettings)
 	entryService.SetInvitationCodeRoutes(st.InvitationCodeRoutes)
+	entryService.SetClusterEndpointResolver(hubClusterStore)
 	hubService.SetRouteSnapshotRefresher(entryService)
 	if err := entryService.Rebuild(context.Background()); err != nil {
 		return nil, err
@@ -427,14 +441,72 @@ func Bootstrap(cfg *config.Config) (*App, error) {
 	if llmModule != nil {
 		llmSvc = llmModule.Service
 	}
-	router := httpapi.NewRouter(adminService, hubService, entryService, mailer, skillStore, st.FailureLogs, gossipRepo, gossipCache, smHandlers, systemSettings, st.News, haConfigSvc, haSvc, st.HubUserUsage, notifSvcCenter, llmSvc)
+	router := httpapi.NewRouter(adminService, hubService, entryService, mailer, skillStore, st.FailureLogs, gossipRepo, gossipCache, smHandlers, systemSettings, st.News, haConfigSvc, haSvc, st.HubUserUsage, notifSvcCenter, llmSvc, hubClusterStore, hubClusterWitness)
 
+	// Post-Bootstrap Unified Cluster Barrier: all Hub Center SQLite tables
+	// (migrations, hubcluster, skillmarket, notification, LLM/TokenBank,
+	// PetStore, ExpertMarket, IndustryCatalog, LaTeX templates) are initialized.
+	// Attach corelib/cluster Engine when cfg.Cluster.Enabled is true (coexists
+	// cleanly with legacy cfg.HA.Enabled for zero-downtime migration).
+	var clusterBridge *clusterbridge.Bridge
+	var finalHandler http.Handler = router
+	if cfg.Cluster.Enabled {
+		cCfg := cfg.Cluster
+		if cCfg.Blob.RootDir == "" {
+			cCfg.Blob.RootDir = filepath.Join(dataDir, "cluster_blobs")
+		}
+		if cCfg.PrivateKeyPath == "" {
+			cCfg.PrivateKeyPath = filepath.Join(dataDir, "cluster_node_key.pem")
+		}
+		if cCfg.PublicURL == "" {
+			cCfg.PublicURL = cfg.Server.PublicBaseURL
+		}
+		var cbErr error
+		clusterBridge, cbErr = clusterbridge.NewBridge(context.Background(), provider.Write, provider.Read, cCfg, cluster.EngineOptions{}, clusterbridge.CacheHooks{
+			OnRouteChanged: func(applyCtx context.Context) {
+				if entryService != nil {
+					_ = entryService.Rebuild(applyCtx)
+				}
+			},
+			OnHubAuthChanged: func(hubID string) {
+				if hubService != nil {
+					hubService.InvalidateHubAuth(hubID)
+				}
+			},
+			OnLLMRegistryChanged: func() {
+				if llmSvc != nil {
+					llmSvc.InvalidateCache()
+				}
+			},
+		})
+		if cbErr != nil {
+			return nil, fmt.Errorf("init hubcenter cluster bridge: %w", cbErr)
+		}
+		clusterMux := http.NewServeMux()
+		clusterBridge.RegisterHTTPRoutes(clusterMux, func(next http.Handler) http.Handler {
+			return httpapi.RequireAdmin(adminService, next.ServeHTTP)
+		})
+		finalHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			p := r.URL.Path
+			if strings.HasPrefix(p, "/api/internal/cluster/") ||
+				strings.HasPrefix(p, "/api/admin/cluster/") ||
+				p == "/api/client/quality" ||
+				p == "/api/client/endpoints" {
+				clusterMux.ServeHTTP(w, r)
+				return
+			}
+			router.ServeHTTP(w, r)
+		})
+		clusterBridge.Start(appCtx)
+	}
+
+	app.ClusterBridge = clusterBridge
 	app.Store = st
 	app.AdminService = adminService
 	app.HubService = hubService
 	app.EntryService = entryService
 	app.Mailer = mailer
-	app.HTTPHandler = router
+	app.HTTPHandler = finalHandler
 	bootOK = true
 	return app, nil
 }

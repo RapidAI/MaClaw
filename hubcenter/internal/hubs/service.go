@@ -27,6 +27,7 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/remote"
 	"github.com/RapidAI/CodeClaw/hubcenter/internal/diagnostics"
+	"github.com/RapidAI/CodeClaw/hubcenter/internal/hubcluster"
 	"github.com/RapidAI/CodeClaw/hubcenter/internal/mail"
 	"github.com/RapidAI/CodeClaw/hubcenter/internal/store"
 	"golang.org/x/text/width"
@@ -221,6 +222,16 @@ type RegisterHubRequest struct {
 	CorporateEmailDomains []string       `json:"corporate_email_domains,omitempty"`
 	AcceptPublicSignup    *bool          `json:"accept_public_signup,omitempty"`
 	Capabilities          map[string]any `json:"capabilities"`
+	// Multi-domain Hub cluster registration fields (optional; backward-compatible).
+	ClusterID          string   `json:"cluster_id,omitempty"`
+	NodeID             string   `json:"node_id,omitempty"`
+	ShardID            string   `json:"shard_id,omitempty"`
+	NodeFQDN           string   `json:"node_fqdn,omitempty"`
+	NodeRole           string   `json:"node_role,omitempty"`
+	NodeRegion         string   `json:"node_region,omitempty"`
+	NodePriority       int      `json:"node_priority,omitempty"`
+	CanonicalPublicURL string   `json:"canonical_public_url,omitempty"`
+	ClusterDomains     []string `json:"cluster_domains,omitempty"`
 }
 
 type RegisterHubResult struct {
@@ -410,6 +421,35 @@ type Service struct {
 	// authCache caches hub secret digests and disabled flags for VerifyHubSecret.
 	// Writes and HA-applied hub changes invalidate entries via InvalidateHubAuth.
 	authCache hubAuthCache
+
+	// clusterStore optionally tracks multi-domain physical endpoints bound to one logical hub_id.
+	clusterStore *hubcluster.Store
+}
+
+func (s *Service) SetClusterStore(cs *hubcluster.Store) {
+	s.clusterStore = cs
+}
+
+func (s *Service) bindClusterRegistration(ctx context.Context, hubID string, req RegisterHubRequest) {
+	if s == nil || s.clusterStore == nil {
+		return
+	}
+	if strings.TrimSpace(req.ClusterID) == "" && len(req.ClusterDomains) == 0 && strings.TrimSpace(req.NodeID) == "" && strings.TrimSpace(req.CanonicalPublicURL) == "" {
+		return
+	}
+	_ = s.clusterStore.BindClusterRegistration(ctx, hubcluster.ClusterRegistrationBinding{
+		HubID:              hubID,
+		ClusterID:          req.ClusterID,
+		NodeID:             req.NodeID,
+		ShardID:            req.ShardID,
+		FQDN:               req.NodeFQDN,
+		BaseURL:            normalizeHubBaseURL(req.BaseURL),
+		CanonicalPublicURL: normalizeHubBaseURL(req.CanonicalPublicURL),
+		ClusterDomains:     req.ClusterDomains,
+		Role:               req.NodeRole,
+		Region:             req.NodeRegion,
+		Priority:           req.NodePriority,
+	})
 }
 
 func NewService(hubs store.HubRepository, links store.HubUserLinkRepository, routes store.HubDomainRouteRepository, blockedEmails BlockedEmailRepository, blockedIPs BlockedIPRepository, settings store.SystemSettingsRepository, mailer mail.Mailer, publicBaseURL string) *Service {
@@ -520,6 +560,18 @@ func (s *Service) OriginIsRegisteredHub(ctx context.Context, origin string) (boo
 	hub, err := s.hubs.GetByEndpoint(ctx, host, port, strings.TrimRight(parsed.String(), "/"))
 	if err != nil {
 		return false, err
+	}
+	if hub == nil && s.clusterStore != nil {
+		hubID, err := s.clusterStore.ResolveHubIDByOrigin(ctx, origin)
+		if err != nil {
+			return false, err
+		}
+		if hubID != "" {
+			hub, err = s.hubs.GetByID(ctx, hubID)
+			if err != nil {
+				return false, err
+			}
+		}
 	}
 	if hub == nil || hub.IsDisabled || hub.Status == "disabled" {
 		return false, nil
@@ -798,6 +850,7 @@ func (s *Service) RegisterHubFromIP(ctx context.Context, req RegisterHubRequest,
 		if err != nil {
 			return nil, err
 		}
+		s.bindClusterRegistration(ctx, existing.ID, req)
 		if !result.PendingConfirmation {
 			unlockRegistration()
 			return result, nil
@@ -808,6 +861,39 @@ func (s *Service) RegisterHubFromIP(ctx context.Context, req RegisterHubRequest,
 		return result, nil
 	}
 
+	if s.clusterStore != nil && strings.TrimSpace(req.ClusterID) != "" {
+		if boundHubID, err := s.clusterStore.ResolveHubIDByClusterID(ctx, req.ClusterID); err == nil && boundHubID != "" {
+			if existing, err := s.hubs.GetByID(ctx, boundHubID); err == nil && existing != nil {
+				if !strings.EqualFold(strings.TrimSpace(existing.OwnerEmail), ownerEmail) {
+					return nil, ErrHubUnauthorized
+				}
+				// Sibling node joining an already-confirmed cluster Hub: verify the shared
+				// cluster RecoverySecret and bind this node's endpoint/domains WITHOUT rotating
+				// HubSecretHash or overwriting the cluster's canonical BaseURL/InstallationID.
+				if existing.Status != "pending_confirmation" && strings.TrimSpace(req.NodeID) != "" {
+					if existing.IsDisabled {
+						return nil, ErrHubDisabled
+					}
+					recSecret := strings.TrimSpace(req.RecoverySecret)
+					if recSecret == "" || existing.HubSecretHash != hashToken(recSecret) {
+						return nil, ErrHubUnauthorized
+					}
+					s.bindClusterRegistration(ctx, existing.ID, req)
+					s.refreshRoutesForce(ctx)
+					visibilityLock, _ := s.HubVisibilityAuthority(ctx, existing.ID)
+					unlockRegistration()
+					return &RegisterHubResult{
+						HubID:               existing.ID,
+						HubSecret:           recSecret,
+						PendingConfirmation: false,
+						Message:             "Cluster node registered under existing Hub",
+						VisibilityLock:      visibilityLock,
+					}, nil
+				}
+				return completeExistingRegistration(existing)
+			}
+		}
+	}
 	if installationID != "" {
 		existing, err := s.hubs.GetByInstallationID(ctx, installationID)
 		if err != nil {
@@ -859,6 +945,7 @@ func (s *Service) RegisterHubFromIP(ctx context.Context, req RegisterHubRequest,
 		}
 		return nil, err
 	}
+	s.bindClusterRegistration(ctx, hub.ID, req)
 	s.recordHubInstance(ctx, hub)
 	if err := s.syncOwnerLink(ctx, hub.ID, hub.OwnerEmail, now); err != nil {
 		return nil, err

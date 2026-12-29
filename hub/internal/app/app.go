@@ -11,6 +11,7 @@ import (
 	"github.com/RapidAI/CodeClaw/hub/internal/auth"
 	"github.com/RapidAI/CodeClaw/hub/internal/center"
 	"github.com/RapidAI/CodeClaw/hub/internal/chat"
+	"github.com/RapidAI/CodeClaw/hub/internal/clusterbridge"
 	"github.com/RapidAI/CodeClaw/hub/internal/config"
 	"github.com/RapidAI/CodeClaw/hub/internal/device"
 	"github.com/RapidAI/CodeClaw/hub/internal/diagnostics"
@@ -31,6 +32,7 @@ type App struct {
 	Config          *config.Config
 	ConfigPath      string // path to YAML config file (for runtime updates)
 	Provider        *sqlite.Provider
+	ClusterBridge   *clusterbridge.Bridge
 	AdminService    *auth.AdminService
 	IdentityService *auth.IdentityService
 	CenterService   *center.Service
@@ -63,6 +65,9 @@ type App struct {
 }
 
 func (a *App) StartBackgroundTasks() {
+	if a.ClusterBridge != nil {
+		a.ClusterBridge.Start(context.Background())
+	}
 	if a.CenterService != nil {
 		a.CenterService.StartBackgroundSync()
 	}
@@ -133,9 +138,15 @@ func (a *App) pruneBillingOutbox(parent context.Context) {
 	}
 }
 
-// Close flushes buffered diagnostic records before the process exits.
+// Close stops cluster workers and flushes buffered diagnostic records before exit.
 func (a *App) Close() error {
-	if a == nil || a.FailureRecorder == nil {
+	if a == nil {
+		return nil
+	}
+	if a.ClusterBridge != nil {
+		a.ClusterBridge.Stop()
+	}
+	if a.FailureRecorder == nil {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

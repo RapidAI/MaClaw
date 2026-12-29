@@ -59,6 +59,15 @@ type Runtime struct {
 	events         []MachineEvent
 }
 
+// ClusterHooks wires optional cluster-wide presence and cross-node WS relay
+// without coupling device.Service to corelib/cluster directly.
+type ClusterHooks struct {
+	OnOnline       func(machineID string, connEpoch int64, llmConfigured bool)
+	OnOffline      func(machineID string)
+	IsRemoteOnline func(machineID string) (online bool, llmConfigured bool)
+	SendRemote     func(ctx context.Context, machineID, requestID string, msg any) error
+}
+
 type Service struct {
 	repo    MachineRepository
 	runtime *Runtime
@@ -72,6 +81,86 @@ type Service struct {
 	// machine is online. It must call SendToOnlineMachine, never SendToMachine,
 	// so an offline desktop does not consume the short in-memory queue.
 	repoMaintPush func(machineID string)
+
+	clusterMu    sync.RWMutex
+	clusterHooks ClusterHooks
+}
+
+// SetClusterHooks registers optional cluster presence and cross-node relay callbacks.
+func (s *Service) SetClusterHooks(h ClusterHooks) {
+	if s == nil {
+		return
+	}
+	s.clusterMu.Lock()
+	s.clusterHooks = h
+	s.clusterMu.Unlock()
+}
+
+func (s *Service) getClusterHooks() ClusterHooks {
+	if s == nil {
+		return ClusterHooks{}
+	}
+	s.clusterMu.RLock()
+	h := s.clusterHooks
+	s.clusterMu.RUnlock()
+	return h
+}
+
+func (s *Service) remoteOnlineState(machineID string) (bool, bool) {
+	h := s.getClusterHooks()
+	if h.IsRemoteOnline == nil {
+		return false, false
+	}
+	return h.IsRemoteOnline(machineID)
+}
+
+func (s *Service) isRemoteOnline(machineID string) bool {
+	online, _ := s.remoteOnlineState(machineID)
+	return online
+}
+
+func (s *Service) notifyClusterOnline(machineID string, llmConfigured bool) {
+	h := s.getClusterHooks()
+	if h.OnOnline != nil && machineID != "" {
+		h.OnOnline(machineID, time.Now().UnixNano(), llmConfigured)
+	}
+}
+
+func (s *Service) notifyClusterOffline(machineID string) {
+	h := s.getClusterHooks()
+	if h.OnOffline != nil && machineID != "" {
+		h.OnOffline(machineID)
+	}
+}
+
+func extractRequestIDFromMsg(msg any) string {
+	switch m := msg.(type) {
+	case map[string]any:
+		if v, ok := m["request_id"].(string); ok {
+			return v
+		}
+	case map[string]string:
+		return m["request_id"]
+	}
+	return ""
+}
+
+func (s *Service) trySendRemote(machineID string, msg any) (bool, error) {
+	h := s.getClusterHooks()
+	if h.SendRemote == nil {
+		return false, nil
+	}
+	if h.IsRemoteOnline != nil {
+		if online, _ := h.IsRemoteOnline(machineID); !online {
+			return false, nil
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := h.SendRemote(ctx, machineID, extractRequestIDFromMsg(msg), msg); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // SetOnlineHook registers the repo-maint wakeup. MarkOnline calls it beside
@@ -115,9 +204,13 @@ func (s *Service) NoteTokenUsageSnapshot(machineID string, usage store.UserToken
 
 func (s *Service) IsMachineOnline(machineID string) bool {
 	s.runtime.mu.RLock()
-	defer s.runtime.mu.RUnlock()
 	conn := s.runtime.desktopsByMachine[machineID]
-	return conn != nil && conn.Conn != nil
+	local := conn != nil && conn.Conn != nil
+	s.runtime.mu.RUnlock()
+	if local {
+		return true
+	}
+	return s.isRemoteOnline(machineID)
 }
 
 type MachineRuntimeInfo struct {
@@ -221,15 +314,19 @@ func (s *Service) BindDesktop(machineID string, ctx *ws.ConnContext) {
 		Type:      "bind",
 		Message:   "machine websocket bound",
 	})
+	llmReady := s.runtime.metadataByMachine[machineID].LLMConfigured
 	s.runtime.mu.Unlock()
+	s.notifyClusterOnline(machineID, llmReady)
 }
 
 func (s *Service) UnbindDesktop(ctx context.Context, machineID string, conn *ws.ConnContext) error {
 	log.Printf("[device] UnbindDesktop: machine_id=%s user_id=%s", machineID, safeConnUserID(conn))
+	removed := false
 	s.runtime.mu.Lock()
 	current := s.runtime.desktopsByMachine[machineID]
 	if current == conn || conn == nil {
 		delete(s.runtime.desktopsByMachine, machineID)
+		removed = true
 		log.Printf("[device] UnbindDesktop: removed machine_id=%s from runtime (match=%v, conn_nil=%v)", machineID, current == conn, conn == nil)
 		s.appendEventLocked(MachineEvent{
 			Timestamp: time.Now().Unix(),
@@ -244,7 +341,15 @@ func (s *Service) UnbindDesktop(ctx context.Context, machineID string, conn *ws.
 	log.Printf("[device] UnbindDesktop: runtime now has %d machines in desktopsByMachine", len(s.runtime.desktopsByMachine))
 	s.runtime.mu.Unlock()
 
+	if removed {
+		s.notifyClusterOffline(machineID)
+	}
+
 	if s.repo == nil {
+		return nil
+	}
+	if s.isRemoteOnline(machineID) {
+		log.Printf("[device] UnbindDesktop: machine_id=%s is online on peer cluster node, skipping DB offline update", machineID)
 		return nil
 	}
 	log.Printf("[device] UnbindDesktop: updating DB status to 'offline' for machine_id=%s", machineID)
@@ -369,6 +474,7 @@ func (s *Service) MarkOnline(ctx context.Context, machineID string, hello ws.Mac
 	}
 
 	s.runtime.mu.Unlock()
+	s.notifyClusterOnline(machineID, info.LLMConfigured)
 
 	// Notify the machine about its auto-assigned nickname so it can
 	// remember it and report it on subsequent connections.
@@ -495,6 +601,9 @@ func (s *Service) Heartbeat(ctx context.Context, machineID string, heartbeat ws.
 		Message:   heartbeatEventMessage(shouldAccept),
 	})
 	s.runtime.mu.Unlock()
+	if conn != nil && conn.Conn != nil {
+		s.notifyClusterOnline(machineID, info.LLMConfigured)
+	}
 
 	if s.repo == nil {
 		return nil
@@ -529,6 +638,15 @@ func (s *Service) SendToMachine(machineID string, msg any) error {
 	conn := s.runtime.desktopsByMachine[machineID]
 	s.runtime.mu.RUnlock()
 	if conn == nil || conn.Conn == nil {
+		if delivered, err := s.trySendRemote(machineID, msg); delivered && err == nil {
+			s.recordEvent(MachineEvent{
+				Timestamp: time.Now().Unix(),
+				MachineID: machineID,
+				Type:      "send.remote",
+				Message:   "command relayed to peer cluster node",
+			})
+			return nil
+		}
 		// Buffer the message for delivery when the machine reconnects.
 		// This covers transient offline periods during Hub redeployment.
 		PendingMessages.Enqueue(machineID, msg)
@@ -622,6 +740,20 @@ func (s *Service) DrainPendingMessages(machineID string) {
 // "offline" to the controller by then, so the queued command would
 // create a task or send a message with nobody waiting for the result.
 func (s *Service) SendToOnlineMachine(machineID string, msg any) error {
+	if err := s.sendDirect(machineID, msg); err == nil {
+		return nil
+	} else if !errors.Is(err, ErrMachineOffline) {
+		return err
+	}
+	if delivered, err := s.trySendRemote(machineID, msg); delivered && err == nil {
+		return nil
+	}
+	return ErrMachineOffline
+}
+
+// SendLocalOnlineMachine delivers directly to a locally connected machine only
+// (never relays back across the cluster), preventing relay routing loops.
+func (s *Service) SendLocalOnlineMachine(machineID string, msg any) error {
 	return s.sendDirect(machineID, msg)
 }
 
@@ -1112,6 +1244,12 @@ func (s *Service) mergeMachineInfo(item *store.Machine) MachineRuntimeInfo {
 	if conn, ok := s.runtime.desktopsByMachine[item.ID]; ok && conn != nil {
 		info.Role = conn.Role
 		info.Online = true
+		if info.Status == "" || strings.EqualFold(info.Status, "offline") {
+			info.Status = "online"
+		}
+	} else if remoteOnline, remoteLLM := s.remoteOnlineState(item.ID); remoteOnline {
+		info.Online = true
+		info.LLMConfigured = remoteLLM
 		if info.Status == "" || strings.EqualFold(info.Status, "offline") {
 			info.Status = "online"
 		}

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/RapidAI/CodeClaw/hubcenter/internal/auth"
+	"github.com/RapidAI/CodeClaw/hubcenter/internal/clusterbridge"
 	"github.com/RapidAI/CodeClaw/hubcenter/internal/config"
 	"github.com/RapidAI/CodeClaw/hubcenter/internal/diagnostics"
 	"github.com/RapidAI/CodeClaw/hubcenter/internal/entry"
@@ -17,14 +18,15 @@ import (
 )
 
 type App struct {
-	Config       *config.Config
-	Provider     *sqlite.Provider
-	Store        *store.Store
-	AdminService *auth.AdminService
-	HubService   *hubs.Service
-	EntryService *entry.Service
-	Mailer       *mail.Service
-	HTTPHandler  http.Handler
+	Config        *config.Config
+	Provider      *sqlite.Provider
+	ClusterBridge *clusterbridge.Bridge
+	Store         *store.Store
+	AdminService  *auth.AdminService
+	HubService    *hubs.Service
+	EntryService  *entry.Service
+	Mailer        *mail.Service
+	HTTPHandler   http.Handler
 
 	// FailureRecorder buffers diagnostic failure events; Close flushes it
 	// before the database provider shuts down.
@@ -57,6 +59,9 @@ func (a *App) Close() error {
 		return nil
 	}
 	a.closeOnce.Do(func() {
+		if a.ClusterBridge != nil {
+			a.ClusterBridge.Stop()
+		}
 		if a.cancel != nil {
 			a.cancel()
 		}

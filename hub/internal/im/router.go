@@ -164,8 +164,23 @@ type MessageRouter struct {
 	// discussions tracks active /discuss sessions per user. Protected by mu.
 	discussions map[string]*DiscussionState
 
+	// requestIDTagger optionally wraps newly generated IM request IDs with
+	// cluster origin routing metadata ("cn:<nodeID>:<rawID>").
+	requestIDTagger func(string) string
+
 	stopOnce sync.Once
 	stopCh   chan struct{}
+}
+
+// SetRequestIDTagger configures an optional function applied to newly generated
+// IM request IDs (used in Hub cluster mode to route responses back to origin).
+func (r *MessageRouter) SetRequestIDTagger(fn func(string) string) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.requestIDTagger = fn
+	r.mu.Unlock()
 }
 
 // NewMessageRouter creates a MessageRouter with the given device finder.
@@ -631,6 +646,12 @@ func (r *MessageRouter) RouteToAgent(ctx context.Context, userID, platformName, 
 func (r *MessageRouter) routeToSingleMachine(ctx context.Context, userID, platformName, platformUID, text, machineID, namePrefix string, extraAttachments ...[]MessageAttachment) (*GenericResponse, error) {
 	seq := requestIDCounter.Add(1)
 	requestID := fmt.Sprintf("im_%s_%d_%d", userID, time.Now().UnixNano(), seq)
+	r.mu.Lock()
+	tagger := r.requestIDTagger
+	r.mu.Unlock()
+	if tagger != nil {
+		requestID = tagger(requestID)
+	}
 	now := time.Now()
 	pending := &PendingIMRequest{
 		RequestID:    requestID,

@@ -1494,6 +1494,11 @@ func (a *App) activateRemoteEmail(email string, verifyCode string, invitationCod
 			cfg.RemoteHubID = enrollResult.HubID
 		}
 		cfg.RemoteHubURL = enrollResult.HubURL
+		if urls := extractHubClusterURLs(enrollResult.HubURL, enrollResult.HubEndpoints); len(urls) > 1 {
+			cfg.RemoteHubURLs = urls
+		} else {
+			cfg.RemoteHubURLs = nil
+		}
 		cfg.RemoteEnabled = true
 		cfg.RemoteMobile = normalizeRemoteRegistrationPhoneNumber(enrollResult.PhoneNumber)
 		if enrollResult.ViewerToken != "" {
@@ -1727,6 +1732,11 @@ func (a *App) ActivateRemoteSMS(hubURL string, phoneNumber string, verifyCode st
 			cfg.RemoteHubID = resolvedHubID
 		}
 		cfg.RemoteHubURL = enrollResult.HubURL
+		if urls := extractHubClusterURLs(enrollResult.HubURL, enrollResult.HubEndpoints); len(urls) > 1 {
+			cfg.RemoteHubURLs = urls
+		} else {
+			cfg.RemoteHubURLs = nil
+		}
 		cfg.RemoteEnabled = true
 		if enrollResult.ViewerToken != "" {
 			cfg.RemoteViewerToken = enrollResult.ViewerToken
@@ -1965,6 +1975,7 @@ func (a *App) ClearRemoteActivation() error {
 		cfg.RemoteNickname = ""
 		cfg.RemoteHubID = ""
 		cfg.RemoteHubURL = ""
+		cfg.RemoteHubURLs = nil
 		cfg.RemoteHubCenterURL = ""
 		cfg.RemoteHubCenterURLs = nil
 	}); err != nil {
@@ -1975,6 +1986,25 @@ func (a *App) ClearRemoteActivation() error {
 	a.emitEvent("hub-llm-service-changed")
 	a.emitRemoteStateChanged()
 	return nil
+}
+
+func extractHubClusterURLs(primary string, endpoints []remote.ClusterEndpoint) []string {
+	seen := make(map[string]bool)
+	var out []string
+	add := func(u string) {
+		u = strings.TrimRight(strings.TrimSpace(u), "/")
+		if u != "" && !seen[u] {
+			seen[u] = true
+			out = append(out, u)
+		}
+	}
+	add(primary)
+	for _, ep := range endpoints {
+		if ep.Routable {
+			add(ep.BaseURL)
+		}
+	}
+	return out
 }
 
 func (a *App) ListRemoteHubs(centerURL string, email string) ([]RemoteHubCenterHub, error) {
