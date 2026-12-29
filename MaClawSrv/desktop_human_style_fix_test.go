@@ -76,6 +76,7 @@ func TestDesktopOutcomeNoticeOmitsRedundantRunningPrefix(t *testing.T) {
 	alreadyNatural := []string{
 		"桌面已恢复，8 项测试全过，release 版 APK 正在后台打包，好了我告诉你。",
 		"v1.0.3 已经发上去了，12 关的版本，直接覆盖装就行。",
+		"选关页的修复已经提交并跑过测试（12 项全过），v1.0.1 的签名包也按原发布密钥签好并校验过（可直接装机）。之前那个盯构建的巡查任务是 pgrep 匹配到自身在空转，不是构建没完，已决定停止。",
 	}
 	for _, content := range alreadyNatural {
 		if got := desktopOutcomeNotice("running", "", content); got != "" {

@@ -2270,9 +2270,12 @@ func desktopOutcomeNotice(outcome, why, content string) string {
 		return ""
 	}
 	// Do not prepend "后台任务还在跑" on top of a reply that already reports
-	// the deliverable shipped/published, already states in natural words that
-	// the work is running in the background, or is an interactive A/B question.
+	// the deliverable shipped/published/completed, states the background watcher
+	// was stopped, already states in natural words that the work is running in
+	// the background, or is an interactive A/B question.
 	if outcome == "running" && (strings.Contains(content, "已经发上去了") || strings.Contains(content, "已发布") || strings.Contains(content, "已确认发布") || strings.Contains(content, "已经上线") || strings.Contains(content, "已上线") ||
+		strings.Contains(content, "已决定停止") || strings.Contains(content, "已停止") || strings.Contains(content, "已停掉") || strings.Contains(content, "已经停掉") || strings.Contains(content, "已取消") || strings.Contains(content, "已结束") ||
+		strings.Contains(content, "已做好") || strings.Contains(content, "已完成") || strings.Contains(content, "已签好") || strings.Contains(content, "可直接装机") ||
 		strings.Contains(content, "正在后台") || strings.Contains(content, "后台打包") || strings.Contains(content, "后台构建") || strings.Contains(content, "后台运行") || strings.Contains(content, "后台训练") ||
 		strings.Contains(content, "正在重新打包") || strings.Contains(content, "正在打包") || strings.Contains(content, "正在构建") || strings.Contains(content, "正在编译") ||
 		strings.Contains(content, "好了我告诉你") || strings.Contains(content, "好了告诉你") || strings.Contains(content, "跑完告诉你") ||
