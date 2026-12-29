@@ -17,6 +17,7 @@ import (
 
 	"github.com/RapidAI/CodeClaw/corelib/llmpool"
 	"github.com/RapidAI/CodeClaw/corelib/lobsterai"
+	"github.com/RapidAI/CodeClaw/corelib/providerauth"
 	"github.com/RapidAI/CodeClaw/corelib/qoder"
 	"github.com/RapidAI/CodeClaw/corelib/trae"
 	"github.com/RapidAI/CodeClaw/corelib/workbuddy"
@@ -96,6 +97,11 @@ type Service struct {
 	traeLogins      map[string]*traeLogin
 	lobsterAIMu     sync.Mutex
 	lobsterAILogins map[string]*lobsterAILogin
+
+	oauthOnce      sync.Once
+	oauthLogins    *providerauth.LoginManager
+	oauthGuard     *providerauth.RefreshGuard
+	oauthKeepAlive sync.Once
 }
 
 const (

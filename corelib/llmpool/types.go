@@ -182,6 +182,28 @@ type ProviderConfig struct {
 	// LobsterAISessionID is accepted on create or update and then discarded,
 	// like the other vendors' login session fields.
 	LobsterAISessionID string `json:"lobsterai_session_id,omitempty"`
+
+	// Generic OAuth / account-login fields for providers managed via
+	// corelib/providerauth (OpenAI OAuth, Anthropic OAuth, GitHub Copilot,
+	// xAI-Grok, Kimi Code, MiniMax Code, DevEco Code, Gemini Ultra, Devin, Zhipu).
+	OAuthEdition        string `json:"oauth_edition,omitempty"`
+	OAuthRawAccessToken string `json:"oauth_raw_access_token,omitempty"`
+	OAuthRefreshToken   string `json:"oauth_refresh_token,omitempty"`
+	OAuthExpiresAt      int64  `json:"oauth_expires_at,omitempty"`
+	OAuthUserID         string `json:"oauth_user_id,omitempty"`
+	OAuthEnterpriseID   string `json:"oauth_enterprise_id,omitempty"`
+	OAuthDomain         string `json:"oauth_domain,omitempty"`
+	OAuthMachineID      string `json:"oauth_machine_id,omitempty"`
+	OAuthDeviceID       string `json:"oauth_device_id,omitempty"`
+	OAuthSessionUUID    string `json:"oauth_session_uuid,omitempty"`
+	OAuthFirstKeyfrom   string `json:"oauth_first_keyfrom,omitempty"`
+	OAuthDPoPPrivateKey string `json:"oauth_dpop_private_key,omitempty"`
+	OAuthDPoPNonce      string `json:"oauth_dpop_nonce,omitempty"`
+	OAuthClientID       string `json:"oauth_client_id,omitempty"`
+	OAuthClientSecret   string `json:"oauth_client_secret,omitempty"`
+	OAuthEmail          string `json:"oauth_email,omitempty"`
+	// OAuthSessionID is accepted on create or update and then discarded.
+	OAuthSessionID string `json:"oauth_session_id,omitempty"`
 }
 
 // TokenBankAudience is one hub and/or tenant allowed to call a private share.
@@ -202,6 +224,17 @@ const (
 	ProviderAuthTrae = "trae"
 	// ProviderAuthLobsterAI is a LobsterAI account login.
 	ProviderAuthLobsterAI = "lobsterai"
+	// Unified OAuth / account-login auth kinds aligned with corelib/providerauth.
+	ProviderAuthOpenAIOAuth    = "openai_oauth"
+	ProviderAuthAnthropicOAuth = "anthropic_oauth"
+	ProviderAuthGitHubCopilot  = "github_copilot"
+	ProviderAuthXAIGrok        = "xai_grok"
+	ProviderAuthKimiCode       = "kimi_code"
+	ProviderAuthMiniMaxCode    = "minimax_code"
+	ProviderAuthDevEcoCode     = "deveco_code"
+	ProviderAuthGeminiUltra    = "gemini_ultra"
+	ProviderAuthDevin          = "devin"
+	ProviderAuthZhipu          = "zhipu"
 )
 
 // ProviderArray is one logical provider. A model service group routes to the

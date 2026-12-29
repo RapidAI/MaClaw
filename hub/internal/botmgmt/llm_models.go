@@ -12,7 +12,9 @@ import (
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib"
+	"github.com/RapidAI/CodeClaw/corelib/googleaiultra"
 	corelibllm "github.com/RapidAI/CodeClaw/corelib/llm"
+	"github.com/RapidAI/CodeClaw/corelib/providerauth"
 )
 
 // llmModelFetchLimit caps one models response at 128 KiB. A provider catalog
@@ -32,10 +34,12 @@ var llmModelFetchClient = &http.Client{Timeout: llmModelFetchTimeout}
 // an unknown provider must carry all three itself (the card being edited has
 // not been saved yet).
 type LLMModelsInput struct {
-	ProviderID string `json:"provider_id"`
-	Protocol   string `json:"protocol"`
-	URL        string `json:"url"`
-	Key        string `json:"key"`
+	ProviderID     string `json:"provider_id"`
+	Protocol       string `json:"protocol"`
+	URL            string `json:"url"`
+	Key            string `json:"key"`
+	AuthKind       string `json:"auth_kind,omitempty"`
+	LoginSessionID string `json:"login_session_id,omitempty"`
 }
 
 // LLMModelItem is one upstream model in an admin picker.
@@ -53,24 +57,58 @@ func (s *Service) FetchLLMProviderModels(ctx context.Context, tenantID string, i
 		return nil, ErrSettingsUnavailable
 	}
 	in.ProviderID = strings.TrimSpace(in.ProviderID)
+	var authCred *providerauth.Credential
+	if sid := strings.TrimSpace(in.LoginSessionID); sid != "" && s.oauthLoginManager() != nil {
+		if completed, err := s.oauthLoginManager().PeekCredential(sid); err == nil {
+			if len(completed.Models) > 0 {
+				items := make([]LLMModelItem, 0, len(completed.Models))
+				for _, id := range completed.Models {
+					items = append(items, LLMModelItem{ID: id, Name: id})
+				}
+				return normalizeLLMModelItems(items), nil
+			}
+			c := completed.Credential
+			authCred = &c
+			if in.Protocol == "" {
+				in.Protocol = completed.Protocol
+			}
+			if in.URL == "" {
+				in.URL = completed.BaseURL
+			}
+			if in.Key == "" {
+				in.Key = c.EffectiveAccessToken()
+			}
+		}
+	}
 	if in.ProviderID != "" {
-		protocol, url, key, err := s.storedLLMProviderCreds(ctx, tenantID, in.ProviderID)
+		resolved, err := s.ResolveTenantLLMProvider(ctx, tenantID, in.ProviderID, false, "")
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%w: llm models provider was not found", ErrInvalidInput)
 		}
 		if in.Protocol == "" {
-			in.Protocol = protocol
+			in.Protocol = resolved.Protocol
 		}
 		if in.URL == "" {
-			in.URL = url
+			in.URL = resolved.URL
 		}
 		if in.Key == "" {
-			in.Key = key
+			in.Key = resolved.Key
+		}
+		if authCred == nil && resolved.Auth != nil {
+			authCred = resolved.Auth
 		}
 	}
 	in.Protocol = strings.ToLower(strings.TrimSpace(in.Protocol))
 	in.URL = strings.TrimRight(strings.TrimSpace(in.URL), "/")
 	in.Key = strings.TrimSpace(in.Key)
+	if in.Protocol == "google_interactions" || providerauth.NormalizeAuthKind(in.AuthKind) == providerauth.AuthKindGeminiUltra {
+		models := googleaiultra.DefaultModels()
+		items := make([]LLMModelItem, 0, len(models))
+		for _, id := range models {
+			items = append(items, LLMModelItem{ID: id, Name: id})
+		}
+		return normalizeLLMModelItems(items), nil
+	}
 	if in.Protocol != "openai" && in.Protocol != "anthropic" {
 		return nil, fmt.Errorf("%w: llm provider protocol must be openai or anthropic", ErrInvalidInput)
 	}
@@ -83,7 +121,7 @@ func (s *Service) FetchLLMProviderModels(ctx context.Context, tenantID string, i
 	if strings.ContainsAny(in.Key, "\r\n") || len(in.Key) > 4096 {
 		return nil, fmt.Errorf("%w: llm provider key is invalid", ErrInvalidInput)
 	}
-	return fetchLLMModelList(ctx, in.Protocol, in.URL, in.Key)
+	return fetchLLMModelListWithCred(ctx, in.Protocol, in.URL, in.Key, authCred)
 }
 
 // storedLLMProviderCreds reads one stored provider's credentials. The network
@@ -116,6 +154,10 @@ func (s *Service) storedLLMProviderCreds(ctx context.Context, tenantID, provider
 // OpenAI walks the endpoint candidates until one answers, because deployments
 // disagree about whether the base URL already carries /v1.
 func fetchLLMModelList(ctx context.Context, protocol, rawURL, key string) ([]LLMModelItem, error) {
+	return fetchLLMModelListWithCred(ctx, protocol, rawURL, key, nil)
+}
+
+func fetchLLMModelListWithCred(ctx context.Context, protocol, rawURL, key string, cred *providerauth.Credential) ([]LLMModelItem, error) {
 	baseURL := strings.TrimRight(strings.TrimSpace(rawURL), "/")
 	// CodeGen is a hybrid gateway: it speaks Anthropic wire protocol for chat,
 	// but its /v1/models endpoint only accepts OpenAI-style Bearer auth and
@@ -127,11 +169,15 @@ func fetchLLMModelList(ctx context.Context, protocol, rawURL, key string) ([]LLM
 	if strings.EqualFold(protocol, "anthropic") {
 		ctx, cancel := context.WithTimeout(ctx, llmModelFetchTimeout)
 		defer cancel()
+		client := llmModelFetchClient
+		if cred != nil {
+			client = providerauth.WrapClientWithAuth(llmModelFetchClient, *cred, "anthropic", baseURL)
+		}
 		models, err := corelibllm.ListAnthropicModelsWithSDK(ctx, corelib.MaclawLLMConfig{
 			URL:      baseURL,
 			Key:      key,
 			Protocol: "anthropic",
-		}, llmModelFetchClient)
+		}, client)
 		if err != nil {
 			return nil, llmModelListError(err)
 		}
@@ -153,7 +199,7 @@ func fetchLLMModelList(ctx context.Context, protocol, rawURL, key string) ([]LLM
 	}
 	var lastErr error
 	for _, endpoint := range candidates {
-		items, status, err := llmModelListRequest(ctx, endpoint, key)
+		items, status, err := llmModelListRequestWithCred(ctx, endpoint, key, cred)
 		if err != nil {
 			lastErr = err
 			continue
@@ -201,6 +247,10 @@ func llmModelListError(err error) error {
 // status code travels with the parsed items because 404 is a signal to try
 // the next endpoint candidate, not a terminal error.
 func llmModelListRequest(ctx context.Context, endpoint, key string) ([]LLMModelItem, int, error) {
+	return llmModelListRequestWithCred(ctx, endpoint, key, nil)
+}
+
+func llmModelListRequestWithCred(ctx context.Context, endpoint, key string, cred *providerauth.Credential) ([]LLMModelItem, int, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, 0, fmt.Errorf("构建请求失败: %w", err)
@@ -210,7 +260,11 @@ func llmModelListRequest(ctx context.Context, endpoint, key string) ([]LLMModelI
 	if key != "" {
 		req.Header.Set("Authorization", "Bearer "+key)
 	}
-	resp, err := llmModelFetchClient.Do(req)
+	client := llmModelFetchClient
+	if cred != nil {
+		client = providerauth.WrapClientWithAuth(llmModelFetchClient, *cred, "openai", endpoint)
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, 0, fmt.Errorf("request failed: %w", err)
 	}

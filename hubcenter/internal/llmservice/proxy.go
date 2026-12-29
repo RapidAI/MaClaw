@@ -23,6 +23,7 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib"
 	corellm "github.com/RapidAI/CodeClaw/corelib/llm"
 	"github.com/RapidAI/CodeClaw/corelib/llmpool"
+	"github.com/RapidAI/CodeClaw/corelib/providerauth"
 )
 
 var proxyDebugSecretPatterns = []*regexp.Regexp{
@@ -2056,6 +2057,8 @@ func streamProviderToWriter(ctx context.Context, client *http.Client, provider *
 	client, provider, decorateTrae = prepareTraeStream(ctx, client, provider, upstreamModel)
 	var decorateLobsterAI func(*http.Request)
 	client, provider, decorateLobsterAI = prepareLobsterAIStream(ctx, client, provider, upstreamModel)
+	var decorateUnifiedOAuth func(*http.Request)
+	client, provider, decorateUnifiedOAuth = prepareUnifiedOAuthStream(ctx, client, provider, upstreamModel)
 	client = prepareDevinStream(client, provider)
 	endpointURL := provider.APIURL
 	if wb, ok := workBuddyMaclawConfig(provider, upstreamModel); ok && strings.TrimSpace(wb.URL) != "" {
@@ -2100,6 +2103,9 @@ func streamProviderToWriter(ctx context.Context, client *http.Client, provider *
 	if decorateLobsterAI != nil {
 		decorateLobsterAI(httpReq)
 	}
+	if decorateUnifiedOAuth != nil {
+		decorateUnifiedOAuth(httpReq)
+	}
 	if openCodePlanned && corelib.OpenCodeZenAgentModel(openCodeZenFreeWireModel(data, upstreamModel)) && corellm.OpenCodeFreeDirectTransport(client) {
 		if streamed, ok, err := streamOpenCodeFreeClient(ctx, data, responseModel, upstreamModel, provider.APIKey, body, dst, nil); ok {
 			return streamed, err
@@ -2129,6 +2135,11 @@ func streamProviderToWriter(ctx context.Context, client *http.Client, provider *
 		case llmpool.ProviderAuthLobsterAI:
 			refreshed, rotated = forceRefreshLobsterAIProvider(ctx, provider)
 			prepare = prepareLobsterAIStream
+		default:
+			if isUnifiedOAuthKind(provider.AuthKind) {
+				refreshed, rotated = forceRefreshUnifiedOAuthProvider(ctx, provider)
+				prepare = prepareUnifiedOAuthStream
+			}
 		}
 		if rotated && refreshed != nil && prepare != nil {
 			retryReq, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(data))
@@ -4617,6 +4628,15 @@ func forwardToProviderAttempts(ctx context.Context, client *http.Client, provide
 	if resp, handled, err := tryForwardDevin(ctx, client, provider, body, upstreamModel, responseModel, retry); handled || err != nil {
 		return resp, err
 	}
+	baseClient := client
+	if isUnifiedOAuthKind(provider.AuthKind) {
+		if refreshed, _ := refreshUnifiedOAuthProvider(ctx, provider); refreshed != nil {
+			provider = refreshed
+		}
+		if cred := ProviderToCredential(*provider); cred != nil {
+			client = providerauth.WrapClientWithAuth(baseClient, *cred, provider.Protocol, provider.APIURL)
+		}
+	}
 	endpointProvider := corelib.LLMEndpointProvider{
 		ID:                        provider.ID,
 		Name:                      provider.Name,
@@ -4639,18 +4659,29 @@ func forwardToProviderAttempts(ctx context.Context, client *http.Client, provide
 		DropFields:                provider.DropFields,
 		MaxOutputTokensPerRequest: provider.MaxOutputTokensPerRequest,
 	}
-	var respBody []byte
-	var statusCode int
-	var err error
-	if retry {
-		respBody, statusCode, err = corelib.ForwardLLMEndpointProviderRequest(ctx, endpointProvider, body, client, responseModel)
-	} else {
+	doAttempt := func(p *llmpool.ProviderConfig, c *http.Client) ([]byte, int, error) {
+		ep := endpointProvider
+		ep.APIKey = p.APIKey
+		if retry {
+			return corelib.ForwardLLMEndpointProviderRequest(ctx, ep, body, c, responseModel)
+		}
 		fwd := make(map[string]any, len(body))
 		for k, v := range body {
 			fwd[k] = v
 		}
-		llmCfg := corelib.BindOpenCodeSessionID(ctx, endpointProvider.MaclawLLMConfig())
-		respBody, statusCode, err = corelib.ForwardOpenAICompatRequest(ctx, llmCfg, fwd, client, responseModel)
+		llmCfg := corelib.BindOpenCodeSessionID(ctx, ep.MaclawLLMConfig())
+		return corelib.ForwardOpenAICompatRequest(ctx, llmCfg, fwd, c, responseModel)
+	}
+	respBody, statusCode, err := doAttempt(provider, client)
+	if statusCode == http.StatusUnauthorized && isUnifiedOAuthKind(provider.AuthKind) {
+		if refreshed, rotated := forceRefreshUnifiedOAuthProvider(ctx, provider); rotated && refreshed != nil {
+			provider = refreshed
+			retryClient := baseClient
+			if cred := ProviderToCredential(*provider); cred != nil {
+				retryClient = providerauth.WrapClientWithAuth(baseClient, *cred, provider.Protocol, provider.APIURL)
+			}
+			respBody, statusCode, err = doAttempt(provider, retryClient)
+		}
 	}
 	if err != nil {
 		if statusCode >= 400 && statusCode <= 599 {

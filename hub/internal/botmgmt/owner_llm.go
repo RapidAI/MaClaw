@@ -441,7 +441,7 @@ func (s *Service) pushBotOwnerLLM(ctx context.Context, rec record, principal own
 		providers = append(providers, hubProvider)
 	}
 	for _, item := range settings.Providers {
-		providers = append(providers, llmProviderWire(item))
+		providers = append(providers, llmProviderWireForHub(item, endpoint, viewerToken))
 	}
 	written := choice
 	if choice.Mode == corelib.MaclawGoLLMModeCustom {

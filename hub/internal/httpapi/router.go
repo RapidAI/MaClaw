@@ -598,10 +598,19 @@ func NewRouterWithReadDB(
 		}
 		return out
 	})
+	if botSvc != nil {
+		botSvc.StartLLMOAuthKeepAlive(context.Background())
+	}
 	mux.HandleFunc("GET /api/admin/bots/settings", requireTenantAdmin(GetBotSettingsAdminHandler(botSvc)))
 	mux.HandleFunc("PUT /api/admin/bots/settings", requireTenantAdmin(PutBotSettingsAdminHandler(botSvc, adminAudit, helpLLM)))
 	mux.HandleFunc("PATCH /api/admin/bots/settings", requireTenantAdmin(PatchBotSettingsAdminHandler(botSvc, adminAudit)))
 	mux.HandleFunc("PUT /api/admin/bots/llm", requireTenantAdmin(PutBotLLMSettingsAdminHandler(botSvc, adminAudit)))
+	mux.HandleFunc("GET /api/admin/bots/llm/catalog", requireTenantAdmin(GetBotLLMCatalogAdminHandler()))
+	mux.HandleFunc("POST /api/admin/bots/llm/oauth/start", requireTenantAdmin(PostBotLLMOAuthStartAdminHandler(botSvc)))
+	mux.HandleFunc("GET /api/admin/bots/llm/oauth/status/{id}", requireTenantAdmin(GetBotLLMOAuthStatusAdminHandler(botSvc)))
+	mux.HandleFunc("POST /api/admin/bots/llm/oauth/submit/{id}", requireTenantAdmin(PostBotLLMOAuthSubmitAdminHandler(botSvc)))
+	mux.HandleFunc("DELETE /api/admin/bots/llm/oauth/{id}", requireTenantAdmin(DeleteBotLLMOAuthAdminHandler(botSvc)))
+	mux.HandleFunc("POST /api/admin/bots/llm/providers/{id}/refresh", requireTenantAdmin(PostBotLLMProviderRefreshAdminHandler(botSvc, adminAudit)))
 	mux.HandleFunc("POST /api/admin/bots/llm/models", requireTenantAdmin(PostBotLLMModelsAdminHandler(botSvc)))
 	mux.HandleFunc("POST /api/admin/bots/llm/vision", requireTenantAdmin(PostBotLLMVisionAdminHandler(botSvc)))
 	mux.HandleFunc("PUT /api/admin/bots/srv-links", requireTenantAdmin(PutBotSrvLinkAdminHandler(botSvc, adminAudit)))
@@ -1518,6 +1527,9 @@ func NewRouterWithReadDB(
 	mux.HandleFunc("GET /api/llm/v1/models/{model...}", LLMV1ModelHandler(identity, system, securitySvc))
 	mux.HandleFunc("POST /api/llm/v1/chat/completions", LLMV1ChatCompletionsHandler(identity, system, securitySvc, llmPromptCache, centerSvc, botSvc))
 	mux.HandleFunc("POST /api/llm/v1/responses", LLMV1ResponsesHandler(identity, system, securitySvc, llmPromptCache, centerSvc, botSvc))
+	mux.HandleFunc("GET /api/llm/v1/bot-provider/{provider_id}/models", BotLLMRelayModelsHandler(identity, system, botSvc))
+	mux.HandleFunc("POST /api/llm/v1/bot-provider/{provider_id}/chat/completions", BotLLMRelayChatCompletionsHandler(identity, system, botSvc))
+	mux.HandleFunc("POST /api/llm/v1/bot-provider/{provider_id}/responses", BotLLMRelayResponsesHandler(identity, system, botSvc))
 	mux.HandleFunc("GET /api/card-store/products", GetCardStoreProductsHandler(system, tenantRepo))
 	mux.HandleFunc("GET /api/card-store/payment-qr/{tenantID}/{filename}", CardStorePaymentQRImageHandler(cardStoreQRDir))
 	mux.HandleFunc("GET /api/card-store/me", GetCardStoreMeHandler(identity))

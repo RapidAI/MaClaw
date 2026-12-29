@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/RapidAI/CodeClaw/corelib"
+	"github.com/RapidAI/CodeClaw/corelib/providerauth"
 )
 
 const (
@@ -41,13 +42,17 @@ type llmModelVision struct {
 }
 
 type llmProvider struct {
-	ID       string           `json:"id"`
-	Name     string           `json:"name"`
-	Protocol string           `json:"protocol"`
-	URL      string           `json:"url"`
-	Key      string           `json:"key,omitempty"`
-	Model    string           `json:"model"`
-	Vision   []llmModelVision `json:"vision,omitempty"`
+	ID       string                   `json:"id"`
+	Name     string                   `json:"name"`
+	Protocol string                   `json:"protocol"`
+	WireAPI  string                   `json:"wire_api,omitempty"`
+	URL      string                   `json:"url"`
+	Key      string                   `json:"key,omitempty"`
+	Model    string                   `json:"model"`
+	AuthKind string                   `json:"auth_kind,omitempty"`
+	Edition  string                   `json:"edition,omitempty"`
+	Auth     *providerauth.Credential `json:"auth,omitempty"`
+	Vision   []llmModelVision         `json:"vision,omitempty"`
 }
 
 // llmSettings is the tenant LLM choice for MaClawSrv bot turns.
@@ -74,24 +79,44 @@ type LLMModelVisionInput struct {
 }
 
 type LLMProviderInput struct {
-	ID       string                `json:"id"`
-	Name     string                `json:"name"`
-	Protocol string                `json:"protocol"`
-	URL      string                `json:"url"`
-	Key      string                `json:"key"`
-	Model    string                `json:"model"`
-	Vision   []LLMModelVisionInput `json:"vision,omitempty"`
+	ID                 string                `json:"id"`
+	Name               string                `json:"name"`
+	Protocol           string                `json:"protocol"`
+	WireAPI            string                `json:"wire_api,omitempty"`
+	URL                string                `json:"url"`
+	Key                string                `json:"key"`
+	Model              string                `json:"model"`
+	AuthKind           string                `json:"auth_kind,omitempty"`
+	Edition            string                `json:"edition,omitempty"`
+	LoginSessionID     string                `json:"login_session_id,omitempty"`
+	ManualAccessToken  string                `json:"manual_access_token,omitempty"`
+	ManualRefreshToken string                `json:"manual_refresh_token,omitempty"`
+	ManualExpiresAt    int64                 `json:"manual_expires_at,omitempty"`
+	ManualUserID       string                `json:"manual_user_id,omitempty"`
+	ManualMachineID    string                `json:"manual_machine_id,omitempty"`
+	ManualDeviceID     string                `json:"manual_device_id,omitempty"`
+	ManualClientID     string                `json:"manual_client_id,omitempty"`
+	ManualClientSecret string                `json:"manual_client_secret,omitempty"`
+	ManualEmail        string                `json:"manual_email,omitempty"`
+	Vision             []LLMModelVisionInput `json:"vision,omitempty"`
 }
 
-// LLMProviderView is a provider with the key removed.
+// LLMProviderView is a provider with the key and OAuth secrets removed.
 type LLMProviderView struct {
-	ID       string           `json:"id"`
-	Name     string           `json:"name"`
-	Protocol string           `json:"protocol"`
-	URL      string           `json:"url"`
-	Model    string           `json:"model"`
-	KeySet   bool             `json:"key_set"`
-	Vision   []llmModelVision `json:"vision,omitempty"`
+	ID              string           `json:"id"`
+	Name            string           `json:"name"`
+	Protocol        string           `json:"protocol"`
+	WireAPI         string           `json:"wire_api,omitempty"`
+	URL             string           `json:"url"`
+	Model           string           `json:"model"`
+	KeySet          bool             `json:"key_set"`
+	AuthKind        string           `json:"auth_kind,omitempty"`
+	Edition         string           `json:"edition,omitempty"`
+	TokenExpiresAt  int64            `json:"token_expires_at,omitempty"`
+	HasRefreshToken bool             `json:"has_refresh_token,omitempty"`
+	AccountLabel    string           `json:"account_label,omitempty"`
+	SupportsRefresh bool             `json:"supports_refresh,omitempty"`
+	Vision          []llmModelVision `json:"vision,omitempty"`
 }
 
 // LLMRoleAssignment is one Bot-management role choice. Mode is inherit, pin,
@@ -148,7 +173,7 @@ func (s *Service) SaveLLMSettings(ctx context.Context, tenantID, current string,
 	if err != nil {
 		return SettingsView{}, err
 	}
-	next, err := normalizeLLMSettings(rec.LLM, current, inputs, roles)
+	next, consumedSessions, err := normalizeLLMSettingsWithLogins(rec.LLM, current, inputs, roles, s.oauthLoginManager())
 	if err != nil {
 		return SettingsView{}, err
 	}
@@ -165,6 +190,11 @@ func (s *Service) SaveLLMSettings(ctx context.Context, tenantID, current string,
 	if err := s.save(ctx, tenantID, rec); err != nil {
 		return SettingsView{}, err
 	}
+	if lm := s.oauthLoginManager(); lm != nil {
+		for _, sid := range consumedSessions {
+			lm.Forget(sid)
+		}
+	}
 	return viewOf(rec), nil
 }
 
@@ -172,15 +202,26 @@ func llmView(settings llmSettings) LLMSettingsView {
 	current := canonicalBotServiceGroup(settings.Current)
 	providers := make([]LLMProviderView, 0, len(settings.Providers))
 	for _, item := range settings.Providers {
-		providers = append(providers, LLMProviderView{
+		view := LLMProviderView{
 			ID:       item.ID,
 			Name:     item.Name,
 			Protocol: item.Protocol,
+			WireAPI:  item.WireAPI,
 			URL:      item.URL,
 			Model:    item.Model,
-			KeySet:   strings.TrimSpace(item.Key) != "",
+			KeySet:   strings.TrimSpace(item.Key) != "" || (item.Auth != nil && strings.TrimSpace(item.Auth.EffectiveAccessToken()) != ""),
+			AuthKind: providerauth.NormalizeAuthKind(item.AuthKind),
+			Edition:  item.Edition,
 			Vision:   append([]llmModelVision(nil), item.Vision...),
-		})
+		}
+		if item.Auth != nil && providerauth.IsOAuthKind(item.AuthKind) {
+			red := item.Auth.Redacted()
+			view.TokenExpiresAt = red.ExpiresAt
+			view.HasRefreshToken = red.HasRefreshToken
+			view.AccountLabel = red.AccountLabel
+			view.SupportsRefresh = red.SupportsRefresh
+		}
+		providers = append(providers, view)
 	}
 	return LLMSettingsView{
 		DefaultServiceGroup:    llmDefaultServiceGroup,
@@ -227,9 +268,11 @@ func llmConfigStamp(settings llmSettings) string {
 	_, _ = io.WriteString(hash, canonicalBotServiceGroup(settings.Current))
 	_, _ = io.WriteString(hash, "\n")
 	for _, item := range settings.Providers {
-		_, _ = io.WriteString(hash, item.ID+"\n"+item.Name+"\n"+item.Protocol+"\n"+item.URL+"\n"+item.Model+"\n")
-		sum := sha256.Sum256([]byte(item.Key))
-		_, _ = io.WriteString(hash, hex.EncodeToString(sum[:])+"\n")
+		_, _ = io.WriteString(hash, item.ID+"\n"+item.Name+"\n"+item.Protocol+"\n"+item.WireAPI+"\n"+item.URL+"\n"+item.Model+"\n"+item.AuthKind+"\n"+item.Edition+"\n")
+		if !providerauth.NeedsHubRelay(item.AuthKind, item.URL) {
+			sum := sha256.Sum256([]byte(item.Key))
+			_, _ = io.WriteString(hash, hex.EncodeToString(sum[:])+"\n")
+		}
 	}
 	_, _ = io.WriteString(hash, llmRolesStamp(settings.Roles))
 	return hex.EncodeToString(hash.Sum(nil))
@@ -259,7 +302,8 @@ func selectedBotLLMProvider(settings llmSettings) (llmProvider, bool) {
 		return llmProvider{}, false
 	}
 	for _, item := range settings.Providers {
-		if item.ID == current && strings.TrimSpace(item.Key) != "" {
+		hasCred := strings.TrimSpace(item.Key) != "" || (item.Auth != nil && (strings.TrimSpace(item.Auth.EffectiveAccessToken()) != "" || item.Auth.HasRefreshMaterial()))
+		if item.ID == current && hasCred {
 			return item, true
 		}
 	}
@@ -267,11 +311,16 @@ func selectedBotLLMProvider(settings llmSettings) (llmProvider, bool) {
 }
 
 func normalizeLLMSettings(prev llmSettings, current string, inputs []LLMProviderInput, roles *LLMRoles) (llmSettings, error) {
+	next, _, err := normalizeLLMSettingsWithLogins(prev, current, inputs, roles, nil)
+	return next, err
+}
+
+func normalizeLLMSettingsWithLogins(prev llmSettings, current string, inputs []LLMProviderInput, roles *LLMRoles, logins *providerauth.LoginManager) (llmSettings, []string, error) {
 	if inputs == nil {
 		inputs = []LLMProviderInput{}
 	}
 	if len(inputs) > llmProviderLimit {
-		return llmSettings{}, fmt.Errorf("%w: llm provider limit is %d", ErrInvalidInput, llmProviderLimit)
+		return llmSettings{}, nil, fmt.Errorf("%w: llm provider limit is %d", ErrInvalidInput, llmProviderLimit)
 	}
 	prevByID := make(map[string]llmProvider, len(prev.Providers))
 	for _, item := range prev.Providers {
@@ -280,20 +329,24 @@ func normalizeLLMSettings(prev llmSettings, current string, inputs []LLMProvider
 	seenID := map[string]struct{}{}
 	seenNames := make([]string, 0, len(inputs))
 	out := make([]llmProvider, 0, len(inputs))
+	var consumedSessions []string
 	for _, in := range inputs {
-		item, err := normalizeLLMProvider(in, prevByID)
+		item, usedSession, err := normalizeLLMProvider(in, prevByID, logins)
 		if err != nil {
-			return llmSettings{}, err
+			return llmSettings{}, nil, err
+		}
+		if usedSession != "" {
+			consumedSessions = append(consumedSessions, usedSession)
 		}
 		if _, ok := seenID[item.ID]; ok {
-			return llmSettings{}, fmt.Errorf("%w: llm provider id is duplicated", ErrInvalidInput)
+			return llmSettings{}, nil, fmt.Errorf("%w: llm provider id is duplicated", ErrInvalidInput)
 		}
 		for _, seen := range seenNames {
 			// MaClaw resolves the selected provider by name, and treats the
 			// Zhipu coding aliases as one name. Two such rows would run as the
 			// first one.
 			if corelib.MaclawLLMProviderNameEqual(seen, item.Name) {
-				return llmSettings{}, fmt.Errorf("%w: llm provider name is duplicated", ErrInvalidInput)
+				return llmSettings{}, nil, fmt.Errorf("%w: llm provider name is duplicated", ErrInvalidInput)
 			}
 		}
 		seenID[item.ID] = struct{}{}
@@ -303,12 +356,12 @@ func normalizeLLMSettings(prev llmSettings, current string, inputs []LLMProvider
 	current = canonicalBotServiceGroup(current)
 	if !isBotDefaultServiceGroup(current) {
 		if _, ok := seenID[current]; !ok {
-			return llmSettings{}, fmt.Errorf("%w: llm current provider was not found", ErrInvalidInput)
+			return llmSettings{}, nil, fmt.Errorf("%w: llm current provider was not found", ErrInvalidInput)
 		}
 	}
 	normalized, err := normalizeLLMRoles(prev.Roles, roles, out)
 	if err != nil {
-		return llmSettings{}, err
+		return llmSettings{}, nil, err
 	}
 	// The foreground role is the default route now: the flat fallback config
 	// follows whatever the administrator pinned there, so a separate "current"
@@ -316,10 +369,10 @@ func normalizeLLMSettings(prev llmSettings, current string, inputs []LLMProvider
 	if normalized.Foreground.Mode == corelib.MaclawHubBotRolePin {
 		current = canonicalBotServiceGroup(normalized.Foreground.Provider)
 	}
-	return llmSettings{Current: current, Providers: out, Roles: normalized}, nil
+	return llmSettings{Current: current, Providers: out, Roles: normalized}, consumedSessions, nil
 }
 
-func normalizeLLMProvider(in LLMProviderInput, prev map[string]llmProvider) (llmProvider, error) {
+func normalizeLLMProvider(in LLMProviderInput, prev map[string]llmProvider, logins *providerauth.LoginManager) (llmProvider, string, error) {
 	id := strings.TrimSpace(in.ID)
 	existing, known := prev[id]
 	if !llmProviderIDPattern.MatchString(id) {
@@ -329,37 +382,128 @@ func normalizeLLMProvider(in LLMProviderInput, prev map[string]llmProvider) (llm
 	}
 	name := strings.TrimSpace(in.Name)
 	if name == "" || utf8.RuneCountInString(name) > 64 || strings.ContainsAny(name, "\r\n") {
-		return llmProvider{}, fmt.Errorf("%w: llm provider name is required", ErrInvalidInput)
+		return llmProvider{}, "", fmt.Errorf("%w: llm provider name is required", ErrInvalidInput)
 	}
 	if reservedBotLLMName(name) {
-		return llmProvider{}, fmt.Errorf("%w: llm provider name is reserved", ErrInvalidInput)
+		return llmProvider{}, "", fmt.Errorf("%w: llm provider name is reserved", ErrInvalidInput)
 	}
+
+	authKind := providerauth.NormalizeAuthKind(in.AuthKind)
+	if strings.TrimSpace(in.AuthKind) == "" && known && providerauth.IsOAuthKind(existing.AuthKind) {
+		authKind = providerauth.NormalizeAuthKind(existing.AuthKind)
+	}
+	edition := strings.TrimSpace(in.Edition)
+	if edition == "" && known && providerauth.NormalizeAuthKind(existing.AuthKind) == authKind {
+		edition = existing.Edition
+	}
+
 	protocol := strings.ToLower(strings.TrimSpace(in.Protocol))
-	if protocol != "openai" && protocol != "anthropic" {
-		return llmProvider{}, fmt.Errorf("%w: llm provider protocol must be openai or anthropic", ErrInvalidInput)
+	if protocol == "" {
+		if preset, ok := providerauth.FindPreset("", authKind, edition); ok && preset.Protocol != "" {
+			protocol = preset.Protocol
+		} else {
+			protocol = "openai"
+		}
 	}
+	if protocol != "openai" && protocol != "anthropic" && protocol != "google_interactions" {
+		return llmProvider{}, "", fmt.Errorf("%w: llm provider protocol must be openai, anthropic, or google_interactions", ErrInvalidInput)
+	}
+	wireAPI := strings.ToLower(strings.TrimSpace(in.WireAPI))
 	rawURL := strings.TrimRight(strings.TrimSpace(in.URL), "/")
+	if rawURL == "" {
+		if preset, ok := providerauth.FindPreset("", authKind, edition); ok {
+			rawURL = strings.TrimRight(strings.TrimSpace(preset.DefaultURL), "/")
+		}
+	}
 	if err := validateBaseURL(rawURL); err != nil {
-		return llmProvider{}, fmt.Errorf("%w: llm provider url is invalid", ErrInvalidInput)
+		return llmProvider{}, "", fmt.Errorf("%w: llm provider url is invalid", ErrInvalidInput)
 	}
 	model := strings.TrimSpace(in.Model)
 	if model == "" || utf8.RuneCountInString(model) > 128 || strings.ContainsAny(model, "\r\n") {
-		return llmProvider{}, fmt.Errorf("%w: llm provider model is required", ErrInvalidInput)
+		return llmProvider{}, "", fmt.Errorf("%w: llm provider model is required", ErrInvalidInput)
 	}
+
+	var usedSession string
+	var authCred *providerauth.Credential
 	key := strings.TrimSpace(in.Key)
 	if strings.ContainsAny(key, "\r\n") || len(key) > 4096 {
-		return llmProvider{}, fmt.Errorf("%w: llm provider key is invalid", ErrInvalidInput)
+		return llmProvider{}, "", fmt.Errorf("%w: llm provider key is invalid", ErrInvalidInput)
 	}
-	if key == "" {
-		if !known || strings.TrimSpace(existing.Key) == "" {
-			return llmProvider{}, fmt.Errorf("%w: llm provider key is required", ErrInvalidInput)
+
+	if providerauth.IsOAuthKind(authKind) {
+		sessionID := strings.TrimSpace(in.LoginSessionID)
+		if sessionID != "" {
+			if logins == nil {
+				return llmProvider{}, "", fmt.Errorf("%w: oauth login manager is unavailable", ErrInvalidInput)
+			}
+			completed, err := logins.PeekCredential(sessionID)
+			if err != nil {
+				return llmProvider{}, "", fmt.Errorf("%w: %s", ErrInvalidInput, err.Error())
+			}
+			c := completed.Credential
+			c.AuthKind = authKind
+			if c.Edition == "" {
+				c.Edition = edition
+			} else {
+				edition = c.Edition
+			}
+			authCred = &c
+			key = c.EffectiveAccessToken()
+			usedSession = sessionID
+		} else {
+			var baseCred *providerauth.Credential
+			if known && existing.Auth != nil && providerauth.NormalizeAuthKind(existing.AuthKind) == authKind {
+				baseCred = existing.Auth.Clone()
+			}
+			manualAccess := strings.TrimSpace(in.ManualAccessToken)
+			if manualAccess == "" {
+				manualAccess = key
+			}
+			manualIn := providerauth.ManualInput{
+				AuthKind:     authKind,
+				Edition:      edition,
+				AccessToken:  manualAccess,
+				RefreshToken: strings.TrimSpace(in.ManualRefreshToken),
+				ExpiresAt:    in.ManualExpiresAt,
+				UserID:       strings.TrimSpace(in.ManualUserID),
+				MachineID:    strings.TrimSpace(in.ManualMachineID),
+				DeviceID:     strings.TrimSpace(in.ManualDeviceID),
+				ClientID:     strings.TrimSpace(in.ManualClientID),
+				ClientSecret: strings.TrimSpace(in.ManualClientSecret),
+				Email:        strings.TrimSpace(in.ManualEmail),
+			}
+			authCred = providerauth.ApplyManualInput(baseCred, manualIn)
+			key = authCred.EffectiveAccessToken()
 		}
-		key = existing.Key
+		if authCred == nil || (strings.TrimSpace(authCred.EffectiveAccessToken()) == "" && !authCred.HasRefreshMaterial()) {
+			return llmProvider{}, "", fmt.Errorf("%w: oauth provider requires login or manual token", ErrInvalidInput)
+		}
+	} else {
+		authKind = ""
+		edition = ""
+		if key == "" {
+			if !known || strings.TrimSpace(existing.Key) == "" {
+				return llmProvider{}, "", fmt.Errorf("%w: llm provider key is required", ErrInvalidInput)
+			}
+			key = existing.Key
+		}
 	}
-	item := llmProvider{ID: id, Name: name, Protocol: protocol, URL: rawURL, Key: key, Model: model}
-	sameEndpoint := known && existing.URL == item.URL && existing.Key == key
+
+	item := llmProvider{
+		ID:       id,
+		Name:     name,
+		Protocol: protocol,
+		WireAPI:  wireAPI,
+		URL:      rawURL,
+		Key:      key,
+		Model:    model,
+		AuthKind: authKind,
+		Edition:  edition,
+		Auth:     authCred,
+	}
+	sameEndpoint := known && existing.URL == item.URL && existing.Key == key && existing.AuthKind == item.AuthKind
 	item.Vision = mergeVisionOverrides(existing.Vision, sameEndpoint, in.Vision)
-	return item, nil
+	return item, usedSession, nil
 }
 
 func newLLMProviderID() string {

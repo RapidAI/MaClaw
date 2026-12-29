@@ -494,17 +494,27 @@ if (typeof I18N_ZH !== 'undefined') {
   var workBuddyModels = [];
   var workBuddyPollTimer = 0;
   var workBuddyPollGen = 0;
-  // Account-login vendors. WorkBuddy keeps its own option values ("china" /
-  // "global") for backward compatibility, so its edition is the select value
-  // itself; every other vendor prefixes the edition with the vendor slug.
+  // Account-login / OAuth vendors aligned with MaClaw GUI & corelib/providerauth.
+  // WorkBuddy keeps its own option values ("china" / "global") for backward compatibility.
   var vendorLoginAuths = {
-    china: { kind: 'workbuddy', slug: 'workbuddy', edition: 'china', id: 'workbuddy-cn', name: 'WorkBuddy \u56fd\u5185\u7248', url: 'https://copilot.tencent.com/v2', labelKey: 'authWorkBuddyChina' },
-    global: { kind: 'workbuddy', slug: 'workbuddy', edition: 'global', id: 'workbuddy-global', name: 'WorkBuddy \u56fd\u9645\u7248', url: 'https://www.workbuddy.ai/v2', labelKey: 'authWorkBuddyGlobal' },
-    'qoder-china': { kind: 'qoder', slug: 'qoder', edition: 'china', id: 'qoder-cn', name: 'Qoder \u56fd\u5185\u7248', url: 'https://api2-v2.qoder.sh/model/v1', labelKey: 'authQoderChina' },
-    'qoder-global': { kind: 'qoder', slug: 'qoder', edition: 'global', id: 'qoder-global', name: 'Qoder \u56fd\u9645\u7248', url: 'https://api2-v2.qoder.sh/model/v1', labelKey: 'authQoderGlobal' },
-    'trae-china': { kind: 'trae', slug: 'trae', edition: 'china', id: 'trae-cn', name: 'Trae \u56fd\u5185\u7248', url: 'https://trae-api-cn.mchost.guru', labelKey: 'authTraeChina' },
-    'trae-global': { kind: 'trae', slug: 'trae', edition: 'global', id: 'trae-global', name: 'Trae \u56fd\u9645\u7248', url: 'https://coresg-normal.trae.ai', labelKey: 'authTraeGlobal' },
-    lobsterai: { kind: 'lobsterai', slug: 'lobsterai', edition: '', id: 'lobsterai', name: 'LobsterAI', url: 'https://lobsterai-server.youdao.com', labelKey: 'authLobsterAI' }
+    'openai_oauth': { kind: 'openai_oauth', unified: true, edition: '', id: 'openai-oauth', name: 'OpenAI (OAuth / Codex)', url: 'https://chatgpt.com/backend-api/codex', protocol: 'openai', wire_api: 'responses', defaultModel: 'gpt-5.6-luna', label: 'OpenAI (OAuth / Codex)' },
+    'anthropic_oauth': { kind: 'anthropic_oauth', unified: true, edition: '', id: 'anthropic-oauth', name: 'Anthropic (Claude OAuth)', url: 'https://api.anthropic.com', protocol: 'anthropic', defaultModel: 'claude-sonnet-4-5-20250514', label: 'Anthropic (Claude OAuth)' },
+    'github_copilot': { kind: 'github_copilot', unified: true, edition: '', id: 'github-copilot', name: 'GitHub Copilot', url: 'https://api.githubcopilot.com', protocol: 'openai', defaultModel: 'claude-sonnet-4', label: 'GitHub Copilot (OAuth)' },
+    'xai_grok': { kind: 'xai_grok', unified: true, edition: '', id: 'xai-grok', name: 'xAI-Grok', url: 'https://api.x.ai/v1', protocol: 'openai', wire_api: 'responses', defaultModel: 'grok-4.7', label: 'xAI-Grok (OAuth)' },
+    'kimi_code': { kind: 'kimi_code', unified: true, edition: '', id: 'kimi-code', name: 'Kimi Code', url: 'https://api.kimi.com/coding/v1', protocol: 'openai', defaultModel: 'kimi-for-coding', label: 'Kimi Code (OAuth)' },
+    'minimax_code-cn': { kind: 'minimax_code', unified: true, edition: 'cn', id: 'minimax-code-cn', name: 'MiniMax Code 国内版', url: 'https://agent.minimax.cn/mavis/api/v1/llm', protocol: 'anthropic', defaultModel: 'MiniMax-M4', urlLocked: true, label: 'MiniMax Code 国内版 (OAuth)' },
+    'minimax_code-global': { kind: 'minimax_code', unified: true, edition: 'global', id: 'minimax-code-global', name: 'MiniMax Code 国际版', url: 'https://agent.minimax.io/mavis/api/v1/llm', protocol: 'anthropic', defaultModel: 'MiniMax-M4', urlLocked: true, label: 'MiniMax Code 国际版 (OAuth)' },
+    china: { kind: 'workbuddy', slug: 'workbuddy', edition: 'china', id: 'workbuddy-cn', name: 'WorkBuddy \u56fd\u5185\u7248', url: 'https://copilot.tencent.com/v2', protocol: 'openai', urlLocked: true, labelKey: 'authWorkBuddyChina' },
+    global: { kind: 'workbuddy', slug: 'workbuddy', edition: 'global', id: 'workbuddy-global', name: 'WorkBuddy \u56fd\u9645\u7248', url: 'https://www.workbuddy.ai/v2', protocol: 'openai', urlLocked: true, labelKey: 'authWorkBuddyGlobal' },
+    'qoder-china': { kind: 'qoder', slug: 'qoder', edition: 'china', id: 'qoder-cn', name: 'Qoder \u56fd\u5185\u7248', url: 'https://api2-v2.qoder.sh/model/v1', protocol: 'openai', urlLocked: true, labelKey: 'authQoderChina' },
+    'qoder-global': { kind: 'qoder', slug: 'qoder', edition: 'global', id: 'qoder-global', name: 'Qoder \u56fd\u9645\u7248', url: 'https://api2-v2.qoder.sh/model/v1', protocol: 'openai', urlLocked: true, labelKey: 'authQoderGlobal' },
+    'trae-china': { kind: 'trae', slug: 'trae', edition: 'china', id: 'trae-cn', name: 'Trae \u56fd\u5185\u7248', url: 'https://trae-api-cn.mchost.guru', protocol: 'openai', urlLocked: true, labelKey: 'authTraeChina' },
+    'trae-global': { kind: 'trae', slug: 'trae', edition: 'global', id: 'trae-global', name: 'Trae \u56fd\u9645\u7248', url: 'https://coresg-normal.trae.ai', protocol: 'openai', urlLocked: true, labelKey: 'authTraeGlobal' },
+    lobsterai: { kind: 'lobsterai', slug: 'lobsterai', edition: '', id: 'lobsterai', name: 'LobsterAI', url: 'https://lobsterai-server.youdao.com', protocol: 'openai', urlLocked: true, labelKey: 'authLobsterAI' },
+    'deveco_code': { kind: 'deveco_code', unified: true, edition: '', id: 'deveco-code', name: 'DevEco Code', url: 'https://devecocode.huawei.com', protocol: 'openai', defaultModel: 'glm-5', urlLocked: true, label: 'DevEco Code (OAuth)' },
+    'gemini_ultra': { kind: 'gemini_ultra', unified: true, edition: '', id: 'gemini-ultra', name: 'Gemini Ultra', url: 'https://generativelanguage.googleapis.com/v1beta', protocol: 'google_interactions', defaultModel: 'gemini-4-hydrogen', label: 'Gemini Ultra (OAuth)' },
+    'devin': { kind: 'devin', unified: true, edition: '', id: 'devin', name: 'Devin (Windsurf)', url: 'https://server.codeium.com', protocol: 'openai', label: 'Devin / Windsurf (OAuth)' },
+    'zhipu': { kind: 'zhipu', unified: true, edition: '', id: 'zhipu', name: '智谱编程', url: 'https://open.bigmodel.cn/api/anthropic', protocol: 'anthropic', defaultModel: 'glm-5', label: '智谱编程 (在线登录)' }
   };
   var providerAccessMode = 'all';
   var providerAccessSelected = {};
@@ -2993,18 +3003,23 @@ if (typeof I18N_ZH !== 'undefined') {
     var auth = providerAuthValue(p);
     if (!auth) return '';
     var preset = vendorLoginAuths[auth];
-    var label = preset ? t(preset.labelKey) : auth;
+    var label = preset ? (preset.labelKey ? t(preset.labelKey) : (preset.label || auth)) : auth;
+    if (p && p.token_expires_at > 0) {
+      var remainMin = Math.floor((p.token_expires_at * 1000 - Date.now()) / 60000);
+      label += remainMin <= 0 ? ' · 已过期' : (' · ' + (remainMin >= 60 ? Math.floor(remainMin / 60) + 'h' : remainMin + 'm'));
+    }
     return '<span class="badge">' + esc(label) + '</span>';
   }
   // providerAuthValue maps a stored provider back to an auth select value.
   // WorkBuddy rows predate the vendor-prefixed scheme, so theirs is the bare
   // edition; the newer vendors read as "<slug>-<edition>".
   function providerAuthValue(p) {
-    if (!p || !p.auth_kind) return '';
+    if (!p || !p.auth_kind || p.auth_kind === 'api_key') return '';
     if (p.auth_kind === 'workbuddy') return p.workbuddy_edition === 'china' || p.workbuddy_edition === 'global' ? p.workbuddy_edition : '';
-    var edition = p.auth_kind === 'qoder' ? p.qoder_edition : (p.auth_kind === 'trae' ? p.trae_edition : '');
+    var edition = p.auth_kind === 'qoder' ? p.qoder_edition : (p.auth_kind === 'trae' ? p.trae_edition : (p.oauth_edition || ''));
     var key = edition ? p.auth_kind + '-' + edition : p.auth_kind;
-    return vendorLoginAuths[key] ? key : '';
+    if (vendorLoginAuths[key]) return key;
+    return vendorLoginAuths[p.auth_kind] ? p.auth_kind : '';
   }
   var providerUserAgentPresets = [
     { value: 'claude code 2.0', label: 'Claude Code' },
@@ -3153,17 +3168,60 @@ if (typeof I18N_ZH !== 'undefined') {
   }
   function providerAuthField(p) {
     var selected = providerAuthValue(p);
-    var options = ['', 'china', 'global', 'qoder-china', 'qoder-global', 'trae-china', 'trae-global', 'lobsterai'].map(function(value) {
-      var label = value === '' ? t('authAPIKey') : t(vendorLoginAuths[value].labelKey);
+    var authKeys = [''].concat(Object.keys(vendorLoginAuths));
+    var options = authKeys.map(function(value) {
+      var item = vendorLoginAuths[value];
+      var label = value === '' ? t('authAPIKey') : (item.labelKey ? t(item.labelKey) : item.label);
       return '<option value="' + value + '"' + (selected === value ? ' selected' : '') + '>' + esc(label) + '</option>';
     }).join('');
+    var refreshBtn = (p && p.id && p.supports_refresh && p.has_refresh_token)
+      ? '<button class="btn-ghost provider-probe-btn" type="button" onclick="refreshProviderOAuthToken(' + jsArg(p.id) + ')">立即刷新 Token</button>'
+      : '';
     return '<div><label for="llmPrvAuth">' + esc(t('fieldAuth')) + '</label><select id="llmPrvAuth" onchange="onProviderAuthChange()">' + options + '</select></div>'
       + '<div id="llmPrvWorkBuddy" class="grid-span-all" hidden>'
+      + '<div style="display:flex;gap:8px;align-items:center;margin-bottom:8px;">'
+      + '<button class="btn-ghost" type="button" id="llmPrvOAuthModeLogin" onclick="setProviderOAuthInputMode(\'login\')">OAuth 授权登录</button>'
+      + '<button class="btn-ghost" type="button" id="llmPrvOAuthModeManual" onclick="setProviderOAuthInputMode(\'manual\')">手工输入 Token</button>'
+      + refreshBtn
+      + '</div>'
+      + '<div id="llmPrvOAuthLoginBox">'
       + '<div class="hint">' + esc(t('vendorHint')) + '</div>'
       + '<div class="provider-model-tools"><button class="btn-ghost provider-probe-btn" type="button" id="llmPrvWorkBuddyLogin" onclick="startWorkBuddyLogin()">' + esc(t('vendorLogin')) + '</button></div>'
       + '<div id="llmPrvWorkBuddyStatus" class="provider-probe-status"></div>'
-      + '<div id="llmPrvWorkBuddyChoices" class="provider-model-results"></div></div>';
+      + '<div id="llmPrvOAuthCodeRow" class="provider-model-tools" style="margin-top:8px;" hidden>'
+      + '<input id="llmPrvOAuthCode" placeholder="粘贴浏览器跳转后的回调 URL 或授权码" autocomplete="off">'
+      + '<button class="btn-ghost provider-probe-btn" type="button" id="llmPrvOAuthSubmit" onclick="submitProviderOAuthCode()">提交授权码</button></div>'
+      + '<div id="llmPrvWorkBuddyChoices" class="provider-model-results"></div>'
+      + '</div>'
+      + '<div id="llmPrvOAuthManualBox" hidden>'
+      + '<div class="hint">可手工填写 Access Token 与 Refresh Token（填写 Refresh Token 后将自动保活刷新）。编辑已有服务商时留空保持原凭据不变。</div>'
+      + '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:6px;">'
+      + '<div><label for="llmPrvManualAccess">Access Token</label><input id="llmPrvManualAccess" type="password" value="" placeholder="' + esc(p && p.has_api_key ? t('fieldKeyKept') : '') + '"></div>'
+      + '<div><label for="llmPrvManualRefresh">Refresh Token</label><input id="llmPrvManualRefresh" type="password" value="" placeholder="' + esc(p && p.has_refresh_token ? t('fieldKeyKept') : '可选，用于自动刷新') + '"></div>'
+      + '<div><label for="llmPrvManualExpires">到期时间戳（Unix 秒，可选）</label><input id="llmPrvManualExpires" type="number" min="0" value="' + esc(p && p.token_expires_at ? String(p.token_expires_at) : '') + '"></div>'
+      + '<div><label for="llmPrvManualEmail">账号标识（可选）</label><input id="llmPrvManualEmail" value="' + esc(p && p.oauth_email ? p.oauth_email : '') + '"></div>'
+      + '</div></div></div>';
   }
+  window.setProviderOAuthInputMode = function(mode) {
+    var isManual = mode === 'manual';
+    var loginBox = document.getElementById('llmPrvOAuthLoginBox');
+    var manualBox = document.getElementById('llmPrvOAuthManualBox');
+    if (loginBox) loginBox.hidden = isManual;
+    if (manualBox) manualBox.hidden = !isManual;
+    var loginBtn = document.getElementById('llmPrvOAuthModeLogin');
+    var manualBtn = document.getElementById('llmPrvOAuthModeManual');
+    if (loginBtn) loginBtn.className = isManual ? 'btn-ghost' : 'btn-primary';
+    if (manualBtn) manualBtn.className = isManual ? 'btn-primary' : 'btn-ghost';
+  };
+  window.refreshProviderOAuthToken = async function(id) {
+    try {
+      await api('/api/admin/llm/providers/' + encodeURIComponent(id) + '/refresh', { method: 'POST' });
+      toast('Token 已刷新', 'success');
+      loadProviders({ traffic: false });
+    } catch (e) {
+      toast('刷新失败: ' + e.message, 'error');
+    }
+  };
   function stopWorkBuddyLoginPoll() {
     workBuddyPollGen += 1;
     if (workBuddyPollTimer) {
@@ -3184,8 +3242,8 @@ if (typeof I18N_ZH !== 'undefined') {
       var editing = providers.find(function(x) { return x.id === providerDialogID; });
       key.placeholder = (!preset && providerStoresStaticKey(editing)) ? t('fieldKeyKept') : '';
     }
-    if (probe) probe.hidden = !!preset;
-    if (url) url.readOnly = !!preset;
+    if (probe) probe.hidden = !!(preset && preset.urlLocked);
+    if (url) url.readOnly = !!(preset && preset.urlLocked);
     refreshProviderUserAgentHint();
     refreshOpenCodeKeyPlaceholder();
     if (!preset) {
@@ -3206,9 +3264,11 @@ if (typeof I18N_ZH !== 'undefined') {
       if (idEl && !idEl.value) idEl.value = preset.id;
       if (nameEl && !nameEl.value) nameEl.value = preset.name;
     }
-    if (url) url.value = preset.url;
+    if (url && preset.url) url.value = preset.url;
     var protocol = document.getElementById('llmPrvProtocol');
-    if (protocol) protocol.value = 'openai';
+    if (protocol && preset.protocol) protocol.value = preset.protocol === 'google_interactions' ? 'openai' : preset.protocol;
+    var modelsEl = document.getElementById('llmPrvModels');
+    if (modelsEl && !modelsEl.value && preset.defaultModel) modelsEl.value = preset.defaultModel;
   };
   function renderWorkBuddyModelChoices() {
     var choices = document.getElementById('llmPrvWorkBuddyChoices');
@@ -3234,47 +3294,90 @@ if (typeof I18N_ZH !== 'undefined') {
     if (!preset) return;
     var status = document.getElementById('llmPrvWorkBuddyStatus');
     var button = document.getElementById('llmPrvWorkBuddyLogin');
+    var codeRow = document.getElementById('llmPrvOAuthCodeRow');
     stopWorkBuddyLoginPoll();
     var gen = workBuddyPollGen;
+    var baseEndpoint = preset.unified ? '/api/admin/llm/providers/oauth/login' : ('/api/admin/llm/providers/' + preset.slug + '/login');
     if (workBuddySessionID) {
-      api('/api/admin/llm/providers/' + preset.slug + '/login/' + encodeURIComponent(workBuddySessionID), { method: 'DELETE' }).catch(function(){});
+      api(baseEndpoint + '/' + encodeURIComponent(workBuddySessionID), { method: 'DELETE' }).catch(function(){});
       workBuddySessionID = '';
     }
     workBuddyModels = [];
     renderWorkBuddyModelChoices();
+    if (codeRow) codeRow.hidden = true;
     if (status) status.textContent = t('vendorWaiting');
     if (button) button.disabled = true;
     try {
-      var body = JSON.stringify(preset.edition ? { edition: preset.edition } : {});
-      var started = await api('/api/admin/llm/providers/' + preset.slug + '/login', { method: 'POST', body: body });
+      var reqObj = preset.unified
+        ? { auth_kind: preset.kind, edition: preset.edition || '', base_url: val('llmPrvURL') }
+        : (preset.edition ? { edition: preset.edition } : {});
+      var started = await api(baseEndpoint, { method: 'POST', body: JSON.stringify(reqObj) });
       if (gen !== workBuddyPollGen) return;
       workBuddySessionID = started.session_id || '';
+      var msg = started.hint || t('vendorWaiting');
+      if (started.user_code) msg = '设备码：' + started.user_code + ' — ' + msg;
       if (started.auth_url) {
         var popup = window.open(started.auth_url, '_blank', 'noopener');
-        if (!popup && status) status.innerHTML = esc(t('vendorWaiting')) + ' <a href="' + esc(started.auth_url) + '" target="_blank" rel="noopener">' + esc(t('vendorOpen')) + '</a>';
+        if (status) {
+          status.innerHTML = esc(msg) + ' <a href="' + esc(started.auth_url) + '" target="_blank" rel="noopener">' + esc(t('vendorOpen')) + '</a>';
+          if (!popup) status.innerHTML += ' (popup blocked)';
+        }
+      } else if (status) {
+        status.textContent = msg;
       }
-      pollWorkBuddyLogin(gen, preset.slug);
+      if (codeRow) codeRow.hidden = !started.needs_callback_paste;
+      pollWorkBuddyLogin(gen, baseEndpoint);
     } catch (e) {
       if (status) status.textContent = t('vendorFailed') + ': ' + e.message;
       if (button) button.disabled = false;
     }
   };
-  function pollWorkBuddyLogin(gen, slug) {
+  window.submitProviderOAuthCode = async function() {
+    if (!workBuddySessionID) return;
+    var raw = val('llmPrvOAuthCode');
+    if (!raw) { toast('请先粘贴回调 URL 或授权码', 'error'); return; }
+    var status = document.getElementById('llmPrvWorkBuddyStatus');
+    var btn = document.getElementById('llmPrvOAuthSubmit');
+    if (btn) btn.disabled = true;
+    try {
+      var data = await api('/api/admin/llm/providers/oauth/login/' + encodeURIComponent(workBuddySessionID) + '/submit', {
+        method: 'POST',
+        body: JSON.stringify({ callback_url: raw, code: raw })
+      });
+      stopWorkBuddyLoginPoll();
+      workBuddyModels = (data.models || []).map(function(m) { return typeof m === 'string' ? { id: m, name: m } : m; });
+      renderWorkBuddyModelChoices();
+      if (data.default_model && !val('llmPrvModels')) setCSVValues('llmPrvModels', [data.default_model]);
+      if (status) status.textContent = t('vendorReady');
+      var codeRow = document.getElementById('llmPrvOAuthCodeRow');
+      if (codeRow) codeRow.hidden = true;
+      var loginBtn = document.getElementById('llmPrvWorkBuddyLogin');
+      if (loginBtn) loginBtn.disabled = false;
+    } catch (e) {
+      if (status) status.textContent = t('vendorFailed') + ': ' + e.message;
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  };
+  function pollWorkBuddyLogin(gen, baseEndpoint) {
     if (gen !== workBuddyPollGen || !workBuddySessionID) return;
     workBuddyPollTimer = setTimeout(async function() {
       if (gen !== workBuddyPollGen) return;
       var status = document.getElementById('llmPrvWorkBuddyStatus');
       var button = document.getElementById('llmPrvWorkBuddyLogin');
       try {
-        var data = await api('/api/admin/llm/providers/' + slug + '/login/' + encodeURIComponent(workBuddySessionID));
+        var data = await api(baseEndpoint + '/' + encodeURIComponent(workBuddySessionID));
         if (gen !== workBuddyPollGen) return;
         if (data.status === 'ready') {
-          workBuddyModels = data.models || [];
+          workBuddyModels = (data.models || []).map(function(m) { return typeof m === 'string' ? { id: m, name: m } : m; });
           renderWorkBuddyModelChoices();
+          if (data.default_model && !val('llmPrvModels')) setCSVValues('llmPrvModels', [data.default_model]);
           var note = t('vendorReady');
-          if (data.catalog_warning) note += ' ' + t('vendorCatalogWarn');
+          if (data.catalog_warning || data.warning) note += ' ' + t('vendorCatalogWarn');
           if (status) status.textContent = note;
           if (button) button.disabled = false;
+          var codeRow = document.getElementById('llmPrvOAuthCodeRow');
+          if (codeRow) codeRow.hidden = true;
           return;
         }
         if (data.status === 'error') {
@@ -3283,7 +3386,7 @@ if (typeof I18N_ZH !== 'undefined') {
           workBuddySessionID = '';
           return;
         }
-        pollWorkBuddyLogin(gen, slug);
+        pollWorkBuddyLogin(gen, baseEndpoint);
       } catch (e) {
         if (gen !== workBuddyPollGen) return;
         if (status) status.textContent = t('vendorFailed') + ': ' + e.message;
@@ -3445,11 +3548,41 @@ if (typeof I18N_ZH !== 'undefined') {
     var preset = vendorLoginAuths[val('llmPrvAuth')];
     if (preset) {
       payload.auth_kind = preset.kind;
+      if (preset.wire_api) payload.wire_api = preset.wire_api;
+      if (preset.protocol === 'google_interactions') payload.protocol = 'google_interactions';
       if (preset.kind === 'workbuddy') payload.workbuddy_edition = preset.edition;
       else if (preset.kind === 'qoder') payload.qoder_edition = preset.edition;
       else if (preset.kind === 'trae') payload.trae_edition = preset.edition;
-      if (workBuddySessionID) payload[preset.kind + '_session_id'] = workBuddySessionID;
-      else if (!editID) { toast(t('vendorNeedLogin'), 'error'); return; }
+      else if (preset.edition) payload.oauth_edition = preset.edition;
+
+      var manualAccess = val('llmPrvManualAccess');
+      var manualRefresh = val('llmPrvManualRefresh');
+      var manualExpires = num('llmPrvManualExpires');
+      var manualEmail = val('llmPrvManualEmail');
+      if (manualAccess) payload.api_key = manualAccess;
+      if (manualRefresh) {
+        if (preset.kind === 'workbuddy') payload.workbuddy_refresh_token = manualRefresh;
+        else if (preset.kind === 'qoder') payload.qoder_refresh_token = manualRefresh;
+        else if (preset.kind === 'trae') payload.trae_refresh_token = manualRefresh;
+        else if (preset.kind === 'lobsterai') payload.lobsterai_refresh_token = manualRefresh;
+        else payload.oauth_refresh_token = manualRefresh;
+      }
+      if (manualExpires > 0) {
+        if (preset.kind === 'workbuddy') payload.workbuddy_expires_at = manualExpires;
+        else if (preset.kind === 'qoder') payload.qoder_expires_at = manualExpires;
+        else if (preset.kind === 'trae') payload.trae_expires_at = manualExpires;
+        else if (preset.kind === 'lobsterai') payload.lobsterai_expires_at = manualExpires;
+        else payload.oauth_expires_at = manualExpires;
+      }
+      if (manualEmail) payload.oauth_email = manualEmail;
+
+      if (workBuddySessionID) {
+        if (preset.unified) payload.oauth_session_id = workBuddySessionID;
+        else payload[preset.kind + '_session_id'] = workBuddySessionID;
+      } else if (!editID && !manualAccess && !manualRefresh) {
+        toast(t('vendorNeedLogin'), 'error');
+        return;
+      }
       if (!payload.models.length) { toast(t('vendorNeedModel'), 'error'); return; }
     } else {
       payload.auth_kind = 'api_key';

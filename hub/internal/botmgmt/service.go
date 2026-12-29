@@ -22,6 +22,7 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/botforge"
 	"github.com/RapidAI/CodeClaw/corelib/botmailbox"
 	"github.com/RapidAI/CodeClaw/corelib/desktop"
+	"github.com/RapidAI/CodeClaw/corelib/providerauth"
 	"github.com/RapidAI/CodeClaw/hub/internal/botfiles"
 	"github.com/RapidAI/CodeClaw/hub/internal/desktoppool"
 	"github.com/RapidAI/CodeClaw/hub/internal/store"
@@ -413,6 +414,11 @@ type Service struct {
 	// always acquire tenantLocks BEFORE mu.
 	tenantLocks tenantLocker
 	mu          sync.RWMutex
+
+	oauthOnce      sync.Once
+	oauthLogins    *providerauth.LoginManager
+	oauthGuard     *providerauth.RefreshGuard
+	oauthKeepAlive sync.Once
 	bearerMu    sync.Mutex
 	closeMu     sync.Mutex
 	closeCh     chan struct{}

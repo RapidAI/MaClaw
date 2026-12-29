@@ -9,6 +9,7 @@ import (
 
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/desktop"
+	"github.com/RapidAI/CodeClaw/corelib/providerauth"
 	"github.com/RapidAI/CodeClaw/hub/internal/store"
 )
 
@@ -25,6 +26,7 @@ const (
 	secretKindSrvLinkSecret    = "srv_link_secret"
 	secretKindHubIdentityToken = "hub_identity_token"
 	secretKindLLMProviderKey   = "llm_provider_key"
+	secretKindLLMProviderAuth  = "llm_provider_auth"
 	secretKindOwnerBotLLM      = "owner_bot_llm"
 	secretKindOwnerLLMOverride = "owner_llm_override"
 	secretKindOwnerWebSearch   = "owner_web_search"
@@ -206,7 +208,15 @@ func recordToDomainState(tenantID string, rec record, includeDesktop bool) (*sto
 			if p.Key != "" {
 				addSecret(secretKindLLMProviderKey, p.ID, p.Key)
 			}
+			if p.Auth != nil {
+				raw, err := json.Marshal(p.Auth)
+				if err != nil {
+					return nil, fmt.Errorf("marshal llm provider auth %s: %w", p.ID, err)
+				}
+				addSecret(secretKindLLMProviderAuth, p.ID, string(raw))
+			}
 			p.Key = ""
+			p.Auth = nil
 			providers[i] = p
 		}
 		llmCopy.Providers = providers
@@ -353,6 +363,7 @@ func domainStateToRecord(st *store.BotManagementState) (record, error) {
 	nodeSecByID := map[string]nodeLinkSecretPayload{}
 	srvSecByID := map[string]string{}
 	llmKeyByID := map[string]string{}
+	llmAuthByID := map[string]*providerauth.Credential{}
 	for _, sec := range st.Secrets {
 		switch sec.SecretKind {
 		case secretKindAccessToken:
@@ -385,6 +396,11 @@ func domainStateToRecord(st *store.BotManagementState) (record, error) {
 			out.HubIdentities[sec.SecretKey] = hi
 		case secretKindLLMProviderKey:
 			llmKeyByID[sec.SecretKey] = sec.Plaintext
+		case secretKindLLMProviderAuth:
+			var cred providerauth.Credential
+			if err := json.Unmarshal([]byte(sec.Plaintext), &cred); err == nil {
+				llmAuthByID[sec.SecretKey] = &cred
+			}
 		case secretKindOwnerBotLLM:
 			var cfg ownerBotLLM
 			if err := json.Unmarshal([]byte(sec.Plaintext), &cfg); err == nil {
@@ -427,6 +443,12 @@ func domainStateToRecord(st *store.BotManagementState) (record, error) {
 	for i := range out.LLM.Providers {
 		if key, ok := llmKeyByID[out.LLM.Providers[i].ID]; ok {
 			out.LLM.Providers[i].Key = key
+		}
+		if authCred, ok := llmAuthByID[out.LLM.Providers[i].ID]; ok {
+			out.LLM.Providers[i].Auth = authCred
+			if out.LLM.Providers[i].Key == "" {
+				out.LLM.Providers[i].Key = authCred.EffectiveAccessToken()
+			}
 		}
 	}
 

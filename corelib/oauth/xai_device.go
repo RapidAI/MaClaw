@@ -53,6 +53,61 @@ type xaiDeviceCodeResponse struct {
 	ErrorDesc               string `json:"error_description"`
 }
 
+// XAIDeviceSession holds an in-progress xAI RFC 8628 device authorization
+// grant so headless servers (Hub / HubCenter) can return the approval URL and
+// user code to an admin browser and poll in the background.
+type XAIDeviceSession struct {
+	AuthURL         string
+	VerificationURI string
+	UserCode        string
+	tokenEndpoint   string
+	clientID        string
+	deviceCode      string
+	interval        time.Duration
+	expiresIn       time.Duration
+}
+
+// StartXAIDeviceFlowCtx discovers xAI's OIDC endpoints and requests a device
+// code without opening a local browser.
+func StartXAIDeviceFlowCtx(ctx context.Context) (*XAIDeviceSession, error) {
+	cfg := XAIConfig()
+	discovery, err := DiscoverOIDCEndpoints(ctx, XAIOAuthIssuer)
+	if err != nil {
+		return nil, err
+	}
+	cfg.TokenEndpoint = discovery.TokenEndpoint
+	deviceEndpoint, err := deviceCodeEndpoint(cfg.TokenEndpoint)
+	if err != nil {
+		return nil, err
+	}
+	code, err := requestXAIDeviceCode(ctx, deviceEndpoint, cfg.ClientID, cfg.Scopes)
+	if err != nil {
+		return nil, err
+	}
+	approvalURL, err := xaiBrowserApprovalURL(code)
+	if err != nil {
+		return nil, err
+	}
+	return &XAIDeviceSession{
+		AuthURL:         approvalURL,
+		VerificationURI: strings.TrimSpace(code.VerificationURI),
+		UserCode:        strings.TrimSpace(code.UserCode),
+		tokenEndpoint:   cfg.TokenEndpoint,
+		clientID:        cfg.ClientID,
+		deviceCode:      code.DeviceCode,
+		interval:        code.Interval,
+		expiresIn:       code.ExpiresIn,
+	}, nil
+}
+
+// Poll waits until the user approves the device grant or ctx is cancelled.
+func (s *XAIDeviceSession) Poll(ctx context.Context) (*TokenResult, error) {
+	if s == nil || strings.TrimSpace(s.deviceCode) == "" {
+		return nil, fmt.Errorf("xai oauth: device session is empty")
+	}
+	return pollXAIDeviceToken(ctx, s.tokenEndpoint, s.clientID, s.deviceCode, s.interval, s.expiresIn)
+}
+
 // RunXAIDeviceFlowCtx signs in with xAI's device authorization grant.
 // The browser opens an approval page that already contains the user code.
 // This process polls the token endpoint until that approval lands, so the

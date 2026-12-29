@@ -372,12 +372,13 @@ func PutBotLLMSettingsAdminHandler(svc *botmgmt.Service, audit store.AdminAuditR
 		providers := make([]map[string]any, 0, len(view.LLM.Providers))
 		for _, item := range view.LLM.Providers {
 			providers = append(providers, map[string]any{
-				"id":       item.ID,
-				"name":     item.Name,
-				"protocol": item.Protocol,
-				"url":      item.URL,
-				"model":    item.Model,
-				"key_set":  item.KeySet,
+				"id":        item.ID,
+				"name":      item.Name,
+				"protocol":  item.Protocol,
+				"url":       item.URL,
+				"model":     item.Model,
+				"key_set":   item.KeySet,
+				"auth_kind": item.AuthKind,
 			})
 		}
 		writeAdminAuditLog(r.Context(), audit, adminAuditUserID(r), "bot.llm.update", map[string]any{

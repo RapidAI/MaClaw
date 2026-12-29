@@ -102,10 +102,13 @@ func adminListLLMProviders(svc *llmservice.Service) http.HandlerFunc {
 			writeJSONResp(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
 		}
-		// Redact API keys — only expose has_api_key flag
+		// Redact API keys and OAuth secrets — expose non-sensitive status flags
 		type safeProvider struct {
 			llmpool.ProviderConfig
 			HasAPIKey         bool    `json:"has_api_key"`
+			HasRefreshToken   bool    `json:"has_refresh_token,omitempty"`
+			TokenExpiresAt    int64   `json:"token_expires_at,omitempty"`
+			SupportsRefresh   bool    `json:"supports_refresh,omitempty"`
 			APIKey            string  `json:"api_key,omitempty"` // always empty in response
 			CurrentMultiplier float64 `json:"current_multiplier"`
 			LBGroup           string  `json:"lb_group,omitempty"`
@@ -124,9 +127,21 @@ func adminListLLMProviders(svc *llmservice.Service) http.HandlerFunc {
 			if i < len(annotations) {
 				ann = annotations[i]
 			}
+			cred := llmservice.ProviderToCredential(p)
+			hasRefresh := cred != nil && cred.HasRefreshMaterial()
+			var tokenExpiresAt int64
+			supportsRefresh := false
+			if cred != nil {
+				red := cred.Redacted()
+				tokenExpiresAt = red.ExpiresAt
+				supportsRefresh = red.SupportsRefresh
+			}
 			safe[i] = safeProvider{
 				ProviderConfig:    p,
 				HasAPIKey:         p.APIKey != "",
+				HasRefreshToken:   hasRefresh,
+				TokenExpiresAt:    tokenExpiresAt,
+				SupportsRefresh:   supportsRefresh,
 				CurrentMultiplier: ann.CurrentMultiplier,
 				LBGroup:           ann.LBGroup,
 				LBGroupSize:       ann.LBGroupSize,
@@ -152,6 +167,12 @@ func adminListLLMProviders(svc *llmservice.Service) http.HandlerFunc {
 			safe[i].LobsterAISessionUUID = ""
 			safe[i].LobsterAIFirstKeyfrom = ""
 			safe[i].LobsterAISessionID = ""
+			safe[i].OAuthRawAccessToken = ""
+			safe[i].OAuthRefreshToken = ""
+			safe[i].OAuthDPoPPrivateKey = ""
+			safe[i].OAuthDPoPNonce = ""
+			safe[i].OAuthClientSecret = ""
+			safe[i].OAuthSessionID = ""
 		}
 		sort.SliceStable(safe, func(i, j int) bool {
 			si := llmpool.EffectiveProviderSequence(safe[i].Sequence)
@@ -199,6 +220,11 @@ func adminAddLLMProvider(svc *llmservice.Service) http.HandlerFunc {
 		qoderSessionID := strings.TrimSpace(provider.QoderSessionID)
 		traeSessionID := strings.TrimSpace(provider.TraeSessionID)
 		lobsterAISessionID := strings.TrimSpace(provider.LobsterAISessionID)
+		oauthSessionID := strings.TrimSpace(provider.OAuthSessionID)
+		if err := svc.ApplyOAuthLogin(&provider, true); err != nil {
+			writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
 		if err := svc.ApplyWorkBuddyLogin(&provider, true); err != nil {
 			writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
@@ -227,6 +253,7 @@ func adminAddLLMProvider(svc *llmservice.Service) http.HandlerFunc {
 			return
 		}
 		forgetVendorLogin(svc, sessionID, qoderSessionID, traeSessionID, lobsterAISessionID)
+		svc.ForgetOAuthLogin(oauthSessionID)
 		writeJSONResp(w, http.StatusOK, map[string]string{"status": "ok"})
 	}
 }
@@ -248,6 +275,11 @@ func adminUpdateLLMProvider(svc *llmservice.Service) http.HandlerFunc {
 		qoderSessionID := strings.TrimSpace(provider.QoderSessionID)
 		traeSessionID := strings.TrimSpace(provider.TraeSessionID)
 		lobsterAISessionID := strings.TrimSpace(provider.LobsterAISessionID)
+		oauthSessionID := strings.TrimSpace(provider.OAuthSessionID)
+		if err := svc.ApplyOAuthLogin(&provider, false); err != nil {
+			writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
 		if err := svc.ApplyWorkBuddyLogin(&provider, false); err != nil {
 			writeJSONResp(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
@@ -282,6 +314,7 @@ func adminUpdateLLMProvider(svc *llmservice.Service) http.HandlerFunc {
 			return
 		}
 		forgetVendorLogin(svc, sessionID, qoderSessionID, traeSessionID, lobsterAISessionID)
+		svc.ForgetOAuthLogin(oauthSessionID)
 		writeJSONResp(w, http.StatusOK, map[string]string{"status": "ok"})
 	}
 }

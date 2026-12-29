@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/RapidAI/CodeClaw/corelib"
+	"github.com/RapidAI/CodeClaw/corelib/providerauth"
 )
 
 // ownerBotLLM is the one model choice for one owner's bots.
@@ -866,8 +867,16 @@ func appendCustomRoleProviders(providers []map[string]any, choice ownerBotLLM) [
 func applyServiceBotLLMFlat(app map[string]any, settings llmSettings, endpoint, viewerToken string) {
 	selected, custom := selectedBotLLMProvider(settings)
 	if custom {
-		app["maclaw_llm_url"] = selected.URL
-		app["maclaw_llm_key"] = selected.Key
+		targetURL := selected.URL
+		targetKey := selected.Key
+		targetProto := selected.Protocol
+		if providerauth.NeedsHubRelay(selected.AuthKind, selected.URL) && strings.TrimSpace(endpoint) != "" && strings.TrimSpace(viewerToken) != "" {
+			targetURL = botProviderRelayURL(endpoint, selected.ID)
+			targetKey = viewerToken
+			targetProto = "openai"
+		}
+		app["maclaw_llm_url"] = targetURL
+		app["maclaw_llm_key"] = targetKey
 		// The foreground role is the default route: its pinned model, when
 		// one is set, must also be what the flat fallback runs, so a stale
 		// role pin falls back to the same model instead of the provider's
@@ -879,7 +888,7 @@ func applyServiceBotLLMFlat(app map[string]any, settings llmSettings, endpoint, 
 			}
 		}
 		app["maclaw_llm_model"] = model
-		app["maclaw_llm_protocol"] = selected.Protocol
+		app["maclaw_llm_protocol"] = targetProto
 		app["maclaw_llm_current_provider"] = selected.Name
 		return
 	}

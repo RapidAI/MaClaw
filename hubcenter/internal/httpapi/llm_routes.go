@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"net/http"
 	"strings"
 
@@ -45,8 +46,17 @@ func RegisterLLMRoutes(
 		mux.HandleFunc("GET /api/llm/v1/official-class-head", RequireHubMachine(hubService, hubIDFromAuthorizationQuery, officialClassHeadPublishHandler(llmSvc)))
 	}
 
+	// Start background OAuth keep-alive daemon for HubCenter's managed OAuth providers.
+	llmSvc.StartOAuthKeepAlive(context.Background())
+
 	// --- Admin: LLM Providers ---
 	mux.HandleFunc("GET /api/admin/llm/providers", RequireAdmin(adminService, adminListLLMProviders(llmSvc)))
+	mux.HandleFunc("GET /api/admin/llm/providers/catalog", RequireAdmin(adminService, adminLLMProviderCatalog()))
+	mux.HandleFunc("POST /api/admin/llm/providers/oauth/login", RequireAdmin(adminService, adminStartUnifiedOAuthLogin(llmSvc)))
+	mux.HandleFunc("GET /api/admin/llm/providers/oauth/login/{id}", RequireAdmin(adminService, adminUnifiedOAuthLoginStatus(llmSvc)))
+	mux.HandleFunc("POST /api/admin/llm/providers/oauth/login/{id}/submit", RequireAdmin(adminService, adminSubmitUnifiedOAuthLoginCode(llmSvc)))
+	mux.HandleFunc("DELETE /api/admin/llm/providers/oauth/login/{id}", RequireAdmin(adminService, adminCancelUnifiedOAuthLogin(llmSvc)))
+	mux.HandleFunc("POST /api/admin/llm/providers/{id}/refresh", RequireAdmin(adminService, adminRefreshLLMProviderToken(llmSvc)))
 	mux.HandleFunc("GET /api/admin/llm/access-nodes", RequireLLMAdminScope(adminService, llmSvc, "read", adminListLLMAccessNodes(proxyCfg)))
 	mux.HandleFunc("GET /api/admin/llm/member-health", RequireLLMAdminScope(adminService, llmSvc, "read", adminListMemberHealth(proxyCfg)))
 	if statsSvc != nil {

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib"
+	"github.com/RapidAI/CodeClaw/corelib/providerauth"
 )
 
 type visionProbeResult struct {
@@ -82,14 +83,30 @@ func (s *Service) probeProviderInputs(ctx context.Context, tenantID string, inpu
 	for _, in := range inputs {
 		key := strings.TrimSpace(in.Key)
 		id := strings.TrimSpace(in.ID)
+		authKind := providerauth.NormalizeAuthKind(in.AuthKind)
+		if key == "" && strings.TrimSpace(in.ManualAccessToken) != "" {
+			key = strings.TrimSpace(in.ManualAccessToken)
+		}
+		if key == "" && strings.TrimSpace(in.LoginSessionID) != "" && s.oauthLoginManager() != nil {
+			if completed, err := s.oauthLoginManager().PeekCredential(in.LoginSessionID); err == nil {
+				key = completed.Credential.EffectiveAccessToken()
+			}
+		}
 		if key == "" {
 			key = stored[id].Key
+			if authKind == providerauth.AuthKindAPIKey && providerauth.IsOAuthKind(stored[id].AuthKind) {
+				authKind = providerauth.NormalizeAuthKind(stored[id].AuthKind)
+			}
 		}
 		cfg := corelib.MaclawLLMConfig{
 			URL:          strings.TrimRight(strings.TrimSpace(in.URL), "/"),
 			Key:          key,
 			Protocol:     strings.ToLower(strings.TrimSpace(in.Protocol)),
+			WireAPI:      strings.ToLower(strings.TrimSpace(in.WireAPI)),
 			ProviderName: strings.TrimSpace(in.Name),
+		}
+		if providerauth.IsOAuthKind(authKind) {
+			cfg.AuthType = "oauth"
 		}
 		if cfg.URL == "" || cfg.Key == "" {
 			continue
@@ -184,7 +201,7 @@ func (s *Service) probeStoredProviders(ctx context.Context, tenantID string) {
 	inputs := make([]LLMProviderInput, 0, len(rec.LLM.Providers))
 	for _, item := range rec.LLM.Providers {
 		inputs = append(inputs, LLMProviderInput{
-			ID: item.ID, Name: item.Name, Protocol: item.Protocol, URL: item.URL, Model: item.Model, Key: item.Key,
+			ID: item.ID, Name: item.Name, Protocol: item.Protocol, WireAPI: item.WireAPI, URL: item.URL, Model: item.Model, Key: item.Key, AuthKind: item.AuthKind, Edition: item.Edition,
 		})
 	}
 	roles := rec.LLM.Roles
@@ -231,9 +248,19 @@ func (s *Service) ProbeOneLLMProvider(ctx context.Context, tenantID, id, model s
 	if s.ProbeVision == nil {
 		return viewOf(rec), nil
 	}
-	supported, known := s.ProbeVision(ctx, corelib.MaclawLLMConfig{
-		URL: found.URL, Key: found.Key, Model: model, Protocol: found.Protocol, ProviderName: found.Name,
-	})
+	probeKey := found.Key
+	if providerauth.IsOAuthKind(found.AuthKind) {
+		if resolved, rErr := s.ResolveTenantLLMProvider(ctx, tenantID, id, false, ""); rErr == nil && strings.TrimSpace(resolved.Key) != "" {
+			probeKey = resolved.Key
+		}
+	}
+	probeCfg := corelib.MaclawLLMConfig{
+		URL: found.URL, Key: probeKey, Model: model, Protocol: found.Protocol, WireAPI: found.WireAPI, ProviderName: found.Name,
+	}
+	if providerauth.IsOAuthKind(found.AuthKind) {
+		probeCfg.AuthType = "oauth"
+	}
+	supported, known := s.ProbeVision(ctx, probeCfg)
 	if !known {
 		return viewOf(rec), nil
 	}
@@ -257,13 +284,34 @@ func (s *Service) ProbeOneLLMProvider(ctx context.Context, tenantID, id, model s
 // overridden model is listed on its own; an unprobed auto model is not
 // written as supports_vision false.
 func llmProviderWire(item llmProvider) map[string]any {
+	return llmProviderWireForHub(item, "", "")
+}
+
+// llmProviderWireForHub builds the provider entry pushed to MaClawSrv. When
+// item is an OAuth/account-login or custom-transport provider and Hub's relay
+// endpoint is available, MaClawSrv receives Hub's relay URL and the owner's
+// viewer token so Hub stays the single refresher-of-record.
+func llmProviderWireForHub(item llmProvider, hubEndpoint, viewerToken string) map[string]any {
+	targetURL := item.URL
+	targetKey := item.Key
+	targetProto := item.Protocol
+	targetWireAPI := item.WireAPI
+	if providerauth.NeedsHubRelay(item.AuthKind, item.URL) && strings.TrimSpace(hubEndpoint) != "" && strings.TrimSpace(viewerToken) != "" {
+		targetURL = botProviderRelayURL(hubEndpoint, item.ID)
+		targetKey = viewerToken
+		targetProto = "openai"
+		targetWireAPI = ""
+	}
 	wire := map[string]any{
 		"id":       item.ID,
 		"name":     item.Name,
-		"url":      item.URL,
-		"key":      item.Key,
+		"url":      targetURL,
+		"key":      targetKey,
 		"model":    item.Model,
-		"protocol": item.Protocol,
+		"protocol": targetProto,
+	}
+	if targetWireAPI != "" {
+		wire["wire_api"] = targetWireAPI
 	}
 	if len(item.Vision) == 0 {
 		return wire

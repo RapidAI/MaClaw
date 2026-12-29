@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/RapidAI/CodeClaw/corelib/llmpool"
+	"github.com/RapidAI/CodeClaw/corelib/providerauth"
 	"github.com/RapidAI/CodeClaw/corelib/qoder"
 	"github.com/RapidAI/CodeClaw/corelib/trae"
 )
@@ -13,10 +14,43 @@ import (
 // credential once, and from then on only the rotating tokens are written back.
 func vendorAuthKinds() map[string]string {
 	return map[string]string{
-		llmpool.ProviderAuthQoder:     llmpool.ProviderAuthQoder,
-		llmpool.ProviderAuthTrae:      llmpool.ProviderAuthTrae,
-		llmpool.ProviderAuthLobsterAI: llmpool.ProviderAuthLobsterAI,
+		llmpool.ProviderAuthQoder:          llmpool.ProviderAuthQoder,
+		llmpool.ProviderAuthTrae:           llmpool.ProviderAuthTrae,
+		llmpool.ProviderAuthLobsterAI:      llmpool.ProviderAuthLobsterAI,
+		llmpool.ProviderAuthOpenAIOAuth:    llmpool.ProviderAuthOpenAIOAuth,
+		llmpool.ProviderAuthAnthropicOAuth: llmpool.ProviderAuthAnthropicOAuth,
+		llmpool.ProviderAuthGitHubCopilot:  llmpool.ProviderAuthGitHubCopilot,
+		llmpool.ProviderAuthXAIGrok:        llmpool.ProviderAuthXAIGrok,
+		llmpool.ProviderAuthKimiCode:       llmpool.ProviderAuthKimiCode,
+		llmpool.ProviderAuthMiniMaxCode:    llmpool.ProviderAuthMiniMaxCode,
+		llmpool.ProviderAuthDevEcoCode:     llmpool.ProviderAuthDevEcoCode,
+		llmpool.ProviderAuthGeminiUltra:    llmpool.ProviderAuthGeminiUltra,
+		llmpool.ProviderAuthDevin:          llmpool.ProviderAuthDevin,
+		llmpool.ProviderAuthZhipu:          llmpool.ProviderAuthZhipu,
 	}
+}
+
+func clearGenericOAuthSecrets(provider *llmpool.ProviderConfig) {
+	if provider == nil {
+		return
+	}
+	provider.OAuthEdition = ""
+	provider.OAuthRawAccessToken = ""
+	provider.OAuthRefreshToken = ""
+	provider.OAuthExpiresAt = 0
+	provider.OAuthUserID = ""
+	provider.OAuthEnterpriseID = ""
+	provider.OAuthDomain = ""
+	provider.OAuthMachineID = ""
+	provider.OAuthDeviceID = ""
+	provider.OAuthSessionUUID = ""
+	provider.OAuthFirstKeyfrom = ""
+	provider.OAuthDPoPPrivateKey = ""
+	provider.OAuthDPoPNonce = ""
+	provider.OAuthClientID = ""
+	provider.OAuthClientSecret = ""
+	provider.OAuthEmail = ""
+	provider.OAuthSessionID = ""
 }
 
 // clearVendorSecrets drops the account-login credential fields of every vendor
@@ -31,6 +65,7 @@ func clearVendorSecrets(provider *llmpool.ProviderConfig) {
 	clearQoderSecrets(provider)
 	clearTraeSecrets(provider)
 	clearLobsterAISecrets(provider)
+	clearGenericOAuthSecrets(provider)
 }
 
 // normalizeProviderAuth keeps one auth kind per provider and never persists a
@@ -42,6 +77,7 @@ func normalizeProviderAuth(provider *llmpool.ProviderConfig) {
 	provider.QoderSessionID = ""
 	provider.TraeSessionID = ""
 	provider.LobsterAISessionID = ""
+	provider.OAuthSessionID = ""
 	kind := strings.TrimSpace(provider.AuthKind)
 	if _, ok := vendorAuthKinds()[kind]; !ok {
 		if kind == llmpool.ProviderAuthWorkBuddy {
@@ -113,6 +149,10 @@ func mergeVendorAuth(existing, incoming llmpool.ProviderConfig) llmpool.Provider
 			mergeTraeCredential(existing, &incoming)
 		case llmpool.ProviderAuthLobsterAI:
 			mergeLobsterAICredential(existing, &incoming)
+		default:
+			if isUnifiedOAuthKind(kind) {
+				mergeGenericOAuthCredential(existing, &incoming)
+			}
 		}
 		return incoming
 	case llmpool.ProviderAuthQoder:
@@ -124,8 +164,74 @@ func mergeVendorAuth(existing, incoming llmpool.ProviderConfig) llmpool.Provider
 	case llmpool.ProviderAuthLobsterAI:
 		dropOtherVendorCredentials(&incoming, llmpool.ProviderAuthLobsterAI)
 		mergeLobsterAICredential(existing, &incoming)
+	default:
+		if kind := providerauth.NormalizeAuthKind(incoming.AuthKind); isUnifiedOAuthKind(kind) {
+			incoming.AuthKind = kind
+			dropOtherVendorCredentials(&incoming, kind)
+			mergeGenericOAuthCredential(existing, &incoming)
+		}
 	}
 	return incoming
+}
+
+func mergeGenericOAuthCredential(existing llmpool.ProviderConfig, incoming *llmpool.ProviderConfig) {
+	if incoming == nil {
+		return
+	}
+	if providerauth.NormalizeAuthKind(existing.AuthKind) != providerauth.NormalizeAuthKind(incoming.AuthKind) {
+		return
+	}
+	if strings.TrimSpace(incoming.APIKey) == "" {
+		incoming.APIKey = existing.APIKey
+	}
+	if strings.TrimSpace(incoming.OAuthRawAccessToken) == "" {
+		incoming.OAuthRawAccessToken = existing.OAuthRawAccessToken
+	}
+	if strings.TrimSpace(incoming.OAuthRefreshToken) == "" {
+		incoming.OAuthRefreshToken = existing.OAuthRefreshToken
+	}
+	if incoming.OAuthExpiresAt == 0 {
+		incoming.OAuthExpiresAt = existing.OAuthExpiresAt
+	}
+	if strings.TrimSpace(incoming.OAuthEdition) == "" {
+		incoming.OAuthEdition = existing.OAuthEdition
+	}
+	if strings.TrimSpace(incoming.OAuthUserID) == "" {
+		incoming.OAuthUserID = existing.OAuthUserID
+	}
+	if strings.TrimSpace(incoming.OAuthEnterpriseID) == "" {
+		incoming.OAuthEnterpriseID = existing.OAuthEnterpriseID
+	}
+	if strings.TrimSpace(incoming.OAuthDomain) == "" {
+		incoming.OAuthDomain = existing.OAuthDomain
+	}
+	if strings.TrimSpace(incoming.OAuthMachineID) == "" {
+		incoming.OAuthMachineID = existing.OAuthMachineID
+	}
+	if strings.TrimSpace(incoming.OAuthDeviceID) == "" {
+		incoming.OAuthDeviceID = existing.OAuthDeviceID
+	}
+	if strings.TrimSpace(incoming.OAuthSessionUUID) == "" {
+		incoming.OAuthSessionUUID = existing.OAuthSessionUUID
+	}
+	if strings.TrimSpace(incoming.OAuthFirstKeyfrom) == "" {
+		incoming.OAuthFirstKeyfrom = existing.OAuthFirstKeyfrom
+	}
+	if strings.TrimSpace(incoming.OAuthDPoPPrivateKey) == "" {
+		incoming.OAuthDPoPPrivateKey = existing.OAuthDPoPPrivateKey
+	}
+	if strings.TrimSpace(incoming.OAuthDPoPNonce) == "" {
+		incoming.OAuthDPoPNonce = existing.OAuthDPoPNonce
+	}
+	if strings.TrimSpace(incoming.OAuthClientID) == "" {
+		incoming.OAuthClientID = existing.OAuthClientID
+	}
+	if strings.TrimSpace(incoming.OAuthClientSecret) == "" {
+		incoming.OAuthClientSecret = existing.OAuthClientSecret
+	}
+	if strings.TrimSpace(incoming.OAuthEmail) == "" {
+		incoming.OAuthEmail = existing.OAuthEmail
+	}
 }
 
 // mergeQoderCredential fills the Qoder account fields the caller omitted. A
@@ -210,5 +316,8 @@ func dropOtherVendorCredentials(provider *llmpool.ProviderConfig, keep string) {
 	if keep != llmpool.ProviderAuthLobsterAI {
 		provider.LobsterAISessionID = ""
 		clearLobsterAISecrets(provider)
+	}
+	if !isUnifiedOAuthKind(keep) {
+		clearGenericOAuthSecrets(provider)
 	}
 }
