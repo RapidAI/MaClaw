@@ -1363,7 +1363,7 @@ func (s *CodingSubAgent) buildLoopHooks(cb *codingSubAgentCallbacks) *codingSubA
 		0,
 		func() []string { return cb.getFilesModified() },
 		func() []string { return cb.getFilesCreated() },
-		func() []string { return cb.getFilesRead() },
+		func() []string { return cb.getObservedFilesRead() },
 		func() []CodingSubAgentCommandResult { return cb.getCommandsRun() },
 	)
 	compactor.lossless = true

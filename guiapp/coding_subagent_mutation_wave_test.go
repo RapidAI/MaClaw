@@ -1,6 +1,7 @@
 package guiapp
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1052,4 +1053,125 @@ func TestRemoteExplorerZeroNoveltyWaveEntersWrapUpThenRefuses(t *testing.T) {
 	if prompt == "" || !codingLoopExplorationStalled(errText) {
 		t.Fatalf("remote exploration refusal report = (%q, %q), want non-empty prompt and exploration stalled error", prompt, errText)
 	}
+}
+
+// Regression for the 2026-12-29 incident: a nested explorer (T1, kind=explore,
+// role=explorer, wave=64) ran 192+ iterations (3 waves, 313 tool calls, 4
+// compactions, sdk/CMakeLists.txt read 38 times) because Wave 1 (97 calls, 6
+// stray new files, 2 compactions) and Wave 2 (122 calls, 7 stray new files, 1
+// compaction) exceeded the flat newUniqueFiles<=2 threshold and the 256 hard
+// cap had not fired yet.
+func TestExplorationStallCatchesHighChurnLowNoveltyRatio(t *testing.T) {
+	dir := t.TempDir()
+	compactor := &SubAgentCompactor{}
+	cb := &codingSubAgentCallbacks{
+		subagent:  &CodingSubAgent{projectPath: dir, nestDepth: 1, role: codingRoleExplorer},
+		task:      &TaskItem{Index: 1, Title: "盘点 SDK 结构与跨平台风险", Kind: v2.TaskKindExplore},
+		compactor: compactor,
+	}
+
+	// Wave 0: 12 unique files across 88 read/search calls with 1 compaction
+	// (7.3 calls/new file < 10) -> productive initial survey, continues.
+	for i := 0; i < 12; i++ {
+		cb.noteWaveFileRead(fmt.Sprintf("file_%02d.cpp", i))
+	}
+	for i := 0; i < 53; i++ {
+		cb.noteWaveFileRead("sdk/CMakeLists.txt")
+	}
+	for i := 0; i < 23; i++ {
+		cb.searchesRun = append(cb.searchesRun, CodingSubAgentSearchResult{Tool: "ripgrep", Query: "q"})
+	}
+	compactor.compactionCount = 1
+	want := codingSpawnRoleMaxIterations(codingRoleExplorer)
+	if extra := cb.ExtendIterationBudget(64, 88); extra != want {
+		t.Fatalf("productive wave 0 extension = %d, want %d", extra, want)
+	}
+
+	// Wave 1: 97 read/search calls with 6 stray new files (16.2 calls/new file
+	// >= 10) and 2 compactions -> saturated churn, enters wrap-up wave instead
+	// of continuing for another 64 iterations.
+	for i := 0; i < 6; i++ {
+		cb.noteWaveFileRead(fmt.Sprintf("stray_%02d.h", i))
+	}
+	for i := 0; i < 38; i++ {
+		cb.noteWaveFileRead("sdk/CMakeLists.txt")
+	}
+	for i := 0; i < 53; i++ {
+		cb.searchesRun = append(cb.searchesRun, CodingSubAgentSearchResult{Tool: "ripgrep", Query: "q2"})
+	}
+	compactor.compactionCount = 3
+	if extra := cb.ExtendIterationBudget(128, 185); extra != codingSubAgentWrapUpWaveIterations {
+		t.Fatalf("high-churn wave 1 extension = %d, want wrap-up %d", extra, codingSubAgentWrapUpWaveIterations)
+	}
+	if cb.IterationExtensionGuidance() == "" {
+		t.Fatalf("high-churn exploration wrap-up must carry synthesize directive")
+	}
+
+	// Productive wave 1 with high novelty (10 new files in 50 calls = 5 calls/file)
+	// stays below the churn ratio and continues normally.
+	if stalled, _ := explorationWaveIsStalled(explorationWaveStats{
+		idleIterations:    96,
+		waveExtensions:    1,
+		readSearchCalls:   50,
+		newUniqueFiles:    10,
+		compactionsInWave: 1,
+	}); stalled {
+		t.Fatalf("productive wave (50 calls, 10 new files) must not stall")
+	}
+}
+
+func TestReadOnlyMidWaveConvergenceNudgeAndObservedFilesRead(t *testing.T) {
+	t.Run("repeat read of same file triggers one-shot convergence nudge", func(t *testing.T) {
+		cb := &codingSubAgentCallbacks{
+			subagent: &CodingSubAgent{projectPath: t.TempDir(), nestDepth: 1, role: codingRoleExplorer},
+			task:     &TaskItem{Index: 1, Title: "盘点 SDK 结构", Kind: v2.TaskKindExplore},
+		}
+		for i := 0; i < codingSubAgentExploreMidWaveRepeatReadLimit; i++ {
+			cb.noteWaveFileRead("sdk/CMakeLists.txt")
+		}
+		cb.TurnIterationCeiling(codingSubAgentMidWaveRepeatReadMinIdle)
+		nudge := cb.pendingMidWaveExplorationNudge()
+		if nudge == "" || !strings.Contains(nudge, "sdk/CMakeLists.txt") {
+			t.Fatalf("expected read-only repeat-read convergence nudge naming sdk/CMakeLists.txt, got %q", nudge)
+		}
+		if again := cb.pendingMidWaveExplorationNudge(); again != "" {
+			t.Fatalf("read-only mid-wave nudge must be one-shot per wave, got %q", again)
+		}
+	})
+
+	t.Run("post-compaction read churn triggers convergence nudge", func(t *testing.T) {
+		compactor := &SubAgentCompactor{compactionCount: 1}
+		cb := &codingSubAgentCallbacks{
+			subagent:  &CodingSubAgent{projectPath: t.TempDir(), nestDepth: 1, role: codingRoleExplorer},
+			task:      &TaskItem{Index: 1, Title: "盘点 SDK 结构", Kind: v2.TaskKindExplore},
+			compactor: compactor,
+		}
+		for i := 0; i < codingSubAgentExploreChurnCalls; i++ {
+			cb.noteWaveFileRead(fmt.Sprintf("f_%02d.h", i))
+		}
+		cb.TurnIterationCeiling(30)
+		nudge := cb.pendingMidWaveExplorationNudge()
+		if nudge == "" {
+			t.Fatalf("expected post-compaction read-only convergence nudge")
+		}
+		if again := cb.pendingMidWaveExplorationNudge(); again != "" {
+			t.Fatalf("post-compaction convergence nudge must be one-shot, got %q", again)
+		}
+	})
+
+	t.Run("observed files read includes windowed seenReadFiles for compaction", func(t *testing.T) {
+		cb := &codingSubAgentCallbacks{
+			subagent: &CodingSubAgent{projectPath: t.TempDir(), nestDepth: 1, role: codingRoleExplorer},
+			task:     &TaskItem{Index: 1, Title: "盘点 SDK 结构", Kind: v2.TaskKindExplore},
+		}
+		cb.noteWaveFileRead("src/stamp_chain.cpp")
+		cb.noteWaveFileRead("sdk/src/qmstamp_reg.cpp")
+		if len(cb.getFilesRead()) != 0 {
+			t.Fatalf("windowed reads must not populate edit-snapshot filesRead, got %v", cb.getFilesRead())
+		}
+		observed := cb.getObservedFilesRead()
+		if len(observed) != 2 || observed[0] != "sdk/src/qmstamp_reg.cpp" || observed[1] != "src/stamp_chain.cpp" {
+			t.Fatalf("getObservedFilesRead() = %v, want [sdk/src/qmstamp_reg.cpp src/stamp_chain.cpp]", observed)
+		}
+	})
 }

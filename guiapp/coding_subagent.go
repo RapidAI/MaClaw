@@ -1442,6 +1442,7 @@ type codingSubAgentCallbacks struct {
 	refusedByExplorationStall   bool
 	exploreWrapUpStartIteration int
 	exploreWrapUpMidNudgeSent   bool
+	exploreMidWaveNudgeSent     bool
 	waveReadCalls               int
 	waveFilesReadWatermark      int
 	seenReadFiles               map[string]struct{}
@@ -2448,6 +2449,14 @@ func (c *codingSubAgentCallbacks) pendingMidWaveExplorationNudge() string {
 		c.mu.Unlock()
 	}
 	if c.subagent.nestDepth > 0 || !c.expectsMutation() {
+		// Pure read-only exploration tasks (explore/review/verify/inquiry) do
+		// not get mutation nudges, but when they churn by repeatedly re-reading
+		// the same file or keep churning after a compaction in the same wave,
+		// inject a one-shot convergence nudge to synthesize findings instead of
+		// burning through waves on compaction amnesia.
+		if !c.expectsMutation() {
+			return c.pendingReadOnlyMidWaveNudge()
+		}
 		return ""
 	}
 	c.mu.Lock()
@@ -2598,10 +2607,21 @@ const (
 	// discovered unique files in a high-churn read/search wave that still
 	// counts as saturated exploration.
 	codingSubAgentExploreLowNoveltyFiles = 2
+	// codingSubAgentExploreChurnCallsPerNewFile catches high-churn waves that
+	// trickle in a handful of stray new files while mostly re-reading already
+	// inspected files (e.g., 97-122 read/search calls yielding only 6-7 new
+	// files across compactions — >= 10 calls per new file, <= 10% novelty).
+	codingSubAgentExploreChurnCallsPerNewFile = 10
+	// codingSubAgentExploreMidWaveRepeatReadLimit is the per-file read_file
+	// count in a single read-only wave that triggers a mid-wave convergence
+	// nudge before the wave finishes.
+	codingSubAgentExploreMidWaveRepeatReadLimit = 6
 	// codingSubAgentExploreHardCapIterations bounds how many total iterations
 	// a pure read/search exploration sequence may spend before entering its
 	// one-shot wrap-up wave (even if each wave touches a few stray new files).
-	codingSubAgentExploreHardCapIterations = 256
+	// Two 64-iteration explorer waves (128) give deep research headroom while
+	// preventing 30+ minute multi-wave exploration spins.
+	codingSubAgentExploreHardCapIterations = 128
 )
 
 type explorationWaveStats struct {
@@ -2638,8 +2658,9 @@ func explorationWaveIsStalled(s explorationWaveStats) (stalled, wrapUp bool) {
 		return true, true
 	}
 	if s.readSearchCalls >= codingSubAgentExploreChurnCalls &&
-		s.newUniqueFiles <= codingSubAgentExploreLowNoveltyFiles &&
-		(s.compactionsInWave > 0 || s.waveExtensions >= 1) {
+		(s.compactionsInWave > 0 || s.waveExtensions >= 1) &&
+		(s.newUniqueFiles <= codingSubAgentExploreLowNoveltyFiles ||
+			s.readSearchCalls >= s.newUniqueFiles*codingSubAgentExploreChurnCallsPerNewFile) {
 		return true, true
 	}
 	if s.idleIterations >= codingSubAgentExploreHardCapIterations {
@@ -2694,6 +2715,67 @@ func formatCodingExplorationStalledError(usedIterations int) string {
 	return codingExplorationStalledErrorPrefix + ": read-only exploration saturated"
 }
 
+func codingSubAgentExploreMidWaveNudgeForLang(lang string, repeatedFile string, repeatCount int, compacted bool) string {
+	if repeatedFile != "" && repeatCount >= codingSubAgentExploreMidWaveRepeatReadLimit {
+		return fmt.Sprintf(
+			unfinishedSlotText(
+				lang,
+				"[System] You have already read %s %d times in this wave. Stop re-reading files you already inspected (use read_tool_result on existing handles only if you truly need a specific snippet) and synthesize your structured findings/report from the evidence already gathered.",
+				"[系统] 本轮已重复读取 %s 达 %d 次。请立即停止重复读取已看过的文件（如确需核对某一段请仅用 read_tool_result 定向回读，不要再次从头 read_file），尽快基于已收集的证据整理并输出结构化复核结论/报告。",
+				"[系統] 本輪已重複讀取 %s 達 %d 次。請立即停止重複讀取已看過的檔案（如確需核對某一段請僅用 read_tool_result 定向回讀，不要再次從頭 read_file），儘快基於已收集的證據整理並輸出結構化覆核結論/報告。",
+			),
+			repeatedFile,
+			repeatCount,
+		)
+	}
+	if compacted {
+		return unfinishedSlotText(
+			lang,
+			"[System] Context compaction has already occurred during this read-only exploration wave after extensive reads. Do not re-read previously inspected files from scratch; finish any single remaining targeted check and output your structured findings/report now.",
+			"[系统] 本只读探查轮次在大量读取后已发生上下文压缩。请不要因压缩而从头重复读取已看过的文件；若无必须补充的单一关键缺口，请立即基于已有证据输出结构化复核结论/报告。",
+			"[系統] 本唯讀探查輪次在大量讀取後已發生上下文壓縮。請不要因壓縮而從頭重複讀取已看過的檔案；若無必須補充的單一關鍵缺口，請立即基於已有證據輸出結構化覆核結論/報告。",
+		)
+	}
+	return ""
+}
+
+func (c *codingSubAgentCallbacks) pendingReadOnlyMidWaveNudge() string {
+	if c == nil || c.subagent == nil || c.subagent.horizonPosture || c.expectsMutation() {
+		return ""
+	}
+	c.mu.Lock()
+	if c.exploreWrapUpWaveGranted || c.refusedByExplorationStall || c.exploreMidWaveNudgeSent {
+		c.mu.Unlock()
+		return ""
+	}
+	lastIter := c.lastLoopIteration
+	waveReads := c.waveReadCalls
+	compactedInWave := c.compactor != nil && c.compactor.compactionCount > c.waveCompactionsWatermark
+	var topFile string
+	var topCount int
+	for f, cnt := range c.readCountsInWave {
+		if cnt > topCount || (cnt == topCount && f < topFile) {
+			topFile = f
+			topCount = cnt
+		}
+	}
+	wantRepeat := lastIter >= codingSubAgentMidWaveRepeatReadMinIdle && topCount >= codingSubAgentExploreMidWaveRepeatReadLimit
+	wantCompactionChurn := compactedInWave && waveReads >= codingSubAgentExploreChurnCalls
+	if !wantRepeat && !wantCompactionChurn {
+		c.mu.Unlock()
+		return ""
+	}
+	c.exploreMidWaveNudgeSent = true
+	c.mu.Unlock()
+	lang := c.codingResponseLanguage()
+	if wantRepeat {
+		log.Printf("[coding-subagent] read-only mid-wave convergence nudge injected (top_read=%q x%d, iter=%d)", topFile, topCount, lastIter)
+		return codingSubAgentExploreMidWaveNudgeForLang(lang, topFile, topCount, compactedInWave)
+	}
+	log.Printf("[coding-subagent] read-only post-compaction convergence nudge injected (wave_reads=%d, iter=%d)", waveReads, lastIter)
+	return codingSubAgentExploreMidWaveNudgeForLang(lang, "", 0, true)
+}
+
 func codingSubAgentExploreWrapUpDirectiveForLang(lang string, usedIterations, filesReadCount int) string {
 	return fmt.Sprintf(
 		unfinishedSlotText(
@@ -2742,6 +2824,9 @@ func (c *codingSubAgentCallbacks) IterationRefusalReport(used, _ int) (prompt, e
 	refusedExplore := c.refusedByExplorationStall
 	idle := c.mutationIdleIterationsLocked(used)
 	filesReadCount := len(c.filesRead)
+	if len(c.seenReadFiles) > filesReadCount {
+		filesReadCount = len(c.seenReadFiles)
+	}
 	c.mu.Unlock()
 	if refusedMutation {
 		return codingSubAgentStallReportPromptForLang(c.codingResponseLanguage(), idle), formatCodingMutationStalledError(idle)
@@ -3049,6 +3134,7 @@ func (c *codingSubAgentCallbacks) noteWaveMutated() {
 	c.exploreWrapUpWaveGranted = false
 	c.exploreWrapUpStartIteration = 0
 	c.exploreWrapUpMidNudgeSent = false
+	c.exploreMidWaveNudgeSent = false
 	c.waveReadCalls = 0
 	c.waveFilesReadWatermark = len(c.filesRead)
 	c.waveSeenReadsWatermark = len(c.seenReadFiles)
@@ -7625,6 +7711,33 @@ func (c *codingSubAgentCallbacks) getFilesRead() []string {
 	files := make([]string, 0, len(c.filesRead))
 	for f := range c.filesRead {
 		files = append(files, c.displayProjectPath(f))
+	}
+	sort.Strings(files)
+	return files
+}
+
+// getObservedFilesRead returns every file the subagent read in this task,
+// including windowed reads of codegraph-indexed files and codegraph-redirected
+// surveys recorded in seenReadFiles (which intentionally bypass trackReadFile
+// so edit snapshots are not populated). Used by compaction so the model sees
+// all already-inspected files instead of re-reading them after compaction.
+func (c *codingSubAgentCallbacks) getObservedFilesRead() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	seen := make(map[string]struct{}, len(c.filesRead)+len(c.seenReadFiles))
+	for f := range c.filesRead {
+		if d := filepath.ToSlash(strings.TrimPrefix(strings.TrimSpace(c.displayProjectPath(f)), "./")); d != "" {
+			seen[d] = struct{}{}
+		}
+	}
+	for f := range c.seenReadFiles {
+		if d := filepath.ToSlash(strings.TrimPrefix(strings.TrimSpace(f), "./")); d != "" {
+			seen[d] = struct{}{}
+		}
+	}
+	files := make([]string, 0, len(seen))
+	for f := range seen {
+		files = append(files, f)
 	}
 	sort.Strings(files)
 	return files
