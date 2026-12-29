@@ -13,6 +13,7 @@ import (
 	"github.com/RapidAI/CodeClaw/hub/internal/auth"
 	"github.com/RapidAI/CodeClaw/hub/internal/desktoppool"
 	"github.com/RapidAI/CodeClaw/hub/internal/edgenode"
+	"github.com/RapidAI/CodeClaw/hub/internal/store"
 )
 
 func TestDesktopEnvOwnedByDoesNotTreatForeignNodesAsOwn(t *testing.T) {
@@ -234,6 +235,29 @@ func TestDesktopEnvEnrollAdminEdgeCodeAndSelfDelete(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	identity := desktopClaimAuth{
+		tenantID: "tenant-mypapers",
+		userID:   "u-364479",
+		users: desktopClaimUsers{
+			items: []*store.User{{ID: "u-364479", TenantID: "tenant-mypapers", Email: "364479@qq.com"}},
+		},
+	}
+
+	// Nonexistent account must be rejected without burning the admin code.
+	missingBody, _ := json.Marshal(map[string]any{
+		"code":         adminCode.Code,
+		"account":      "nobody@qq.com",
+		"tenant_id":    "",
+		"desktopd_key": "desk-secret-admin",
+		"version":      "gui-desktopd",
+		"name":         "DESKTOP-IOJ9BTN",
+		"platform":     "windows",
+	})
+	recMissing := httptest.NewRecorder()
+	PostDesktopEnvEnrollHandler(reg, pool, nil, identity).ServeHTTP(recMissing, httptest.NewRequest(http.MethodPost, "/api/v1/edge/desktop-env/enroll", bytes.NewReader(missingBody)))
+	if recMissing.Code != http.StatusBadRequest {
+		t.Fatalf("missing account should fail, got %d: %s", recMissing.Code, recMissing.Body.String())
+	}
 
 	body, _ := json.Marshal(map[string]any{
 		"code":         adminCode.Code,
@@ -246,7 +270,7 @@ func TestDesktopEnvEnrollAdminEdgeCodeAndSelfDelete(t *testing.T) {
 	})
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/edge/desktop-env/enroll", bytes.NewReader(body))
-	PostDesktopEnvEnrollHandler(reg, pool, nil).ServeHTTP(rec, req)
+	PostDesktopEnvEnrollHandler(reg, pool, nil, identity).ServeHTTP(rec, req)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("admin edge code enroll status %d: %s", rec.Code, rec.Body.String())
 	}
@@ -268,9 +292,12 @@ func TestDesktopEnvEnrollAdminEdgeCodeAndSelfDelete(t *testing.T) {
 	if node.HostKind != "gui" || node.Platform != "windows" {
 		t.Fatalf("expected gui/windows node, got host_kind=%q platform=%q", node.HostKind, node.Platform)
 	}
+	if node.OwnerUserID != "u-364479" || node.BoundAccount != "u-364479" {
+		t.Fatalf("expected exclusive owner u-364479, got owner=%q bound=%q", node.OwnerUserID, node.BoundAccount)
+	}
 	view, err := pool.View(context.Background(), "tenant-mypapers")
-	if err != nil || len(view.Servers) != 1 {
-		t.Fatalf("expected 1 desktop pool server, got err=%v count=%d", err, len(view.Servers))
+	if err != nil || len(view.Servers) != 1 || view.Servers[0].OwnerID != "u-364479" {
+		t.Fatalf("expected 1 owned desktop pool server for u-364479, got err=%v servers=%+v", err, view.Servers)
 	}
 
 	// Self-unregister using X-Node-Id + Bearer <node_secret> must remove both
@@ -290,6 +317,58 @@ func TestDesktopEnvEnrollAdminEdgeCodeAndSelfDelete(t *testing.T) {
 	viewAfter, err := pool.View(context.Background(), "tenant-mypapers")
 	if err != nil || len(viewAfter.Servers) != 0 {
 		t.Fatalf("expected 0 desktop pool servers after self-delete, got err=%v count=%d", err, len(viewAfter.Servers))
+	}
+}
+
+func TestDesktopEnvEnrollRejectsBadPreconditionsAndOwnedNonGUICodes(t *testing.T) {
+	t.Setenv("HUB_EDGE_NODES", "on")
+	settings := &edgeMemSettings{}
+	reg := edgenode.NewRegistry(settings)
+	pool := desktoppool.New(settings, nil)
+
+	// 1. Missing desktopd_key must fail BEFORE mutating HostKind on an admin code.
+	adminCode, err := reg.IssueCodeBy(context.Background(), "tenant-check", "linux-box", "root")
+	if err != nil {
+		t.Fatal(err)
+	}
+	badBody, _ := json.Marshal(map[string]any{
+		"code":     adminCode.Code,
+		"account":  "alice@example.com",
+		"platform": "windows",
+	})
+	rec := httptest.NewRecorder()
+	PostDesktopEnvEnrollHandler(reg, pool, nil).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/edge/desktop-env/enroll", bytes.NewReader(badBody)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("missing desktopd_key status %d: %s", rec.Code, rec.Body.String())
+	}
+	// Enrolling the same code as a container node must still leave HostKind empty.
+	enrolled, err := reg.Enroll(context.Background(), adminCode.Code, "container-key", "", "v1", true, false, "")
+	if err != nil {
+		t.Fatalf("container enroll after rejected GUI attempt failed: %v", err)
+	}
+	node, err := reg.Lookup(context.Background(), enrolled.NodeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if node.HostKind != "" {
+		t.Fatalf("rejected GUI attempt mutated admin code HostKind to %q", node.HostKind)
+	}
+
+	// 2. An owned non-GUI code (e.g. personal botnode) must not be adopted by desktop-env enroll.
+	ownedCode, err := reg.IssueOwnedCode(context.Background(), "tenant-check", "u-bob", "bob-srv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownedBody, _ := json.Marshal(map[string]any{
+		"code":         ownedCode.Code,
+		"account":      "alice@example.com",
+		"desktopd_key": "desk-key",
+		"platform":     "windows",
+	})
+	rec2 := httptest.NewRecorder()
+	PostDesktopEnvEnrollHandler(reg, pool, nil).ServeHTTP(rec2, httptest.NewRequest(http.MethodPost, "/api/v1/edge/desktop-env/enroll", bytes.NewReader(ownedBody)))
+	if rec2.Code != http.StatusBadRequest {
+		t.Fatalf("owned non-GUI code should be rejected, got %d: %s", rec2.Code, rec2.Body.String())
 	}
 }
 

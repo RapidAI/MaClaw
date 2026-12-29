@@ -337,11 +337,37 @@ func (r *Registry) IssueDesktopEnvCodeBy(ctx context.Context, tenantID, ownerUse
 	return code, nil
 }
 
+// PeekCodeTenant returns the tenant ID of an unspent, unexpired code without
+// spending or mutating it.
+func (r *Registry) PeekCodeTenant(code string) (string, bool) {
+	if r == nil || !Enabled() {
+		return "", false
+	}
+	key := strings.ToUpper(strings.TrimSpace(code))
+	if key == "" {
+		return "", false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	item, ok := r.codes[key]
+	if !ok {
+		return "", false
+	}
+	if !r.now().Before(item.Until) {
+		delete(r.codes, key)
+		return "", false
+	}
+	return item.TenantID, true
+}
+
 // AdoptGUIEnrollment promotes an unspent, non-rotation edge enrollment code
 // (such as one issued from the Hub admin panel) so a GUI desktop environment
-// enrolling cross-Hub gets HostKind="gui", DeviceKind, and Platform recorded.
+// enrolling cross-Hub gets HostKind="gui", DeviceKind, Platform, and (when
+// the admin code has no owner yet) OwnerUserID/BoundAccount recorded so the
+// target user sees the computer when creating a new MBot.
+// Account-bound or owned non-GUI codes are refused unless the account matches.
 // It does not spend the code.
-func (r *Registry) AdoptGUIEnrollment(code, deviceKind, platform string) (Code, bool) {
+func (r *Registry) AdoptGUIEnrollment(code, account, ownerUserID, deviceKind, platform string) (Code, bool) {
 	if r == nil || !Enabled() {
 		return Code{}, false
 	}
@@ -362,9 +388,28 @@ func (r *Registry) AdoptGUIEnrollment(code, deviceKind, platform string) (Code, 
 	if item.Rotate {
 		return Code{}, false
 	}
+	if item.HostKind != "" && item.HostKind != "gui" {
+		return Code{}, false
+	}
+	if bound := strings.TrimSpace(item.BoundAccount); bound != "" && !strings.EqualFold(bound, strings.TrimSpace(account)) {
+		return Code{}, false
+	}
+	if owner := strings.TrimSpace(item.OwnerUserID); owner != "" && item.HostKind != "gui" {
+		return Code{}, false
+	}
+	deviceKind = strings.TrimSpace(deviceKind)
+	if item.DeviceKind != "" && deviceKind != item.DeviceKind {
+		return Code{}, false
+	}
 	item.HostKind = "gui"
-	if d := strings.TrimSpace(deviceKind); d != "" {
-		item.DeviceKind = d
+	if item.OwnerUserID == "" {
+		if resolved := strings.TrimSpace(ownerUserID); resolved != "" {
+			item.OwnerUserID = resolved
+			item.BoundAccount = resolved
+		}
+	}
+	if deviceKind != "" {
+		item.DeviceKind = deviceKind
 	}
 	if p := strings.TrimSpace(platform); p != "" {
 		item.Platform = p

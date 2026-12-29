@@ -342,7 +342,9 @@ func (s *desktopEnvService) saveEnrolledDevice(ctx context.Context, hub, account
 		Creds:     creds,
 	}
 	s.prefs.Enabled = true
-	s.prefs.HubURL = hub
+	if strings.TrimSpace(s.prefs.HubURL) == "" || len(s.devices) <= 1 {
+		s.prefs.HubURL = hub
+	}
 	s.status = desktopenv.StatusOnline
 	s.errText = ""
 	if account != "" {

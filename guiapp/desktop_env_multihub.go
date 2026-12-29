@@ -272,6 +272,13 @@ func (s *desktopEnvService) removeHub(ctx context.Context, hubURL, kind string) 
 	if len(s.devices) == 0 {
 		s.prefs.Enabled = false
 		s.status = desktopenv.StatusOffline
+	} else if edgelink.SameHubURL(s.prefs.HubURL, normHub) {
+		for _, remaining := range s.devices {
+			if remaining != nil && strings.TrimSpace(remaining.hubURL()) != "" {
+				s.prefs.HubURL = remaining.hubURL()
+				break
+			}
+		}
 	}
 	s.syncServiceListenerLocked()
 	s.mu.Unlock()

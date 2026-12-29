@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -11,9 +12,11 @@ import (
 
 	"github.com/RapidAI/CodeClaw/corelib/desktop"
 	"github.com/RapidAI/CodeClaw/corelib/desktopenv"
+	"github.com/RapidAI/CodeClaw/hub/internal/auth"
 	"github.com/RapidAI/CodeClaw/hub/internal/botmgmt"
 	"github.com/RapidAI/CodeClaw/hub/internal/desktoppool"
 	"github.com/RapidAI/CodeClaw/hub/internal/edgenode"
+	"github.com/RapidAI/CodeClaw/hub/internal/store"
 )
 
 // desktopEnvBooks is the account-bound code book for GUI desktop environments.
@@ -130,11 +133,46 @@ type desktopEnvEnrollBody struct {
 	Platform string `json:"platform"`
 }
 
+// resolveDesktopEnvOwnerUserID maps an account string (email, phone, or user
+// ID) to the target tenant's internal user ID so an admin-issued edge code
+// enrolled cross-Hub attaches to that user's computer list.
+func resolveDesktopEnvOwnerUserID(ctx context.Context, identity desktopEnvAccounts, tenantID, account string) string {
+	account = strings.TrimSpace(account)
+	if account == "" || identity == nil || identity.UsersRepo() == nil {
+		return ""
+	}
+	tenantID = store.NormalizeTenantID(tenantID)
+	ctx = auth.WithTenant(ctx, tenantID)
+	kind, value := desktopEnvClaimIdentityKind(account)
+	if value != "" {
+		var (
+			user *store.User
+			err  error
+		)
+		if kind == "phone" {
+			user, err = identity.UsersRepo().GetByTenantIdentity(ctx, tenantID, "phone", value)
+		} else {
+			user, err = identity.UsersRepo().GetByTenantEmail(ctx, tenantID, value)
+		}
+		if err == nil && user != nil && strings.TrimSpace(user.ID) != "" {
+			return strings.TrimSpace(user.ID)
+		}
+	}
+	if user, err := identity.UsersRepo().GetByID(ctx, account); err == nil && user != nil && strings.TrimSpace(user.ID) != "" {
+		return strings.TrimSpace(user.ID)
+	}
+	return ""
+}
+
 // PostDesktopEnvEnrollHandler POST /api/v1/edge/desktop-env/enroll
 // spends an account-bound code, then enrolls through the existing edge path
 // so Hub treats the GUI node like any other desktopd. The code is spent
 // before the edge write; a failed write does not restore it.
-func PostDesktopEnvEnrollHandler(reg *edgenode.Registry, pool *desktoppool.Pool, bots *botmgmt.Service) http.HandlerFunc {
+func PostDesktopEnvEnrollHandler(reg *edgenode.Registry, pool *desktoppool.Pool, bots *botmgmt.Service, identities ...desktopEnvAccounts) http.HandlerFunc {
+	var identity desktopEnvAccounts
+	if len(identities) > 0 {
+		identity = identities[0]
+	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		if reg == nil || !edgenode.Enabled() {
 			writeError(w, http.StatusNotFound, "EDGE_DISABLED", "edge nodes are disabled")
@@ -155,16 +193,41 @@ func PostDesktopEnvEnrollHandler(reg *edgenode.Registry, pool *desktoppool.Pool,
 			writeError(w, http.StatusBadRequest, "DESKTOP_ENV_ENROLL", "account is required")
 			return
 		}
+		if strings.TrimSpace(in.Code) == "" {
+			writeError(w, http.StatusBadRequest, "DESKTOP_ENV_ENROLL", desktopenv.ErrCodeRequired.Error())
+			return
+		}
 		// The enroll endpoint is unauthenticated: the code is the credential.
 		// It must not create a code book for an arbitrary tenant, or a caller
 		// could grow this map with books nobody will ever use.
 		bookTenant, book := findDesktopEnvBookByCode(in.TenantID, in.Code)
 		if book == nil {
+			// Validate forwarding prerequisites BEFORE adopting the registry
+			// code so a rejected request never mutates HostKind on an unspent
+			// admin edge code.
+			if strings.TrimSpace(in.DesktopdKey) == "" {
+				writeError(w, http.StatusBadRequest, "DESKTOP_ENV_ENROLL", "desktopd key is required")
+				return
+			}
+			if _, err := edgenode.ParseDirectBase(in.DirectBase); err != nil {
+				writeError(w, http.StatusBadRequest, "DESKTOP_ENV_ENROLL", err.Error())
+				return
+			}
 			// Cross-Hub registrations commonly paste an edge enrollment code
 			// issued directly in the target Hub's admin panel (stored in
-			// edgenode.Registry rather than desktopEnvBooks). Promote it to a
-			// GUI host enrollment and forward directly to PostEdgeEnrollHandler.
-			adopted, ok := reg.AdoptGUIEnrollment(in.Code, desktopEnvDeviceKind(in.Device), desktopEnvPlatform(in.Platform))
+			// edgenode.Registry rather than desktopEnvBooks). Resolve the
+			// target account (email/phone/user_id) to the Hub's internal
+			// user ID so the hardware computer attaches to that user's
+			// computer list in MBot creation.
+			ownerUserID := ""
+			if codeTenant, ok := reg.PeekCodeTenant(in.Code); ok && identity != nil && identity.UsersRepo() != nil {
+				ownerUserID = resolveDesktopEnvOwnerUserID(r.Context(), identity, codeTenant, account)
+				if ownerUserID == "" {
+					writeError(w, http.StatusBadRequest, "DESKTOP_ENV_ENROLL", "this account is not on this hub")
+					return
+				}
+			}
+			adopted, ok := reg.AdoptGUIEnrollment(in.Code, account, ownerUserID, desktopEnvDeviceKind(in.Device), desktopEnvPlatform(in.Platform))
 			if !ok {
 				writeError(w, http.StatusBadRequest, "DESKTOP_ENV_ENROLL", "registration code is not valid")
 				return
@@ -346,13 +409,19 @@ func DeleteDesktopEnvHandler(reg *edgenode.Registry, broker *edgenode.Broker, po
 			view, viewErr := pool.View(r.Context(), tenantID)
 			if viewErr == nil {
 				for _, server := range view.Servers {
-					if server.NodeID == nodeID {
-						if ownerUserID != "" {
-							_, _ = pool.DetachOwnedServer(r.Context(), tenantID, ownerUserID, server.ID)
-						} else {
-							_ = pool.DeleteServer(r.Context(), tenantID, server.ID)
+					if server.NodeID != nodeID {
+						continue
+					}
+					owner := strings.TrimSpace(server.OwnerID)
+					if owner == "" {
+						owner = ownerUserID
+					}
+					if owner != "" {
+						if _, err := pool.DetachOwnedServer(r.Context(), tenantID, owner, server.ID); err == nil {
+							continue
 						}
 					}
+					_ = pool.DeleteServer(r.Context(), tenantID, server.ID)
 				}
 			}
 		}
