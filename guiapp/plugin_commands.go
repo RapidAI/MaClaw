@@ -25,6 +25,7 @@ var (
 )
 
 const (
+	pluginInjectedMaxSessions   = 256
 	pluginInjectedMaxPerSession = 8
 	pluginInjectedMaxBytes      = 8 * 1024
 )
@@ -41,6 +42,15 @@ func queuePluginInjectedContext(pluginName, sessionID, text string) error {
 	entry := "[" + pluginName + "] " + text
 	pluginInjectedMu.Lock()
 	defer pluginInjectedMu.Unlock()
+	if _, exists := pluginInjectedContexts[key]; !exists && len(pluginInjectedContexts) >= pluginInjectedMaxSessions {
+		for existingKey := range pluginInjectedContexts {
+			if existingKey == "_global" {
+				continue
+			}
+			delete(pluginInjectedContexts, existingKey)
+			break
+		}
+	}
 	list := pluginInjectedContexts[key]
 	total := len(entry)
 	for _, existing := range list {
