@@ -37,15 +37,15 @@ const (
 	hostStreamIdleStep1     = 100 * time.Millisecond // 10 FPS after 5 still frames
 	hostStreamIdleStep2     = 200 * time.Millisecond // 5 FPS after 15 still frames
 	hostStreamIdleStep3     = 350 * time.Millisecond // ~3 FPS after 40 still frames
-	hostStreamDefaultMaxW   = 1280
+	hostStreamDefaultMaxW   = 1600
 	hostStreamMinW          = 480
-	hostStreamMaxW          = 1600
+	hostStreamMaxW          = 1920
 	hostStreamTileSize      = 64
 	hostStreamFullThreshold = 45 // % of changed tiles above which full JPEG is cheaper
-	hostStreamQualityRect   = 66
-	hostStreamQualityFull   = 58
-	hostStreamQualityLow    = 46
-	hostStreamQualityPolish = 76
+	hostStreamQualityRect   = 78
+	hostStreamQualityFull   = 72
+	hostStreamQualityLow    = 56
+	hostStreamQualityPolish = 85
 	hostStreamMaxInflight   = 3
 	hostStreamWriteTimeout  = 10 * time.Second
 	hostStreamTicketRefresh = 30 * time.Second
@@ -454,6 +454,8 @@ func (s *desktopEnvService) serveHostTicketStream(w http.ResponseWriter, r *http
 					// Wake the capture loop immediately so the user sees the
 					// effect of their click/keystroke on the very next tick.
 					wake()
+				} else if msg.Action != "move" {
+					_ = writeText(map[string]any{"type": "input_denied", "reason": err.Error()})
 				}
 			}
 		}

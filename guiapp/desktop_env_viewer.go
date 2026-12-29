@@ -32,7 +32,7 @@ func writeDesktopEnvViewer(w http.ResponseWriter, page string) {
 func desktopEnvHostViewerHTML() string {
 	return `<!doctype html>
 <html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"><title>电脑画面</title>
-<style>html,body{margin:0;height:100%;background:#111;color:#eee;overflow:hidden}body{display:flex;align-items:center;justify-content:center}canvas{max-width:100%;max-height:100%;object-fit:contain;touch-action:none;outline:none;display:none}canvas.on{display:block}#hint{margin:0;font:13px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif;color:#9aa4b2;letter-spacing:.02em;position:absolute}#banner{position:fixed;top:10px;left:50%;transform:translateX(-50%);padding:6px 14px;border-radius:16px;background:rgba(20,24,32,.88);border:1px solid rgba(255,255,255,.16);color:#fde68a;font:12px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif;display:none;z-index:5;pointer-events:none}</style>
+<style>html,body{margin:0;height:100%;background:#111;color:#eee;overflow:hidden}body{display:flex;align-items:center;justify-content:center}canvas{width:100%;height:100%;object-fit:contain;touch-action:none;outline:none;display:none}canvas.on{display:block}#hint{margin:0;font:13px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif;color:#9aa4b2;letter-spacing:.02em;position:absolute}#banner{position:fixed;top:10px;left:50%;transform:translateX(-50%);padding:6px 14px;border-radius:16px;background:rgba(20,24,32,.88);border:1px solid rgba(255,255,255,.16);color:#fde68a;font:12px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif;display:none;z-index:5;pointer-events:none}</style>
 </head><body><canvas id="frame" tabindex="0"></canvas><p id="hint">正在获取画面…</p><div id="banner"></div><script>
 const view=document.getElementById('frame'), ctx=view.getContext('2d'), hint=document.getElementById('hint'), banner=document.getElementById('banner');
 let watch=new URLSearchParams(location.search).get('view_only')==='1', bannerTimer=0;
@@ -41,9 +41,8 @@ let press=null, pressBtn=0, lastClickAt=0, lastClickPt=null, moveTimer=0, pendin
 let scale=1, originX=0, originY=0, composing=false, gen=0, ready=false, frameW=0, frameH=0, delay=0;
 let ws=null, wsLive=false, wsFails=0, pollActive=false, paintChain=Promise.resolve(), wheelAcc=[0,0];
 const cid=Math.random().toString(36).slice(2)+Date.now().toString(36);
-const dpr=Math.max(1,Math.min(1.5,window.devicePixelRatio||1));
-function wantWidth(){return Math.max(640,Math.min(1280,Math.round((window.innerWidth||1280)*dpr/2)*2));}
-const want=wantWidth();
+const dpr=Math.max(1,Math.min(2,window.devicePixelRatio||1));
+function wantWidth(){return Math.max(960,Math.min(1920,Math.round((window.innerWidth||1600)*dpr/2)*2));}
 function point(ev){
   const b=view.getBoundingClientRect();
   const w=frameW||view.width||1, h=frameH||view.height||1;
@@ -52,9 +51,11 @@ function point(ev){
 }
 function send(body){
   if(watch)return;
-  showBanner('');
+  if(body&&body.action!=='move')showBanner('');
   if(ws&&ws.readyState===1){try{ws.send(JSON.stringify(Object.assign({type:'input'},body)));return;}catch(_){}}
-  fetch('input',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}).catch(()=>{});
+  fetch('input',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}).then(r=>{
+    if(!r.ok&&body&&body.action!=='move'){r.text().then(t=>showBanner((t||'输入被拒绝 (HTTP '+r.status+')').trim(),3000)).catch(()=>{});}
+  }).catch(()=>{});
 }
 const named={Backspace:'backspace',Delete:'delete',Enter:'enter',Escape:'escape',Tab:'tab',ArrowUp:'up',ArrowDown:'down',ArrowLeft:'left',ArrowRight:'right',Home:'home',End:'end',PageUp:'pageup',PageDown:'pagedown',Insert:'insert'};
 if(!watch){
@@ -174,7 +175,7 @@ function onStreamBinary(buf){
 async function tick(){
 if(wsLive)return;
 try{
-const res=await fetch('live?ts='+Date.now()+'&w='+want+'&v='+gen+'&cid='+cid);
+const res=await fetch('live?ts='+Date.now()+'&w='+wantWidth()+'&v='+gen+'&cid='+cid);
 if(!res.ok){if(!ready)hint.textContent='暂时取不到画面（HTTP '+res.status+'），正在重试…';delay=400;return;}
 const buf=await res.arrayBuffer();
 if(buf.byteLength<54)return;
@@ -220,7 +221,7 @@ function connectStream(){
         const m=JSON.parse(ev.data);
         if(m.type==='idle_warning'){showBanner('长时间未操作，将在 '+(m.seconds||30)+' 秒后自动交还控制权',0);}
         else if(m.type==='control_revoked'){watch=true;showBanner(m.reason==='idle_timeout'?'长时间未操作，已自动交还控制权':'控制权已释放',5000);try{parent.postMessage({type:'maclaw-host-control-revoked',reason:m.reason||''},'*');}catch(_){}}
-        else if(m.type==='input_denied'&&m.reason==='bot_active'){showBanner('Bot 正在操作这台电脑，暂不可抢占',2500);}
+        else if(m.type==='input_denied'){showBanner(m.reason==='bot_active'?'Bot 正在操作这台电脑，暂不可抢占':('输入未生效：'+(m.reason||'无权限')),3000);}
       }catch(_){}
     }
   };
