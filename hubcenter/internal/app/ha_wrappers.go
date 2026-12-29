@@ -268,15 +268,20 @@ func (r *haCardOrderRepo) syncOrder(ctx context.Context, orderNo string, fallbac
 }
 
 type haGossipRepo struct {
-	inner       store.GossipRepository
-	sync        gossipSnapshotRecorder
-	syncMu      sync.Mutex
-	syncRunning bool
-	syncPending bool
+	inner        store.GossipRepository
+	sync         gossipSnapshotRecorder
+	syncDebounce time.Duration
+	syncMu       sync.Mutex
+	syncRunning  bool
+	syncPending  bool
 }
 
 type gossipSnapshotRecorder interface {
 	AppendGossipSnapshot(ctx context.Context, snap *ha.GossipSnapshot)
+}
+
+type gossipAllCommentsLister interface {
+	ListAllComments(ctx context.Context) ([]*store.GossipComment, error)
 }
 
 func (r *haGossipRepo) syncSnapshot(ctx context.Context) {
@@ -318,6 +323,14 @@ func (r *haGossipRepo) finishOrContinueSyncSnapshot() bool {
 
 func (r *haGossipRepo) runSyncSnapshot(ctx context.Context) {
 	for {
+		if r.syncDebounce > 0 {
+			time.Sleep(r.syncDebounce)
+		}
+		// Absorb writes that arrived during the debounce window into this
+		// single snapshot dump instead of triggering a second dump.
+		r.syncMu.Lock()
+		r.syncPending = false
+		r.syncMu.Unlock()
 		snap, err := buildGossipSnapshot(ctx, r.inner)
 		if err != nil {
 			log.Printf("[hubcenter][ha] build gossip snapshot: %v", err)
@@ -334,6 +347,16 @@ func buildGossipSnapshot(ctx context.Context, repo store.GossipRepository) (*ha.
 	posts, err := listAllGossipPostsPaged(ctx, repo)
 	if err != nil {
 		return nil, err
+	}
+	if lister, ok := repo.(gossipAllCommentsLister); ok {
+		comments, err := lister.ListAllComments(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if comments == nil {
+			comments = make([]*store.GossipComment, 0)
+		}
+		return &ha.GossipSnapshot{Posts: posts, Comments: comments}, nil
 	}
 	comments := make([]*store.GossipComment, 0)
 	for _, post := range posts {

@@ -368,3 +368,217 @@ func TestTrimOpsToByteBudget(t *testing.T) {
 		t.Fatalf("zero budget = %d ops, want untrimmed 4", len(got))
 	}
 }
+
+type fakeMetaFetchHASync struct {
+	*fakeHASyncReader
+	minSeq       int64
+	boundsCalls  int
+	boundsMaxSeq []int64
+	metaCalled   bool
+	fetchCalled  bool
+	cursorOut    int64
+}
+
+func (f *fakeMetaFetchHASync) OpSeqBounds(_ context.Context) (int64, int64, error) {
+	idx := f.boundsCalls
+	f.boundsCalls++
+	if len(f.boundsMaxSeq) > 0 {
+		if idx >= len(f.boundsMaxSeq) {
+			idx = len(f.boundsMaxSeq) - 1
+		}
+		return f.boundsMaxSeq[idx], f.minSeq, nil
+	}
+	return f.maxSeq, f.minSeq, nil
+}
+
+func (f *fakeMetaFetchHASync) ListMetaOpsAfterSeq(_ context.Context, afterSeq int64, limit int) ([]*store.HASyncOp, error) {
+	f.metaCalled = true
+	f.gotAfter = afterSeq
+	f.gotLimit = limit
+	out := make([]*store.HASyncOp, 0, len(f.ops))
+	for _, op := range f.ops {
+		if op.Seq > afterSeq {
+			cp := *op
+			cp.PayloadJSON = ""
+			out = append(out, &cp)
+			if limit > 0 && len(out) >= limit {
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeMetaFetchHASync) ListOpsBySeqs(_ context.Context, seqs []int64) ([]*store.HASyncOp, error) {
+	f.fetchCalled = true
+	want := make(map[int64]bool, len(seqs))
+	for _, s := range seqs {
+		want[s] = true
+	}
+	var out []*store.HASyncOp
+	for _, op := range f.ops {
+		if want[op.Seq] {
+			cp := *op
+			out = append(out, &cp)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeMetaFetchHASync) AdvancePeerCursorOnContiguousPush(_ context.Context, _ string, _ []*store.HASyncOp) int64 {
+	return f.cursorOut
+}
+
+func TestHAOpsPullIdleFastPathSkipsListOps(t *testing.T) {
+	svc := &fakeMetaFetchHASync{
+		fakeHASyncReader: &fakeHASyncReader{nodeID: "hc-a", maxSeq: 50},
+		minSeq:           10,
+	}
+	rr := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/internal/ha/ops?after_seq=50&limit=200", nil)
+	HAOpsPullHandler(svc).ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", rr.Code, rr.Body.String())
+	}
+	if svc.listCalled || svc.metaCalled {
+		t.Fatalf("idle fast-path should skip ListOps/ListMetaOps, got list=%v meta=%v", svc.listCalled, svc.metaCalled)
+	}
+	if got := rr.Header().Get(ha.ProtocolHeader); got != "3" {
+		t.Fatalf("X-HA-Protocol = %q, want 3", got)
+	}
+}
+
+func TestHAOpsPullMetaModeAndFetchSelectiveSeqs(t *testing.T) {
+	now := time.Now().UTC()
+	bigPayload := `{"body":"` + strings.Repeat("payload-", 500) + `"}`
+	svc := &fakeMetaFetchHASync{
+		fakeHASyncReader: &fakeHASyncReader{
+			nodeID: "hc-a",
+			maxSeq: 2,
+			ops: []*store.HASyncOp{
+				{Seq: 1, OpID: "op-1", SourceNodeID: "hc-a", EntityType: "news_article", EntityID: "n-1", OpType: "upsert", EntityVersion: 1, OccurredAt: now, PayloadJSON: bigPayload, PayloadHash: "h1"},
+				{Seq: 2, OpID: "op-2", SourceNodeID: "hc-a", EntityType: "news_article", EntityID: "n-2", OpType: "upsert", EntityVersion: 1, OccurredAt: now, PayloadJSON: bigPayload, PayloadHash: "h2"},
+			},
+		},
+		minSeq: 1,
+	}
+
+	// Step 1: meta pull returns headers with empty PayloadJSON and meta_only=true.
+	rr := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/internal/ha/ops?after_seq=0&limit=10", nil)
+	HAOpsPullHandler(svc).ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("meta pull status = %d body=%s", rr.Code, rr.Body.String())
+	}
+	var metaResp struct {
+		Ops      []*store.HASyncOp `json:"ops"`
+		MetaOnly bool              `json:"meta_only"`
+		Protocol int               `json:"protocol"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &metaResp); err != nil {
+		t.Fatalf("decode metaResp: %v", err)
+	}
+	if !metaResp.MetaOnly || len(metaResp.Ops) != 2 || metaResp.Ops[0].PayloadJSON != "" || metaResp.Ops[1].PayloadJSON != "" {
+		t.Fatalf("metaResp = %+v, want meta_only=true with 2 payload-free headers", metaResp)
+	}
+
+	// Step 2: fetch only seq 2 with gzip response.
+	rrFetch := httptest.NewRecorder()
+	reqFetch := httptest.NewRequest(http.MethodPost, "/api/internal/ha/ops/fetch", strings.NewReader(`{"seqs":[2]}`))
+	reqFetch.Header.Set("Accept-Encoding", "gzip")
+	HAOpsFetchHandler(svc).ServeHTTP(rrFetch, reqFetch)
+	if rrFetch.Code != http.StatusOK {
+		t.Fatalf("fetch status = %d body=%s", rrFetch.Code, rrFetch.Body.String())
+	}
+	if rrFetch.Header().Get("Content-Encoding") != "gzip" {
+		t.Fatalf("fetch Content-Encoding = %q, want gzip", rrFetch.Header().Get("Content-Encoding"))
+	}
+	zr, err := gzip.NewReader(rrFetch.Body)
+	if err != nil {
+		t.Fatalf("gzip reader: %v", err)
+	}
+	defer zr.Close()
+	var fetchResp struct {
+		Ops []*store.HASyncOp `json:"ops"`
+	}
+	if err := json.NewDecoder(zr).Decode(&fetchResp); err != nil {
+		t.Fatalf("decode fetchResp: %v", err)
+	}
+	if len(fetchResp.Ops) != 1 || fetchResp.Ops[0].Seq != 2 || fetchResp.Ops[0].PayloadJSON != bigPayload {
+		t.Fatalf("fetchResp.Ops = %+v, want only seq 2 with full payload", fetchResp.Ops)
+	}
+}
+
+func TestHAOpsPullRefreshesBoundsWhenWritesLandDuringFullPage(t *testing.T) {
+	now := time.Now().UTC()
+	svc := &fakeMetaFetchHASync{
+		fakeHASyncReader: &fakeHASyncReader{
+			nodeID: "hc-a",
+			ops: []*store.HASyncOp{
+				{Seq: 1, OpID: "op-1", SourceNodeID: "hc-a", EntityType: "news_article", EntityID: "n-1", OpType: "upsert", EntityVersion: 1, OccurredAt: now, PayloadHash: "h1"},
+				{Seq: 2, OpID: "op-2", SourceNodeID: "hc-a", EntityType: "news_article", EntityID: "n-2", OpType: "upsert", EntityVersion: 1, OccurredAt: now, PayloadHash: "h2"},
+			},
+		},
+		minSeq:       1,
+		boundsMaxSeq: []int64{2, 5},
+	}
+
+	rr := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/internal/ha/ops?after_seq=0&limit=2", nil)
+	HAOpsPullHandler(svc).ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", rr.Code, rr.Body.String())
+	}
+	var resp struct {
+		HasMore bool  `json:"has_more"`
+		MaxSeq  int64 `json:"max_seq"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode resp: %v", err)
+	}
+	if !resp.HasMore || resp.MaxSeq != 5 || svc.boundsCalls != 2 {
+		t.Fatalf("resp = %+v boundsCalls=%d, want has_more=true max_seq=5 boundsCalls=2", resp, svc.boundsCalls)
+	}
+}
+
+func TestHAOpsApplyAcceptsGzipBodyAndReturnsCursorSeq(t *testing.T) {
+	now := time.Now().UTC()
+	svc := &fakeMetaFetchHASync{
+		fakeHASyncReader: &fakeHASyncReader{nodeID: "hc-a"},
+		cursorOut:        6,
+	}
+	rawBody, _ := json.Marshal(map[string]any{
+		"ops": []*store.HASyncOp{
+			{Seq: 6, OpID: "op-6", SourceNodeID: "hc-b", EntityType: "news_article", EntityID: "n-1", OpType: "upsert", EntityVersion: 1, OccurredAt: now, PayloadJSON: `{"id":"n-1"}`, PayloadHash: "hash"},
+		},
+	})
+	var gz bytes.Buffer
+	zw := gzip.NewWriter(&gz)
+	_, _ = zw.Write(rawBody)
+	_ = zw.Close()
+
+	rr := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/internal/ha/ops/apply", bytes.NewReader(gz.Bytes()))
+	req.Header.Set("Content-Encoding", "gzip")
+	req.Header.Set("X-HubCenter-Node", "hc-b")
+	HAOpsApplyHandler(svc).ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", rr.Code, rr.Body.String())
+	}
+	var resp struct {
+		Applied   int   `json:"applied"`
+		Protocol  int   `json:"protocol"`
+		CursorSeq int64 `json:"cursor_seq"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode apply resp: %v", err)
+	}
+	if resp.Applied != 1 || resp.Protocol != ha.ProtocolVersion || resp.CursorSeq != 6 {
+		t.Fatalf("apply resp = %+v, want applied=1 protocol=%d cursor_seq=6", resp, ha.ProtocolVersion)
+	}
+	if len(svc.applied) != 1 || svc.applied[0].OpID != "op-6" {
+		t.Fatalf("svc.applied = %+v", svc.applied)
+	}
+}

@@ -2,14 +2,27 @@ package sqlite
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"reflect"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/RapidAI/CodeClaw/hubcenter/internal/store"
+)
+
+const (
+	// maxNoisyPayloadDedupBytes bounds JSON unmarshaling during noisy-field
+	// equivalence checks so multi-MB snapshots never stall the SQLite writer.
+	maxNoisyPayloadDedupBytes = 64 << 10
+	// peerAckWriteMinInterval throttles redundant ha_peer_acks writes when a
+	// peer's acked_seq and protocol have not changed. It is far smaller than
+	// the default 6-hour peer lag grace so MinPeerAck freshness is preserved.
+	peerAckWriteMinInterval = time.Minute
 )
 
 func (r *haSyncOpRepo) AppendLocalWithVersion(ctx context.Context, op *store.HASyncOp) (int64, error) {
@@ -23,20 +36,96 @@ func (r *haSyncOpRepo) AppendLocalWithVersionForced(ctx context.Context, op *sto
 	return r.appendLocalWithVersion(ctx, op, true)
 }
 
+func (r *haSyncOpRepo) checkEntityHashCache(key, rawVal, normVal string) bool {
+	if rawVal == "" && normVal == "" {
+		return false
+	}
+	r.hashCacheMu.RLock()
+	entry, ok := r.hashCache[key]
+	r.hashCacheMu.RUnlock()
+	if !ok {
+		return false
+	}
+	if rawVal != "" && entry.raw == rawVal {
+		return true
+	}
+	if normVal != "" && entry.norm == normVal {
+		return true
+	}
+	return false
+}
+
+func (r *haSyncOpRepo) updateEntityHashCache(key string, seq int64, rawVal, normVal string) {
+	if seq <= 0 || (rawVal == "" && normVal == "") {
+		return
+	}
+	r.hashCacheMu.Lock()
+	if r.hashCache == nil {
+		r.hashCache = make(map[string]haEntityHashCacheEntry)
+	}
+	existing := r.hashCache[key]
+	if seq > existing.seq {
+		r.hashCache[key] = haEntityHashCacheEntry{seq: seq, raw: rawVal, norm: normVal}
+	} else if seq == existing.seq && (existing.raw != "" || existing.norm != "") {
+		if existing.raw == "" && rawVal != "" {
+			existing.raw = rawVal
+		}
+		if existing.norm == "" && normVal != "" {
+			existing.norm = normVal
+		}
+		r.hashCache[key] = existing
+	}
+	r.hashCacheMu.Unlock()
+}
+
+func (r *haSyncOpRepo) invalidateEntityHashCache(key string, seq int64) {
+	r.hashCacheMu.Lock()
+	if r.hashCache == nil {
+		if seq > 0 {
+			r.hashCache = map[string]haEntityHashCacheEntry{key: {seq: seq}}
+		}
+		r.hashCacheMu.Unlock()
+		return
+	}
+	if seq <= 0 {
+		delete(r.hashCache, key)
+	} else if existing := r.hashCache[key]; seq >= existing.seq {
+		// Record a seq tombstone so an older concurrent commit cannot
+		// resurrect a stale hash after this invalidation.
+		r.hashCache[key] = haEntityHashCacheEntry{seq: seq}
+	}
+	r.hashCacheMu.Unlock()
+}
+
 func (r *haSyncOpRepo) appendLocalWithVersion(ctx context.Context, op *store.HASyncOp, force bool) (int64, error) {
 	if op == nil {
 		return 0, errors.New("nil ha sync op")
 	}
 
-	// Memory pre-check: if the payload hash matches the cached value for this
-	// entity, skip the SQLite transaction entirely. This eliminates the cost of
-	// BEGIN IMMEDIATE + SELECT + COMMIT for repeated identical payloads (common
-	// during heartbeat cycles). Force mode skips this — catch-up needs a new seq.
+	// Memory pre-check: if the payload hash (or normalized payload hash for
+	// noisy-timestamp entities like hub_instance heartbeats) matches the cached
+	// value for this entity, skip the SQLite transaction entirely. This
+	// eliminates BEGIN IMMEDIATE + SELECT + COMMIT for repeated identical
+	// payloads. Force mode skips this — catch-up needs a new seq.
 	cacheKey := op.EntityType + ":" + op.EntityID
 	payloadHash := strings.TrimSpace(op.PayloadHash)
-	if !force && payloadHash != "" {
-		if cached, ok := r.lastPayloadHash.Load(cacheKey); ok && cached.(string) == payloadHash {
-			return 0, nil
+	rawCacheVal := ""
+	if payloadHash != "" {
+		rawCacheVal = op.OpType + ":" + payloadHash
+	}
+	if !force && rawCacheVal != "" && r.checkEntityHashCache(cacheKey, rawCacheVal, "") {
+		return 0, nil
+	}
+	var normCacheVal string
+	var normalizedCurrent map[string]any
+	checkNoisy := !force && op.OpType == "upsert" && haPayloadHasNoisyTimestamps(op.EntityType, len(op.PayloadJSON))
+	if checkNoisy {
+		if normalized, normHash, ok := normalizedNoisyHAPayloadAndHash(op.EntityType, op.PayloadJSON); ok {
+			normalizedCurrent = normalized
+			normCacheVal = op.OpType + ":" + normHash
+			if r.checkEntityHashCache(cacheKey, "", normCacheVal) {
+				return 0, nil
+			}
 		}
 	}
 
@@ -56,27 +145,39 @@ func (r *haSyncOpRepo) appendLocalWithVersion(ctx context.Context, op *store.HAS
 		}
 	}()
 
+	var latestSeq int64
 	var latestPayloadJSON string
 	var latestPayloadHash string
 	var latestOpType string
 	var current sql.NullInt64
-	if err := conn.QueryRowContext(ctx, `
-		SELECT op_type, payload_json, payload_hash
-		FROM ha_sync_ops INDEXED BY idx_ha_sync_ops_entity_seq
-		WHERE entity_type = ? AND entity_id = ?
-		ORDER BY seq DESC
-		LIMIT 1
-	`, op.EntityType, op.EntityID).Scan(&latestOpType, &latestPayloadJSON, &latestPayloadHash); err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return 0, err
-	} else if !force && err == nil && latestOpType == op.OpType && haPayloadEquivalent(op.EntityType, op.OpType, op.PayloadJSON, payloadHash, latestPayloadJSON, latestPayloadHash) {
+	var latestErr error
+	if checkNoisy {
+		latestErr = conn.QueryRowContext(ctx, `
+			SELECT seq, op_type, payload_json, payload_hash
+			FROM ha_sync_ops INDEXED BY idx_ha_sync_ops_entity_seq
+			WHERE entity_type = ? AND entity_id = ?
+			ORDER BY seq DESC
+			LIMIT 1
+		`, op.EntityType, op.EntityID).Scan(&latestSeq, &latestOpType, &latestPayloadJSON, &latestPayloadHash)
+	} else {
+		// Never load multi-MB payload_json overflow pages inside BEGIN IMMEDIATE
+		// when exact SHA-256 hash comparison is sufficient.
+		latestErr = conn.QueryRowContext(ctx, `
+			SELECT seq, op_type, payload_hash
+			FROM ha_sync_ops INDEXED BY idx_ha_sync_ops_entity_seq
+			WHERE entity_type = ? AND entity_id = ?
+			ORDER BY seq DESC
+			LIMIT 1
+		`, op.EntityType, op.EntityID).Scan(&latestSeq, &latestOpType, &latestPayloadHash)
+	}
+	if latestErr != nil && !errors.Is(latestErr, sql.ErrNoRows) {
+		return 0, latestErr
+	} else if !force && latestErr == nil && latestOpType == op.OpType && haPayloadEquivalentPrepared(op.EntityType, op.OpType, op.PayloadJSON, payloadHash, normalizedCurrent, latestPayloadJSON, latestPayloadHash) {
 		if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
 			return 0, err
 		}
 		committed = true
-		// Update cache so next call hits the fast path.
-		if payloadHash != "" {
-			r.lastPayloadHash.Store(cacheKey, payloadHash)
-		}
+		r.updateEntityHashCache(cacheKey, latestSeq, rawCacheVal, normCacheVal)
 		return 0, nil
 	}
 
@@ -105,7 +206,7 @@ func (r *haSyncOpRepo) appendLocalWithVersion(ctx context.Context, op *store.HAS
 	}
 
 	op.EntityVersion = version
-	if _, err := conn.ExecContext(ctx, `
+	res, err := conn.ExecContext(ctx, `
 		INSERT INTO ha_sync_ops (
 			op_id, source_node_id, entity_type, entity_id, op_type,
 			entity_version, occurred_at, payload_json, payload_hash
@@ -120,37 +221,86 @@ func (r *haSyncOpRepo) appendLocalWithVersion(ctx context.Context, op *store.HAS
 		formatHAOccuredAt(op.OccurredAt),
 		op.PayloadJSON,
 		op.PayloadHash,
-	); err != nil {
+	)
+	if err != nil {
 		return 0, err
+	}
+	if seq, idErr := res.LastInsertId(); idErr == nil && seq > 0 {
+		op.Seq = seq
 	}
 
 	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
 		return 0, err
 	}
 	committed = true
-	// Update cache with new hash after successful write.
-	if payloadHash != "" {
-		r.lastPayloadHash.Store(cacheKey, payloadHash)
-	}
+	r.updateEntityHashCache(cacheKey, op.Seq, rawCacheVal, normCacheVal)
 	return version, nil
 }
 
+// haPayloadHasNoisyTimestamps reports whether entityType carries top-level
+// volatile timestamp fields (updated_at / created_at / last_seen_at) that
+// warrant JSON-level normalization when raw hashes differ. Snapshot blobs,
+// system_setting payloads ({"key","value_json"}), append-only batches, and
+// large payloads rely on exact SHA-256 hash comparison so we never unmarshal
+// multi-MB blobs while holding SQLite's write lock.
+func haPayloadHasNoisyTimestamps(entityType string, payloadLen int) bool {
+	if payloadLen <= 0 || payloadLen > maxNoisyPayloadDedupBytes {
+		return false
+	}
+	switch entityType {
+	case "system_setting",
+		"gossip_snapshot",
+		"skillhub_snapshot",
+		"latex_template_snapshot",
+		"skillmarket_snapshot",
+		"pet_store_snapshot",
+		"expert_market_snapshot",
+		"expert_market_categories",
+		"llm_usage_batch",
+		"token_bank_ledger_batch":
+		return false
+	default:
+		return true
+	}
+}
+
 func haPayloadEquivalent(entityType, opType, currentJSON, currentHash, previousJSON, previousHash string) bool {
+	return haPayloadEquivalentPrepared(entityType, opType, currentJSON, currentHash, nil, previousJSON, previousHash)
+}
+
+func haPayloadEquivalentPrepared(entityType, opType, currentJSON, currentHash string, normalizedCurrent map[string]any, previousJSON, previousHash string) bool {
 	if strings.TrimSpace(currentHash) != "" && currentHash == previousHash {
 		return true
 	}
-	// For non-upsert ops (e.g. delete), hash match above is the only dedup path.
-	// If hashes are both empty for a delete, fall through to JSON comparison below
-	// since delete payloads are typically small/identical.
-	current, ok := normalizedNoisyHAPayload(entityType, currentJSON)
-	if !ok {
+	if !haPayloadHasNoisyTimestamps(entityType, len(currentJSON)) || len(previousJSON) > maxNoisyPayloadDedupBytes {
 		return false
+	}
+	current := normalizedCurrent
+	if current == nil {
+		var ok bool
+		current, ok = normalizedNoisyHAPayload(entityType, currentJSON)
+		if !ok {
+			return false
+		}
 	}
 	previous, ok := normalizedNoisyHAPayload(entityType, previousJSON)
 	if !ok {
 		return false
 	}
 	return reflect.DeepEqual(current, previous)
+}
+
+func normalizedNoisyHAPayloadAndHash(entityType, payloadJSON string) (map[string]any, string, bool) {
+	payload, ok := normalizedNoisyHAPayload(entityType, payloadJSON)
+	if !ok {
+		return nil, "", false
+	}
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return payload, "", false
+	}
+	sum := sha256.Sum256(encoded)
+	return payload, hex.EncodeToString(sum[:]), true
 }
 
 func normalizedNoisyHAPayload(entityType, payloadJSON string) (map[string]any, bool) {
@@ -179,30 +329,8 @@ func formatHAOccuredAt(t time.Time) string {
 }
 
 func (r *haSyncOpRepo) Append(ctx context.Context, op *store.HASyncOp) error {
-	return execWrite(ctx, r.batch, r.db, `
+	if err := execWrite(ctx, r.batch, r.db, `
 		INSERT INTO ha_sync_ops (
-			op_id, source_node_id, entity_type, entity_id, op_type,
-			entity_version, occurred_at, payload_json, payload_hash
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`,
-		op.OpID,
-		op.SourceNodeID,
-		op.EntityType,
-		op.EntityID,
-		op.OpType,
-		op.EntityVersion,
-		formatHAOccuredAt(op.OccurredAt),
-		op.PayloadJSON,
-		op.PayloadHash,
-	)
-}
-
-func (r *haSyncOpRepo) AppendRemoteIfMissing(ctx context.Context, op *store.HASyncOp) error {
-	if op == nil {
-		return nil
-	}
-	if _, err := r.db.ExecContext(ctx, `
-		INSERT OR IGNORE INTO ha_sync_ops (
 			op_id, source_node_id, entity_type, entity_id, op_type,
 			entity_version, occurred_at, payload_json, payload_hash
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -218,6 +346,39 @@ func (r *haSyncOpRepo) AppendRemoteIfMissing(ctx context.Context, op *store.HASy
 		op.PayloadHash,
 	); err != nil {
 		return err
+	}
+	if op != nil {
+		r.invalidateEntityHashCache(op.EntityType+":"+op.EntityID, 0)
+	}
+	return nil
+}
+
+func (r *haSyncOpRepo) AppendRemoteIfMissing(ctx context.Context, op *store.HASyncOp) error {
+	if op == nil {
+		return nil
+	}
+	res, err := r.db.ExecContext(ctx, `
+		INSERT OR IGNORE INTO ha_sync_ops (
+			op_id, source_node_id, entity_type, entity_id, op_type,
+			entity_version, occurred_at, payload_json, payload_hash
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`,
+		op.OpID,
+		op.SourceNodeID,
+		op.EntityType,
+		op.EntityID,
+		op.OpType,
+		op.EntityVersion,
+		formatHAOccuredAt(op.OccurredAt),
+		op.PayloadJSON,
+		op.PayloadHash,
+	)
+	if err != nil {
+		return err
+	}
+	if rows, rErr := res.RowsAffected(); rErr == nil && rows > 0 {
+		seq, _ := res.LastInsertId()
+		r.invalidateEntityHashCache(op.EntityType+":"+op.EntityID, seq)
 	}
 	return nil
 }
@@ -343,18 +504,29 @@ func (r *haSyncOpRepo) RecordRemoteBookkeeping(ctx context.Context, ops []*store
 	if len(ops) == 0 && len(versions) == 0 && len(applied) == 0 {
 		return nil
 	}
-	return WithImmediateTx(ctx, r.db, func(tx *sql.Tx) error {
+	var insertedSeqs map[string]int64
+	err := WithImmediateTx(ctx, r.db, func(tx *sql.Tx) error {
+		insertedSeqs = make(map[string]int64, len(ops))
 		for _, op := range ops {
 			if op == nil {
 				continue
 			}
-			if _, err := tx.ExecContext(ctx, `
+			res, err := tx.ExecContext(ctx, `
 				INSERT OR IGNORE INTO ha_sync_ops (
 					op_id, source_node_id, entity_type, entity_id, op_type,
 					entity_version, occurred_at, payload_json, payload_hash
 				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-			`, op.OpID, op.SourceNodeID, op.EntityType, op.EntityID, op.OpType, op.EntityVersion, formatHAOccuredAt(op.OccurredAt), op.PayloadJSON, op.PayloadHash); err != nil {
+			`, op.OpID, op.SourceNodeID, op.EntityType, op.EntityID, op.OpType, op.EntityVersion, formatHAOccuredAt(op.OccurredAt), op.PayloadJSON, op.PayloadHash)
+			if err != nil {
 				return err
+			}
+			if rows, rErr := res.RowsAffected(); rErr == nil && rows > 0 {
+				if seq, idErr := res.LastInsertId(); idErr == nil && seq > 0 {
+					key := op.EntityType + ":" + op.EntityID
+					if seq > insertedSeqs[key] {
+						insertedSeqs[key] = seq
+					}
+				}
 			}
 		}
 		for _, item := range versions {
@@ -386,6 +558,12 @@ func (r *haSyncOpRepo) RecordRemoteBookkeeping(ctx context.Context, ops []*store
 		}
 		return nil
 	})
+	if err == nil {
+		for key, seq := range insertedSeqs {
+			r.invalidateEntityHashCache(key, seq)
+		}
+	}
+	return err
 }
 
 func (r *haSyncOpRepo) ListAfterSeq(ctx context.Context, afterSeq int64, limit int) ([]*store.HASyncOp, error) {
@@ -417,6 +595,106 @@ func (r *haSyncOpRepo) ListAfterSeq(ctx context.Context, afterSeq int64, limit i
 		out = append(out, &item)
 	}
 	return out, rows.Err()
+}
+
+// ListMetaAfterSeq returns op headers after afterSeq without reading the
+// potentially multi-megabyte payload_json column from SQLite. Pullers use
+// this in meta-first sync mode to filter out already-applied, self-originated,
+// or obsolete ops before requesting full payloads via ListBySeqs.
+func (r *haSyncOpRepo) ListMetaAfterSeq(ctx context.Context, afterSeq int64, limit int) ([]*store.HASyncOp, error) {
+	query := `
+		SELECT seq, op_id, source_node_id, entity_type, entity_id, op_type, entity_version, occurred_at, payload_hash
+		FROM ha_sync_ops
+		WHERE seq > ?
+		ORDER BY seq ASC`
+	args := []any{afterSeq}
+	if limit > 0 {
+		query += `
+		LIMIT ?`
+		args = append(args, limit)
+	}
+	rows, err := r.readDB.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []*store.HASyncOp
+	for rows.Next() {
+		var item store.HASyncOp
+		var occurredAt string
+		if err := rows.Scan(&item.Seq, &item.OpID, &item.SourceNodeID, &item.EntityType, &item.EntityID, &item.OpType, &item.EntityVersion, &occurredAt, &item.PayloadHash); err != nil {
+			return nil, err
+		}
+		item.OccurredAt = mustParseTime(occurredAt)
+		out = append(out, &item)
+	}
+	return out, rows.Err()
+}
+
+// ListBySeqs loads full HA ops (including payload_json) only for the requested
+// sequence numbers, sorted ascending by seq.
+func (r *haSyncOpRepo) ListBySeqs(ctx context.Context, seqs []int64) ([]*store.HASyncOp, error) {
+	if len(seqs) == 0 {
+		return nil, nil
+	}
+	unique := make([]int64, 0, len(seqs))
+	seen := make(map[int64]struct{}, len(seqs))
+	for _, seq := range seqs {
+		if seq <= 0 {
+			continue
+		}
+		if _, ok := seen[seq]; ok {
+			continue
+		}
+		seen[seq] = struct{}{}
+		unique = append(unique, seq)
+	}
+	if len(unique) == 0 {
+		return nil, nil
+	}
+	sort.Slice(unique, func(i, j int) bool { return unique[i] < unique[j] })
+
+	const chunk = 400
+	out := make([]*store.HASyncOp, 0, len(unique))
+	for start := 0; start < len(unique); start += chunk {
+		end := start + chunk
+		if end > len(unique) {
+			end = len(unique)
+		}
+		batch := unique[start:end]
+		placeholders := make([]string, len(batch))
+		args := make([]any, len(batch))
+		for i, seq := range batch {
+			placeholders[i] = "?"
+			args[i] = seq
+		}
+		rows, err := r.readDB.QueryContext(ctx, `
+			SELECT seq, op_id, source_node_id, entity_type, entity_id, op_type, entity_version, occurred_at, payload_json, payload_hash
+			FROM ha_sync_ops
+			WHERE seq IN (`+strings.Join(placeholders, ",")+`)
+			ORDER BY seq ASC
+		`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var item store.HASyncOp
+			var occurredAt string
+			if err := rows.Scan(&item.Seq, &item.OpID, &item.SourceNodeID, &item.EntityType, &item.EntityID, &item.OpType, &item.EntityVersion, &occurredAt, &item.PayloadJSON, &item.PayloadHash); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			item.OccurredAt = mustParseTime(occurredAt)
+			out = append(out, &item)
+		}
+		rowErr := rows.Err()
+		rows.Close()
+		if rowErr != nil {
+			return nil, rowErr
+		}
+	}
+	return out, nil
 }
 
 func (r *haSyncOpRepo) ListLatestByEntityTypes(ctx context.Context, entityTypes []string) ([]*store.HASyncOp, error) {
@@ -560,6 +838,20 @@ func (r *haSyncOpRepo) GetMinSeq(ctx context.Context) (int64, error) {
 		return 0, err
 	}
 	return seq.Int64, nil
+}
+
+const haSyncOpsSeqBoundsQuery = `SELECT COALESCE((SELECT MAX(seq) FROM ha_sync_ops), 0), COALESCE((SELECT MIN(seq) FROM ha_sync_ops), 0)`
+
+// GetSeqBounds returns (maxSeq, minSeq) in one round-trip using two O(log N)
+// primary-key B-tree endpoint searches. Combining MAX(seq) and MIN(seq) in a
+// single FROM ha_sync_ops query disables SQLite's min/max optimization and
+// forces a full table scan.
+func (r *haSyncOpRepo) GetSeqBounds(ctx context.Context) (int64, int64, error) {
+	var maxSeq, minSeq sql.NullInt64
+	if err := r.readDB.QueryRowContext(ctx, haSyncOpsSeqBoundsQuery).Scan(&maxSeq, &minSeq); err != nil {
+		return 0, 0, err
+	}
+	return maxSeq.Int64, minSeq.Int64, nil
 }
 
 func (r *haSyncOpRepo) Count(ctx context.Context) (int64, error) {
@@ -1005,7 +1297,16 @@ func (r *haSyncOpRepo) RecordPeerAck(ctx context.Context, peerNodeID string, ack
 	if protocol <= 0 {
 		protocol = 1
 	}
-	return RetryBusy(ctx, func() error {
+	now := time.Now().UTC()
+	r.peerAckMu.Lock()
+	if cached, ok := r.lastPeerAck[peerNodeID]; ok {
+		if ackSeq <= cached.ackedSeq && protocol == cached.protocol && now.Sub(cached.writtenAt) < peerAckWriteMinInterval {
+			r.peerAckMu.Unlock()
+			return nil
+		}
+	}
+	r.peerAckMu.Unlock()
+	err := RetryBusy(ctx, func() error {
 		_, err := r.db.ExecContext(ctx, `
 			INSERT INTO ha_peer_acks (peer_node_id, acked_seq, protocol_version, acked_at)
 			VALUES (?, ?, ?, ?)
@@ -1016,9 +1317,31 @@ func (r *haSyncOpRepo) RecordPeerAck(ctx context.Context, peerNodeID string, ack
 				END,
 				protocol_version = excluded.protocol_version,
 				acked_at = excluded.acked_at
-		`, peerNodeID, ackSeq, protocol, time.Now().UTC().Format(time.RFC3339))
+		`, peerNodeID, ackSeq, protocol, now.Format(time.RFC3339))
 		return err
 	})
+	if err == nil {
+		r.peerAckMu.Lock()
+		if r.lastPeerAck == nil {
+			r.lastPeerAck = make(map[string]peerAckCacheEntry)
+		}
+		existing := r.lastPeerAck[peerNodeID]
+		recordedSeq := ackSeq
+		if existing.ackedSeq > recordedSeq {
+			recordedSeq = existing.ackedSeq
+		}
+		writtenAt := now
+		if existing.writtenAt.After(writtenAt) {
+			writtenAt = existing.writtenAt
+		}
+		r.lastPeerAck[peerNodeID] = peerAckCacheEntry{
+			ackedSeq:  recordedSeq,
+			protocol:  protocol,
+			writtenAt: writtenAt,
+		}
+		r.peerAckMu.Unlock()
+	}
+	return err
 }
 
 // MinPeerAck computes the truncation floor for the configured peers.

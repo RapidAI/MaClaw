@@ -1,6 +1,8 @@
 package ha
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -58,13 +60,14 @@ type PullOpsResponse struct {
 	HasMore      bool              `json:"has_more"`
 	MaxSeq       int64             `json:"max_seq"`
 	// MinSeq is the oldest seq still present in the peer's op log. A cursor
-	// below it means some ops were pruned before this node pulled them.
-	// Protocol-2 peers fill that gap from snapshot heads; protocol-1 peers
-	// still converge for last-write-wins entities whose newest op was kept.
-	MinSeq int64 `json:"min_seq"`
-	// Protocol is 2 when the peer speaks snapshot catch-up. Zero means an
-	// older peer that only serves the ops list.
-	Protocol int `json:"protocol,omitempty"`
+	// below it means some ops were pruned before this node pulled them, so
+	// the syncer fills the gap from snapshot heads.
+	MinSeq   int64 `json:"min_seq"`
+	Protocol int   `json:"protocol,omitempty"`
+	// MetaOnly is true when Ops carries only headers (without PayloadJSON).
+	// The syncer filters out already-applied/obsolete ops locally and fetches
+	// payloads only for the remaining seqs.
+	MetaOnly bool `json:"meta_only,omitempty"`
 }
 
 type peerIdleState struct {
@@ -146,7 +149,7 @@ func NewSyncer(svc *Service, interval time.Duration, limit int) *Syncer {
 	if limit > maxPullBatchSize {
 		limit = maxPullBatchSize
 	}
-	return &Syncer{
+	syncer := &Syncer{
 		svc:       svc,
 		client:    newHAHTTPClient(peerPullTimeout),
 		interval:  interval,
@@ -157,6 +160,12 @@ func NewSyncer(svc *Service, interval time.Duration, limit int) *Syncer {
 		peerIdle:  make(map[string]*peerIdleState),
 		nowFn:     time.Now,
 	}
+	if svc != nil {
+		svc.SetPeerRecoveredHook(func(nodeID string) {
+			syncer.notePeerSyncOutcome(nodeID, false)
+		})
+	}
+	return syncer
 }
 
 func (s *Syncer) Run(ctx context.Context) {
@@ -339,6 +348,8 @@ func (s *Syncer) syncPeer(ctx context.Context, peer *PeerRuntimeState) {
 	if cursor != nil {
 		afterSeq = cursor.LastPulledSeq
 	}
+	prunedRetries := 0
+	const maxPrunedRetries = 2
 	for {
 		resp, err := s.pullOps(ctx, peer, afterSeq)
 		if err != nil {
@@ -362,6 +373,7 @@ func (s *Syncer) syncPeer(ctx context.Context, peer *PeerRuntimeState) {
 			}
 			if next > afterSeq {
 				progressed = true
+				prunedRetries = 0
 				afterSeq = next
 				cursor, _ = s.svc.cursors.Get(ctx, peer.NodeID)
 				continue
@@ -375,21 +387,9 @@ func (s *Syncer) syncPeer(ctx context.Context, peer *PeerRuntimeState) {
 			if nextSeq < afterSeq {
 				nextSeq = afterSeq
 			}
-			// Skip cursor write if position hasn't changed — reduces disk IO
-			// in idle clusters where peers have no new ops.
-			if cursor != nil && cursor.LastPulledSeq == nextSeq {
-				backlog := int64(0)
-				if resp.MaxSeq > nextSeq {
-					backlog = resp.MaxSeq - nextSeq
-				}
-				s.svc.updatePeerSync(peer.NodeID, backlog)
-				if backlog == 0 {
-					s.svc.notePeerDispatchSynced(peer.NodeID)
-					idle = !progressed
-				}
-				return
+			if effectiveSeq, err := s.svc.advancePeerCursorMonotonic(ctx, peer.NodeID, nextSeq, now); err == nil && effectiveSeq > nextSeq {
+				nextSeq = effectiveSeq
 			}
-			_ = s.svc.cursors.Upsert(ctx, &store.HAPeerCursor{PeerNodeID: peer.NodeID, LastPulledSeq: nextSeq, LastPulledAt: &now, LastSuccessAt: &now, LastError: ""})
 			backlog := int64(0)
 			if resp.MaxSeq > nextSeq {
 				backlog = resp.MaxSeq - nextSeq
@@ -401,23 +401,76 @@ func (s *Syncer) syncPeer(ctx context.Context, peer *PeerRuntimeState) {
 			}
 			return
 		}
-		if err := s.svc.ApplyRemoteOps(ctx, resp.Ops); err != nil {
-			// Persist and log: a failing apply aborts the whole batch and the
-			// cursor stops advancing, so without this the peer silently falls
-			// behind forever (hc-1 sat ~51k ops / ~10h behind for days).
-			s.svc.markPeerError(peer.NodeID, err.Error())
-			s.recordPeerCursorError(ctx, peer.NodeID, afterSeq, cursor, err.Error())
-			if haSyncLogLimiter.Allow("apply:"+peer.NodeID, time.Minute) {
-				log.Printf("[hubcenter][ha] apply pulled ops from %s after_seq=%d count=%d: %v", peer.NodeID, afterSeq, len(resp.Ops), err)
+		lastSeq := resp.Ops[len(resp.Ops)-1].Seq
+		if resp.NextAfterSeq > lastSeq {
+			lastSeq = resp.NextAfterSeq
+		}
+		if resp.MetaOnly {
+			neededSeqs, filterErr := s.svc.FilterNeededRemoteOps(ctx, resp.Ops)
+			if filterErr != nil {
+				s.svc.markPeerError(peer.NodeID, filterErr.Error())
+				s.recordPeerCursorError(ctx, peer.NodeID, afterSeq, cursor, filterErr.Error())
+				return
 			}
-			return
+			if len(neededSeqs) > 0 {
+				appliedThrough, prunedGap, fetchErr := s.fetchAndApplyMissingSeqs(ctx, peer, neededSeqs, resp.MaxSeq)
+				if fetchErr != nil {
+					if appliedThrough > afterSeq {
+						progressed = true
+						afterSeq = appliedThrough
+						cursor, _ = s.svc.cursors.Get(ctx, peer.NodeID)
+					}
+					s.svc.markPeerError(peer.NodeID, fetchErr.Error())
+					s.recordPeerCursorError(ctx, peer.NodeID, afterSeq, cursor, fetchErr.Error())
+					if haSyncLogLimiter.Allow("fetch:"+peer.NodeID, time.Minute) {
+						log.Printf("[hubcenter][ha] fetch/apply missing ops from %s after_seq=%d needed=%d: %v", peer.NodeID, afterSeq, len(neededSeqs), fetchErr)
+					}
+					return
+				}
+				if prunedGap {
+					// One or more requested seqs were pruned between meta and fetch.
+					// Re-enter the outer loop so either a fresh meta scan or snapshot catch-up runs.
+					if appliedThrough > afterSeq {
+						progressed = true
+						prunedRetries = 0
+						afterSeq = appliedThrough
+						cursor, _ = s.svc.cursors.Get(ctx, peer.NodeID)
+						continue
+					}
+					prunedRetries++
+					if prunedRetries <= maxPrunedRetries {
+						continue
+					}
+					errMsg := fmt.Sprintf("peer %s pruned requested ops repeatedly after_seq=%d", peer.NodeID, afterSeq)
+					s.svc.markPeerError(peer.NodeID, errMsg)
+					s.recordPeerCursorError(ctx, peer.NodeID, afterSeq, cursor, errMsg)
+					return
+				}
+			}
+		} else {
+			if err := s.svc.ApplyRemoteOps(ctx, resp.Ops); err != nil {
+				// Persist and log: a failing apply aborts the whole batch and the
+				// cursor stops advancing, so without this the peer silently falls
+				// behind forever (hc-1 sat ~51k ops / ~10h behind for days).
+				s.svc.markPeerError(peer.NodeID, err.Error())
+				s.recordPeerCursorError(ctx, peer.NodeID, afterSeq, cursor, err.Error())
+				if haSyncLogLimiter.Allow("apply:"+peer.NodeID, time.Minute) {
+					log.Printf("[hubcenter][ha] apply pulled ops from %s after_seq=%d count=%d: %v", peer.NodeID, afterSeq, len(resp.Ops), err)
+				}
+				return
+			}
 		}
 		progressed = true
-		lastSeq := resp.Ops[len(resp.Ops)-1].Seq
-		if err := s.svc.cursors.Upsert(ctx, &store.HAPeerCursor{PeerNodeID: peer.NodeID, LastPulledSeq: lastSeq, LastPulledAt: &now, LastSuccessAt: &now, LastError: ""}); err != nil {
+		prunedRetries = 0
+		effectiveSeq, err := s.svc.advancePeerCursorMonotonic(ctx, peer.NodeID, lastSeq, now)
+		if err != nil {
 			s.svc.markPeerError(peer.NodeID, err.Error())
 			return
 		}
+		if effectiveSeq > lastSeq {
+			lastSeq = effectiveSeq
+		}
+		cursor = &store.HAPeerCursor{PeerNodeID: peer.NodeID, LastPulledSeq: lastSeq, LastPulledAt: &now, LastSuccessAt: &now}
 		backlog := int64(0)
 		if resp.MaxSeq > lastSeq {
 			backlog = resp.MaxSeq - lastSeq
@@ -433,16 +486,162 @@ func (s *Syncer) syncPeer(ctx context.Context, peer *PeerRuntimeState) {
 	}
 }
 
+// fetchAndApplyMissingSeqs fetches payloads only for the seqs missing locally
+// (identified during meta-first pull), applies them, and advances the cursor
+// incrementally if a large response is split across byte-budgeted chunks.
+func (s *Syncer) fetchAndApplyMissingSeqs(ctx context.Context, peer *PeerRuntimeState, neededSeqs []int64, peerMaxSeq int64) (appliedThrough int64, prunedGap bool, err error) {
+	remaining := neededSeqs
+	for len(remaining) > 0 {
+		fetchResp, err := s.fetchOpsBySeqs(ctx, peer, remaining)
+		if err != nil {
+			return appliedThrough, false, err
+		}
+		firstWanted := remaining[0]
+		if len(fetchResp.Ops) == 0 {
+			// Wanted seqs disappeared between meta pull and fetch (either via
+			// retention truncation or superseded LWW op pruning). Signal a
+			// bounded re-scan in syncPeer instead of marking the peer errored.
+			return appliedThrough, true, nil
+		}
+		if fetchResp.Ops[0].Seq > firstWanted {
+			return appliedThrough, true, nil
+		}
+		if err := s.svc.ApplyRemoteOps(ctx, fetchResp.Ops); err != nil {
+			return appliedThrough, false, err
+		}
+		lastFetched := fetchResp.Ops[len(fetchResp.Ops)-1].Seq
+		// Check whether any wanted seq at or below lastFetched was pruned mid-flight.
+		returned := make(map[int64]struct{}, len(fetchResp.Ops))
+		for _, op := range fetchResp.Ops {
+			if op != nil {
+				returned[op.Seq] = struct{}{}
+			}
+		}
+		for _, seq := range remaining {
+			if seq > lastFetched {
+				break
+			}
+			if _, ok := returned[seq]; !ok {
+				return appliedThrough, true, nil
+			}
+		}
+		now := time.Now().UTC()
+		effectiveSeq, err := s.svc.advancePeerCursorMonotonic(ctx, peer.NodeID, lastFetched, now)
+		if err != nil {
+			return appliedThrough, false, err
+		}
+		if effectiveSeq > lastFetched {
+			lastFetched = effectiveSeq
+		}
+		appliedThrough = lastFetched
+		backlog := int64(0)
+		maxSeq := fetchResp.MaxSeq
+		if peerMaxSeq > maxSeq {
+			maxSeq = peerMaxSeq
+		}
+		if maxSeq > lastFetched {
+			backlog = maxSeq - lastFetched
+		}
+		s.svc.updatePeerSync(peer.NodeID, backlog)
+
+		nextIdx := 0
+		for nextIdx < len(remaining) && remaining[nextIdx] <= lastFetched {
+			nextIdx++
+		}
+		remaining = remaining[nextIdx:]
+	}
+	return appliedThrough, false, nil
+}
+
+func (s *Syncer) fetchOpsBySeqs(ctx context.Context, peer *PeerRuntimeState, seqs []int64) (*PullOpsResponse, error) {
+	chunk := len(seqs)
+	for {
+		out, err := s.fetchOpsBySeqsOnce(ctx, peer, seqs[:chunk])
+		if err == nil {
+			return out, nil
+		}
+		if ctx.Err() != nil || !isHAPullShrinkable(err) || chunk <= 1 {
+			return nil, err
+		}
+		next := chunk / 4
+		if next < 1 {
+			next = 1
+		}
+		chunk = next
+	}
+}
+
+func (s *Syncer) fetchOpsBySeqsOnce(ctx context.Context, peer *PeerRuntimeState, seqs []int64) (*PullOpsResponse, error) {
+	base := peerTransportURL(peer)
+	if base == "" {
+		return nil, fmt.Errorf("no URL for hubcenter node %s", peer.NodeID)
+	}
+	body, err := json.Marshal(struct {
+		Seqs []int64 `json:"seqs"`
+	}{Seqs: seqs})
+	if err != nil {
+		return nil, err
+	}
+	wireBody := body
+	compressed := false
+	var gzBuf *bytes.Buffer
+	if len(body) >= haPushGzipMinBytes {
+		gzBuf = haMarshalBufferPool.Get().(*bytes.Buffer)
+		gzBuf.Reset()
+		zw := haPushGzipWriterPool.Get().(*gzip.Writer)
+		zw.Reset(gzBuf)
+		_, werr := zw.Write(body)
+		cerr := zw.Close()
+		zw.Reset(io.Discard)
+		haPushGzipWriterPool.Put(zw)
+		if werr == nil && cerr == nil && gzBuf.Len() > 0 && gzBuf.Len() < len(body) {
+			wireBody = gzBuf.Bytes()
+			compressed = true
+		} else {
+			putHAMarshalBuffer(gzBuf)
+			gzBuf = nil
+		}
+	}
+	if gzBuf != nil {
+		defer putHAMarshalBuffer(gzBuf)
+	}
+	u := base + "/api/internal/ha/ops/fetch"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader(wireBody))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept-Encoding", httpgzip.DefaultClientAcceptEncoding)
+	req.Header.Set(ProtocolHeader, strconv.Itoa(ProtocolVersion))
+	if compressed {
+		req.Header.Set("Content-Encoding", "gzip")
+	}
+	if secret := strings.TrimSpace(s.svc.ClusterSecret()); secret != "" {
+		req.Header.Set("Authorization", "Bearer "+secret)
+	}
+	if err := s.svc.SignPeerRequestWithBody(req, wireBody); err != nil {
+		return nil, err
+	}
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("fetch ops failed: %s", resp.Status)
+	}
+	return s.decodePullResponse(resp, len(seqs))
+}
+
 func (s *Syncer) recordPeerCursorError(ctx context.Context, nodeID string, lastSeq int64, cursor *store.HAPeerCursor, msg string) {
 	if s == nil || s.svc == nil || s.svc.cursors == nil || strings.TrimSpace(nodeID) == "" {
 		return
 	}
 	now := time.Now().UTC()
-	if cursor == nil {
-		current, err := s.svc.cursors.Get(ctx, nodeID)
-		if err == nil {
-			cursor = current
-		}
+	s.svc.cursorMu.Lock()
+	defer s.svc.cursorMu.Unlock()
+	if current, err := s.svc.cursors.Get(ctx, nodeID); err == nil && current != nil {
+		cursor = current
 	}
 	if cursor != nil {
 		if cursor.LastPulledSeq > lastSeq {
@@ -530,6 +729,10 @@ func (s *Syncer) pullPath(ctx context.Context, peer *PeerRuntimeState, path stri
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("pull ops failed: %s", resp.Status)
 	}
+	return s.decodePullResponse(resp, limit)
+}
+
+func (s *Syncer) decodePullResponse(resp *http.Response, limit int) (*PullOpsResponse, error) {
 	// Fast path: a declared Content-Length over the limit proves truncation
 	// without reading anything. Our own server and nginx both set the header
 	// for buffered responses, so the oversized-pull case (138MB observed via
@@ -571,8 +774,7 @@ func (s *Syncer) pullPath(ctx context.Context, peer *PeerRuntimeState, path stri
 }
 
 // catchUpFromSnapshot applies compacted entity heads when the op log was
-// truncated below this node's cursor. A 404 means the peer is still on the
-// old protocol and has no snapshot endpoint; that is not an error.
+// truncated below this node's cursor.
 func (s *Syncer) catchUpFromSnapshot(ctx context.Context, peer *PeerRuntimeState, afterSeq int64) (int64, error) {
 	if s == nil || s.svc == nil || peer == nil {
 		return afterSeq, nil
@@ -600,13 +802,12 @@ func (s *Syncer) catchUpFromSnapshot(ctx context.Context, peer *PeerRuntimeState
 			return afterSeq, nil
 		}
 		now := time.Now().UTC()
-		if err := s.svc.cursors.Upsert(ctx, &store.HAPeerCursor{
-			PeerNodeID:    peer.NodeID,
-			LastPulledSeq: last,
-			LastPulledAt:  &now,
-			LastSuccessAt: &now,
-		}); err != nil {
+		effectiveSeq, err := s.svc.advancePeerCursorMonotonic(ctx, peer.NodeID, last, now)
+		if err != nil {
 			return afterSeq, err
+		}
+		if effectiveSeq > last {
+			last = effectiveSeq
 		}
 		afterSeq = last
 		if !snap.HasMore {

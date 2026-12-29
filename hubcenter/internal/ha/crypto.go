@@ -25,7 +25,6 @@ import (
 const (
 	haHeaderNodeID      = "X-HubCenter-Node"
 	haHeaderTimestamp   = "X-HubCenter-Timestamp"
-	haHeaderSignature   = "X-HubCenter-Signature"
 	haHeaderBodyHash    = "X-HubCenter-Body-Hash"
 	haHeaderSignatureV2 = "X-HubCenter-Signature-V2"
 )
@@ -228,18 +227,21 @@ func timestampWithinHABounds(value string, now time.Time, skew time.Duration) er
 	return nil
 }
 
-func requestCanonicalPayload(r *http.Request, nodeID, timestamp string) string {
-	if r == nil || r.URL == nil {
-		return canonicalHARequest("GET", "", "", nodeID, timestamp)
-	}
-	return canonicalHARequest(r.Method, r.URL.EscapedPath(), r.URL.RawQuery, nodeID, timestamp)
-}
-
 func requestCanonicalPayloadV2(r *http.Request, nodeID, timestamp, bodyHashHex string) string {
 	if r == nil || r.URL == nil {
 		return canonicalHARequestV2("GET", "", "", nodeID, timestamp, bodyHashHex)
 	}
 	return canonicalHARequestV2(r.Method, r.URL.EscapedPath(), r.URL.RawQuery, nodeID, timestamp, bodyHashHex)
+}
+
+const emptyBodySHA256Hex = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+func sha256Hex(data []byte) string {
+	if len(data) == 0 {
+		return emptyBodySHA256Hex
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
 }
 
 // requestBodySHA256Hex reads and hashes the raw request body, then restores it
@@ -248,8 +250,7 @@ func requestCanonicalPayloadV2(r *http.Request, nodeID, timestamp, bodyHashHex s
 // to prevent an unbounded-memory DoS on the pre-auth verification path.
 func requestBodySHA256Hex(r *http.Request) (string, error) {
 	if r == nil || r.Body == nil || r.Body == http.NoBody {
-		sum := sha256.Sum256(nil)
-		return hex.EncodeToString(sum[:]), nil
+		return emptyBodySHA256Hex, nil
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, haMaxSignedBodyBytes+1))
 	if err != nil {
@@ -262,6 +263,5 @@ func requestBodySHA256Hex(r *http.Request) (string, error) {
 		return "", fmt.Errorf("close request body: %w", err)
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
-	sum := sha256.Sum256(body)
-	return hex.EncodeToString(sum[:]), nil
+	return sha256Hex(body), nil
 }

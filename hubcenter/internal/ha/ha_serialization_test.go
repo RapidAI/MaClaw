@@ -51,13 +51,14 @@ func TestTakePeerPushBatchBySizeCountsEscapedPayloadJSON(t *testing.T) {
 	// itself is marshalled those characters are escaped again, so the wire
 	// size is much larger than len(PayloadJSON)+framing.
 	payloadJSON := strings.Repeat("{\"key\":\"value\"}\n", 100)
+	now := time.Now().UTC()
 	svc.pushMu.Lock()
 	for i := 0; i < 3; i++ {
 		svc.pushPending["hc-2"] = append(svc.pushPending["hc-2"], &store.HASyncOp{
 			OpID:        "op-" + string(rune('a'+i)),
 			EntityType:  "news_article",
 			EntityID:    "n-" + string(rune('a'+i)),
-			OccurredAt:  time.Now().UTC(),
+			OccurredAt:  now,
 			PayloadJSON: payloadJSON,
 		})
 	}

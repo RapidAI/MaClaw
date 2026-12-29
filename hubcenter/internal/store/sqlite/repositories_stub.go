@@ -52,12 +52,31 @@ type blockedIPRepo struct {
 	batch      *writeBatcher
 }
 
+type peerAckCacheEntry struct {
+	ackedSeq  int64
+	protocol  int
+	writtenAt time.Time
+}
+
+type haEntityHashCacheEntry struct {
+	seq  int64
+	raw  string
+	norm string
+}
+
 type haSyncOpRepo struct {
 	db, readDB *sql.DB
 	batch      *writeBatcher
-	// lastPayloadHash caches the most recent payload hash per entity for fast
-	// duplicate detection without hitting SQLite. Key: "entityType:entityID".
-	lastPayloadHash sync.Map
+	// hashCache caches the latest committed seq and "opType:payloadHash" /
+	// "opType:normalizedPayloadHash" per entity ("entityType:entityID").
+	// Ordering updates by seq prevents an older concurrent commit from
+	// overwriting a newer commit or remote invalidation.
+	hashCacheMu sync.RWMutex
+	hashCache   map[string]haEntityHashCacheEntry
+	// lastPeerAck throttles redundant ha_peer_acks SQLite writes when a peer's
+	// ack_seq and protocol have not changed within peerAckWriteMinInterval.
+	peerAckMu   sync.Mutex
+	lastPeerAck map[string]peerAckCacheEntry
 	// incrementalVacuumPages is the bounded page count released after each
 	// history delete batch. Zero skips the pragma.
 	incrementalVacuumPages int
@@ -2695,6 +2714,29 @@ func (r *gossipRepo) ListComments(ctx context.Context, postID string, offset, li
 		items = append(items, &c)
 	}
 	return items, total, rows.Err()
+}
+
+// ListAllComments loads all gossip comments in one query so HA snapshot
+// building avoids N+1 per-post SELECTs.
+func (r *gossipRepo) ListAllComments(ctx context.Context) ([]*store.GossipComment, error) {
+	rows, err := r.readDB.QueryContext(ctx,
+		`SELECT id, post_id, machine_id, user_email, nickname, content, rating, created_at
+		 FROM gossip_comments ORDER BY created_at ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*store.GossipComment
+	for rows.Next() {
+		var c store.GossipComment
+		var createdAt string
+		if err := rows.Scan(&c.ID, &c.PostID, &c.MachineID, &c.UserEmail, &c.Nickname, &c.Content, &c.Rating, &createdAt); err != nil {
+			return nil, err
+		}
+		c.CreatedAt = mustParseTime(createdAt)
+		items = append(items, &c)
+	}
+	return items, rows.Err()
 }
 
 func (r *gossipRepo) DeleteComment(ctx context.Context, id string) error {

@@ -113,7 +113,7 @@ func Bootstrap(cfg *config.Config) (*App, error) {
 	gossipRepo := st.Gossip
 	if haSvc != nil {
 		systemSettings = &haSystemSettings{inner: st.System, sync: haSvc}
-		gossipRepo = &haGossipRepo{inner: st.Gossip, sync: haSvc}
+		gossipRepo = &haGossipRepo{inner: st.Gossip, sync: haSvc, syncDebounce: 300 * time.Millisecond}
 	}
 
 	adminService := auth.NewAdminService(st.Admins, systemSettings, st.AdminAudit)
@@ -257,11 +257,12 @@ func Bootstrap(cfg *config.Config) (*App, error) {
 	// It replicates a lease before the Hub push, and a peer does not take
 	// over until it has pulled that peer's log, so a node that comes back
 	// mid-send does not push the same notice.
+	probeInterval := haProbeInterval(cfg.HA.SyncIntervalSeconds)
 	if haSvc != nil {
 		haSvc.AttachNotificationStore(notifStore)
 		notifSvcCenter.SetSyncRecorder(haSvc)
 		notifSvcCenter.SetDispatchOwner(haSvc)
-		haSvc.SetPeerProbeInterval(time.Duration(cfg.HA.SyncIntervalSeconds) * time.Second)
+		haSvc.SetPeerProbeInterval(probeInterval)
 	}
 	app.goBackground(notifSvcCenter.RunScheduledPublisher)
 
@@ -271,7 +272,7 @@ func Bootstrap(cfg *config.Config) (*App, error) {
 		app.goBackground(func(ctx context.Context) {
 			seedInitialHASnapshots(ctx, haSvc, entryService, st.Hubs, st.HubUserLinks, st.HubDomainRoutes, st.System, st.Gossip, st.News, notifStore, skillStore, smStore)
 		})
-		app.goBackground(ha.NewProber(haSvc, time.Duration(cfg.HA.SyncIntervalSeconds)*time.Second).Run)
+		app.goBackground(ha.NewProber(haSvc, probeInterval).Run)
 	}
 	app.goBackground(sched.Run)
 
@@ -454,6 +455,19 @@ func reconcileStaleUserRoutesOnce(ctx context.Context, service *hubs.Service) {
 	if result.Cleaned > 0 || result.Failed > 0 {
 		log.Printf("[routing] stale-route reconciliation checked=%d cleaned=%d skipped=%d failed=%d", result.Checked, result.Cleaned, result.Skipped, result.Failed)
 	}
+}
+
+// haProbeInterval floors health probing at 30s so lowering sync_interval_seconds
+// for tighter replication does not cause excessive /api/client/quality chatter.
+func haProbeInterval(syncIntervalSeconds int) time.Duration {
+	if syncIntervalSeconds <= 0 {
+		return 30 * time.Second
+	}
+	d := time.Duration(syncIntervalSeconds) * time.Second
+	if d < 30*time.Second {
+		return 30 * time.Second
+	}
+	return d
 }
 
 func haHistoryPruneInterval(intervalMinutes int) time.Duration {

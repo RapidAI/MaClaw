@@ -37,8 +37,8 @@ func TestSignPeerRequestAddsV2SignatureAndBodyHash(t *testing.T) {
 	if req.Header.Get(haHeaderBodyHash) == "" {
 		t.Fatal("expected body hash header to be set")
 	}
-	if req.Header.Get(haHeaderSignature) == "" {
-		t.Fatal("expected V1 signature header to be set")
+	if req.Header.Get("X-HubCenter-Signature") != "" {
+		t.Fatal("expected legacy V1 signature header not to be set")
 	}
 
 	// The body must be restored so downstream consumers can still read it.
@@ -82,7 +82,7 @@ func TestAuthenticatePeerRequestRejectsTamperedBody(t *testing.T) {
 	}
 }
 
-func TestAuthenticatePeerRequestV1FallbackAndEnforcement(t *testing.T) {
+func TestAuthenticatePeerRequestRejectsLegacyV1OnlyRequest(t *testing.T) {
 	senderKey := newSigningV2Key(t)
 	receiver := NewService("hc-recv", "receiver", "https://recv.example.com", "", []StaticPeer{{
 		NodeID:       "hc-send",
@@ -97,22 +97,12 @@ func TestAuthenticatePeerRequestV1FallbackAndEnforcement(t *testing.T) {
 		t.Fatalf("signHACanonicalRequest() error = %v", err)
 	}
 
-	buildV1Only := func() *http.Request {
-		req := httptest.NewRequest(http.MethodPost, "/api/internal/ha/ops/apply", bytes.NewReader(body))
-		req.Header.Set(haHeaderNodeID, "hc-send")
-		req.Header.Set(haHeaderTimestamp, timestamp)
-		req.Header.Set(haHeaderSignature, sig)
-		return req
-	}
+	req := httptest.NewRequest(http.MethodPost, "/api/internal/ha/ops/apply", bytes.NewReader(body))
+	req.Header.Set(haHeaderNodeID, "hc-send")
+	req.Header.Set(haHeaderTimestamp, timestamp)
+	req.Header.Set("X-HubCenter-Signature", sig)
 
-	// Accepted while V2 enforcement is disabled (rolling-upgrade grace period).
-	if err := receiver.AuthenticatePeerRequest(buildV1Only()); err != nil {
-		t.Fatalf("AuthenticatePeerRequest() V1 fallback error = %v", err)
-	}
-
-	// Rejected once V2 is enforced.
-	receiver.SetRequireSignatureV2(true)
-	if err := receiver.AuthenticatePeerRequest(buildV1Only()); err == nil {
-		t.Fatal("AuthenticatePeerRequest() accepted a V1-only request when V2 is required")
+	if err := receiver.AuthenticatePeerRequest(req); err == nil {
+		t.Fatal("AuthenticatePeerRequest() accepted a legacy V1-only request")
 	}
 }

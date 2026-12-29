@@ -33,14 +33,19 @@ const (
 	haOpsPullResponseByteBudget = 64 << 20
 	// haGzipMinBytes keeps tiny HA responses (idle pull acks are a few
 	// hundred bytes) off the gzip path: compressing them costs more CPU and
-	// bytes than it saves. Payloads above haGzipTierLargeBytes use the
-	// default compression level; medium payloads use BestSpeed.
-	haGzipMinBytes       = 1024
-	haGzipTierLargeBytes = 64 << 10
+	// bytes than it saves.
+	haGzipMinBytes = 1024
 	// haPooledBufferMaxCap stops a one-off multi-megabyte response from being
 	// pinned in the pool forever.
 	haPooledBufferMaxCap = 1 << 20
 )
+
+// haEmptyGzipStream is a minimal 20-byte valid empty gzip stream used to detach
+// multi-MB request body readers from pooled gzip.Reader instances before Put.
+var haEmptyGzipStream = []byte{
+	0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff,
+	0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+}
 
 var (
 	haJSONBufferPool = sync.Pool{New: func() any {
@@ -57,10 +62,41 @@ var (
 		}
 		return zw
 	}}
-	haGzipDefaultWriterPool = sync.Pool{New: func() any {
-		return gzip.NewWriter(io.Discard)
+	haBufioWriterPool = sync.Pool{New: func() any {
+		return bufio.NewWriterSize(io.Discard, 32<<10)
+	}}
+	haGzipReqReaderPool = sync.Pool{New: func() any {
+		return &haPooledGzipReader{}
 	}}
 )
+
+type haPooledGzipReader struct {
+	zr *gzip.Reader
+}
+
+func (p *haPooledGzipReader) reset(r io.Reader) error {
+	if p.zr == nil {
+		zr, err := gzip.NewReader(r)
+		if err != nil {
+			return err
+		}
+		p.zr = zr
+		return nil
+	}
+	return p.zr.Reset(r)
+}
+
+func (p *haPooledGzipReader) release() {
+	if p == nil || p.zr == nil {
+		return
+	}
+	_ = p.zr.Close()
+	if err := p.zr.Reset(bytes.NewReader(haEmptyGzipStream)); err != nil {
+		p.zr = nil
+		return
+	}
+	haGzipReqReaderPool.Put(p)
+}
 
 func getHAJSONBuffer() *bytes.Buffer {
 	buf := haJSONBufferPool.Get().(*bytes.Buffer)
@@ -132,9 +168,29 @@ type haSyncReader interface {
 	AuthenticatePeerRequest(r *http.Request) error
 }
 
+type haSeqBoundsReader interface {
+	OpSeqBounds(ctx context.Context) (maxSeq int64, minSeq int64, err error)
+}
+
+type haMetaSyncReader interface {
+	ListMetaOpsAfterSeq(ctx context.Context, afterSeq int64, limit int) ([]*store.HASyncOp, error)
+}
+
+type haSeqFetcher interface {
+	NodeID() string
+	AuthenticatePeerRequest(r *http.Request) error
+	ListOpsBySeqs(ctx context.Context, seqs []int64) ([]*store.HASyncOp, error)
+	MaxOpSeq(ctx context.Context) (int64, error)
+	MinOpSeq(ctx context.Context) (int64, error)
+}
+
 type haSyncApplier interface {
 	AuthenticatePeerRequest(r *http.Request) error
 	ApplyRemoteOps(ctx context.Context, ops []*store.HASyncOp) error
+}
+
+type haPushCursorAdvancer interface {
+	AdvancePeerCursorOnContiguousPush(ctx context.Context, peerNodeID string, ops []*store.HASyncOp) int64
 }
 
 type haPeerAckRecorder interface {
@@ -178,44 +234,182 @@ func HAOpsPullHandler(svc haSyncReader) http.HandlerFunc {
 			}
 			limit = v
 		}
-		ops, err := svc.ListOpsAfterSeq(r.Context(), afterSeq, limit)
+		w.Header().Set(ha.ProtocolHeader, strconv.Itoa(ha.ProtocolVersion))
+
+		// Idle fast path: check (maxSeq, minSeq) in one B-tree bounds lookup
+		// when supported. When afterSeq is already caught up (and not below a
+		// pruned minSeq), skip reading/coalescing/sizing the ops table altogether.
+		var (
+			maxSeq, minSeq int64
+			boundsLoaded   bool
+		)
+		bounds, hasBounds := svc.(haSeqBoundsReader)
+		if hasBounds {
+			var err error
+			maxSeq, minSeq, err = bounds.OpSeqBounds(r.Context())
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "HA_PULL_FAILED", err.Error())
+				return
+			}
+			boundsLoaded = true
+			if afterSeq >= maxSeq && (minSeq == 0 || afterSeq+1 >= minSeq) {
+				recordPeerPullAck(r, svc, afterSeq)
+				writeJSONStreamMaybeGzip(w, r, http.StatusOK, 256, map[string]any{
+					"node_id":        svc.NodeID(),
+					"ops":            []*store.HASyncOp{},
+					"next_after_seq": afterSeq,
+					"has_more":       false,
+					"max_seq":        maxSeq,
+					"min_seq":        minSeq,
+					"protocol":       ha.ProtocolVersion,
+				})
+				return
+			}
+		}
+
+		metaMode := false
+		var (
+			ops []*store.HASyncOp
+			err error
+		)
+		if metaReader, ok := svc.(haMetaSyncReader); ok {
+			ops, err = metaReader.ListMetaOpsAfterSeq(r.Context(), afterSeq, limit)
+			metaMode = true
+		} else {
+			ops, err = svc.ListOpsAfterSeq(r.Context(), afterSeq, limit)
+		}
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "HA_PULL_FAILED", err.Error())
 			return
 		}
 		recordPeerPullAck(r, svc, afterSeq)
+		rawCount := len(ops)
 		// Collapse last-write-wins duplicates inside this page before the
 		// byte budget. Append-only ops are kept. The highest seq stays, so
-		// an old peer that advances its cursor to the last returned op does
-		// not skip a newer state.
+		// advancing the cursor to the last returned op does not skip a newer state.
 		ops, _ = ha.CoalesceOps(ops)
-		// NOTE: the budget bounds the *response*, not the *fetch*. A request
-		// with limit=50000 still materializes every op in memory before this
-		// trim runs. In practice the only caller is the peer syncer whose
-		// pull_batch_size is ~100, so the exposure is theoretical; if that
-		// ever changes, move the budget into the store query itself.
-		ops, opsEncodedBytes := trimOpsToByteBudgetWithSize(ops, haOpsPullResponseByteBudget)
-		maxSeq, err := svc.MaxOpSeq(r.Context())
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "HA_PULL_FAILED", err.Error())
-			return
+
+		var opsEncodedBytes int64
+		if metaMode {
+			// Meta-only headers have no PayloadJSON (~180 bytes each); skip
+			// full per-op sizing.
+			opsEncodedBytes = int64(len(ops)) * 200
+		} else {
+			// NOTE: the budget bounds the *response*, not the *fetch*. A request
+			// with limit=50000 still materializes every op in memory before this
+			// trim runs. In practice the only caller is the peer syncer whose
+			// pull_batch_size is ~200, so the exposure is theoretical; if that
+			// ever changes, move the budget into the store query itself.
+			ops, opsEncodedBytes = trimOpsToByteBudgetWithSize(ops, haOpsPullResponseByteBudget)
 		}
-		minSeq, err := svc.MinOpSeq(r.Context())
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "HA_PULL_FAILED", err.Error())
-			return
+		if ops == nil {
+			ops = []*store.HASyncOp{}
 		}
 		nextAfterSeq := afterSeq
 		if len(ops) > 0 {
 			nextAfterSeq = ops[len(ops)-1].Seq
 		}
-		// The envelope adds ~200 bytes around the ops array; keep the estimate
-		// on the high side so the tier choice matches the buffered encoder.
-		writeJSONStreamMaybeGzip(w, r, http.StatusOK, int(opsEncodedBytes)+256, map[string]any{
+		if !boundsLoaded {
+			maxSeq, err = svc.MaxOpSeq(r.Context())
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "HA_PULL_FAILED", err.Error())
+				return
+			}
+			minSeq, err = svc.MinOpSeq(r.Context())
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "HA_PULL_FAILED", err.Error())
+				return
+			}
+		} else if nextAfterSeq >= maxSeq && rawCount >= limit {
+			// New ops may have landed between the initial OpSeqBounds check
+			// and the full-page scan; refresh bounds so has_more is accurate.
+			if freshMax, freshMin, bErr := bounds.OpSeqBounds(r.Context()); bErr == nil {
+				maxSeq = freshMax
+				minSeq = freshMin
+			}
+		}
+		if nextAfterSeq > maxSeq {
+			maxSeq = nextAfterSeq
+		}
+		respBody := map[string]any{
 			"node_id":        svc.NodeID(),
 			"ops":            ops,
 			"next_after_seq": nextAfterSeq,
 			"has_more":       maxSeq > nextAfterSeq,
+			"max_seq":        maxSeq,
+			"min_seq":        minSeq,
+			"protocol":       ha.ProtocolVersion,
+		}
+		if metaMode {
+			respBody["meta_only"] = true
+		}
+		// The envelope adds ~200 bytes around the ops array; keep the estimate
+		// on the high side so the tier choice matches the buffered encoder.
+		writeJSONStreamMaybeGzip(w, r, http.StatusOK, int(opsEncodedBytes)+256, respBody)
+	}
+}
+
+// HAOpsFetchHandler serves full op payloads ONLY for the requested seqs after
+// a peer filtered payload-free headers from GET /api/internal/ha/ops.
+func HAOpsFetchHandler(svc haSeqFetcher) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if svc == nil {
+			writeError(w, http.StatusNotImplemented, "HA_NOT_ENABLED", "HA sync is not enabled")
+			return
+		}
+		if err := svc.AuthenticatePeerRequest(r); err != nil {
+			writeError(w, http.StatusUnauthorized, "UNAUTHORIZED", err.Error())
+			return
+		}
+		var req struct {
+			Seqs []int64 `json:"seqs"`
+		}
+		if err := decodeLimitedJSONMaybeGzip(w, r, &req, haOpsApplyJSONBodyLimit); err != nil {
+			writeJSONDecodeError(w, err, "INVALID_BODY", "invalid HA fetch payload")
+			return
+		}
+		if len(req.Seqs) > haOpsPullMaxBatchSize {
+			writeError(w, http.StatusBadRequest, "TOO_MANY_SEQS", "seqs batch is too large")
+			return
+		}
+		w.Header().Set(ha.ProtocolHeader, strconv.Itoa(ha.ProtocolVersion))
+		ops, err := svc.ListOpsBySeqs(r.Context(), req.Seqs)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "HA_FETCH_FAILED", err.Error())
+			return
+		}
+		ops, opsEncodedBytes := trimOpsToByteBudgetWithSize(ops, haOpsPullResponseByteBudget)
+		if ops == nil {
+			ops = []*store.HASyncOp{}
+		}
+		var maxSeq, minSeq int64
+		if bounds, ok := svc.(haSeqBoundsReader); ok {
+			maxSeq, minSeq, err = bounds.OpSeqBounds(r.Context())
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "HA_FETCH_FAILED", err.Error())
+				return
+			}
+		} else {
+			maxSeq, err = svc.MaxOpSeq(r.Context())
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "HA_FETCH_FAILED", err.Error())
+				return
+			}
+			minSeq, err = svc.MinOpSeq(r.Context())
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "HA_FETCH_FAILED", err.Error())
+				return
+			}
+		}
+		nextAfterSeq := int64(0)
+		if len(ops) > 0 {
+			nextAfterSeq = ops[len(ops)-1].Seq
+		}
+		writeJSONStreamMaybeGzip(w, r, http.StatusOK, int(opsEncodedBytes)+256, map[string]any{
+			"node_id":        svc.NodeID(),
+			"ops":            ops,
+			"next_after_seq": nextAfterSeq,
+			"has_more":       len(ops) < len(req.Seqs),
 			"max_seq":        maxSeq,
 			"min_seq":        minSeq,
 			"protocol":       ha.ProtocolVersion,
@@ -273,6 +467,7 @@ func HASnapshotPullHandler(svc haSnapshotSource) http.HandlerFunc {
 		for _, op := range ops {
 			estimated += len(op.PayloadJSON) + 512
 		}
+		w.Header().Set(ha.ProtocolHeader, strconv.Itoa(ha.ProtocolVersion))
 		writeJSONStreamMaybeGzip(w, r, http.StatusOK, estimated, map[string]any{
 			"node_id":        svc.NodeID(),
 			"ops":            ops,
@@ -342,11 +537,9 @@ func writeJSONMaybeGzip(w http.ResponseWriter, r *http.Request, status int, data
 		putHAJSONBuffer(buf)
 		return
 	}
-	pool := &haGzipFastWriterPool
-	if len(payload) >= haGzipTierLargeBytes {
-		pool = &haGzipDefaultWriterPool
-	}
-	zw := pool.Get().(*gzip.Writer)
+	// BestSpeed (level 1) cuts gzip CPU by 70-80% on large JSON payloads
+	// while retaining ~75-85% wire size reduction.
+	zw := haGzipFastWriterPool.Get().(*gzip.Writer)
 	w.Header().Set("Content-Encoding", "gzip")
 	w.WriteHeader(status)
 	zw.Reset(w)
@@ -354,45 +547,48 @@ func writeJSONMaybeGzip(w http.ResponseWriter, r *http.Request, status int, data
 	_ = zw.Close()
 	putHAJSONBuffer(buf)
 	zw.Reset(io.Discard)
-	pool.Put(zw)
+	haGzipFastWriterPool.Put(zw)
 }
 
 // writeJSONStreamMaybeGzip encodes payload directly into the response (or a
 // gzip writer wrapping it) instead of materializing the whole JSON body in a
-// buffer first. estimatedBytes only chooses the compression tier: it must be
-// at least the real encoded size for the tier decision to match the buffered
-// path; header/status are written before encoding, so an encode error mid-
-// stream can only be logged (the payload types here are always encodable).
+// buffer first. estimatedBytes only chooses whether to enable gzip; header and
+// status are written before encoding, so an encode error mid-stream can only be
+// logged (the payload types here are always encodable).
 func writeJSONStreamMaybeGzip(w http.ResponseWriter, r *http.Request, status int, estimatedBytes int, payload any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Add("Vary", "Accept-Encoding")
 	if !shouldHandleHAGzipDirectly(r) || estimatedBytes < haGzipMinBytes {
 		w.WriteHeader(status)
-		bw := bufio.NewWriterSize(w, 32<<10)
+		bw := haBufioWriterPool.Get().(*bufio.Writer)
+		bw.Reset(w)
 		enc := getHAJSONWriterEncoder(bw)
 		err := enc.Encode(payload)
 		putHAJSONEncoder(enc)
 		_ = bw.Flush()
+		bw.Reset(io.Discard)
+		haBufioWriterPool.Put(bw)
 		if err != nil {
 			log.Printf("[hubcenter][ha] stream JSON response: %v", err)
 		}
 		return
 	}
-	pool := &haGzipFastWriterPool
-	if estimatedBytes >= haGzipTierLargeBytes {
-		pool = &haGzipDefaultWriterPool
-	}
-	zw := pool.Get().(*gzip.Writer)
+	// Always use BestSpeed for HA sync streams: level 6 burns 3-5x more CPU
+	// on multi-MB JSON payloads for only a few percent smaller output.
+	zw := haGzipFastWriterPool.Get().(*gzip.Writer)
 	w.Header().Set("Content-Encoding", "gzip")
 	w.WriteHeader(status)
 	zw.Reset(w)
-	bw := bufio.NewWriterSize(zw, 32<<10)
+	bw := haBufioWriterPool.Get().(*bufio.Writer)
+	bw.Reset(zw)
 	enc := getHAJSONWriterEncoder(bw)
 	err := enc.Encode(payload)
 	putHAJSONEncoder(enc)
 	if ferr := bw.Flush(); err == nil {
 		err = ferr
 	}
+	bw.Reset(io.Discard)
+	haBufioWriterPool.Put(bw)
 	if cerr := zw.Close(); err == nil {
 		err = cerr
 	}
@@ -400,7 +596,7 @@ func writeJSONStreamMaybeGzip(w http.ResponseWriter, r *http.Request, status int
 		log.Printf("[hubcenter][ha] stream gzip JSON response: %v", err)
 	}
 	zw.Reset(io.Discard)
-	pool.Put(zw)
+	haGzipFastWriterPool.Put(zw)
 }
 
 // jsonEncodedSizePooled returns the length json.Marshal would produce for v
@@ -419,6 +615,17 @@ func jsonEncodedSizePooled(v any) (int, error) {
 	return size, err
 }
 
+// opEncodedSizeUpperBound returns a guaranteed O(1) upper bound on op's JSON
+// encoded byte length (including element comma) and a cheap estimate used for
+// the gzip threshold check.
+func opEncodedSizeUpperBound(op *store.HASyncOp) (upper int64, approx int64) {
+	if op == nil {
+		return 5, 5
+	}
+	strLen := int64(len(op.PayloadJSON) + len(op.OpID) + len(op.SourceNodeID) + len(op.EntityType) + len(op.EntityID) + len(op.OpType) + len(op.PayloadHash))
+	return strLen*6 + 512, strLen + 180
+}
+
 // trimOpsToByteBudget shortens an op batch so its JSON encoding fits within
 // budget bytes. Because ops are ordered by seq, dropping the tail keeps the
 // batch contiguous; the next_after_seq / has_more computation that follows
@@ -430,12 +637,31 @@ func trimOpsToByteBudget(ops []*store.HASyncOp, budget int64) []*store.HASyncOp 
 	return trimmed
 }
 
-// trimOpsToByteBudgetWithSize is trimOpsToByteBudget plus the summed encoded
-// size of the kept ops, reused by the streaming response to pick the gzip
-// compression tier without encoding every op a second time.
+// trimOpsToByteBudgetWithSize is trimOpsToByteBudget plus the estimated/summed
+// encoded size of the kept ops, reused by the streaming response to decide
+// whether to enable gzip without encoding every op a second time.
 func trimOpsToByteBudgetWithSize(ops []*store.HASyncOp, budget int64) ([]*store.HASyncOp, int64) {
-	if len(ops) == 0 || budget <= 0 {
-		return ops, sumOpsEncodedSize(ops)
+	if len(ops) == 0 {
+		return ops, 0
+	}
+	// Fast O(N) upper-bound check: when the entire page is guaranteed to fit
+	// under budget (the 99.9% case for a 64 MiB budget), skip the redundant
+	// per-op json.Encoder sizing pass completely.
+	var upperTotal, approxTotal int64
+	fitsFast := budget > 0
+	for _, op := range ops {
+		u, a := opEncodedSizeUpperBound(op)
+		upperTotal += u
+		approxTotal += a
+		if fitsFast && upperTotal > budget {
+			fitsFast = false
+		}
+	}
+	if budget <= 0 {
+		return ops, approxTotal
+	}
+	if fitsFast {
+		return ops, approxTotal
 	}
 	var total int64
 	for i, op := range ops {
@@ -455,16 +681,38 @@ func trimOpsToByteBudgetWithSize(ops []*store.HASyncOp, budget int64) ([]*store.
 	return ops, total
 }
 
-func sumOpsEncodedSize(ops []*store.HASyncOp) int64 {
-	var total int64
-	for _, op := range ops {
-		encoded, err := jsonEncodedSizePooled(op)
-		if err != nil {
-			return 0
-		}
-		total += int64(encoded) + 1
+func decodeLimitedJSONMaybeGzip(w http.ResponseWriter, r *http.Request, dst any, limit int64) error {
+	if !strings.EqualFold(strings.TrimSpace(r.Header.Get("Content-Encoding")), "gzip") {
+		return decodeLimitedJSON(w, r, dst, limit)
 	}
-	return total
+	if limit <= 0 {
+		limit = defaultJSONBodyLimit
+	}
+	pr := haGzipReqReaderPool.Get().(*haPooledGzipReader)
+	if err := pr.reset(r.Body); err != nil {
+		// Do not return a broken/pinned reader to the pool.
+		return err
+	}
+	defer pr.release()
+	// Cap the DECOMPRESSED stream to prevent gzip-bomb memory exhaustion.
+	dec := json.NewDecoder(http.MaxBytesReader(w, io.NopCloser(pr.zr), limit))
+	if err := dec.Decode(dst); err != nil {
+		if isMaxBytesError(err) {
+			return errRequestBodyTooLarge
+		}
+		return err
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		if isMaxBytesError(err) {
+			return errRequestBodyTooLarge
+		}
+		if err == nil {
+			return errors.New("request body must contain a single JSON value")
+		}
+		return err
+	}
+	return nil
 }
 
 func HAOpsApplyHandler(svc haSyncApplier) http.HandlerFunc {
@@ -477,15 +725,19 @@ func HAOpsApplyHandler(svc haSyncApplier) http.HandlerFunc {
 			writeError(w, http.StatusUnauthorized, "UNAUTHORIZED", err.Error())
 			return
 		}
+		w.Header().Set(ha.ProtocolHeader, strconv.Itoa(ha.ProtocolVersion))
 		var req struct {
 			Ops []*store.HASyncOp `json:"ops"`
 		}
-		if err := decodeLimitedJSON(w, r, &req, haOpsApplyJSONBodyLimit); err != nil {
+		if err := decodeLimitedJSONMaybeGzip(w, r, &req, haOpsApplyJSONBodyLimit); err != nil {
 			writeJSONDecodeError(w, err, "INVALID_BODY", "invalid HA ops payload")
 			return
 		}
 		if len(req.Ops) == 0 {
-			writeJSON(w, http.StatusOK, map[string]any{"applied": 0})
+			writeJSON(w, http.StatusOK, map[string]any{
+				"applied":  0,
+				"protocol": ha.ProtocolVersion,
+			})
 			return
 		}
 		if len(req.Ops) > 2000 {
@@ -501,6 +753,17 @@ func HAOpsApplyHandler(svc haSyncApplier) http.HandlerFunc {
 			writeError(w, http.StatusInternalServerError, "HA_APPLY_FAILED", err.Error())
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"applied": len(req.Ops)})
+		resp := map[string]any{
+			"applied":  len(req.Ops),
+			"protocol": ha.ProtocolVersion,
+		}
+		if advancer, ok := svc.(haPushCursorAdvancer); ok {
+			if peerNodeID := ha.RequestPeerNodeID(r); peerNodeID != "" {
+				if cursorSeq := advancer.AdvancePeerCursorOnContiguousPush(r.Context(), peerNodeID, req.Ops); cursorSeq > 0 {
+					resp["cursor_seq"] = cursorSeq
+				}
+			}
+		}
+		writeJSON(w, http.StatusOK, resp)
 	}
 }

@@ -34,6 +34,7 @@ type latexTemplateHASeeder interface {
 const (
 	latexTemplateSyncDumpRetries = 3
 	latexTemplateSyncRetryDelay  = 100 * time.Millisecond
+	latexTemplateSyncDebounce    = 300 * time.Millisecond
 )
 
 type latexTemplateSnapshot struct {
@@ -146,6 +147,12 @@ func (h *LatexTemplateHandlers) runSyncEmission(ctx context.Context) {
 		}
 	}()
 	for {
+		time.Sleep(latexTemplateSyncDebounce)
+		// Absorb writes that arrived during the debounce window into this
+		// single snapshot dump instead of triggering a second dump.
+		h.syncMu.Lock()
+		h.syncPending = false
+		h.syncMu.Unlock()
 		snap, err := h.dumpSnapshotWithRetry(ctx)
 		if err == nil {
 			if rec := h.currentSyncRecorder(); rec != nil {

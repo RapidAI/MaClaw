@@ -141,8 +141,8 @@ func Default() *Config {
 	cfg.Server.ListenHost = "0.0.0.0"
 	cfg.Server.ListenPort = 9388
 	cfg.Server.PublicBaseURL = "http://127.0.0.1:9388"
-	cfg.HA.SyncIntervalSeconds = 180
-	cfg.HA.PushDebounceSeconds = 180
+	cfg.HA.SyncIntervalSeconds = 15
+	cfg.HA.PushDebounceSeconds = 3
 	cfg.HA.PullBatchSize = 200
 	cfg.HA.HeartbeatSyncMinIntervalSeconds = 600
 	cfg.HA.HistoryRetentionDays = 0.5

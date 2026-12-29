@@ -2,6 +2,7 @@ package ha
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -10,10 +11,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -71,6 +74,7 @@ const (
 	OpDelete = "delete"
 
 	maxPendingPushOpsPerPeer = 4000
+	maxPushBatchOps          = 2000
 	haOpsFallbackPageSize    = 1000
 
 	// maxPendingPushBytesPerPeer caps the *retained bytes* of the per-peer push
@@ -85,6 +89,16 @@ const (
 	// pendingPushOpFramingBytes approximates the per-op JSON overhead that
 	// json.Marshal adds around the payload (keys, quotes, escaping, separators).
 	pendingPushOpFramingBytes = 256
+
+	// haPushGzipMinBytes skips gzip on tiny push bodies where headers/CPU
+	// outweigh bandwidth savings.
+	haPushGzipMinBytes = 1024
+
+	// haPushBackoffBase and haPushBackoffMax bound per-peer retry backoff after
+	// a failed push so a dead peer does not trigger repeated marshaling, RSA
+	// signing, and 10s timeouts on every local write.
+	haPushBackoffBase = 5 * time.Second
+	haPushBackoffMax  = 60 * time.Second
 )
 
 var (
@@ -111,11 +125,6 @@ type Service struct {
 	clusterSecret string
 	privateKey    *rsa.PrivateKey
 	publicKeyPEM  string
-
-	// requireSignatureV2 enforces the body-bound V2 signature and rejects
-	// V1-only peers. Kept false during rolling upgrades (dual-send V1+V2);
-	// enable after every peer has been confirmed to send V2.
-	requireSignatureV2 atomic.Bool
 
 	// local sync record counts are stable over seconds; admin status polling
 	// reuses this short cache instead of re-running 20+ COUNT(*) queries
@@ -165,6 +174,7 @@ type Service struct {
 
 	mu             sync.RWMutex
 	opMu           sync.Mutex
+	cursorMu       sync.Mutex
 	peers          map[string]*PeerRuntimeState
 	peerPublicKeys map[string]*rsa.PublicKey
 	client         *http.Client
@@ -172,11 +182,19 @@ type Service struct {
 	pushMu         sync.Mutex
 	pushPending    map[string][]*store.HASyncOp
 	pushRunning    map[string]bool
+	pushFailStreak map[string]int
+	pushRetryAfter map[string]time.Time
+	pushWake       map[string]chan struct{}
 	pushDebounce   time.Duration
 	snapshotMu     sync.Mutex
 	snapshotHashes map[string]string
 	refresher      interface{ Rebuild(context.Context) error }
 	recorder       *diagnostics.FailureEventRecorder
+	nowFn          func() time.Time
+
+	// onPeerRecovered notifies the syncer when a peer transitions from
+	// unreachable to reachable so idle backoff resets immediately.
+	onPeerRecovered func(nodeID string)
 
 	// bindingInvalidate evicts the local binding manager's cached state for a
 	// (hub, tenant) key after a replicated binding op is applied, so a
@@ -227,6 +245,18 @@ type remoteOpBatchStore interface {
 	AppliedOpIDs(ctx context.Context, opIDs []string) (map[string]bool, error)
 	EntityVersions(ctx context.Context, refs []store.HAEntityKey) (map[store.HAEntityKey]*store.HAEntityVersion, error)
 	RecordRemoteBookkeeping(ctx context.Context, ops []*store.HASyncOp, versions []*store.HAEntityVersion, applied []*store.HAAppliedOp) error
+}
+
+type metaOpLister interface {
+	ListMetaAfterSeq(ctx context.Context, afterSeq int64, limit int) ([]*store.HASyncOp, error)
+}
+
+type seqOpLister interface {
+	ListBySeqs(ctx context.Context, seqs []int64) ([]*store.HASyncOp, error)
+}
+
+type seqBoundsReader interface {
+	GetSeqBounds(ctx context.Context) (maxSeq int64, minSeq int64, err error)
 }
 
 type hubInstanceConflictReplacer interface {
@@ -293,6 +323,9 @@ func NewService(nodeID, nodeName, advertiseURL, clusterSecret string, peers []St
 		pushSem:                  make(chan struct{}, 16),
 		pushPending:              make(map[string][]*store.HASyncOp),
 		pushRunning:              make(map[string]bool),
+		pushFailStreak:           make(map[string]int),
+		pushRetryAfter:           make(map[string]time.Time),
+		pushWake:                 make(map[string]chan struct{}),
 		pushDebounce:             50 * time.Millisecond,
 		snapshotHashes:           make(map[string]string),
 		heartbeatSyncMinInterval: 10 * time.Second,
@@ -872,40 +905,34 @@ func (s *Service) SignPeerRequest(req *http.Request) error {
 	if s == nil || req == nil || s.privateKey == nil {
 		return nil
 	}
-	timestamp := time.Now().UTC().Format(time.RFC3339)
-	canonical := requestCanonicalPayload(req, s.nodeID, timestamp)
-	signature, err := signHACanonicalRequest(s.privateKey, canonical)
-	if err != nil {
-		return err
-	}
-	// V2: bind the raw request body hash so an op signature cannot be replayed
-	// against a different body. Both signatures are sent during rolling
-	// upgrades; after full rollout SetRequireSignatureV2(true) rejects V1-only
-	// peers on the receiving side.
 	bodyHash, err := requestBodySHA256Hex(req)
 	if err != nil {
 		return err
 	}
+	return s.signPeerRequestWithBodyHash(req, bodyHash)
+}
+
+// SignPeerRequestWithBody signs req using the already-buffered body bytes,
+// avoiding an extra io.ReadAll allocation and memcpy on multi-MB push/fetch
+// payloads.
+func (s *Service) SignPeerRequestWithBody(req *http.Request, body []byte) error {
+	if s == nil || req == nil || s.privateKey == nil {
+		return nil
+	}
+	return s.signPeerRequestWithBodyHash(req, sha256Hex(body))
+}
+
+func (s *Service) signPeerRequestWithBodyHash(req *http.Request, bodyHash string) error {
+	timestamp := time.Now().UTC().Format(time.RFC3339)
 	v2Signature, err := signHACanonicalRequest(s.privateKey, requestCanonicalPayloadV2(req, s.nodeID, timestamp, bodyHash))
 	if err != nil {
 		return err
 	}
 	req.Header.Set(haHeaderNodeID, s.nodeID)
 	req.Header.Set(haHeaderTimestamp, timestamp)
-	req.Header.Set(haHeaderSignature, signature)
 	req.Header.Set(haHeaderBodyHash, bodyHash)
 	req.Header.Set(haHeaderSignatureV2, v2Signature)
 	return nil
-}
-
-// SetRequireSignatureV2 toggles enforcement of the body-bound V2 signature.
-// Keep disabled during rolling upgrades so V1-only peers still authenticate;
-// enable once every peer sends V2 to reject V1-only requests.
-func (s *Service) SetRequireSignatureV2(require bool) {
-	if s == nil {
-		return
-	}
-	s.requireSignatureV2.Store(require)
 }
 
 func (s *Service) AuthenticatePeerRequest(r *http.Request) error {
@@ -934,8 +961,8 @@ func (s *Service) AuthenticatePeerRequest(r *http.Request) error {
 	}
 	nodeID := strings.TrimSpace(r.Header.Get(haHeaderNodeID))
 	timestamp := strings.TrimSpace(r.Header.Get(haHeaderTimestamp))
-	signature := strings.TrimSpace(r.Header.Get(haHeaderSignature))
-	if nodeID == "" || timestamp == "" || signature == "" {
+	v2 := strings.TrimSpace(r.Header.Get(haHeaderSignatureV2))
+	if nodeID == "" || timestamp == "" || v2 == "" {
 		return fmt.Errorf("missing ha signature headers")
 	}
 	if err := timestampWithinHABounds(timestamp, time.Now().UTC(), 5*time.Minute); err != nil {
@@ -945,22 +972,13 @@ func (s *Service) AuthenticatePeerRequest(r *http.Request) error {
 	if pub == nil {
 		return fmt.Errorf("unknown peer public key for node %s", nodeID)
 	}
-	// V2: prefer the body-bound signature when the peer sent it. The body hash
-	// is recomputed from the actual body (never trusted from the header), so
-	// the signature fails if the body was altered in transit.
-	if v2 := strings.TrimSpace(r.Header.Get(haHeaderSignatureV2)); v2 != "" {
-		bodyHash, err := requestBodySHA256Hex(r)
-		if err != nil {
-			return err
-		}
-		return verifyHACanonicalRequest(pub, requestCanonicalPayloadV2(r, nodeID, timestamp, bodyHash), v2)
+	// The body hash is recomputed from the actual body (never trusted from
+	// the header), so verification fails if the body was altered in transit.
+	bodyHash, err := requestBodySHA256Hex(r)
+	if err != nil {
+		return err
 	}
-	// Backward compatibility: a V1 signature covers only method+path+query.
-	// Accept it during rollout, then reject once V2 is enforced.
-	if s.requireSignatureV2.Load() {
-		return fmt.Errorf("ha signature v2 required")
-	}
-	return verifyHACanonicalRequest(pub, requestCanonicalPayload(r, nodeID, timestamp), signature)
+	return verifyHACanonicalRequest(pub, requestCanonicalPayloadV2(r, nodeID, timestamp, bodyHash), v2)
 }
 
 func (s *Service) listPeerStates() []*PeerRuntimeState {
@@ -1004,17 +1022,39 @@ func (s *Service) markPeerError(nodeID, msg string) {
 	peer.QualityScore = 0
 }
 
+func (s *Service) nowTime() time.Time {
+	if s != nil && s.nowFn != nil {
+		return s.nowFn()
+	}
+	return time.Now()
+}
+
+// SetPeerRecoveredHook registers a callback invoked whenever a peer
+// transitions from unreachable back to reachable (e.g., to wake up Syncer
+// immediately instead of waiting for idle backoff to expire).
+func (s *Service) SetPeerRecoveredHook(fn func(nodeID string)) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.onPeerRecovered = fn
+	s.mu.Unlock()
+}
+
 func (s *Service) updatePeerFromQuality(nodeID string, rttMs int64, q *ClientQualityView) {
 	if s == nil || q == nil {
 		return
 	}
 	now := time.Now().UTC()
+	var recovered bool
+	var hook func(string)
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	peer := s.peers[nodeID]
 	if peer == nil {
+		s.mu.Unlock()
 		return
 	}
+	recovered = !peer.Reachable && peer.unreachableSince != nil
 	peer.Reachable = true
 	peer.RTTMs = rttMs
 	peer.QualityScore = q.QualityScore
@@ -1026,6 +1066,12 @@ func (s *Service) updatePeerFromQuality(nodeID string, rttMs int64, q *ClientQua
 	peer.LastSuccessAt = &now
 	peer.LastError = ""
 	s.endPeerUnreachableLocked(peer, now)
+	hook = s.onPeerRecovered
+	s.mu.Unlock()
+	s.resetPeerPushBackoff(nodeID)
+	if recovered && hook != nil {
+		hook(nodeID)
+	}
 }
 
 // endPeerUnreachableLocked clears the outage clock. The caller holds s.mu.
@@ -1070,29 +1116,22 @@ func (s *Service) AppendHubHeartbeat(ctx context.Context, hubID string) {
 	if err != nil || hub == nil || hub.LastSeenAt == nil {
 		return
 	}
-	state, err := s.heartbeatSync.Get(ctx, hubID)
-	if err != nil {
-		return
-	}
-	if state != nil && state.LastSyncedSeenAt != nil {
-		if !hub.LastSeenAt.After(state.LastSyncedSeenAt.Add(s.heartbeatSyncMinInterval)) {
-			return
-		}
-	}
-	s.AppendHubInstance(ctx, hub)
-	_ = s.heartbeatSync.Upsert(ctx, &store.HAHeartbeatSyncState{HubID: hubID, LastSyncedSeenAt: hub.LastSeenAt})
+	s.SyncHubHeartbeat(ctx, hub)
 }
 func (s *Service) updatePeerSync(nodeID string, backlog int64) {
 	if s == nil {
 		return
 	}
 	now := time.Now().UTC()
+	var recovered bool
+	var hook func(string)
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	peer := s.peers[nodeID]
 	if peer == nil {
+		s.mu.Unlock()
 		return
 	}
+	recovered = !peer.Reachable && peer.unreachableSince != nil
 	peer.Reachable = true
 	peer.Backlog = backlog
 	peer.LagSeconds = 0
@@ -1100,6 +1139,12 @@ func (s *Service) updatePeerSync(nodeID string, backlog int64) {
 	peer.LastSuccessAt = &now
 	peer.LastError = ""
 	s.endPeerUnreachableLocked(peer, now)
+	hook = s.onPeerRecovered
+	s.mu.Unlock()
+	s.resetPeerPushBackoff(nodeID)
+	if recovered && hook != nil {
+		hook(nodeID)
+	}
 }
 
 func (s *Service) GetClientQuality(ctx context.Context) (*ClientQualityView, error) {
@@ -1610,6 +1655,259 @@ func (s *Service) ListOpsAfterSeq(ctx context.Context, afterSeq int64, limit int
 	return s.ops.ListAfterSeq(ctx, afterSeq, limit)
 }
 
+// ListMetaOpsAfterSeq returns op headers after afterSeq without loading
+// payload_json from SQLite. Falls back to ListOpsAfterSeq if unsupported.
+func (s *Service) ListMetaOpsAfterSeq(ctx context.Context, afterSeq int64, limit int) ([]*store.HASyncOp, error) {
+	if s == nil || s.ops == nil {
+		return nil, errors.New("ha sync store not configured")
+	}
+	if lister, ok := s.ops.(metaOpLister); ok {
+		return lister.ListMetaAfterSeq(ctx, afterSeq, limit)
+	}
+	return s.ops.ListAfterSeq(ctx, afterSeq, limit)
+}
+
+// ListOpsBySeqs loads full ops (with payload_json) only for the specified seqs.
+func (s *Service) ListOpsBySeqs(ctx context.Context, seqs []int64) ([]*store.HASyncOp, error) {
+	if s == nil || s.ops == nil {
+		return nil, errors.New("ha sync store not configured")
+	}
+	if lister, ok := s.ops.(seqOpLister); ok {
+		return lister.ListBySeqs(ctx, seqs)
+	}
+	return nil, errors.New("ha sync store does not support selective seq fetch")
+}
+
+// OpSeqBounds returns (maxSeq, minSeq) in one query when supported.
+func (s *Service) OpSeqBounds(ctx context.Context) (int64, int64, error) {
+	if s == nil || s.ops == nil {
+		return 0, 0, errors.New("ha sync store not configured")
+	}
+	if reader, ok := s.ops.(seqBoundsReader); ok {
+		return reader.GetSeqBounds(ctx)
+	}
+	maxSeq, err := s.MaxOpSeq(ctx)
+	if err != nil {
+		return 0, 0, err
+	}
+	minSeq, err := s.MinOpSeq(ctx)
+	if err != nil {
+		return 0, 0, err
+	}
+	return maxSeq, minSeq, nil
+}
+
+// FilterNeededRemoteOps inspects payload-free op headers and returns only the
+// seqs that are neither already applied locally nor superseded by a newer or
+// equal local entity version. This eliminates payload transfer for self-echoed
+// ops, cross-peer relay duplicates, and ops already delivered by push.
+func (s *Service) FilterNeededRemoteOps(ctx context.Context, metaOps []*store.HASyncOp) ([]int64, error) {
+	if s == nil || len(metaOps) == 0 {
+		return nil, nil
+	}
+	if s.ops == nil || s.versions == nil {
+		seqs := make([]int64, 0, len(metaOps))
+		for _, op := range metaOps {
+			if op != nil && op.Seq > 0 {
+				seqs = append(seqs, op.Seq)
+			}
+		}
+		return seqs, nil
+	}
+
+	// Keep the latest op per LWW entity inside metaOps first so duplicate LWW
+	// ops in the same page never trigger redundant SQLite lookups or fetches.
+	coalesced, _ := CoalesceOps(metaOps)
+	var appliedSet map[string]bool
+	var versions map[store.HAEntityKey]*store.HAEntityVersion
+
+	if batch, ok := s.ops.(remoteOpBatchStore); ok {
+		opIDs := make([]string, 0, len(coalesced))
+		for _, op := range coalesced {
+			if op != nil && op.Seq > 0 {
+				opIDs = append(opIDs, op.OpID)
+			}
+		}
+		if len(opIDs) == 0 {
+			return nil, nil
+		}
+		var err error
+		appliedSet, err = batch.AppliedOpIDs(ctx, opIDs)
+		if err != nil {
+			return nil, err
+		}
+		refs := make([]store.HAEntityKey, 0, len(coalesced))
+		for _, op := range coalesced {
+			if op == nil || op.Seq <= 0 || appliedSet[op.OpID] {
+				continue
+			}
+			refs = append(refs, store.HAEntityKey{EntityType: op.EntityType, EntityID: op.EntityID})
+		}
+		if len(refs) == 0 {
+			return nil, nil
+		}
+		versions, err = batch.EntityVersions(ctx, refs)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		appliedSet = make(map[string]bool, len(coalesced))
+		versions = make(map[store.HAEntityKey]*store.HAEntityVersion, len(coalesced))
+		for _, op := range coalesced {
+			if op == nil || op.Seq <= 0 {
+				continue
+			}
+			if op.OpID != "" {
+				if applied, err := s.ops.HasApplied(ctx, op.OpID); err == nil && applied {
+					appliedSet[op.OpID] = true
+					continue
+				}
+			}
+			key := store.HAEntityKey{EntityType: op.EntityType, EntityID: op.EntityID}
+			if _, seen := versions[key]; !seen {
+				if ver, err := s.versions.Get(ctx, op.EntityType, op.EntityID); err == nil && ver != nil {
+					versions[key] = ver
+				}
+			}
+		}
+	}
+
+	seenOp := make(map[string]bool, len(coalesced))
+	needed := make([]int64, 0, len(coalesced))
+	for _, op := range coalesced {
+		if op == nil || op.Seq <= 0 {
+			continue
+		}
+		if seenOp[op.OpID] || appliedSet[op.OpID] {
+			continue
+		}
+		key := store.HAEntityKey{EntityType: op.EntityType, EntityID: op.EntityID}
+		if current := versions[key]; current != nil && !shouldApplyRemoteVersion(current, op) {
+			continue
+		}
+		seenOp[op.OpID] = true
+		versions[key] = &store.HAEntityVersion{
+			EntityType:      op.EntityType,
+			EntityID:        op.EntityID,
+			Version:         op.EntityVersion,
+			UpdatedAt:       op.OccurredAt,
+			UpdatedByNodeID: op.SourceNodeID,
+		}
+		needed = append(needed, op.Seq)
+	}
+	return needed, nil
+}
+
+// advancePeerCursorMonotonic advances peerNodeID's persisted pull cursor to
+// targetSeq without ever regressing past a higher cursor written concurrently
+// (for example by a contiguous push). When the cursor is already at targetSeq
+// with no error, the redundant SQLite write is skipped.
+func (s *Service) advancePeerCursorMonotonic(ctx context.Context, peerNodeID string, targetSeq int64, now time.Time) (int64, error) {
+	if s == nil || s.cursors == nil {
+		return targetSeq, nil
+	}
+	peerNodeID = strings.TrimSpace(peerNodeID)
+	if peerNodeID == "" {
+		return targetSeq, nil
+	}
+	s.cursorMu.Lock()
+	defer s.cursorMu.Unlock()
+	current, err := s.cursors.Get(ctx, peerNodeID)
+	if err != nil {
+		return 0, err
+	}
+	if current != nil {
+		if current.LastPulledSeq > targetSeq {
+			return current.LastPulledSeq, nil
+		}
+		if current.LastPulledSeq == targetSeq && strings.TrimSpace(current.LastError) == "" {
+			return current.LastPulledSeq, nil
+		}
+	}
+	if err := s.cursors.Upsert(ctx, &store.HAPeerCursor{
+		PeerNodeID:    peerNodeID,
+		LastPulledSeq: targetSeq,
+		LastPulledAt:  &now,
+		LastSuccessAt: &now,
+		LastError:     "",
+	}); err != nil {
+		return 0, err
+	}
+	return targetSeq, nil
+}
+
+// AdvancePeerCursorOnContiguousPush advances the local pull cursor for
+// peerNodeID when a freshly applied pushed batch starts exactly at
+// LastPulledSeq+1 and forms a strictly contiguous seq run originating from
+// peerNodeID. This avoids a redundant pull of the exact same ops while
+// preserving safety whenever an interleaved remote op or gap exists.
+func (s *Service) AdvancePeerCursorOnContiguousPush(ctx context.Context, peerNodeID string, ops []*store.HASyncOp) int64 {
+	if s == nil || s.cursors == nil || len(ops) == 0 {
+		return 0
+	}
+	peerNodeID = strings.TrimSpace(peerNodeID)
+	if peerNodeID == "" {
+		return 0
+	}
+	if ops[0] == nil || ops[0].Seq <= 0 {
+		return 0
+	}
+	firstSeq := ops[0].Seq
+	for i, op := range ops {
+		if op == nil || op.Seq <= 0 {
+			return 0
+		}
+		if !strings.EqualFold(strings.TrimSpace(op.SourceNodeID), peerNodeID) {
+			return 0
+		}
+		if i > 0 && op.Seq != ops[i-1].Seq+1 {
+			return 0
+		}
+	}
+	lastSeq := ops[len(ops)-1].Seq
+	s.cursorMu.Lock()
+	cursor, err := s.cursors.Get(ctx, peerNodeID)
+	if err != nil {
+		s.cursorMu.Unlock()
+		return 0
+	}
+	expectedFirst := int64(1)
+	if cursor != nil {
+		if cursor.LastPulledSeq >= lastSeq {
+			already := cursor.LastPulledSeq
+			s.cursorMu.Unlock()
+			return already
+		}
+		expectedFirst = cursor.LastPulledSeq + 1
+	}
+	if firstSeq != expectedFirst {
+		s.cursorMu.Unlock()
+		if firstSeq > expectedFirst {
+			s.mu.RLock()
+			hook := s.onPeerRecovered
+			s.mu.RUnlock()
+			if hook != nil {
+				hook(peerNodeID)
+			}
+		}
+		return 0
+	}
+	now := time.Now().UTC()
+	err = s.cursors.Upsert(ctx, &store.HAPeerCursor{
+		PeerNodeID:    peerNodeID,
+		LastPulledSeq: lastSeq,
+		LastPulledAt:  &now,
+		LastSuccessAt: &now,
+		LastError:     "",
+	})
+	s.cursorMu.Unlock()
+	if err != nil {
+		return 0
+	}
+	s.updatePeerPushSuccess(peerNodeID)
+	return lastSeq
+}
+
 func (s *Service) MaxOpSeq(ctx context.Context) (int64, error) {
 	if s == nil || s.ops == nil {
 		return 0, errors.New("ha sync store not configured")
@@ -1724,9 +2022,21 @@ func (s *Service) PruneHistory(ctx context.Context, retention time.Duration, max
 	return pruner.PruneHistory(ctx, cutoff, maxRetainedOps, batchSize)
 }
 
-// RecordPeerPullAck notes that nodeID has applied this node's log through ackSeq.
+// RecordPeerPullAck notes that nodeID has applied this node's log through
+// ackSeq, clears push backoff, and evicts any already-acknowledged ops from
+// its pending push queue.
 func (s *Service) RecordPeerPullAck(ctx context.Context, nodeID string, ackSeq int64, protocol int) error {
-	if s == nil || s.ops == nil {
+	if s == nil {
+		return nil
+	}
+	if protocol <= 0 {
+		protocol = ProtocolVersion
+	}
+	if ackSeq > 0 {
+		s.evictAckedPendingPushOps(nodeID, ackSeq)
+	}
+	s.resetPeerPushBackoff(nodeID)
+	if s.ops == nil {
 		return nil
 	}
 	rec, ok := s.ops.(peerAckRecorder)
@@ -1869,6 +2179,14 @@ func (s *Service) broadcastLocalOp(op *store.HASyncOp) {
 	}
 }
 
+var haPushGzipWriterPool = sync.Pool{New: func() any {
+	zw, err := gzip.NewWriterLevel(io.Discard, gzip.BestSpeed)
+	if err != nil {
+		return gzip.NewWriter(io.Discard)
+	}
+	return zw
+}}
+
 func (s *Service) enqueuePushOp(peer *PeerRuntimeState, op *store.HASyncOp) {
 	if s == nil || peer == nil || op == nil {
 		return
@@ -1877,6 +2195,7 @@ func (s *Service) enqueuePushOp(peer *PeerRuntimeState, op *store.HASyncOp) {
 	if nodeID == "" {
 		return
 	}
+	now := s.nowTime()
 	s.pushMu.Lock()
 	if s.pushPending == nil {
 		s.pushPending = make(map[string][]*store.HASyncOp)
@@ -1898,12 +2217,122 @@ func (s *Service) enqueuePushOp(peer *PeerRuntimeState, op *store.HASyncOp) {
 		}
 		return
 	}
+	delay := s.pushDebounce
+	var wakeCh chan struct{}
+	if s.pushRetryAfter != nil {
+		if retryAt := s.pushRetryAfter[nodeID]; !retryAt.IsZero() && retryAt.After(now) {
+			if rem := retryAt.Sub(now); rem > delay {
+				delay = rem
+				if s.pushWake == nil {
+					s.pushWake = make(map[string]chan struct{})
+				}
+				wakeCh = make(chan struct{})
+				s.pushWake[nodeID] = wakeCh
+			}
+		}
+	}
 	s.pushRunning[nodeID] = true
 	s.pushMu.Unlock()
 	if deferred {
 		s.markPeerPushDeferred(nodeID, "push queue trimmed; waiting for pull sync")
 	}
-	go s.runPeerPushQueue(*peer)
+	go s.runPeerPushQueueWithDelay(*peer, delay, wakeCh)
+}
+
+func (s *Service) evictAckedPendingPushOps(nodeID string, ackSeq int64) {
+	if s == nil || ackSeq <= 0 {
+		return
+	}
+	nodeID = strings.TrimSpace(nodeID)
+	if nodeID == "" {
+		return
+	}
+	s.pushMu.Lock()
+	defer s.pushMu.Unlock()
+	pending := s.pushPending[nodeID]
+	if len(pending) == 0 {
+		return
+	}
+	kept := pending[:0]
+	for _, op := range pending {
+		if op == nil {
+			continue
+		}
+		if op.Seq > 0 && op.Seq <= ackSeq {
+			continue
+		}
+		kept = append(kept, op)
+	}
+	if len(kept) == 0 {
+		clear(pending)
+		delete(s.pushPending, nodeID)
+	} else {
+		clear(pending[len(kept):])
+		s.pushPending[nodeID] = kept
+	}
+}
+
+func (s *Service) recordPeerPushFailure(nodeID string) time.Duration {
+	if s == nil {
+		return 0
+	}
+	nodeID = strings.TrimSpace(nodeID)
+	if nodeID == "" {
+		return 0
+	}
+	now := s.nowTime()
+	s.pushMu.Lock()
+	defer s.pushMu.Unlock()
+	if s.pushFailStreak == nil {
+		s.pushFailStreak = make(map[string]int)
+	}
+	if s.pushRetryAfter == nil {
+		s.pushRetryAfter = make(map[string]time.Time)
+	}
+	streak := s.pushFailStreak[nodeID] + 1
+	s.pushFailStreak[nodeID] = streak
+	delay := haPushBackoffBase
+	for i := 1; i < streak && delay < haPushBackoffMax; i++ {
+		delay *= 2
+	}
+	if delay > haPushBackoffMax {
+		delay = haPushBackoffMax
+	}
+	s.pushRetryAfter[nodeID] = now.Add(delay)
+	return delay
+}
+
+func (s *Service) resetPeerPushBackoff(nodeID string) {
+	if s == nil {
+		return
+	}
+	nodeID = strings.TrimSpace(nodeID)
+	if nodeID == "" {
+		return
+	}
+	s.pushMu.Lock()
+	hadBackoff := false
+	if s.pushFailStreak != nil {
+		if _, ok := s.pushFailStreak[nodeID]; ok {
+			delete(s.pushFailStreak, nodeID)
+			hadBackoff = true
+		}
+	}
+	if s.pushRetryAfter != nil {
+		if _, ok := s.pushRetryAfter[nodeID]; ok {
+			delete(s.pushRetryAfter, nodeID)
+			hadBackoff = true
+		}
+	}
+	var wake chan struct{}
+	if hadBackoff && s.pushWake != nil {
+		wake = s.pushWake[nodeID]
+		delete(s.pushWake, nodeID)
+	}
+	s.pushMu.Unlock()
+	if wake != nil {
+		close(wake)
+	}
 }
 
 // pendingPushOpBytes approximates how many bytes a queued op retains. Payloads
@@ -1923,6 +2352,21 @@ func pendingPushOpsBytes(ops []*store.HASyncOp) int {
 		total += pendingPushOpBytes(op)
 	}
 	return total
+}
+
+// opJSONSizeUpperBound returns a guaranteed O(1) upper bound on the JSON
+// encoded byte length of op. In encoding/json, every byte inside a string
+// expands to at most 6 bytes (\u00xx), so multiplying string lengths by 6 plus
+// fixed framing overhead never underestimates. When the sum across a batch is
+// below the budget (the 99.9% case for a 64 MiB budget), callers skip a full
+// redundant json.Marshal sizing pass.
+func opJSONSizeUpperBound(op *store.HASyncOp) int64 {
+	if op == nil {
+		return 4
+	}
+	return int64(len(op.PayloadJSON))*6 +
+		int64(len(op.OpID)+len(op.SourceNodeID)+len(op.EntityType)+len(op.EntityID)+len(op.OpType)+len(op.PayloadHash))*6 +
+		512
 }
 
 // trimPendingPushLocked enforces both the op-count and the retained-bytes budget
@@ -1966,7 +2410,7 @@ func trimPendingPushLocked(pending []*store.HASyncOp, maxOps, maxBytes int) ([]*
 }
 
 func (s *Service) replacePendingPushOpLocked(nodeID string, op *store.HASyncOp) bool {
-	if s == nil || op == nil || strings.TrimSpace(op.EntityType) == "" || strings.TrimSpace(op.EntityID) == "" {
+	if s == nil || op == nil || strings.TrimSpace(op.EntityType) == "" || strings.TrimSpace(op.EntityID) == "" || IsAppendOnlyEntity(op.EntityType) {
 		return false
 	}
 	pending := s.pushPending[nodeID]
@@ -1975,7 +2419,10 @@ func (s *Service) replacePendingPushOpLocked(nodeID string, op *store.HASyncOp) 
 			continue
 		}
 		if shouldReplaceQueuedPushOp(existing, op) {
-			pending[i] = op
+			// Move the newer op to the tail so the queue stays ordered by Seq
+			// for contiguous push cursor fast-forwarding.
+			copy(pending[i:], pending[i+1:])
+			pending[len(pending)-1] = op
 			s.pushPending[nodeID] = pending
 		}
 		return true
@@ -2000,11 +2447,33 @@ func shouldReplaceQueuedPushOp(existing, incoming *store.HASyncOp) bool {
 }
 
 func (s *Service) runPeerPushQueue(peer PeerRuntimeState) {
-	delay := s.currentPushDebounce()
+	s.runPeerPushQueueWithDelay(peer, s.currentPushDebounce(), nil)
+}
+
+func (s *Service) runPeerPushQueueWithDelay(peer PeerRuntimeState, delay time.Duration, wakeCh chan struct{}) {
 	if delay > 0 {
 		timer := time.NewTimer(delay)
-		<-timer.C
-		timer.Stop()
+		if wakeCh != nil {
+			select {
+			case <-timer.C:
+			case <-wakeCh:
+			}
+		} else {
+			<-timer.C
+		}
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+	}
+	if wakeCh != nil {
+		s.pushMu.Lock()
+		if s.pushWake != nil && s.pushWake[peer.NodeID] == wakeCh {
+			delete(s.pushWake, peer.NodeID)
+		}
+		s.pushMu.Unlock()
 	}
 	for {
 		ops, ok := s.takePeerPushBatchBySize(peer.NodeID, haMaxPushBodyBudget)
@@ -2012,6 +2481,7 @@ func (s *Service) runPeerPushQueue(peer PeerRuntimeState) {
 			return
 		}
 		if !s.pushOpsToPeer(&peer, ops) {
+			s.recordPeerPushFailure(peer.NodeID)
 			s.deferPeerPushBatch(peer.NodeID, ops, "push failed; waiting for pull sync")
 			return
 		}
@@ -2069,9 +2539,37 @@ func (s *Service) takePeerPushBatchBySize(nodeID string, maxBytes int) ([]*store
 	if maxBytes <= 0 {
 		maxBytes = haMaxPushBodyBudget
 	}
-	out := make([]*store.HASyncOp, 0, len(pending))
+	// Never exceed HAOpsApplyHandler's per-request op-count ceiling (2000),
+	// otherwise a burst of >2000 small ops would fail with 400 TOO_MANY_OPS.
+	candidate := pending
+	if len(candidate) > maxPushBatchOps {
+		candidate = pending[:maxPushBatchOps]
+	}
+	// Fast path: if a safe O(N) upper bound for the candidate batch fits within
+	// maxBytes, skip jsonEncodedSizePooled completely and take it at once
+	// without encoding every op twice.
+	var upper int64
+	fitsFast := true
+	for _, op := range candidate {
+		upper += opJSONSizeUpperBound(op)
+		if upper > int64(maxBytes) {
+			fitsFast = false
+			break
+		}
+	}
+	if fitsFast {
+		out := append([]*store.HASyncOp(nil), candidate...)
+		if len(candidate) == len(pending) {
+			delete(s.pushPending, nodeID)
+		} else {
+			s.pushPending[nodeID] = append([]*store.HASyncOp(nil), pending[len(candidate):]...)
+		}
+		return out, true
+	}
+
+	out := make([]*store.HASyncOp, 0, len(candidate))
 	used := 0
-	for i, op := range pending {
+	for i, op := range candidate {
 		// Exact marshalled size, matching the original json.Marshal sizing.
 		// A len(PayloadJSON) proxy underestimates because the nested JSON
 		// string is escaped again, which let batches exceed the signed body
@@ -2139,16 +2637,45 @@ func (s *Service) pushOpsToPeer(peer *PeerRuntimeState, ops []*store.HASyncOp) b
 		s.deferPeerPushBatch(peer.NodeID, ops[1:], "dropped oversized op from push batch")
 		return true
 	}
+
+	wireBody := payload
+	compressed := false
+	var gzBuf *bytes.Buffer
+	if len(payload) >= haPushGzipMinBytes {
+		gzBuf = haMarshalBufferPool.Get().(*bytes.Buffer)
+		gzBuf.Reset()
+		zw := haPushGzipWriterPool.Get().(*gzip.Writer)
+		zw.Reset(gzBuf)
+		_, werr := zw.Write(payload)
+		cerr := zw.Close()
+		zw.Reset(io.Discard)
+		haPushGzipWriterPool.Put(zw)
+		if werr == nil && cerr == nil && gzBuf.Len() > 0 && gzBuf.Len() < len(payload) {
+			wireBody = gzBuf.Bytes()
+			compressed = true
+		} else {
+			putHAMarshalBuffer(gzBuf)
+			gzBuf = nil
+		}
+	}
+	if gzBuf != nil {
+		defer putHAMarshalBuffer(gzBuf)
+	}
+
 	url := strings.TrimRight(peer.BaseURL, "/") + "/api/internal/ha/ops/apply"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(wireBody))
 	if err != nil {
 		return false
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(ProtocolHeader, strconv.Itoa(ProtocolVersion))
+	if compressed {
+		req.Header.Set("Content-Encoding", "gzip")
+	}
 	if secret := strings.TrimSpace(s.ClusterSecret()); secret != "" {
 		req.Header.Set("Authorization", "Bearer "+secret)
 	}
-	if err := s.SignPeerRequest(req); err != nil {
+	if err := s.SignPeerRequestWithBody(req, wireBody); err != nil {
 		log.Printf("[hubcenter][ha] sign push ops to %s: %v", peer.NodeID, err)
 		return false
 	}
@@ -2165,6 +2692,15 @@ func (s *Service) pushOpsToPeer(peer *PeerRuntimeState, ops []*store.HASyncOp) b
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		s.markPeerError(peer.NodeID, fmt.Sprintf("push ops failed: %s", resp.Status))
 		return false
+	}
+	var applyResp struct {
+		CursorSeq int64 `json:"cursor_seq"`
+	}
+	if rawResp, readErr := io.ReadAll(io.LimitReader(resp.Body, 4096)); readErr == nil && len(rawResp) > 0 {
+		_ = json.Unmarshal(rawResp, &applyResp)
+	}
+	if applyResp.CursorSeq > 0 {
+		_ = s.RecordPeerPullAck(ctx, peer.NodeID, applyResp.CursorSeq, ProtocolVersion)
 	}
 	s.updatePeerPushSuccess(peer.NodeID)
 	return true
@@ -2217,12 +2753,15 @@ func (s *Service) updatePeerPushSuccess(nodeID string) {
 		return
 	}
 	now := time.Now().UTC()
+	var recovered bool
+	var hook func(string)
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	peer := s.peers[nodeID]
 	if peer == nil {
+		s.mu.Unlock()
 		return
 	}
+	recovered = !peer.Reachable && peer.unreachableSince != nil
 	peer.Reachable = true
 	peer.LagSeconds = 0
 	peer.LastCheckedAt = &now
@@ -2230,6 +2769,12 @@ func (s *Service) updatePeerPushSuccess(nodeID string) {
 	s.endPeerUnreachableLocked(peer, now)
 	if peer.Backlog == 0 {
 		peer.LastError = ""
+	}
+	hook = s.onPeerRecovered
+	s.mu.Unlock()
+	s.resetPeerPushBackoff(nodeID)
+	if recovered && hook != nil {
+		hook(nodeID)
 	}
 }
 
@@ -2292,14 +2837,22 @@ func (s *Service) ApplyRemoteOps(ctx context.Context, ops []*store.HASyncOp) err
 // type keeps its existing mutation semantics.
 func (s *Service) applyRemoteOpsBatch(ctx context.Context, batch remoteOpBatchStore, ops []*store.HASyncOp) (needsRouteRebuild bool, handled bool, err error) {
 	opIDs := make([]string, 0, len(ops))
-	refs := make([]store.HAEntityKey, 0, len(ops))
 	for _, op := range ops {
 		opIDs = append(opIDs, op.OpID)
-		refs = append(refs, store.HAEntityKey{EntityType: op.EntityType, EntityID: op.EntityID})
 	}
 	appliedSet, lookupErr := batch.AppliedOpIDs(ctx, opIDs)
 	if lookupErr != nil {
 		return false, false, nil
+	}
+	refs := make([]store.HAEntityKey, 0, len(ops))
+	for _, op := range ops {
+		if appliedSet[op.OpID] {
+			continue
+		}
+		refs = append(refs, store.HAEntityKey{EntityType: op.EntityType, EntityID: op.EntityID})
+	}
+	if len(refs) == 0 {
+		return false, true, nil
 	}
 	versions, lookupErr := batch.EntityVersions(ctx, refs)
 	if lookupErr != nil {

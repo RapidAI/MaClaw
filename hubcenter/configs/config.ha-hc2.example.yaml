@@ -8,8 +8,8 @@ ha:
   self_fqdn: hc-2.example.com
   private_key_path: ./data/ha_node_key.pem
   cluster_secret: replace-with-a-long-random-shared-secret
-  sync_interval_seconds: 180
-  push_debounce_seconds: 180
+  sync_interval_seconds: 15
+  push_debounce_seconds: 3
   pull_batch_size: 200
   heartbeat_sync_min_interval_seconds: 600
   history_retention_days: 0.5
