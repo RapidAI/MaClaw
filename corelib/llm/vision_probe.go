@@ -20,6 +20,13 @@ const visionProbeTimeout = 25 * time.Second
 // supported is meaningful only when known is true. A transport failure or an
 // answer that neither describes the image nor refuses it stays unknown.
 func ProbeVision(ctx context.Context, cfg corelib.MaclawLLMConfig) (supported, known bool) {
+	return ProbeVisionWithClient(ctx, cfg, nil)
+}
+
+// ProbeVisionWithClient probes whether cfg's model accepts image inputs using
+// the caller-supplied HTTP client (e.g. a vendor-wrapped OAuth client). A nil
+// client falls back to a default timeout client.
+func ProbeVisionWithClient(ctx context.Context, cfg corelib.MaclawLLMConfig, client *http.Client) (supported, known bool) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -41,7 +48,9 @@ func ProbeVision(ctx context.Context, cfg corelib.MaclawLLMConfig) (supported, k
 			},
 		},
 	}}
-	client := &http.Client{Timeout: visionProbeTimeout}
+	if client == nil {
+		client = &http.Client{Timeout: visionProbeTimeout}
+	}
 	var resp *Response
 	var err error
 	if strings.EqualFold(strings.TrimSpace(cfg.Protocol), "anthropic") {

@@ -382,6 +382,10 @@ type Service struct {
 	// ProbeVision asks whether one provider model accepts an image.
 	// Nil skips detection; MaClawSrv then probes on the first turn that needs it.
 	ProbeVision func(ctx context.Context, cfg corelib.MaclawLLMConfig) (supported, known bool)
+	// ProbeVisionWithClient is an optional variant of ProbeVision that accepts
+	// a vendor-wrapped HTTP client for OAuth/special-transport providers
+	// (WorkBuddy, Qoder, Trae, LobsterAI, Devin, Copilot, etc.).
+	ProbeVisionWithClient func(ctx context.Context, cfg corelib.MaclawLLMConfig, client *http.Client) (supported, known bool)
 	// CloudDesktopAssigned resolves the cloud computer a user's desktop bots
 	// would land on: nil when a user, department, or global assignment names
 	// a cloud server, the resolution error otherwise. A nil hook leaves

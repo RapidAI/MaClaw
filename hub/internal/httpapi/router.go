@@ -490,6 +490,7 @@ func NewRouterWithReadDB(
 	mux.HandleFunc("GET /api/admin/cloud-workspaces/audit/export", requireTenantAdmin(withQueryTimeout(GetCloudWorkspaceAuditExportAdminHandler(cloudWorkspaceSvc), 0)))
 	botSvc := botmgmt.NewService(system)
 	botSvc.ProbeVision = llm.ProbeVision
+	botSvc.ProbeVisionWithClient = llm.ProbeVisionWithClient
 	// Hub starts delegated work and wakes idle bots itself; off only when
 	// an operator sets MACLAW_HUB_BOT_DISPATCH=off.
 	botSvc.MailFileDir = strings.TrimSpace(os.Getenv("MACLAW_HUB_BOT_MAIL_DIR"))

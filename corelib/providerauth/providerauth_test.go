@@ -179,3 +179,31 @@ func TestWrapClientWithAuthReplacesAnthropicAPIKeyHeader(t *testing.T) {
 		t.Fatalf("expected anthropic-beta header")
 	}
 }
+
+func TestApplyAuthHeadersWorkBuddyGlobalAccountContext(t *testing.T) {
+	req, _ := http.NewRequest(http.MethodPost, "https://www.workbuddy.ai/v2/chat/completions", nil)
+	ApplyAuthHeaders(req, Credential{
+		AuthKind:     AuthKindWorkBuddy,
+		Edition:      "global",
+		AccessToken:  "wb-tok-1",
+		RefreshToken: "wb-rt-1",
+		UserID:       "uid-42",
+		EnterpriseID: "ent-9",
+		Domain:       "intl.example",
+	}, "openai")
+	if got := req.Header.Get("Authorization"); got != "Bearer wb-tok-1" {
+		t.Fatalf("Authorization = %q", got)
+	}
+	if got := req.Header.Get("X-User-Id"); got != "uid-42" {
+		t.Fatalf("X-User-Id = %q, want uid-42", got)
+	}
+	if got := req.Header.Get("X-Enterprise-Id"); got != "ent-9" {
+		t.Fatalf("X-Enterprise-Id = %q, want ent-9", got)
+	}
+	if got := req.Header.Get("X-Domain"); got != "intl.example" {
+		t.Fatalf("X-Domain = %q, want intl.example", got)
+	}
+	if got := req.Header.Get("X-Product"); got == "" {
+		t.Fatalf("expected X-Product header for WorkBuddy")
+	}
+}

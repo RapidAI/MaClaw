@@ -204,7 +204,9 @@ func doBotRelayNonStream(r *http.Request, resolved botmgmt.ResolvedTenantLLMProv
 func openBotRelayStream(ctx context.Context, resolved botmgmt.ResolvedTenantLLMProvider, body map[string]any) (*http.Response, error) {
 	client, ep := buildBotRelayClientAndProvider(resolved)
 	cfg := ep.MaclawLLMConfig()
-	if providerauth.IsOAuthKind(resolved.AuthKind) {
+	if resolved.Auth != nil {
+		providerauth.ApplyToMaclawConfig(&cfg, *resolved.Auth)
+	} else if providerauth.IsOAuthKind(resolved.AuthKind) {
 		cfg.AuthType = "oauth"
 	}
 	return corelib.ForwardOpenAICompatStreamRequest(ctx, cfg, body, client)

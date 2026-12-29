@@ -15,6 +15,43 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/workbuddy"
 )
 
+// ApplyToMaclawConfig populates vendor-specific account/device context fields
+// on cfg from cred so vendor transports and header helpers (WorkBuddy, Qoder,
+// Trae, LobsterAI, etc.) carry the full authenticated session identity.
+func ApplyToMaclawConfig(cfg *corelib.MaclawLLMConfig, cred Credential) {
+	if cfg == nil {
+		return
+	}
+	kind := NormalizeAuthKind(cred.AuthKind)
+	if IsOAuthKind(kind) {
+		cfg.AuthType = "oauth"
+	}
+	if tok := cred.EffectiveAccessToken(); tok != "" && strings.TrimSpace(cfg.Key) == "" {
+		cfg.Key = tok
+	}
+	switch kind {
+	case AuthKindWorkBuddy:
+		profile := workbuddyProfileForEdition(cred.Edition, cfg.URL)
+		cfg.WorkBuddyOrigin = profile.Origin
+		cfg.WorkBuddyUserID = strings.TrimSpace(cred.UserID)
+		cfg.WorkBuddyEnterpriseID = strings.TrimSpace(cred.EnterpriseID)
+		cfg.WorkBuddyDomain = strings.TrimSpace(cred.Domain)
+		cfg.WorkBuddyRefreshToken = strings.TrimSpace(cred.RefreshToken)
+	case AuthKindQoder:
+		cfg.QoderMachineID = strings.TrimSpace(cred.MachineID)
+		cfg.QoderUserID = strings.TrimSpace(cred.UserID)
+	case AuthKindTrae:
+		cfg.TraeMachineID = strings.TrimSpace(cred.MachineID)
+		cfg.TraeDeviceID = strings.TrimSpace(cred.DeviceID)
+		cfg.TraeUserID = strings.TrimSpace(cred.UserID)
+		cfg.TraeRefreshToken = strings.TrimSpace(cred.RefreshToken)
+	case AuthKindLobsterAI:
+		cfg.LobsterAISessionUUID = strings.TrimSpace(cred.SessionUUID)
+		cfg.LobsterAIFirstKeyfrom = strings.TrimSpace(cred.FirstKeyfrom)
+		cfg.LobsterAIUserID = strings.TrimSpace(cred.UserID)
+	}
+}
+
 // PrepareHTTPClient wraps base with any vendor-specific HTTP RoundTripper
 // required by cred (Devin/Windsurf protobuf, Qoder signed /algo, Trae SOLO,
 // LobsterAI rewrite, WorkBuddy headers).
@@ -28,6 +65,7 @@ func PrepareHTTPClient(base *http.Client, cred Credential, apiURL string) *http.
 		Key:      cred.EffectiveAccessToken(),
 		AuthType: "oauth",
 	}
+	ApplyToMaclawConfig(&cfg, cred)
 	switch kind {
 	case AuthKindDevin:
 		return windsurf.WrapClient(base)
@@ -99,11 +137,13 @@ func ApplyAuthHeaders(req *http.Request, cred Credential, protocol string) {
 			AuthType:     "oauth",
 		})
 	case AuthKindWorkBuddy:
-		workbuddy.ApplyHeaders(req.Header, corelib.MaclawLLMConfig{
+		wbCfg := corelib.MaclawLLMConfig{
 			URL:      req.URL.String(),
 			Key:      token,
 			AuthType: "oauth",
-		})
+		}
+		ApplyToMaclawConfig(&wbCfg, cred)
+		workbuddy.ApplyHeaders(req.Header, wbCfg)
 	}
 }
 

@@ -2,6 +2,7 @@ package botmgmt
 
 import (
 	"context"
+	"net/http"
 	"strings"
 	"time"
 
@@ -61,8 +62,28 @@ func visionOverride(raw string) string {
 	}
 }
 
+func (s *Service) runVisionProbe(ctx context.Context, cfg corelib.MaclawLLMConfig, authCred *providerauth.Credential) (bool, bool) {
+	if s == nil {
+		return false, false
+	}
+	if authCred != nil && providerauth.IsOAuthKind(authCred.AuthKind) {
+		providerauth.ApplyToMaclawConfig(&cfg, *authCred)
+		if s.ProbeVisionWithClient != nil {
+			client := providerauth.WrapClientWithAuth(&http.Client{Timeout: 30 * time.Second}, *authCred, cfg.Protocol, cfg.URL)
+			return s.ProbeVisionWithClient(ctx, cfg, client)
+		}
+	}
+	if s.ProbeVision != nil {
+		return s.ProbeVision(ctx, cfg)
+	}
+	if s.ProbeVisionWithClient != nil {
+		return s.ProbeVisionWithClient(ctx, cfg, nil)
+	}
+	return false, false
+}
+
 func (s *Service) probeProviderInputs(ctx context.Context, tenantID string, inputs []LLMProviderInput, roles *LLMRoles) []visionProbeResult {
-	if s == nil || s.ProbeVision == nil || len(inputs) == 0 {
+	if s == nil || (s.ProbeVision == nil && s.ProbeVisionWithClient == nil) || len(inputs) == 0 {
 		return nil
 	}
 	stored := map[string]llmProvider{}
@@ -84,19 +105,30 @@ func (s *Service) probeProviderInputs(ctx context.Context, tenantID string, inpu
 		key := strings.TrimSpace(in.Key)
 		id := strings.TrimSpace(in.ID)
 		authKind := providerauth.NormalizeAuthKind(in.AuthKind)
+		var authCred *providerauth.Credential
 		if key == "" && strings.TrimSpace(in.ManualAccessToken) != "" {
 			key = strings.TrimSpace(in.ManualAccessToken)
 		}
-		if key == "" && strings.TrimSpace(in.LoginSessionID) != "" && s.oauthLoginManager() != nil {
+		if strings.TrimSpace(in.LoginSessionID) != "" && s.oauthLoginManager() != nil {
 			if completed, err := s.oauthLoginManager().PeekCredential(in.LoginSessionID); err == nil {
-				key = completed.Credential.EffectiveAccessToken()
+				c := completed.Credential
+				authCred = &c
+				if key == "" {
+					key = c.EffectiveAccessToken()
+				}
 			}
+		}
+		if authCred == nil && stored[id].Auth != nil {
+			authCred = stored[id].Auth.Clone()
 		}
 		if key == "" {
 			key = stored[id].Key
 			if authKind == providerauth.AuthKindAPIKey && providerauth.IsOAuthKind(stored[id].AuthKind) {
 				authKind = providerauth.NormalizeAuthKind(stored[id].AuthKind)
 			}
+		}
+		if authCred == nil && providerauth.IsOAuthKind(authKind) && key != "" {
+			authCred = &providerauth.Credential{AuthKind: authKind, Edition: strings.TrimSpace(in.Edition), AccessToken: key}
 		}
 		cfg := corelib.MaclawLLMConfig{
 			URL:          strings.TrimRight(strings.TrimSpace(in.URL), "/"),
@@ -113,7 +145,7 @@ func (s *Service) probeProviderInputs(ctx context.Context, tenantID string, inpu
 		}
 		for _, model := range visionModelsFor(id, strings.TrimSpace(in.Model), *roles) {
 			cfg.Model = model
-			supported, known := s.ProbeVision(ctx, cfg)
+			supported, known := s.runVisionProbe(ctx, cfg, authCred)
 			out = append(out, visionProbeResult{
 				ID: id, URL: cfg.URL, Model: model, Supported: supported, Known: known,
 				DetectedAt: s.now().UTC().Format(time.RFC3339),
@@ -245,13 +277,19 @@ func (s *Service) ProbeOneLLMProvider(ctx context.Context, tenantID, id, model s
 	if model == "" {
 		model = found.Model
 	}
-	if s.ProbeVision == nil {
+	if s.ProbeVision == nil && s.ProbeVisionWithClient == nil {
 		return viewOf(rec), nil
 	}
 	probeKey := found.Key
+	probeAuth := found.Auth.Clone()
 	if providerauth.IsOAuthKind(found.AuthKind) {
-		if resolved, rErr := s.ResolveTenantLLMProvider(ctx, tenantID, id, false, ""); rErr == nil && strings.TrimSpace(resolved.Key) != "" {
-			probeKey = resolved.Key
+		if resolved, rErr := s.ResolveTenantLLMProvider(ctx, tenantID, id, false, ""); rErr == nil {
+			if strings.TrimSpace(resolved.Key) != "" {
+				probeKey = resolved.Key
+			}
+			if resolved.Auth != nil {
+				probeAuth = resolved.Auth.Clone()
+			}
 		}
 	}
 	probeCfg := corelib.MaclawLLMConfig{
@@ -260,7 +298,7 @@ func (s *Service) ProbeOneLLMProvider(ctx context.Context, tenantID, id, model s
 	if providerauth.IsOAuthKind(found.AuthKind) {
 		probeCfg.AuthType = "oauth"
 	}
-	supported, known := s.ProbeVision(ctx, probeCfg)
+	supported, known := s.runVisionProbe(ctx, probeCfg, probeAuth)
 	if !known {
 		return viewOf(rec), nil
 	}
