@@ -442,6 +442,7 @@ func (s *Service) parkMachineConditionCommitment(db *SQLiteStore, lease WorkerLe
 	// self-check wait the machine condition uses, instead of a person wait
 	// that only a typed answer could wake.
 	askedQuestion := s.askQuestionOfRun(run)
+	notifyConditionWait := !s.runHasVisibleAssistantReply(run)
 	if isCommitmentDesktopBusyQuestion(askedQuestion) || runDesktopBusy(run, askedQuestion) {
 		c, err := db.GetCommitment(ctx, lease.CommitmentID)
 		if err != nil {
@@ -450,7 +451,7 @@ func (s *Service) parkMachineConditionCommitment(db *SQLiteStore, lease WorkerLe
 		if c.Status != CommitmentStatusWaiting || c.WaitReason != CommitmentWaitUserInput {
 			return
 		}
-		s.parkDesktopBusyCommitment(ctx, db, lease, c, blocker)
+		s.parkDesktopBusyCommitment(ctx, db, lease, c, blocker, notifyConditionWait)
 		return
 	}
 	// A run that failed because the LLM API key or OAuth access token was
@@ -464,7 +465,7 @@ func (s *Service) parkMachineConditionCommitment(db *SQLiteStore, lease WorkerLe
 		if c.Status != CommitmentStatusWaiting || (c.WaitReason != CommitmentWaitManualReview && c.WaitReason != CommitmentWaitUserInput) {
 			return
 		}
-		s.parkLLMCredentialCommitment(ctx, db, lease, c, blocker)
+		s.parkLLMCredentialCommitment(ctx, db, lease, c, blocker, notifyConditionWait)
 		return
 	}
 	// A run that stopped because the bot's remote desktop machine was
@@ -478,7 +479,7 @@ func (s *Service) parkMachineConditionCommitment(db *SQLiteStore, lease WorkerLe
 		if c.Status != CommitmentStatusWaiting || (c.WaitReason != CommitmentWaitUserInput && c.WaitReason != CommitmentWaitManualReview) {
 			return
 		}
-		s.parkDesktopOfflineCommitment(ctx, db, lease, c, blocker)
+		s.parkDesktopOfflineCommitment(ctx, db, lease, c, blocker, notifyConditionWait)
 		return
 	}
 	if blocker == "" || !commitmentMachineBlockers[blocker] {
@@ -498,10 +499,24 @@ func (s *Service) parkMachineConditionCommitment(db *SQLiteStore, lease WorkerLe
 	question := "这一步在等那台机器（你那边的机器现在够不到）。我会自己复查，机器回来就接着做。"
 	instanceID, _ := db.InstanceIDForSession(ctx, c.TenantID, c.UserID, c.SessionID)
 	target := strings.TrimSpace(run.Metadata[CommitmentMachineTargetKey])
-	s.parkConditionCommitment(ctx, db, lease, c, CommitmentConditionMachine, question, "", "machine_wait_started",
+	s.parkConditionCommitment(ctx, db, lease, c, CommitmentConditionMachine, question, "", "machine_wait_started", notifyConditionWait,
 		func() (int, bool, error) {
 			return s.ScheduleMachineCheck(ctx, c.ID, blocker, instanceID, target)
 		})
+}
+
+func (s *Service) runHasVisibleAssistantReply(run *Run) bool {
+	if run == nil || s.store == nil {
+		return false
+	}
+	if strings.TrimSpace(run.SessionID) == "" || strings.TrimSpace(run.AssistantMessageID) == "" {
+		return false
+	}
+	msg, err := s.store.GetMessage(run.SessionID, run.AssistantMessageID)
+	if err != nil {
+		return false
+	}
+	return strings.TrimSpace(msg.Content) != ""
 }
 
 // parkConditionCommitment is the one path a self-checking condition wait
@@ -509,7 +524,7 @@ func (s *Service) parkMachineConditionCommitment(db *SQLiteStore, lease WorkerLe
 // and fall back to asking the person when the check cannot be planned or
 // the checks ran out. Machine and desktop-busy waits differ only in the
 // check they schedule and the wording they show.
-func (s *Service) parkConditionCommitment(ctx context.Context, db *SQLiteStore, lease WorkerLease, c Commitment, kind, question, fallbackQuestion, eventType string, schedule func() (int, bool, error)) {
+func (s *Service) parkConditionCommitment(ctx context.Context, db *SQLiteStore, lease WorkerLease, c Commitment, kind, question, fallbackQuestion, eventType string, notify bool, schedule func() (int, bool, error)) {
 	nextAction := commitmentNextActionForProjection(CommitmentStatusWaiting, CommitmentWaitRecheck)
 	if err := db.SetCommitmentWait(ctx, c.ID, lease.ExecutionEpoch, CommitmentWaitRecheck, nextAction, question); err != nil {
 		log.Printf("[commitment] %s wait commitment=%s failed: %v", kind, c.ID, err)
@@ -530,8 +545,10 @@ func (s *Service) parkConditionCommitment(ctx context.Context, db *SQLiteStore, 
 	}
 	log.Printf("[commitment] %s wait planned commitment=%s attempt=%d", kind, c.ID, attempt)
 	_ = db.AppendCommitmentEvent(ctx, c.ID, eventType, "maclawsrv", `{"kind":`+quoteJSON(kind)+`,"attempt":`+strconv.Itoa(attempt)+`}`)
-	if updated, gerr := db.GetCommitment(ctx, c.ID); gerr == nil {
-		s.queueConditionWaitNotice(ctx, db, updated, kind)
+	if notify {
+		if updated, gerr := db.GetCommitment(ctx, c.ID); gerr == nil {
+			s.queueConditionWaitNotice(ctx, db, updated, kind)
+		}
 	}
 }
 
@@ -714,10 +731,10 @@ func runDesktopBusy(run *Run, question string) bool {
 // condition wait and plans the first check. When the checks run out (or
 // cannot be planned) the person is asked in their own words with the
 // suggested resume answer, instead of leaving the duty waiting for a button.
-func (s *Service) parkDesktopBusyCommitment(ctx context.Context, db *SQLiteStore, lease WorkerLease, c Commitment, blocker string) {
+func (s *Service) parkDesktopBusyCommitment(ctx context.Context, db *SQLiteStore, lease WorkerLease, c Commitment, blocker string, notify bool) {
 	question := "这一步在等你先用完桌面（你正在用这个桌面）。我会自己复查，桌面空出来就接着做。"
 	instanceID, _ := db.InstanceIDForSession(ctx, c.TenantID, c.UserID, c.SessionID)
-	s.parkConditionCommitment(ctx, db, lease, c, CommitmentConditionDesktopBusy, question, CommitmentDesktopBusyFallbackAsk, "desktop_busy_wait_started",
+	s.parkConditionCommitment(ctx, db, lease, c, CommitmentConditionDesktopBusy, question, CommitmentDesktopBusyFallbackAsk, "desktop_busy_wait_started", notify,
 		func() (int, bool, error) {
 			return s.ScheduleDesktopBusyCheck(ctx, c.ID, blocker, instanceID)
 		})
@@ -842,10 +859,10 @@ func isLLMCredentialFailureRun(run *Run, askedQuestion string) bool {
 	return isLLMCredentialFailureText(run.Error) || isLLMCredentialFailureText(askedQuestion)
 }
 
-func (s *Service) parkDesktopOfflineCommitment(ctx context.Context, db *SQLiteStore, lease WorkerLease, c Commitment, blocker string) {
+func (s *Service) parkDesktopOfflineCommitment(ctx context.Context, db *SQLiteStore, lease WorkerLease, c Commitment, blocker string, notify bool) {
 	question := "远程桌面暂时连不上，我会自己复查，桌面恢复在线后自动接着做。"
 	instanceID, _ := db.InstanceIDForSession(ctx, c.TenantID, c.UserID, c.SessionID)
-	s.parkConditionCommitment(ctx, db, lease, c, CommitmentConditionDesktopOffline, question, CommitmentDesktopOfflineFallbackAsk, "desktop_offline_wait_started",
+	s.parkConditionCommitment(ctx, db, lease, c, CommitmentConditionDesktopOffline, question, CommitmentDesktopOfflineFallbackAsk, "desktop_offline_wait_started", notify,
 		func() (int, bool, error) {
 			return s.ScheduleDesktopOfflineCheck(ctx, c.ID, blocker, instanceID)
 		})
@@ -912,10 +929,10 @@ func commitmentDesktopOfflineRecheckDelay(attempt int) time.Duration {
 	}
 }
 
-func (s *Service) parkLLMCredentialCommitment(ctx context.Context, db *SQLiteStore, lease WorkerLease, c Commitment, blocker string) {
+func (s *Service) parkLLMCredentialCommitment(ctx context.Context, db *SQLiteStore, lease WorkerLease, c Commitment, blocker string, notify bool) {
 	question := "模型服务凭证暂时失效，凭证恢复或客户端重新登录后会自动接着做。"
 	instanceID, _ := db.InstanceIDForSession(ctx, c.TenantID, c.UserID, c.SessionID)
-	s.parkConditionCommitment(ctx, db, lease, c, CommitmentConditionLLMCredential, question, CommitmentLLMCredentialFallbackAsk, "llm_credential_wait_started",
+	s.parkConditionCommitment(ctx, db, lease, c, CommitmentConditionLLMCredential, question, CommitmentLLMCredentialFallbackAsk, "llm_credential_wait_started", notify,
 		func() (int, bool, error) {
 			return s.ScheduleLLMCredentialCheck(ctx, c.ID, blocker, instanceID)
 		})
@@ -1585,7 +1602,7 @@ func newestAssistantQuestion(msgs []Message) string {
 // user-facing commitments merely because they have their own run row.
 func (s *Service) shadowAttachCommitmentForContinuationRun(ctx context.Context, meta map[string]string, run Run) bool {
 	commitmentID := strings.TrimSpace(meta["commitment_id"])
-	sourceRunID := strings.TrimSpace(meta["source_run_id"])
+	sourceRunID := firstNonEmpty(strings.TrimSpace(meta["source_run_id"]), strings.TrimSpace(meta["outcome_parent"]))
 	if commitmentID == "" && sourceRunID == "" {
 		return false
 	}
@@ -2270,6 +2287,11 @@ func commitmentNotificationText(store Store, c Commitment, run *Run) string {
 			if text := strings.TrimSpace(msg.Content); text != "" {
 				return text
 			}
+			if msg.Metadata != nil {
+				if text := strings.TrimSpace(msg.Metadata["outcome_results"]); text != "" && !strings.EqualFold(text, commitmentSilentToken) {
+					return text
+				}
+			}
 		}
 	}
 	switch c.Status {
@@ -2283,9 +2305,18 @@ func commitmentNotificationText(store Store, c Commitment, run *Run) string {
 			if strings.TrimSpace(c.OpenQuestion) != "" {
 				return strings.TrimSpace(c.OpenQuestion)
 			}
-			return "任务还需要你的输入才能继续。"
+			if strings.TrimSpace(c.ProgressSummary) != "" {
+				return strings.TrimSpace(c.ProgressSummary)
+			}
+			return ""
 		case CommitmentWaitManualReview:
-			return "任务需要你确认后再继续。"
+			if strings.TrimSpace(c.OpenQuestion) != "" {
+				return strings.TrimSpace(c.OpenQuestion)
+			}
+			if blocker := humanizeManualReviewBlocker(c.Blocker); blocker != "" {
+				return blocker
+			}
+			return ""
 		case CommitmentWaitWorkerOffline:
 			return commitmentWaitingWorkerOfflineText
 		}

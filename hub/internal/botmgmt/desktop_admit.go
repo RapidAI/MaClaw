@@ -1235,9 +1235,13 @@ func (s *Service) watchAdmittedDesktopRun(job admittedDesktopFollow, state *desk
 			)
 		}
 		s.rememberDesktopRunProgress(state, view)
+		bodyErr := view.Error
+		if strings.EqualFold(strings.TrimSpace(view.Status), "cancelled") {
+			bodyErr = ""
+		}
 		body := desktopCommandBody{
 			Text:        view.Message.Content,
-			Error:       view.Error,
+			Error:       bodyErr,
 			Handoff:     view.DesktopHandoff,
 			Attention:   view.AttentionReason,
 			Metadata:    desktopSettleMeta(view.Message.Metadata, view.Metadata),
@@ -1269,7 +1273,7 @@ func (s *Service) watchAdmittedDesktopRun(job admittedDesktopFollow, state *desk
 		// the run's own error only says that it stopped. The reason is read
 		// before the settle, because the settle overwrites it.
 		recorded := s.desktopRunRecordedReason(job.TenantID, job.UserID, job.BotID, job.RunID)
-		body.CallErr = desktopTerminalMiss(job.RunID, view.Status, body.Text, desktopRunEffectiveReason(recorded, view.Error), body.Handoff)
+		body.CallErr = desktopTerminalMiss(job.RunID, view.Status, body.Text, desktopRunEffectiveReason(recorded, bodyErr), body.Handoff)
 		body.DesktopUser = job.DesktopUser
 		reply, settleErr := s.settleDesktopCommand(job.TenantID, job.UserID, job.BotID, job.InstanceID, job.Novnc, job.Opened, body)
 		// A delegated worker run reports to its router (notify_main /
@@ -1967,9 +1971,13 @@ func (s *Service) readmitDesktopRun(ctx context.Context, tenantID, userID, botID
 	if watchErr != nil {
 		novnc = ""
 	}
+	bodyErr := view.Error
+	if strings.EqualFold(strings.TrimSpace(view.Status), "cancelled") {
+		bodyErr = ""
+	}
 	body := desktopCommandBody{
 		Text:        view.Message.Content,
-		Error:       view.Error,
+		Error:       bodyErr,
 		Handoff:     view.DesktopHandoff,
 		Attention:   view.AttentionReason,
 		Metadata:    desktopSettleMeta(view.Message.Metadata, view.Metadata),
@@ -1977,7 +1985,7 @@ func (s *Service) readmitDesktopRun(ctx context.Context, tenantID, userID, botID
 		Waiting:     strings.TrimSpace(view.Message.Metadata["client_message_id"]) != "",
 		Turn:        desktopTurnOf(view.Message.Metadata["client_message_id"], runID),
 	}
-	body.CallErr = desktopTerminalMiss(runID, view.Status, body.Text, view.Error, body.Handoff)
+	body.CallErr = desktopTerminalMiss(runID, view.Status, body.Text, bodyErr, body.Handoff)
 	body.DesktopUser = s.admittedDesktopUser(tenantID, userID, botID, runID)
 	// Settling is claimed, not repeated. The caller polls again whenever the
 	// answer was lost, and the desktop bookkeeping inside settle does not

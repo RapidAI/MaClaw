@@ -1242,10 +1242,24 @@ func desktopRunContinueSendDefault(ctx context.Context, svc *agentservice.Servic
 		return fmt.Errorf("cannot continue this run")
 	}
 	prompt := desktopRunContinuePrompt(status, blocker, plan)
+	meta := map[string]string{
+		"outcome_parent": runID,
+		"outcome_tried":  blocker,
+		"control_input":  "true",
+		"bot_task":       desktopControlTaskLabel("continue", plan),
+	}
+	if parentRunID := strings.TrimSpace(runID); parentRunID != "" {
+		meta["source_run_id"] = parentRunID
+		if parent, err := svc.GetRun(ctx, p, instanceID, parentRunID); err == nil && parent != nil {
+			if botID := strings.TrimSpace(parent.Metadata["bot_id"]); botID != "" {
+				meta["bot_id"] = botID
+			}
+		}
+	}
 	_, run, err := svc.SendMessageAsync(ctx, p, instanceID, agentservice.SendMessageInput{
 		Content:   prompt,
 		SessionID: sessionID,
-		Metadata:  map[string]string{"outcome_parent": runID, "outcome_tried": blocker, "control_input": "true", "bot_task": desktopControlTaskLabel("continue", plan)},
+		Metadata:  meta,
 	})
 	if err != nil {
 		return err

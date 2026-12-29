@@ -14,6 +14,7 @@ const NAMED_FILLERS = new Set([
 ]);
 
 const EMPTY_RUN_FILLER = /^run \S+ ended as \S+ without a result$/;
+const CANCEL_ERROR_TEXT = /^(?:(?:run\s+)?cancell?ed(?:\b.*)?|.*context canceled.*|cancellation requested)$/i;
 
 // Same working-row rule the desktop page already uses. Not a new verb list.
 // Same closed site list as corelib/desktopbot ActivitySites.
@@ -39,6 +40,12 @@ export type VisibleDesktopView = {
     notify: boolean;
 };
 
+export function isDesktopBotCancellation(text: string): boolean {
+    const value = (text || '').trim();
+    if (!value) return false;
+    return CANCEL_ERROR_TEXT.test(value);
+}
+
 export function isDesktopBotFiller(text: string): boolean {
     const value = (text || '').trim();
     if (!value) return false;
@@ -62,7 +69,7 @@ export function visibleDesktopTurn(input: VisibleDesktopInput): VisibleDesktopVi
     const send = (input.sendToUser || '').trim();
     const sentence = send && !isDesktopBotFiller(send) ? send : '';
     const error = (input.error || '').trim();
-    const failed = sentence === '' && error !== '' && !isDesktopBotFiller(error);
+    const failed = sentence === '' && error !== '' && !isDesktopBotFiller(error) && !isDesktopBotCancellation(error);
     return {
         sentence: failed ? error : sentence,
         bubble: sentence !== '' || failed,

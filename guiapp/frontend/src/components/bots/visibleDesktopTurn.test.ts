@@ -58,6 +58,20 @@ describe('desktop-bot single exit', () => {
         expect(stored).not.toContain('后台没有返回结果');
     });
 
+    it('drops raw cancellation errors on superseded/cancelled runs instead of showing a cancel bubble', () => {
+        for (const errText of ['cancelled', 'run cancelled', 'run cancelled: cancelled', 'cancelled during LLM retry', 'cancelled runtime event sink: context canceled', 'context canceled']) {
+            const view = visibleDesktopTurn({ error: errText });
+            expect(view.bubble).toBe(false);
+            expect(view.failed).toBe(false);
+            expect(view.sentence).toBe('');
+        }
+        // Real errors still surface.
+        const real = visibleDesktopTurn({ error: 'browser broke' });
+        expect(real.bubble).toBe(true);
+        expect(real.failed).toBe(true);
+        expect(real.sentence).toBe('browser broke');
+    });
+
     it('drops a placeholder question that only carries an input type', () => {
         pending('desktop-bot-filler-ask');
         handleDesktopBotResult({

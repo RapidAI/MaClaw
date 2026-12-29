@@ -47,6 +47,16 @@ var namedFillers = map[string]struct{}{
 
 var emptyRunFiller = regexp.MustCompile(`^run \S+ ended as \S+ without a result$`)
 
+var cancelErrorTextRe = regexp.MustCompile(`(?i)^(?:(?:run\s+)?cancell?ed(?:\b.*)?|.*context canceled.*|cancellation requested)$`)
+
+// IsCancellationText reports a bare/internal cancellation error string (e.g.
+// "cancelled", "run cancelled", "cancelled during LLM retry", "context canceled")
+// emitted when a superseded or user-stopped run ends. Such strings are normal
+// control-flow endings, not user-facing failure bubbles.
+func IsCancellationText(text string) bool {
+	return cancelErrorTextRe.MatchString(strings.TrimSpace(text))
+}
+
 // activityPhrase matches the working row. Typed text, a tool name, and model
 // thinking do not. The blocked phrases are the row's own words, not steps.
 var activityPhrase = regexp.MustCompile(`^正在\p{Han}{2,6}(?: (` + strings.Join(ActivitySites, "|") + `))?$`)

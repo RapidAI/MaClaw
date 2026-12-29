@@ -449,7 +449,7 @@ func (a *App) emitDesktopBotDelivery(owner string, item desktopBotDelivery) bool
 	}
 	if failed {
 		errText := strings.TrimSpace(item.Error)
-		if errText != "" && !desktopbot.Filler(errText) {
+		if errText != "" && !desktopbot.Filler(errText) && !(item.Status == "cancelled" && desktopbot.IsCancellationText(errText)) {
 			payload["error"] = errText
 		}
 	}

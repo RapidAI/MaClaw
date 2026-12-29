@@ -1,8 +1,10 @@
 package guiapp
 
 import (
+	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"strings"
 
 	"github.com/RapidAI/CodeClaw/corelib/agent"
 )
@@ -56,11 +58,40 @@ func (h *IMMessageHandler) toolOffice(args map[string]interface{}) string {
 		return agent.ToolWritePPTX(args)
 	case "preview_pptx":
 		return agent.ToolPreviewPPTX(args)
+	case "import_ppt_template", "register_ppt_template":
+		return h.toolImportPPTTemplate(args)
 	case "write_docx", "generate_docx", "write_word", "generate_word":
 		return agent.ToolWriteDocx(args)
 	default:
-		return fmt.Sprintf("未知的 office action: %q。支持的 action: generate_pdf, read_document, read_doc, read_docx, read_pdf, read_excel, write_excel, read_pptx, write_pptx, write_docx, preview_pptx", action)
+		return fmt.Sprintf("未知的 office action: %q。支持的 action: generate_pdf, read_document, read_doc, read_docx, read_pdf, read_excel, write_excel, read_pptx, write_pptx, write_docx, preview_pptx, import_ppt_template", action)
 	}
+}
+
+func (h *IMMessageHandler) toolImportPPTTemplate(args map[string]interface{}) string {
+	if h == nil || h.app == nil {
+		return "office failed: 当前运行环境不支持导入 PPT 模板（请改用 MaClaw GUI 客户端）"
+	}
+	filePath := strings.TrimSpace(stringVal(args, "file_path"))
+	if filePath == "" {
+		return "office failed: import_ppt_template 需要提供 file_path（.pptx 文件路径）"
+	}
+	lang := strings.TrimSpace(stringVal(args, "lang"))
+	if lang == "" {
+		lang = h.app.CurrentLanguage
+	}
+	card, err := h.app.ImportPPTStyle(filePath, lang)
+	if err != nil {
+		return "office failed: " + err.Error()
+	}
+	payload := map[string]interface{}{
+		"id":       card.ID,
+		"label":    card.Label,
+		"summary":  card.Summary,
+		"keywords": card.Keywords,
+		"usage":    fmt.Sprintf(`已注册为导入模板 id=%q，后续直接调用 office(action="write_pptx", data={"theme":%q, ...}) 即可套版。`, card.ID, card.ID),
+	}
+	raw, _ := json.Marshal(payload)
+	return string(raw)
 }
 
 func runtimeContextTokensFromToolArgs(args map[string]interface{}) int {

@@ -641,3 +641,133 @@ func TestConditionWaitNoticeIsQueuedOnce(t *testing.T) {
 		t.Fatalf("condition_kind = %q, want %q", payload["condition_kind"], CommitmentConditionDesktopBusy)
 	}
 }
+
+func TestParkConditionWaitSkipsBoilerplateNoticeWhenRunAlreadyReplied(t *testing.T) {
+	ctx := context.Background()
+	store, svc, p, inst, sess := newMachineWaitFixture(t)
+	c := createMachineWaitCommitment(t, store, p, sess.ID)
+	epoch, err := store.BeginExecution(ctx, c.ID, "run_visible_reply", "maclawsrv", "worker-1", 5*time.Minute)
+	if err != nil {
+		t.Fatalf("BeginExecution: %v", err)
+	}
+	lease := WorkerLease{LeaseID: "lease_visible", CommitmentID: c.ID, RunID: "run_visible_reply", ExecutionEpoch: epoch, WorkerType: "maclawsrv"}
+	if err := store.SetCommitmentWait(ctx, c.ID, lease.ExecutionEpoch, CommitmentWaitUserInput, "waiting", "测试机掉线"); err != nil {
+		t.Fatalf("SetCommitmentWait: %v", err)
+	}
+	msg := Message{
+		ID:         "msg_asst_visible",
+		SessionID:  sess.ID,
+		TenantID:   p.TenantID,
+		UserID:     p.UserID,
+		InstanceID: inst.ID,
+		Role:       "assistant",
+		Content:    "安装包已构建好，但测试机掉线，我安排了每 10 分钟检查一次，恢复后自动重装。",
+	}
+	if err := store.SaveMessage(msg); err != nil {
+		t.Fatalf("SaveMessage: %v", err)
+	}
+	run := &Run{
+		ID:                 "run_visible_reply",
+		TenantID:           p.TenantID,
+		UserID:             p.UserID,
+		InstanceID:         inst.ID,
+		SessionID:          sess.ID,
+		AssistantMessageID: msg.ID,
+		Status:             RunStatusSucceeded,
+		Metadata: map[string]string{
+			"outcome_blocker":          "person_machine",
+			CommitmentMachineTargetKey: "172.17.0.2:5555",
+		},
+	}
+	svc.parkMachineConditionCommitment(store, lease, run)
+
+	after, err := store.GetCommitment(ctx, c.ID)
+	if err != nil {
+		t.Fatalf("GetCommitment: %v", err)
+	}
+	if after.Status != CommitmentStatusWaiting || after.WaitReason != CommitmentWaitRecheck {
+		t.Fatalf("commitment state = %s/%s, want waiting/recheck", after.Status, after.WaitReason)
+	}
+	var count int
+	if err := store.db.QueryRowContext(ctx, "SELECT COUNT(1) FROM notification_outbox WHERE id=?", "notice:condition-wait:"+c.ID+":"+CommitmentConditionMachine).Scan(&count); err != nil {
+		t.Fatalf("query outbox: %v", err)
+	}
+	if count != 0 {
+		t.Fatalf("redundant condition wait notice queued %d times, want 0 when run already replied", count)
+	}
+}
+
+func TestShadowAttachContinuationRunMatchesOutcomeParent(t *testing.T) {
+	ctx := context.Background()
+	store, svc, p, inst, sess := newMachineWaitFixture(t)
+	c := createMachineWaitCommitment(t, store, p, sess.ID)
+	epoch, err := store.BeginExecution(ctx, c.ID, "run_parent_1", "maclawsrv", "worker-1", 5*time.Minute)
+	if err != nil {
+		t.Fatalf("BeginExecution parent: %v", err)
+	}
+	lease, err := store.ActiveLeaseForRun(ctx, "run_parent_1")
+	if err != nil {
+		t.Fatalf("ActiveLeaseForRun parent: %v", err)
+	}
+	if err := store.FinishExecutionLease(ctx, lease.LeaseID, epoch, string(RunStatusSucceeded), TaskOutcomeDone, ""); err != nil {
+		t.Fatalf("FinishExecutionLease parent: %v", err)
+	}
+	child := Run{
+		ID:         "run_child_continue",
+		TenantID:   p.TenantID,
+		UserID:     p.UserID,
+		InstanceID: inst.ID,
+		SessionID:  sess.ID,
+		Metadata: map[string]string{
+			"outcome_parent": "run_parent_1",
+			"control_input":  "true",
+			"bot_task":       "自动继续上一步",
+		},
+	}
+	if attached := svc.shadowAttachCommitmentForContinuationRun(ctx, child.Metadata, child); !attached {
+		t.Fatalf("expected outcome_parent continuation run to attach to parent commitment")
+	}
+	got, err := store.CommitmentForRun(ctx, child.ID)
+	if err != nil {
+		t.Fatalf("CommitmentForRun(child): %v", err)
+	}
+	if got.ID != c.ID {
+		t.Fatalf("child commitment = %s, want parent %s", got.ID, c.ID)
+	}
+}
+
+func TestCommitmentNotificationTextUsesOutcomeResultsAndSuppressesZeroInfoWaitingFiller(t *testing.T) {
+	store, _, p, inst, sess := newMachineWaitFixture(t)
+	msgWithOutcome := Message{
+		ID:         "msg_outcome_only",
+		SessionID:  sess.ID,
+		TenantID:   p.TenantID,
+		UserID:     p.UserID,
+		InstanceID: inst.ID,
+		Role:       "assistant",
+		Content:    "",
+		Metadata: map[string]string{
+			"send_to_user":    "",
+			"outcome_results": "APK 已构建完成，但测试机仍离线，已挂每 10 分钟检查。",
+		},
+	}
+	if err := store.SaveMessage(msgWithOutcome); err != nil {
+		t.Fatalf("SaveMessage: %v", err)
+	}
+	c := Commitment{Status: CommitmentStatusWaiting, WaitReason: CommitmentWaitUserInput}
+	run := &Run{SessionID: sess.ID, AssistantMessageID: msgWithOutcome.ID}
+	if got := commitmentNotificationText(store, c, run); got != "APK 已构建完成，但测试机仍离线，已挂每 10 分钟检查。" {
+		t.Fatalf("got %q, want outcome_results text", got)
+	}
+
+	// When there is no assistant text, no outcome_results, and no OpenQuestion,
+	// waiting_user_input and manual_review must return empty instead of zero-info filler.
+	emptyRun := &Run{SessionID: sess.ID}
+	if got := commitmentNotificationText(store, c, emptyRun); got != "" {
+		t.Fatalf("empty waiting_user_input got %q, want empty", got)
+	}
+	manual := Commitment{Status: CommitmentStatusWaiting, WaitReason: CommitmentWaitManualReview}
+	if got := commitmentNotificationText(store, manual, emptyRun); got != "" {
+		t.Fatalf("empty manual_review got %q, want empty", got)
+	}
+}

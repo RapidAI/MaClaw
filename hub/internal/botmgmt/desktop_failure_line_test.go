@@ -4,6 +4,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"github.com/RapidAI/CodeClaw/corelib/desktopbot"
 )
 
 // A failed run with nothing of its own on the sentence still has to say
@@ -46,5 +48,19 @@ func TestDesktopFailureLineClipsALongReason(t *testing.T) {
 	line := desktopFailureLine(errors.New(long))
 	if strings.Contains(line, long) {
 		t.Fatalf("a long reason should be clipped: %q", line)
+	}
+}
+
+func TestCancelledRunDoesNotSynthesizeFailureLine(t *testing.T) {
+	for _, errText := range []string{
+		"cancelled",
+		"run cancelled",
+		"cancelled during LLM retry",
+		"cancelled runtime event sink: context canceled",
+		"run run_123 ended as cancelled without a result",
+	} {
+		if !desktopbot.IsCancellationText(errText) && !strings.Contains(errText, "ended as cancelled without a result") {
+			t.Fatalf("expected cancellation guard to match %q", errText)
+		}
 	}
 }

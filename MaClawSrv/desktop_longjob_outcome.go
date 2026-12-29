@@ -529,7 +529,7 @@ func desktopLongJobOutcomePrompt(jobs []*desktopLongJob) string {
 	case "continue":
 		b.WriteString("改进不需要这个人做决定。记录 decision=continue 后自己启动下一轮，不要先问。\n")
 	default:
-		b.WriteString("你来判断。不需要这个人做决定的改进，记录 decision=continue 并自己继续。只有花费、目标改变或数据选择这类需要他判断的事，记录 decision=ask_user 并问他。不要先问就能做的改进。\n")
+		b.WriteString("你来判断。不需要这个人做决定的改进，记录 decision=continue 并自己继续；像降内存重编、换参数重试、修编译/环境报错、补跑测试这类纯技术修复与重试，一律直接记录 decision=continue 自己动手重跑，严禁停下来问「要我接着做吗 / 要不要重试」。只有花费、目标改变或数据选择这类需要他判断的事，记录 decision=ask_user 并问他。\n")
 	}
 	b.WriteString("原始输出只在下面和任务记录里，供你阅读。发给这个人的那一条里不要出现这些原文。\n")
 	for _, j := range jobs {

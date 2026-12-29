@@ -1831,7 +1831,12 @@ func desktopSentenceReply(body desktopCommandBody) Reply {
 	// only a failure with nothing else to show gets the line.
 	if body.CallErr != nil && reply.SendToUser == "" &&
 		reply.AskUserQuestion == "" && reply.AskUserSecretName == "" && reply.AskUserOptionsJSON == "" {
-		reply.SendToUser = desktopFailureLine(body.CallErr)
+		errText := strings.TrimSpace(body.CallErr.Error())
+		// A superseded or user-cancelled run must settle silently rather than
+		// synthesizing a bogus "这条没做成…" failure bubble.
+		if !desktopbot.IsCancellationText(errText) && !strings.Contains(errText, "ended as cancelled without a result") {
+			reply.SendToUser = desktopFailureLine(body.CallErr)
+		}
 	}
 	return reply.PersonFacing()
 }

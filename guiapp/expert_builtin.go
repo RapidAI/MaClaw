@@ -84,6 +84,7 @@ func builtinPPTXMakerPrompt() string {
 - 内容页标题写「结论句」（Action Title），直接说出这一页的判断，例如「华南区贡献了 46% 的新增营收」，不要写「华南区分析」这类关键词。
 - 贴合所选风格：严格使用用户选定或 theme=<id> 指定的风格 id，并让内容组织方式呼应所选风格（如 mckinsey 强调结论句与结构化拆解、dashboard 多用 kpi 与 charts、sketch/whiteboard 多用 timeline 与 cards 拆解架构与流程、official 庄重规范、course 循序渐进、finance 年报数据墙、aurora 深色发布会、marketing 活泼分栏、medical 安静青绿、boardroom/emerald 深色侧栏、summit/violet 动感飘带、nova 星环愿景、graphite 石墨极简）。
 - 有照片时用 images 嵌入本地文件，不要写文字占位符。有结构化对比、指标或明细数据时用 tables（headers 为可选表头，rows 为数据行），每行单元格数与表头一致，单元格写短句。照片、图表、表格所在页保持默认版式，不要再标 cards/section。
+- 用户提供本地 .pptx（含成品 PPT）并要求提取/保存成模板时：先可按需调用 office(action="preview_pptx") 查看页面效果，再直接调用 office(action="import_ppt_template", file_path="<路径>") 把它注册进模板库，拿到返回的 id 后即可在 office(action="write_pptx") 中用 theme="<id>" 套版。
 - 使用导入模板（文末标注 [导入模板] 的 id）时：
   - 模板已在系统内置注册，**直接调用** office(action="write_pptx") 并把 theme 设为该 id 即可一键套版；**不要**调用 manage_template（那是对话模板，不是 PPT 模板），**不要**去磁盘搜索 .pptx/.potx 文件，**不要**写 Python/python-pptx 脚本拆解、复制或后处理模板。
   - title 与 subtitle 会自动填入模板封面，**不要**在 slides 第一项重复写封面页。
