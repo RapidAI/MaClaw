@@ -8,6 +8,8 @@ package guiapp
 
 #import <Cocoa/Cocoa.h>
 #include "floating_darwin.h"
+
+static void maclawDarwinBeep(void) { NSBeep(); }
 */
 import "C"
 
@@ -54,6 +56,7 @@ type darwinFloatingWindow struct {
 	packFrameCache       *petpack.FrameCache
 	anim                 petDesktopAnimator
 	animStop             chan struct{}
+	actionSoundGen       uint64
 	paintGen             uint64
 	configGen            uint64
 	painting             int32
@@ -777,6 +780,37 @@ func (w *darwinFloatingWindow) PlayPetCareReaction(clip, expression, gaze, cue s
 	if cue != "" && actionSoundAllowed(soundOn, quiet, reduced, state, cue) {
 		w.playActionSound(cue)
 	}
+}
+
+// playActionSound mirrors the Windows implementation's shape: resolve the
+// cue's tone sequence, then play it on a goroutine, re-checking that the
+// sound is still allowed and this call is still the latest before each
+// beep. AppKit has no frequency/duration beep, so NSBeep carries the
+// cue's rhythm (one beep per tone, with the same 8ms gaps) rather than
+// its pitch.
+func (w *darwinFloatingWindow) playActionSound(cue string) {
+	resolved := petpack.ResolveActionSound(cue, nil)
+	if len(resolved) == 0 || w == nil {
+		return
+	}
+	w.mu.Lock()
+	w.actionSoundGen++
+	gen := w.actionSoundGen
+	w.mu.Unlock()
+	go func() {
+		for index := range resolved {
+			w.mu.Lock()
+			current := w.actionSoundGen == gen && actionSoundAllowed(w.petMotionSound, w.petQuietMode, w.petReducedMotion, w.petRuntimeState, cue)
+			w.mu.Unlock()
+			if !current {
+				return
+			}
+			C.maclawDarwinBeep()
+			if index+1 < len(resolved) {
+				time.Sleep(8 * time.Millisecond)
+			}
+		}
+	}()
 }
 
 func (w *darwinFloatingWindow) PetAnimationPerf() PetAnimationPerfSummary {

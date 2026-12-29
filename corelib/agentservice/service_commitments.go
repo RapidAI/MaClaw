@@ -3209,7 +3209,15 @@ func (s *Service) executeUserInputReminder(ctx context.Context, db *SQLiteStore,
 		if c.WaitReason == CommitmentWaitManualReview {
 			what = "人工确认"
 		}
-		body := "这项任务等待" + what + "已超过 " + strconv.FormatInt(int64(commitmentWaitingCloseAfter/time.Hour), 10) + " 小时，我先按未继续关闭，避免它一直占着任务列表。若还需要继续，直接重新告诉我一声即可。"
+		subject := "这项任务"
+		if title := strings.TrimSpace(commitmentWaitTitle(c)); title != "" &&
+			!strings.HasPrefix(title, "这一轮是例行检查") &&
+			!strings.HasPrefix(title, "主人在群聊里说了话") &&
+			!strings.HasPrefix(title, "你的 Hub 信箱里") &&
+			!strings.HasPrefix(title, "转发主人通知") {
+			subject = "「" + title + "」"
+		}
+		body := subject + "等待" + what + "已超过 " + strconv.FormatInt(int64(commitmentWaitingCloseAfter/time.Hour), 10) + " 小时，我先按未继续关闭，避免它一直占着任务列表。若还需要继续，直接重新告诉我一声即可。"
 		if question := strings.TrimSpace(c.OpenQuestion); question != "" {
 			body += "\n\n当时等待确认的问题：" + question
 		} else if blocker := humanizeManualReviewBlocker(c.Blocker); blocker != "" && c.WaitReason == CommitmentWaitManualReview {
