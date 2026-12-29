@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { presentDialogMessage } from '../../../CustomDialog';
-import { defaultTaskDraft, withRunWindow, withTaskModel, withTaskPlace } from '../taskDraft';
+import { defaultTaskDraft, withExpert, withPPTTemplate, withRunWindow, withTaskModel, withTaskPlace } from '../taskDraft';
+import { PPT_EXPERT_ID } from '../../pptStyleChoice';
 import {
     isRunWindowDue,
     runWindowChipLabel,
@@ -129,5 +130,28 @@ describe('run window', () => {
         expect(runWindowStatusLabel('running', true)).toBe('执行中');
         expect(runWindowStatusLabel('completed', true)).toBe('已完成');
         expect(runWindowStatusLabel('completed', false)).toBe('Done');
+    });
+
+    it('keeps a selected PPT template on a scheduled draft and restores it', () => {
+        const draft = withPPTTemplate(
+            withExpert(defaultTaskDraft(), PPT_EXPERT_ID, 'PPT 制作专家'),
+            'magazine',
+            '创意杂志',
+        );
+        const request = runWindowCreateRequest('发布会PPT', '做一份发布会PPT', '做一份发布会PPT', draft);
+        expect(request.draft.pptTemplateId).toBe('magazine');
+        expect(request.draft.pptTemplateName).toBe('创意杂志');
+        const restored = taskDraftFromRunWindow({
+            id: 'rw-ppt',
+            name: '发布会PPT',
+            prompt: '做一份发布会PPT',
+            initialMessage: '做一份发布会PPT',
+            draft: request.draft,
+            status: 'pending',
+            startAt: '2099-03-01T02:00',
+            createdAt: '2099-03-01T00:00',
+        });
+        expect(restored.pptTemplateId).toBe('magazine');
+        expect(restored.pptTemplateName).toBe('创意杂志');
     });
 });

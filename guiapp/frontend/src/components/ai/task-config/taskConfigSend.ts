@@ -10,6 +10,7 @@
  *   带 no_workflow_interception 跳过语义拦截，「自动判断」保持现状语义拦截。
  */
 import { describeTaskTitle } from "../describeTaskTitle";
+import { isPPTMakerExpert, withConfirmedPPTStyle } from "../pptStyleChoice";
 import { isLatexExpertId, LATEX_BLANK_TEMPLATE_ID } from "../../../utils/latexTemplates";
 import { codingDirectoryRequired, isDraftDefault, taskCodingModelPinned, taskModelPinned, WORKFLOW_AUTO, type GitWorkspaceTarget, type RemoteTarget, type TaskDraft } from "./taskDraft";
 import { tailText } from "../../../i18n/mnTail"
@@ -293,6 +294,11 @@ export async function runTaskConfigSend(args: {
     }
     if (!shouldCreateUnifiedTask(draft) && args.force !== true) return { ok: true };
     const opts = draftToTaskCreateOptions(trimmed, draft);
+    const pptTemplateId = isPPTMakerExpert(opts.expertId) ? String(draft.pptTemplateId || "").trim() : "";
+    const pptTemplateLabel = pptTemplateId ? (String(draft.pptTemplateName || "").trim() || pptTemplateId) : "";
+    const effectiveInitialMessage = pptTemplateId
+        ? withConfirmedPPTStyle(initialMessage, { id: pptTemplateId, label: pptTemplateLabel })
+        : initialMessage;
     // 云端位置与本机共用这一份草稿。类型决定会话/编程，正文是首条消息。
     // 远控机器优先：选了对方电脑就不再走云端。
     const machine = draft.machine || null;
@@ -304,7 +310,7 @@ export async function runTaskConfigSend(args: {
             const created = await bindings.createCloudAgentTask({
                 name: opts.name,
                 kind: draft.taskType === 'coding' ? 'coding' : 'session',
-                text: initialMessage,
+                text: effectiveInitialMessage,
                 workflowTemplateId: opts.workflowTemplateId,
                 workflowParams: opts.params,
                 expertId: opts.expertId,
@@ -389,7 +395,7 @@ export async function runTaskConfigSend(args: {
         }
     }
     if (opts.expertId) {
-        let expertMessage = initialMessage;
+        let expertMessage = effectiveInitialMessage;
         let latexDocument: ExpertNavigation["latexDocument"];
         if (isLatexExpertId(opts.expertId) && bindings.materializeLatexDocument) {
             let prepared: LatexDocumentPrep | null = null;

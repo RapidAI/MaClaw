@@ -363,6 +363,83 @@ func (a *App) storeGeneratedPPTStyle(style pptx.CustomStyle) (pptx.CustomStyle, 
 	return style, nil
 }
 
+// RenamePPTStyle updates the display label of a custom style. Built-in styles stay unchanged.
+func (a *App) RenamePPTStyle(id, label string) (PPTStyleCard, error) {
+	pptStyleStoreMu.Lock()
+	defer pptStyleStoreMu.Unlock()
+	id = strings.ToLower(strings.TrimSpace(id))
+	label = strings.TrimSpace(label)
+	if id == "" {
+		return PPTStyleCard{}, fmt.Errorf("缺少风格 id")
+	}
+	if label == "" {
+		return PPTStyleCard{}, fmt.Errorf("请输入模板名称")
+	}
+	for _, info := range pptx.ListStyleInfo() {
+		if info.ID == id && info.Builtin {
+			return PPTStyleCard{}, fmt.Errorf("内置风格不能改名")
+		}
+	}
+	file, err := readPPTStyleFile(a.pptStylePath())
+	if err != nil {
+		return PPTStyleCard{}, err
+	}
+	next := usableCustomStyles(file.Styles)
+	idx := -1
+	for i := range next {
+		if strings.EqualFold(next[i].ID, id) {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return PPTStyleCard{}, fmt.Errorf("没有这套自定义风格")
+	}
+	updated := next[idx]
+	if updated.Label == label {
+		return PPTStyleCard{
+			ID: updated.ID, Label: updated.Label, Summary: updated.Summary,
+			Keywords: updated.Keywords, Builtin: false, CoverDark: updated.CoverDark,
+		}, nil
+	}
+	updated.Label = label
+	if err := pptx.ValidateCustomStyle(updated); err != nil {
+		if strings.Contains(err.Error(), "ppt_style_label_invalid") {
+			return PPTStyleCard{}, fmt.Errorf("模板名称无效（1–16 个字符，不能包含换行或控制字符）")
+		}
+		return PPTStyleCard{}, err
+	}
+	next[idx] = updated
+	if err := pptx.SetCustomStyles(next); err != nil {
+		_ = a.reloadPPTStylesUnlocked()
+		return PPTStyleCard{}, err
+	}
+	if err := pptx.SetImportedDecks(a.importedDecksFrom(next, file.Imports)); err != nil {
+		_ = a.reloadPPTStylesUnlocked()
+		return PPTStyleCard{}, err
+	}
+	file.Styles = next
+	if err := writePPTStyleFile(a.pptStylePath(), file); err != nil {
+		_ = a.reloadPPTStylesUnlocked()
+		return PPTStyleCard{}, err
+	}
+	imported := false
+	for key := range file.Imports {
+		if strings.EqualFold(strings.TrimSpace(key), id) {
+			imported = true
+			break
+		}
+	}
+	if !imported {
+		a.removePPTStylePreviews(id)
+	}
+	invalidateExpertDefCache("builtin-pptx-maker")
+	return PPTStyleCard{
+		ID: updated.ID, Label: updated.Label, Summary: updated.Summary,
+		Keywords: updated.Keywords, Builtin: false, CoverDark: updated.CoverDark,
+	}, nil
+}
+
 // DeletePPTStyle removes a custom style. Built-in styles stay.
 func (a *App) DeletePPTStyle(id string) error {
 	pptStyleStoreMu.Lock()

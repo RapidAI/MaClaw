@@ -26,6 +26,7 @@ import type { TaskModelCatalog } from "./task-config/taskModelChoice";
 import type { RemoteDirListing } from "./task-config/RemoteDirPickerPopover";
 import type { TaskDraft } from "./task-config/taskDraft";
 import type { LatexTemplate } from "../../utils/latexTemplates";
+import type { PPTStyleChoiceOption } from "./pptStyleChoice";
 import {
     getWelcomeOpsPrompt,
     getWelcomeOpsPrompts,
@@ -495,6 +496,9 @@ export interface WelcomeTaskConfig {
     workflows: WorkflowOption[];
     latexTemplates?: LatexTemplate[];
     onPrepareLatexTemplates?: () => void;
+    pptTemplates?: PPTStyleChoiceOption[];
+    onPreparePPTTemplates?: () => void;
+    onRenamePPTTemplate?: (id: string, label: string) => void | Promise<void>;
     cloudWorkspaces?: CloudWorkspaceOption[];
     recentLocalPaths?: string[];
     onBrowseLocal?: () => void | Promise<string | null | undefined>;
@@ -1821,6 +1825,9 @@ export function AssistantWelcomeView({
                             workflows={taskConfig.workflows}
                             latexTemplates={taskConfig.latexTemplates}
                             onPrepareLatexTemplates={taskConfig.onPrepareLatexTemplates}
+                            pptTemplates={taskConfig.pptTemplates}
+                            onPreparePPTTemplates={taskConfig.onPreparePPTTemplates}
+                            onRenamePPTTemplate={taskConfig.onRenamePPTTemplate}
                             cloudWorkspaces={taskConfig.cloudWorkspaces}
                             theme={t}
                             lang={lang}

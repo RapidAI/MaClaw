@@ -50,6 +50,8 @@ type RunWindowDraft struct {
 	WorkflowParams     map[string]string `json:"workflowParams,omitempty"`
 	LatexTemplateID    string            `json:"latexTemplateId"`
 	LatexTemplateName  string            `json:"latexTemplateName"`
+	PPTTemplateID      string            `json:"pptTemplateId,omitempty"`
+	PPTTemplateName    string            `json:"pptTemplateName,omitempty"`
 	// LLMProviderID and LLMModel replay a per-task pin. Empty follows 模型分配.
 	LLMProviderID string `json:"llmProviderId,omitempty"`
 	LLMModel      string `json:"llmModel,omitempty"`
@@ -1514,6 +1516,8 @@ func normalizeRunWindowDraft(draft RunWindowDraft) RunWindowDraft {
 	draft.RemoteWorkDir = strings.TrimSpace(draft.RemoteWorkDir)
 	draft.LatexTemplateID = strings.TrimSpace(draft.LatexTemplateID)
 	draft.LatexTemplateName = strings.TrimSpace(draft.LatexTemplateName)
+	draft.PPTTemplateID = strings.TrimSpace(draft.PPTTemplateID)
+	draft.PPTTemplateName = strings.TrimSpace(draft.PPTTemplateName)
 	draft.Place = strings.ToLower(strings.TrimSpace(draft.Place))
 	if draft.Place != "cloud" {
 		draft.Place = ""

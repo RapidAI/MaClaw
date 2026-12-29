@@ -65,6 +65,8 @@ CREATE TABLE IF NOT EXISTS run_window_tasks (
     remote_work_dir TEXT NOT NULL DEFAULT '',
     latex_template_id TEXT NOT NULL DEFAULT '',
     latex_template_name TEXT NOT NULL DEFAULT '',
+    ppt_template_id TEXT NOT NULL DEFAULT '',
+    ppt_template_name TEXT NOT NULL DEFAULT '',
     place TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT '',
     start_at_unix_nano INTEGER NOT NULL DEFAULT 0,
@@ -93,6 +95,10 @@ CREATE TABLE IF NOT EXISTS run_window_meta (
 		return nil, err
 	}
 	if err := ensureRunWindowPlaceColumn(db); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if err := ensureRunWindowPPTTemplateColumns(db); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
@@ -136,6 +142,27 @@ func ensureRunWindowPlaceColumn(db *sql.DB) error {
 	}
 	_, err := db.Exec(`ALTER TABLE run_window_tasks ADD COLUMN place TEXT NOT NULL DEFAULT ''`)
 	return err
+}
+
+func ensureRunWindowPPTTemplateColumns(db *sql.DB) error {
+	var hasID, hasName int
+	if err := db.QueryRow(`SELECT
+		COUNT(CASE WHEN name='ppt_template_id' THEN 1 END),
+		COUNT(CASE WHEN name='ppt_template_name' THEN 1 END)
+		FROM pragma_table_info('run_window_tasks')`).Scan(&hasID, &hasName); err != nil {
+		return err
+	}
+	if hasID == 0 {
+		if _, err := db.Exec(`ALTER TABLE run_window_tasks ADD COLUMN ppt_template_id TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
+	if hasName == 0 {
+		if _, err := db.Exec(`ALTER TABLE run_window_tasks ADD COLUMN ppt_template_name TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func ensureRunWindowTaskSignatures(db *sql.DB) error {
@@ -219,7 +246,8 @@ func importLegacyRunWindowTasks(db *sql.DB, jsonPath string) error {
 func loadRunWindowTasks(db *sql.DB) ([]RunWindowTask, error) {
 	rows, err := db.Query(`SELECT id, name, prompt, initial_message, task_type, expert_id, expert_name,
 		workflow_template_id, workspace_kind, local_path, cloud_workspace_id, cloud_name, remote_host,
-		remote_port, remote_user, remote_work_dir, latex_template_id, latex_template_name, place, status,
+		remote_port, remote_user, remote_work_dir, latex_template_id, latex_template_name,
+		ppt_template_id, ppt_template_name, place, status,
 		start_at_unix_nano, end_at_unix_nano, project_path, session_user_id, claimed_at_unix_nano,
 		started_at_unix_nano, created_at_unix_nano, last_error
 		FROM run_window_tasks ORDER BY position, id`)
@@ -235,7 +263,8 @@ func loadRunWindowTasks(db *sql.DB) ([]RunWindowTask, error) {
 			&task.Draft.TaskType, &task.Draft.ExpertID, &task.Draft.ExpertName, &task.Draft.WorkflowTemplateID,
 			&task.Draft.WorkspaceKind, &task.Draft.LocalPath, &task.Draft.CloudWorkspaceID, &task.Draft.CloudName,
 			&task.Draft.RemoteHost, &task.Draft.RemotePort, &task.Draft.RemoteUser, &task.Draft.RemoteWorkDir,
-			&task.Draft.LatexTemplateID, &task.Draft.LatexTemplateName, &task.Draft.Place, &task.Status, &startAt, &endAt,
+			&task.Draft.LatexTemplateID, &task.Draft.LatexTemplateName,
+			&task.Draft.PPTTemplateID, &task.Draft.PPTTemplateName, &task.Draft.Place, &task.Status, &startAt, &endAt,
 			&task.ProjectPath, &task.SessionUserID, &claimedAt, &startedAt, &createdAt, &task.LastError); err != nil {
 			_ = rows.Close()
 			return nil, err
@@ -343,9 +372,9 @@ func (w *runWindowTaskWriter) writeTask(task RunWindowTask, position int, signat
 		w.upsertTaskStmt, err = w.tx.Prepare(`INSERT INTO run_window_tasks(
 			id, signature, params_signature, position, name, prompt, initial_message, task_type, expert_id, expert_name, workflow_template_id,
 			workspace_kind, local_path, cloud_workspace_id, cloud_name, remote_host, remote_port, remote_user,
-			remote_work_dir, latex_template_id, latex_template_name, place, status, start_at_unix_nano, end_at_unix_nano,
+			remote_work_dir, latex_template_id, latex_template_name, ppt_template_id, ppt_template_name, place, status, start_at_unix_nano, end_at_unix_nano,
 			project_path, session_user_id, claimed_at_unix_nano, started_at_unix_nano, created_at_unix_nano, last_error)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 			ON CONFLICT(id) DO UPDATE SET signature=excluded.signature, params_signature=excluded.params_signature, position=excluded.position, name=excluded.name, prompt=excluded.prompt,
 			initial_message=excluded.initial_message, task_type=excluded.task_type, expert_id=excluded.expert_id,
 			expert_name=excluded.expert_name, workflow_template_id=excluded.workflow_template_id,
@@ -353,6 +382,7 @@ func (w *runWindowTaskWriter) writeTask(task RunWindowTask, position int, signat
 			cloud_workspace_id=excluded.cloud_workspace_id, cloud_name=excluded.cloud_name, remote_host=excluded.remote_host,
 			remote_port=excluded.remote_port, remote_user=excluded.remote_user, remote_work_dir=excluded.remote_work_dir,
 			latex_template_id=excluded.latex_template_id, latex_template_name=excluded.latex_template_name,
+			ppt_template_id=excluded.ppt_template_id, ppt_template_name=excluded.ppt_template_name,
 			place=excluded.place,
 			status=excluded.status, start_at_unix_nano=excluded.start_at_unix_nano, end_at_unix_nano=excluded.end_at_unix_nano,
 			project_path=excluded.project_path, session_user_id=excluded.session_user_id,
@@ -374,6 +404,7 @@ func (w *runWindowTaskWriter) writeTask(task RunWindowTask, position int, signat
 		task.Draft.ExpertName, task.Draft.WorkflowTemplateID, task.Draft.WorkspaceKind, task.Draft.LocalPath,
 		task.Draft.CloudWorkspaceID, task.Draft.CloudName, task.Draft.RemoteHost, task.Draft.RemotePort,
 		task.Draft.RemoteUser, task.Draft.RemoteWorkDir, task.Draft.LatexTemplateID, task.Draft.LatexTemplateName,
+		task.Draft.PPTTemplateID, task.Draft.PPTTemplateName,
 		task.Draft.Place, task.Status, startAt, nullableRunWindowTime(task.EndAt), task.ProjectPath, task.SessionUserID,
 		nullableRunWindowTime(task.ClaimedAt), nullableRunWindowTime(task.StartedAt), createdAt, task.LastError); err != nil {
 		return err

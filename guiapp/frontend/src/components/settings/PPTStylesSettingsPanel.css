@@ -122,8 +122,42 @@
     font-size: 12px;
 }
 
-.ppt-style-delete {
+.ppt-style-card-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.ppt-style-delete,
+.ppt-style-rename {
     align-self: flex-start;
+}
+
+.ppt-style-rename-form {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: 1;
+    min-width: 0;
+}
+
+.ppt-style-rename-input {
+    flex: 1;
+    min-width: 0;
+    height: 28px;
+    padding: 0 8px;
+    border: 1px solid var(--theme-border);
+    border-radius: var(--radius-sm, 6px);
+    background: var(--theme-bg, var(--theme-surface));
+    color: var(--theme-text-primary);
+    font-size: 13px;
+}
+
+.ppt-style-rename-save,
+.ppt-style-rename-cancel {
+    padding: 3px 8px;
+    font-size: 12px;
+    flex-shrink: 0;
 }
 
 .ppt-styles-create {

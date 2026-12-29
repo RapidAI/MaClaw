@@ -7,6 +7,7 @@ import {
     withTaskPlace,
     withExpert,
     withLatexTemplate,
+    withPPTTemplate,
     withLocalWorkspace,
     withRemoteWorkspace,
     withTaskModel,
@@ -16,6 +17,7 @@ import {
     WORKFLOW_AUTO,
 } from '../taskDraft';
 import { LATEX_BLANK_TEMPLATE_ID, LATEX_EXPERT_ID } from '../../../../utils/latexTemplates';
+import { PPT_EXPERT_ID } from '../../pptStyleChoice';
 import {
     draftToTaskCreateOptions,
     PLUGIN_AUTHOR_EXPERT_ID,
@@ -625,5 +627,57 @@ describe('remote machine target', () => {
         expect(result.ok).toBe(false);
         expect(openRemoteMachineTask).not.toHaveBeenCalled();
         expect(bindings.openTaskLaunch).not.toHaveBeenCalled();
+    });
+});
+
+describe('PPT expert template selection on send', () => {
+    it('prefixes initialMessage with the chosen PPT template while keeping taskTitle clean', async () => {
+        const bindings = makeBindings();
+        const draft = withPPTTemplate(
+            withExpert(defaultTaskDraft(), PPT_EXPERT_ID, 'PPT 制作专家'),
+            'corp_q4',
+            '企业季度汇报模板',
+        );
+        const result = await runTaskConfigSend({ text: '做一份 Q4 经营汇报', draft, bindings });
+        expect(result.ok).toBe(true);
+        expect(bindings.openTaskLaunch).toHaveBeenCalledWith(expect.objectContaining({
+            expertId: PPT_EXPERT_ID,
+            taskTitle: shortTaskLaunchTitle('做一份 Q4 经营汇报') || '做一份 Q4 经营汇报',
+            initialMessage: expect.stringContaining('theme=corp_q4'),
+        }));
+        const nav = bindings.openTaskLaunch.mock.calls[0][0];
+        expect(nav.initialMessage).toContain('企业季度汇报模板');
+        expect(nav.initialMessage).toContain('做一份 Q4 经营汇报');
+        expect(nav.taskTitle).not.toContain('theme=corp_q4');
+    });
+
+    it('sends raw initialMessage when PPT expert uses auto template', async () => {
+        const bindings = makeBindings();
+        const draft = withExpert(defaultTaskDraft(), PPT_EXPERT_ID, 'PPT 制作专家');
+        const result = await runTaskConfigSend({ text: '做一份产品发布 PPT', draft, bindings });
+        expect(result.ok).toBe(true);
+        expect(bindings.openTaskLaunch).toHaveBeenCalledWith(expect.objectContaining({
+            expertId: PPT_EXPERT_ID,
+            initialMessage: '做一份产品发布 PPT',
+        }));
+    });
+
+    it('applies chosen PPT template on cloud tasks as well', async () => {
+        const createCloudAgentTask = vi.fn().mockResolvedValue({ id: 'cloud-1' });
+        const bindings = makeBindings({ createCloudAgentTask });
+        const draft = withTaskPlace(
+            withPPTTemplate(
+                withExpert(defaultTaskDraft(), PPT_EXPERT_ID, 'PPT 制作专家'),
+                'clean',
+                '清爽专业',
+            ),
+            'cloud',
+        );
+        const result = await runTaskConfigSend({ text: '做一份季度复盘', draft, bindings });
+        expect(result.ok).toBe(true);
+        expect(createCloudAgentTask).toHaveBeenCalledWith(expect.objectContaining({
+            expertId: PPT_EXPERT_ID,
+            text: expect.stringContaining('theme=clean'),
+        }));
     });
 });

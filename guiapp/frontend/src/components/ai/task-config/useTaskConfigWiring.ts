@@ -54,6 +54,7 @@ import {
     parseLatexTemplateLibrary,
     type LatexTemplate,
 } from "../../../utils/latexTemplates";
+import { isPPTMakerExpert, type PPTStyleChoiceOption } from "../pptStyleChoice";
 import { runTaskConfigSend } from "./taskConfigSend";
 import { taskModelCatalogFromPanel, type TaskModelCatalog } from "./taskModelChoice";
 
@@ -61,6 +62,20 @@ function sameLatexTemplateList(left: LatexTemplate[], right: LatexTemplate[]): b
     if (left.length !== right.length) return false;
     for (let i = 0; i < left.length; i += 1) {
         if (left[i]?.id !== right[i]?.id || left[i]?.name !== right[i]?.name) return false;
+    }
+    return true;
+}
+
+function samePPTTemplateList(left: PPTStyleChoiceOption[], right: PPTStyleChoiceOption[]): boolean {
+    if (left.length !== right.length) return false;
+    for (let i = 0; i < left.length; i += 1) {
+        if (
+            left[i]?.id !== right[i]?.id
+            || left[i]?.label !== right[i]?.label
+            || left[i]?.summary !== right[i]?.summary
+            || left[i]?.builtin !== right[i]?.builtin
+            || left[i]?.accent !== right[i]?.accent
+        ) return false;
     }
     return true;
 }
@@ -201,6 +216,9 @@ export interface TaskConfigPanelModel {
     workflows: WorkflowOption[];
     latexTemplates?: LatexTemplate[];
     onPrepareLatexTemplates?: () => void;
+    pptTemplates?: PPTStyleChoiceOption[];
+    onPreparePPTTemplates?: () => void;
+    onRenamePPTTemplate?: (id: string, label: string) => void | Promise<void>;
     cloudWorkspaces?: CloudWorkspaceOption[];
     recentLocalPaths: string[];
     onBrowseLocal: () => Promise<string | null>;
@@ -269,6 +287,8 @@ export function useTaskConfigWiring(options: TaskConfigWiringOptions): TaskConfi
     const [taskConfigWorkflows, setTaskConfigWorkflows] = useState<WorkflowOption[]>([]);
     const [taskConfigLatexTemplates, setTaskConfigLatexTemplates] = useState<LatexTemplate[]>([]);
     const latexListGenRef = useRef(0);
+    const [taskConfigPPTTemplates, setTaskConfigPPTTemplates] = useState<PPTStyleChoiceOption[]>([]);
+    const pptListGenRef = useRef(0);
     const [taskConfigCloudWorkspaces, setTaskConfigCloudWorkspaces] = useState<CloudWorkspaceOption[]>([]);
     const cloudListGenRef = useRef(0);
     const [taskConfigError, setTaskConfigError] = useState("");
@@ -554,6 +574,44 @@ export function useTaskConfigWiring(options: TaskConfigWiringOptions): TaskConfi
         if (!isLatexExpertId(taskConfigDraft.expertId)) return;
         void loadTaskConfigLatexTemplates();
     }, [loadTaskConfigLatexTemplates, taskConfigDraft.expertId]);
+
+    const loadTaskConfigPPTTemplates = useCallback(async () => {
+        const listFn = appMethodBinding<() => Promise<PPTStyleChoiceOption[]>>('ListPPTStyleChoices');
+        if (!listFn) return;
+        const gen = ++pptListGenRef.current;
+        try {
+            const raw = await listFn();
+            if (gen !== pptListGenRef.current) return;
+            const templates = Array.isArray(raw) ? raw.filter((item) => item?.id && item?.label) : [];
+            setTaskConfigPPTTemplates((prev) => (samePPTTemplateList(prev, templates) ? prev : templates));
+        } catch {
+            if (gen !== pptListGenRef.current) return;
+        }
+    }, []);
+
+    useEffect(() => {
+        if (!isPPTMakerExpert(taskConfigDraft.expertId)) return;
+        void loadTaskConfigPPTTemplates();
+    }, [loadTaskConfigPPTTemplates, taskConfigDraft.expertId]);
+
+    const handleRenamePPTTemplate = useCallback(async (id: string, label: string) => {
+        const renameFn = appMethodBinding<(styleId: string, nextLabel: string) => Promise<{ id?: string; label?: string }>>('RenamePPTStyle');
+        if (!renameFn) {
+            throw new Error(tailText(lang ?? "", "Rename is unavailable", "当前暂不支持改名"));
+        }
+        const updated = await renameFn(id, label);
+        const nextLabel = String(updated?.label || label).trim() || label;
+        setTaskConfigPPTTemplates((prev) => prev.map((item) => (
+            item.id === id ? { ...item, label: nextLabel } : item
+        )));
+        setTaskConfigDraft((prev) => {
+            if (prev.pptTemplateId !== id) return prev;
+            const next = { ...prev, pptTemplateName: nextLabel };
+            taskConfigDraftRef.current = next;
+            chipEditDuringReadRef.current = next;
+            return next;
+        });
+    }, [lang]);
 
     // Recent local directories come from the existing task list (most recent
     // first); directories picked through the native browse dialog are
@@ -1376,6 +1434,8 @@ export function useTaskConfigWiring(options: TaskConfigWiringOptions): TaskConfi
                 workflowTemplateId: String(detail.workflowTemplateId || "").trim() || null,
                 latexTemplateId: detail.latexTemplateId ?? null,
                 latexTemplateName: detail.latexTemplateName ?? null,
+                pptTemplateId: detail.pptTemplateId ?? null,
+                pptTemplateName: detail.pptTemplateName ?? null,
                 taskType: detail.taskType,
                 workspace: detail.workspace,
                 place: detail.place,
@@ -1563,6 +1623,9 @@ export function useTaskConfigWiring(options: TaskConfigWiringOptions): TaskConfi
         workflows: taskConfigWorkflows,
         latexTemplates: taskConfigLatexTemplates,
         onPrepareLatexTemplates: loadTaskConfigLatexTemplates,
+        pptTemplates: taskConfigPPTTemplates,
+        onPreparePPTTemplates: loadTaskConfigPPTTemplates,
+        onRenamePPTTemplate: handleRenamePPTTemplate,
         cloudWorkspaces: taskConfigCloudWorkspaces,
         recentLocalPaths: taskConfigRecentPaths,
         onBrowseLocal: handleTaskConfigBrowseLocal,
@@ -1585,7 +1648,7 @@ export function useTaskConfigWiring(options: TaskConfigWiringOptions): TaskConfi
         modelCatalog: taskModelCatalog,
         classifyingType: classifyingTaskType,
     }), [
-        taskConfigDraft, taskConfigExperts, taskConfigWorkflows, taskConfigLatexTemplates, loadTaskConfigLatexTemplates, taskConfigCloudWorkspaces, taskConfigRecentPaths,
+        taskConfigDraft, taskConfigExperts, taskConfigWorkflows, taskConfigLatexTemplates, loadTaskConfigLatexTemplates, taskConfigPPTTemplates, loadTaskConfigPPTTemplates, handleRenamePPTTemplate, taskConfigCloudWorkspaces, taskConfigRecentPaths,
         handleTaskConfigBrowseLocal, handleTaskConfigCreateCloud, handleTaskConfigRenameCloud, handleListRemoteDirs, inputLocked, wizardOverlay, taskConfigSending, taskConfigError,
         isNewTaskWizardTabActive, machineTarget.machines, cloudSrvLabel, taskModelCatalog, classifyingTaskType,
         updateTaskConfigDraft,

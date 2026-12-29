@@ -84,4 +84,23 @@ describe('PPTStylesSettingsPanel', () => {
         expect(await screen.findByRole('img', { name: '发布模板 预览' })).toBeTruthy();
         expect(list).toHaveBeenCalledTimes(1);
     });
+
+    it('renames a custom style inline and leaves built-in styles without a rename button', async () => {
+        const rename = vi.fn().mockResolvedValue({ id: 'nebula', label: '季度汇报星云', summary: '深空蓝紫', builtin: false });
+        (window as unknown as { go: { main: { App: Record<string, unknown> } } }).go.main.App.RenamePPTStyle = rename;
+        list.mockResolvedValue([
+            { id: 'business', label: '商务汇报', summary: '深青配金色', builtin: true, preview_url: 'data:image/png;base64,aa' },
+            { id: 'nebula', label: '星云', summary: '深空蓝紫', builtin: false, preview_url: 'data:image/png;base64,bb' },
+        ]);
+        render(<PPTStylesSettingsPanel lang="zh-Hans" />);
+        expect(await screen.findByText('星云')).toBeTruthy();
+        expect(screen.getAllByRole('button', { name: '改名' })).toHaveLength(1);
+        fireEvent.click(screen.getByTestId('ppt-style-rename-nebula'));
+        const input = screen.getByTestId('ppt-style-rename-input-nebula') as HTMLInputElement;
+        expect(input.value).toBe('星云');
+        fireEvent.change(input, { target: { value: '季度汇报星云' } });
+        fireEvent.click(screen.getByRole('button', { name: '保存' }));
+        await waitFor(() => expect(rename).toHaveBeenCalledWith('nebula', '季度汇报星云'));
+        expect(await screen.findByText('季度汇报星云')).toBeTruthy();
+    });
 });

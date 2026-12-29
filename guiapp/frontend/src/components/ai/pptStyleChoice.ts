@@ -26,7 +26,7 @@ export type PPTStyleChoice = {
     label: string;
 };
 
-const PPT_EXPERT_ID = "builtin-pptx-maker";
+export const PPT_EXPERT_ID = "builtin-pptx-maker";
 
 export function isPPTMakerExpert(expertId?: string | null): boolean {
     return String(expertId || "").trim() === PPT_EXPERT_ID;

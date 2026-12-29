@@ -13,6 +13,7 @@
  */
 
 import { isLatexExpertId, LATEX_BLANK_TEMPLATE_ID } from "../../../utils/latexTemplates";
+import { isPPTMakerExpert } from "../pptStyleChoice";
 import { tailText } from "../../../i18n/mnTail"
 
 /** 「自动判断」哨兵值：发送后由系统语义拦截匹配工作流。 */
@@ -96,6 +97,9 @@ export interface TaskDraft {
     /** LaTeX 论文模板。仅在专家为内置 LaTeX 专家时有效；blank / 空 = 空白模板。 */
     latexTemplateId: string | null;
     latexTemplateName: string | null;
+    /** PPT 模板/风格。仅在专家为内置 PPT 制作专家时有效；null / 空 = 按用途自动推荐。 */
+    pptTemplateId?: string | null;
+    pptTemplateName?: string | null;
     /** 缺省视为立即执行。 */
     runWindow?: RunWindow;
     /** 任务执行位置：null/未设置 = 本机；否则在远控被控机器上创建并执行。 */
@@ -127,6 +131,8 @@ export interface NewTaskWizardSeed {
     workflowTemplateId?: string | null;
     latexTemplateId?: string | null;
     latexTemplateName?: string | null;
+    pptTemplateId?: string | null;
+    pptTemplateName?: string | null;
     /** 任务类型：任务右键「新任务」沿用源任务的会话/编程类型。 */
     taskType?: TaskType;
     /** 工作空间：任务右键「新任务」沿用源任务的工作目录、云端或远程目标。 */
@@ -162,6 +168,8 @@ export function defaultTaskDraft(): TaskDraft {
         workflowParams: {},
         latexTemplateId: null,
         latexTemplateName: null,
+        pptTemplateId: null,
+        pptTemplateName: null,
         runWindow: immediateRunWindow(),
         machine: null,
         llmProviderId: '',
@@ -225,9 +233,9 @@ export function canSpecifyWorkflow(draft: TaskDraft): boolean {
     return !isExpertSpecified(draft);
 }
 
-/** 专家还要再选一项参数（目前只有 LaTeX 模板）。此时工作流条让位给该参数。 */
+/** 专家还要再选一项参数（LaTeX 模板 / PPT 模板）。此时工作流条让位给该参数。 */
 export function expertNeedsSetup(draft: TaskDraft): boolean {
-    return isLatexExpertId(draft.expertId);
+    return isLatexExpertId(draft.expertId) || isPPTMakerExpert(draft.expertId);
 }
 
 /**
@@ -275,6 +283,8 @@ export function withMachine(draft: TaskDraft, machine: MachineTarget | null): Ta
         workflowParams: {},
         latexTemplateId: null,
         latexTemplateName: null,
+        pptTemplateId: null,
+        pptTemplateName: null,
         workspace: { kind: 'local' },
         runWindow: immediateRunWindow(),
     };
@@ -291,7 +301,9 @@ export function withMachineWorkDir(draft: TaskDraft, workDir: string): TaskDraft
  * 且云端/远程工作空间归约为本地默认（专家任务不携带工作空间，§7）。 */
 export function withExpert(draft: TaskDraft, id: string | null, name: string | null): TaskDraft {
     const latex = !!(id && isLatexExpertId(id));
-    const keepTemplate = latex && isLatexExpertId(draft.expertId);
+    const keepLatexTemplate = latex && isLatexExpertId(draft.expertId);
+    const ppt = !!(id && isPPTMakerExpert(id));
+    const keepPPTTemplate = ppt && isPPTMakerExpert(draft.expertId);
     const next: TaskDraft = {
         ...draft,
         expertId: id,
@@ -299,14 +311,33 @@ export function withExpert(draft: TaskDraft, id: string | null, name: string | n
         workflowTemplateId: null,
         workflowParams: id ? {} : draft.workflowParams,
         latexTemplateId: latex
-            ? (keepTemplate ? (draft.latexTemplateId || LATEX_BLANK_TEMPLATE_ID) : LATEX_BLANK_TEMPLATE_ID)
+            ? (keepLatexTemplate ? (draft.latexTemplateId || LATEX_BLANK_TEMPLATE_ID) : LATEX_BLANK_TEMPLATE_ID)
             : null,
-        latexTemplateName: keepTemplate ? (draft.latexTemplateName || null) : null,
+        latexTemplateName: keepLatexTemplate ? (draft.latexTemplateName || null) : null,
+        pptTemplateId: keepPPTTemplate ? (draft.pptTemplateId || null) : null,
+        pptTemplateName: keepPPTTemplate ? (draft.pptTemplateName || null) : null,
     };
     if (id && next.workspace.kind !== 'local') {
         next.workspace = { kind: 'local' };
     }
     return next;
+}
+
+/** 选择 PPT 模板/风格。空 id 或 auto 归约为按用途自动推荐。 */
+export function withPPTTemplate(draft: TaskDraft, id: string | null, name: string | null): TaskDraft {
+    const templateId = String(id || "").trim();
+    if (!templateId || templateId.toLowerCase() === "auto") {
+        return {
+            ...draft,
+            pptTemplateId: null,
+            pptTemplateName: null,
+        };
+    }
+    return {
+        ...draft,
+        pptTemplateId: templateId,
+        pptTemplateName: String(name || "").trim() || null,
+    };
 }
 
 /** 选择 LaTeX 模板。空 id 归约为空白模板。 */
@@ -334,6 +365,8 @@ export function draftFromWizardSeed(seed: NewTaskWizardSeed | null | undefined):
         draft = withExpert(draft, expertId, String(seed?.expertName || "").trim() || expertId);
         if (isLatexExpertId(expertId)) {
             draft = withLatexTemplate(draft, seed?.latexTemplateId || LATEX_BLANK_TEMPLATE_ID, seed?.latexTemplateName || null);
+        } else if (isPPTMakerExpert(expertId)) {
+            draft = withPPTTemplate(draft, seed?.pptTemplateId || null, seed?.pptTemplateName || null);
         }
         return draft;
     }
@@ -370,6 +403,8 @@ export function withWorkflow(draft: TaskDraft, id: string | null): TaskDraft {
         expertName: null,
         latexTemplateId: null,
         latexTemplateName: null,
+        pptTemplateId: null,
+        pptTemplateName: null,
     };
 }
 

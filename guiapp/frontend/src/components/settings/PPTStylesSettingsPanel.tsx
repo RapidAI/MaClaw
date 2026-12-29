@@ -19,6 +19,7 @@ type PPTStyleBridge = {
     ListPPTStyleChoices?: () => Promise<PPTStyleCard[]>;
     PPTStylePreview?: (id: string, lang: string) => Promise<string>;
     GeneratePPTStyle: (request: string, lang: string) => Promise<PPTStyleCard>;
+    RenamePPTStyle?: (id: string, label: string) => Promise<PPTStyleCard>;
     DeletePPTStyle: (id: string) => Promise<void>;
     SelectPPTStyleImportFile?: () => Promise<string>;
     ImportPPTStyle?: (path: string, lang: string) => Promise<PPTStyleCard>;
@@ -36,7 +37,9 @@ export function PPTStylesSettingsPanel({ lang }: { lang: string }) {
     const [styles, setStyles] = useState<PPTStyleCard[]>([]);
     const [request, setRequest] = useState('');
     const [loading, setLoading] = useState(true);
-    const [busy, setBusy] = useState<'generate' | 'import' | ''>('');
+    const [busy, setBusy] = useState<'generate' | 'import' | 'rename' | ''>('');
+    const [renamingId, setRenamingId] = useState<string | null>(null);
+    const [renameDraft, setRenameDraft] = useState('');
     const [importStage, setImportStage] = useState<string>('');
     const [importElapsedSec, setImportElapsedSec] = useState<number>(0);
     const [error, setError] = useState('');
@@ -248,10 +251,59 @@ export function PPTStylesSettingsPanel({ lang }: { lang: string }) {
         try {
             await bridge.DeletePPTStyle(id);
             setStyles((prev) => prev.filter((item) => item.id !== id));
+            if (renamingId === id) {
+                setRenamingId(null);
+                setRenameDraft('');
+            }
         } catch (err) {
             setError(err instanceof Error ? err.message : String(err || ''));
         } finally {
             setBusy('');
+        }
+    };
+
+    const startRename = (style: PPTStyleCard) => {
+        if (busy || style.builtin) return;
+        setError('');
+        setRenamingId(style.id);
+        setRenameDraft(style.label || '');
+    };
+
+    const cancelRename = () => {
+        setRenamingId(null);
+        setRenameDraft('');
+    };
+
+    const commitRename = async (id: string) => {
+        const bridge = pptStyleBridge();
+        if (!bridge?.RenamePPTStyle || busy) return;
+        const nextLabel = renameDraft.trim();
+        if (!nextLabel) {
+            setError(t('Please enter a template name.', '请输入模板名称。', '請輸入範本名稱。'));
+            return;
+        }
+        const current = styles.find((item) => item.id === id);
+        if (current && current.label.trim() === nextLabel) {
+            cancelRename();
+            return;
+        }
+        setBusy('rename');
+        setError('');
+        try {
+            const updated = await bridge.RenamePPTStyle(id, nextLabel);
+            if (!mountedRef.current) return;
+            setStyles((prev) => prev.map((item) => item.id === id ? { ...item, label: updated.label || nextLabel } : item));
+            setRenamingId(null);
+            setRenameDraft('');
+            if (bridge.PPTStylePreview) {
+                loadSinglePreview(id, lang);
+            }
+        } catch (err) {
+            if (mountedRef.current) {
+                setError(err instanceof Error ? err.message : String(err || ''));
+            }
+        } finally {
+            if (mountedRef.current) setBusy('');
         }
     };
 
@@ -283,15 +335,66 @@ export function PPTStylesSettingsPanel({ lang }: { lang: string }) {
                             )}
                             <div className="ppt-style-meta">
                                 <div className="ppt-style-title-row">
-                                    <strong>{localizedStyleLabel(style, lang)}</strong>
+                                    {!style.builtin && renamingId === style.id ? (
+                                        <form
+                                            className="ppt-style-rename-form"
+                                            onSubmit={(event) => {
+                                                event.preventDefault();
+                                                void commitRename(style.id);
+                                            }}
+                                        >
+                                            <input
+                                                type="text"
+                                                className="ppt-style-rename-input"
+                                                data-testid={`ppt-style-rename-input-${style.id}`}
+                                                aria-label={t('Template name', '模板名称', '範本名稱')}
+                                                value={renameDraft}
+                                                maxLength={16}
+                                                autoFocus
+                                                disabled={busy !== ''}
+                                                onChange={(event) => setRenameDraft(event.target.value)}
+                                                onKeyDown={(event) => {
+                                                    if (event.nativeEvent.isComposing || event.keyCode === 229) {
+                                                        if (event.key === 'Enter') event.preventDefault();
+                                                        return;
+                                                    }
+                                                    if (event.key === 'Escape') {
+                                                        event.preventDefault();
+                                                        cancelRename();
+                                                    }
+                                                }}
+                                            />
+                                            <button type="submit" className="btn-primary ppt-style-rename-save" disabled={busy !== '' || renameDraft.trim() === ''}>
+                                                {t('Save', '保存', '儲存')}
+                                            </button>
+                                            <button type="button" className="btn-secondary ppt-style-rename-cancel" disabled={busy !== ''} onClick={cancelRename}>
+                                                {t('Cancel', '取消', '取消')}
+                                            </button>
+                                        </form>
+                                    ) : (
+                                        <strong>{localizedStyleLabel(style, lang)}</strong>
+                                    )}
                                     <span className="ppt-style-badge">{style.builtin ? t('Built-in', '内置', '內置') : t('Custom', '自定义', '自訂')}</span>
                                 </div>
                                 <p>{localizedStyleSummary(style, lang)}</p>
                                 <code>{style.id}</code>
                                 {!style.builtin ? (
-                                    <button type="button" className="btn-secondary ppt-style-delete" onClick={() => { void remove(style.id); }} disabled={busy !== ''}>
-                                        {t('Delete', '删除', '刪除')}
-                                    </button>
+                                    <div className="ppt-style-card-actions">
+                                        {pptStyleBridge()?.RenamePPTStyle && renamingId !== style.id ? (
+                                            <button
+                                                type="button"
+                                                className="btn-secondary ppt-style-rename"
+                                                data-testid={`ppt-style-rename-${style.id}`}
+                                                onClick={() => startRename(style)}
+                                                disabled={busy !== ''}
+                                            >
+                                                {t('Rename', '改名', '改名')}
+                                            </button>
+                                        ) : null}
+                                        <button type="button" className="btn-secondary ppt-style-delete" onClick={() => { void remove(style.id); }} disabled={busy !== ''}>
+                                            {t('Delete', '删除', '刪除')}
+                                        </button>
+                                    </div>
                                 ) : null}
                             </div>
                         </li>

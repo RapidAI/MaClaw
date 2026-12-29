@@ -157,6 +157,57 @@ func TestUniquePPTStyleIDDoesNotLoopWhenBaseIsTaken(t *testing.T) {
 	}
 }
 
+func TestRenamePPTStyleUpdatesLabelAndRejectsBuiltinOrInvalid(t *testing.T) {
+	t.Cleanup(func() {
+		_ = pptx.SetCustomStyles(nil)
+		_ = pptx.SetImportedDecks(nil)
+	})
+	app := &App{testHomeDir: t.TempDir()}
+	style := pptx.CustomStyle{
+		ID: "nebula", Label: "星云", Summary: "深空蓝紫", Keywords: []string{"星云主题"}, CoverDark: true,
+		Colors: pptx.StyleColors{
+			Paper: "F4F2FA", Ink: "1A1630", Navy: "16122B", Navy2: "2A2348",
+			Accent: "7C5CFF", Gold: "E7C36A", White: "FFFFFF", Mute: "6E6880",
+			Slate: "3C3658", Card: "FFFFFF", OnDark: "F6F3FF", OnDarkMute: "D5CCF0",
+		},
+	}
+	if _, err := app.storeGeneratedPPTStyle(style); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.RenamePPTStyle("clean", "我的清爽"); err == nil || !strings.Contains(err.Error(), "内置风格不能改名") {
+		t.Fatalf("builtin rename err = %v", err)
+	}
+	if _, err := app.RenamePPTStyle("nebula", "   "); err == nil {
+		t.Fatal("empty label must fail")
+	}
+	if _, err := app.RenamePPTStyle("nebula", "一二三四五六七八九十十一十二十三十四"); err == nil {
+		t.Fatal("overlong label (>16 runes) must fail")
+	}
+	card, err := app.RenamePPTStyle("nebula", "季度汇报星云")
+	if err != nil {
+		t.Fatalf("rename custom style: %v", err)
+	}
+	if card.ID != "nebula" || card.Label != "季度汇报星云" || card.Builtin {
+		t.Fatalf("renamed card = %+v", card)
+	}
+	choices, err := app.ListPPTStyleChoices()
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, info := range choices {
+		if info.ID == "nebula" {
+			found = true
+			if info.Label != "季度汇报星云" {
+				t.Fatalf("reloaded label = %q", info.Label)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("renamed style missing from ListPPTStyleChoices")
+	}
+}
+
 func mustRead(t *testing.T, path string) []byte {
 	t.Helper()
 	body, err := os.ReadFile(path)

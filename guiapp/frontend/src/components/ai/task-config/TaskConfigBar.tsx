@@ -22,6 +22,7 @@ import {
     withRemoteWorkspace,
     withGitWorkspace,
     withLatexTemplate,
+    withPPTTemplate,
     withTaskModel,
     withTaskCodingModel,
     withWorkflow,
@@ -39,8 +40,10 @@ import {
 } from "./taskDraft";
 import { isRunWindowScheduled, nextHourLocalValue, runWindowChipLabel, toDatetimeLocalValue } from "./runWindow";
 import { useCloudTaskPlace } from "../../layout/taskPlace";
-import { LATEX_BLANK_TEMPLATE_ID, latexBlankTemplateName, type LatexTemplate } from "../../../utils/latexTemplates";
+import { isLatexExpertId, LATEX_BLANK_TEMPLATE_ID, latexBlankTemplateName, type LatexTemplate } from "../../../utils/latexTemplates";
 import { LatexTemplatePickerPopover } from "./LatexTemplatePickerPopover";
+import { isPPTMakerExpert, localizedStyleLabel, type PPTStyleChoiceOption } from "../pptStyleChoice";
+import { PPTTemplatePickerPopover } from "./PPTTemplatePickerPopover";
 import type { ExpertOption } from "./ExpertPickerPopover";
 import { ExpertPickerPopover } from "./ExpertPickerPopover";
 import type { WorkflowOption } from "./WorkflowPickerPopover";
@@ -59,7 +62,7 @@ export type { ExpertOption } from "./ExpertPickerPopover";
 export type { WorkflowOption } from "./WorkflowPickerPopover";
 export type { CloudWorkspaceOption } from "./WorkspacePickerPopover";
 
-type ConfigMenu = 'machine' | 'type' | 'model' | 'expert' | 'workflow' | 'workspace' | 'latex' | 'window';
+type ConfigMenu = 'machine' | 'type' | 'model' | 'expert' | 'workflow' | 'workspace' | 'latex' | 'ppt' | 'window';
 
 /**
  * 提示态（编程任务缺工作目录等）值文本的柔和砖红：仍然醒目引起注意，
@@ -106,6 +109,12 @@ export interface TaskConfigBarProps {
     latexTemplates?: LatexTemplate[];
     /** Reload the catalogue when the template menu opens. */
     onPrepareLatexTemplates?: () => void;
+    /** Available PPT templates / styles (built-in + custom/imported). */
+    pptTemplates?: PPTStyleChoiceOption[];
+    /** Reload the PPT template catalogue when the template menu opens. */
+    onPreparePPTTemplates?: () => void;
+    /** Rename a custom PPT template inline from the picker. */
+    onRenamePPTTemplate?: (id: string, label: string) => void | Promise<void>;
     /** 位置 = 云端时工作空间 chip 的服务器说明（maclawsrv 选择），tooltip 展示；chip 只读。 */
     cloudServerLabel?: string;
     /**
@@ -145,6 +154,8 @@ function configLeadIcon(key: ConfigMenu, draft: TaskDraft, workflowLocked: boole
             return draft.workflowTemplateId === null ? 'ban' : 'spark';
         case 'latex':
             return 'file';
+        case 'ppt':
+            return 'grid';
         case 'workspace':
             return 'monitor';
         case 'window':
@@ -179,6 +190,9 @@ export function TaskConfigBar({
     onShowAllWorkflows,
     latexTemplates,
     onPrepareLatexTemplates,
+    pptTemplates,
+    onPreparePPTTemplates,
+    onRenamePPTTemplate,
     cloudServerLabel,
     remoteMachines,
     onListRemoteDirs,
@@ -214,6 +228,7 @@ export function TaskConfigBar({
         workflow: useRef<HTMLButtonElement | null>(null),
         workspace: useRef<HTMLButtonElement | null>(null),
         latex: useRef<HTMLButtonElement | null>(null),
+        ppt: useRef<HTMLButtonElement | null>(null),
         window: useRef<HTMLButtonElement | null>(null),
     } satisfies Record<ConfigMenu, RefObject<HTMLButtonElement | null>>;
 
@@ -257,13 +272,22 @@ export function TaskConfigBar({
     }, [cloudPlaceSelected, cloudCodingWorkspaceEditable]);
     // 专家任务不携带工作空间（§7）：指定专家时云端/远程位置锁定。
     const expertWorkspaceLocked = !workspaceKindsForExpert(draft).includes('cloud');
-    const showLatexTemplate = expertNeedsSetup(draft);
+    const showLatexTemplate = isLatexExpertId(draft.expertId);
+    const showPPTTemplate = isPPTMakerExpert(draft.expertId);
+    const showExpertTemplate = expertNeedsSetup(draft);
     const latexTemplateId = draft.latexTemplateId || LATEX_BLANK_TEMPLATE_ID;
     const latexTemplateLabel = (() => {
         if (!showLatexTemplate || latexTemplateId === LATEX_BLANK_TEMPLATE_ID) return latexBlankTemplateName(lang || "zh-Hans");
         return draft.latexTemplateName
             || latexTemplates?.find((template) => template.id === latexTemplateId)?.name
             || latexTemplateId;
+    })();
+    const pptTemplateId = String(draft.pptTemplateId || "").trim() || null;
+    const pptTemplateLabel = (() => {
+        if (!showPPTTemplate || !pptTemplateId) return tailText(lang ?? "", "Auto", "自动推荐");
+        const matched = pptTemplates?.find((template) => template.id === pptTemplateId);
+        if (matched) return localizedStyleLabel(matched, lang || "zh-Hans");
+        return draft.pptTemplateName || pptTemplateId;
     })();
 
     const openMenu = useCallback((next: ConfigMenu) => {
@@ -273,8 +297,11 @@ export function TaskConfigBar({
     // when the catalogue arrives; depending on it would fetch again forever.
     const prepareLatexRef = useRef(onPrepareLatexTemplates);
     prepareLatexRef.current = onPrepareLatexTemplates;
+    const preparePPTRef = useRef(onPreparePPTTemplates);
+    preparePPTRef.current = onPreparePPTTemplates;
     useEffect(() => {
         if (shownMenu === 'latex') prepareLatexRef.current?.();
+        if (shownMenu === 'ppt') preparePPTRef.current?.();
     }, [shownMenu]);
 
     const closeMenu = useCallback((focus?: ConfigMenu) => {
@@ -494,6 +521,9 @@ export function TaskConfigBar({
                     {showLatexTemplate ? renderChip('latex', "task-config-chip-latex-template", tailText(lang ?? "", "Template", "模板"), latexTemplateLabel, {
                         active: latexTemplateId !== LATEX_BLANK_TEMPLATE_ID,
                         title: tailText(lang ?? "", "Blank template by default. Pick an installed LaTeX template.", "默认空白模板，可改选已安装的 LaTeX 模板"),
+                    }) : showPPTTemplate ? renderChip('ppt', "task-config-chip-ppt-template", tailText(lang ?? "", "Template", "模板"), pptTemplateLabel, {
+                        active: !!pptTemplateId,
+                        title: tailText(lang ?? "", "Auto-picked by topic by default. Choose any available PPT template.", "默认按用途自动推荐，可改选任意可用 PPT 模板"),
                     }) : renderChip('workflow', "task-config-chip-workflow", tailText(lang ?? "", "Workflow", "工作流"), workflowLocked ? (tailText(lang ?? "", "By expert", "由专家决定")) : (draft.workflowTemplateId === null ? (tailText(lang ?? "", "None", "无")) : draft.workflowTemplateId === WORKFLOW_AUTO ? (tailText(lang ?? "", "Auto", "自动判断")) : (workflows.find((w) => w.id === draft.workflowTemplateId)?.title || draft.workflowTemplateId)), {
                         active: isWorkflowChosen(draft),
                         locked: workflowLocked || remoteMachineLocked,
@@ -669,7 +699,19 @@ export function TaskConfigBar({
                     onClose={() => closeMenu('latex')}
                 />
             )}
-            {shownMenu === 'workflow' && !showLatexTemplate && (
+            {shownMenu === 'ppt' && showPPTTemplate && (
+                <PPTTemplatePickerPopover
+                    anchor={chipRefs.ppt.current}
+                    theme={t}
+                    lang={lang}
+                    templates={pptTemplates || []}
+                    selectedTemplateId={pptTemplateId}
+                    onSelect={(id, name) => { onChange(withPPTTemplate(draft, id, name)); closeMenu('ppt'); }}
+                    onRename={onRenamePPTTemplate}
+                    onClose={() => closeMenu('ppt')}
+                />
+            )}
+            {shownMenu === 'workflow' && !showExpertTemplate && (
                 <WorkflowPickerPopover
                     anchor={chipRefs.workflow.current}
                     theme={t}

@@ -25,6 +25,8 @@ export interface RunWindowDraftPayload {
     workflowParams?: Record<string, string>;
     latexTemplateId: string;
     latexTemplateName: string;
+    pptTemplateId?: string;
+    pptTemplateName?: string;
     llmProviderId?: string;
     llmModel?: string;
     llmCodingProviderId?: string;
@@ -138,6 +140,10 @@ export function runWindowCreateRequest(name: string, prompt: string, initialMess
             workflowParams: { ...draft.workflowParams },
             latexTemplateId: draft.latexTemplateId || "",
             latexTemplateName: draft.latexTemplateName || "",
+            ...(draft.pptTemplateId ? {
+                pptTemplateId: draft.pptTemplateId,
+                pptTemplateName: draft.pptTemplateName || "",
+            } : {}),
             ...(taskModelPinned(draft) ? {
                 llmProviderId: String(draft.llmProviderId || "").trim(),
                 llmModel: String(draft.llmModel || "").trim(),
@@ -178,6 +184,8 @@ export function taskDraftFromRunWindow(task: RunWindowTaskRecord): TaskDraft {
         workflowParams: { ...(stored.workflowParams || {}) },
         latexTemplateId: stored.latexTemplateId || null,
         latexTemplateName: stored.latexTemplateName || null,
+        pptTemplateId: stored.pptTemplateId || null,
+        pptTemplateName: stored.pptTemplateName || null,
         llmProviderId: stored.llmProviderId || "",
         llmModel: stored.llmModel || "",
         llmCodingProviderId: stored.llmCodingProviderId || "",

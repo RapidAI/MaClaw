@@ -18,6 +18,7 @@ import {
     withMachine,
     withMachineWorkDir,
     withLatexTemplate,
+    withPPTTemplate,
     withLocalWorkspace,
     withRemoteWorkspace,
     withTaskPlace,
@@ -32,6 +33,7 @@ import {
 import { TaskConfigBar, type ExpertOption, type RemoteMachineOption, type WorkflowOption } from '../TaskConfigBar';
 import { publishCloudTaskPlace, resetCloudTaskPlaceForTests } from '../../../layout/taskPlace';
 import { LATEX_BLANK_TEMPLATE_ID, LATEX_EXPERT_ID } from '../../../../utils/latexTemplates';
+import { PPT_EXPERT_ID } from '../../pptStyleChoice';
 import { nextDefaultCloudWorkspaceName } from '../WorkspacePickerPopover';
 import { RemoteServerForm } from '../RemoteServerPopover';
 
@@ -480,6 +482,101 @@ describe('TaskConfigBar', () => {
         const chip = screen.getByTestId('task-config-chip-latex-template');
         expect(chip.textContent).toContain('tpl-ieee');
         expect(chip.textContent).not.toContain('空白模板');
+    });
+
+    it('replaces the workflow chip with a PPT template picker defaulting to auto', () => {
+        const onChange = vi.fn();
+        const onPreparePPTTemplates = vi.fn();
+        renderBar(withExpert(defaultTaskDraft(), PPT_EXPERT_ID, 'PPT 制作专家'), onChange, {
+            pptTemplates: [
+                { id: 'clean', label: '清爽专业', summary: '白底蓝条，适合工作汇报', builtin: true, accent: '2563EB' },
+                { id: 'corp_q4', label: '企业季度汇报模板', summary: '导入的母版', builtin: false, accent: '0EA5E9' },
+            ],
+            onPreparePPTTemplates,
+        });
+        expect(screen.queryByTestId('task-config-chip-workflow')).toBeNull();
+        expect(screen.queryByTestId('task-config-chip-latex-template')).toBeNull();
+        const chip = screen.getByTestId('task-config-chip-ppt-template');
+        expect(chip.textContent).toContain('自动推荐');
+        fireEvent.click(chip);
+        expect(onPreparePPTTemplates).toHaveBeenCalledTimes(1);
+        expect(screen.getByTestId('ppt-template-item-auto')).toBeTruthy();
+        expect(screen.getByTestId('ppt-template-item-corp_q4')).toBeTruthy();
+        expect(screen.getByTestId('ppt-template-item-clean')).toBeTruthy();
+        // Custom/imported templates appear before built-in templates.
+        const popover = screen.getByTestId('task-config-popover-ppt-template');
+        const items = Array.from(popover.querySelectorAll('[data-testid^="ppt-template-item-"]'));
+        expect(items.map((el) => el.getAttribute('data-testid'))).toEqual([
+            'ppt-template-item-auto',
+            'ppt-template-item-corp_q4',
+            'ppt-template-item-clean',
+        ]);
+        fireEvent.click(screen.getByTestId('ppt-template-item-corp_q4'));
+        const draft = onChange.mock.calls[0][0] as TaskDraft;
+        expect(draft.pptTemplateId).toBe('corp_q4');
+        expect(draft.pptTemplateName).toBe('企业季度汇报模板');
+    });
+
+    it('filters PPT templates by search query and allows resetting to auto', () => {
+        const onChange = vi.fn();
+        const selectedDraft = withPPTTemplate(
+            withExpert(defaultTaskDraft(), PPT_EXPERT_ID, 'PPT 制作专家'),
+            'clean',
+            '清爽专业',
+        );
+        renderBar(selectedDraft, onChange, {
+            pptTemplates: [
+                { id: 'clean', label: '清爽专业', summary: '白底蓝条，适合工作汇报', builtin: true },
+                { id: 'magazine', label: '创意杂志', summary: '适合品牌发布', builtin: true },
+            ],
+        });
+        const chip = screen.getByTestId('task-config-chip-ppt-template');
+        expect(chip.textContent).toContain('清爽专业');
+        fireEvent.click(chip);
+        const search = screen.getByPlaceholderText('搜索 PPT 模板');
+        fireEvent.change(search, { target: { value: '杂志' } });
+        expect(screen.queryByTestId('ppt-template-item-clean')).toBeNull();
+        expect(screen.getByTestId('ppt-template-item-magazine')).toBeTruthy();
+        fireEvent.change(search, { target: { value: '' } });
+        fireEvent.click(screen.getByTestId('ppt-template-item-auto'));
+        const resetDraft = onChange.mock.calls[0][0] as TaskDraft;
+        expect(resetDraft.pptTemplateId).toBeNull();
+        expect(resetDraft.pptTemplateName).toBeNull();
+    });
+
+    it('clears the PPT template when switching away from the PPT expert', () => {
+        const withPPT = withPPTTemplate(
+            withExpert(defaultTaskDraft(), PPT_EXPERT_ID, 'PPT 制作专家'),
+            'clean',
+            '清爽专业',
+        );
+        expect(expertNeedsSetup(withPPT)).toBe(true);
+        const switched = withExpert(withPPT, 'exp-data', '数据分析专家');
+        expect(switched.pptTemplateId).toBeNull();
+        expect(switched.pptTemplateName).toBeNull();
+        expect(withWorkflow(withPPT, 'wf-1').pptTemplateId).toBeNull();
+    });
+
+    it('allows renaming custom PPT templates inline from the picker while keeping built-in ones read-only', async () => {
+        const onChange = vi.fn();
+        const onRenamePPTTemplate = vi.fn().mockResolvedValue(undefined);
+        renderBar(withExpert(defaultTaskDraft(), PPT_EXPERT_ID, 'PPT 制作专家'), onChange, {
+            pptTemplates: [
+                { id: 'clean', label: '清爽专业', summary: '内置', builtin: true },
+                { id: 'corp_q4', label: '企业模板', summary: '自定义', builtin: false },
+            ],
+            onRenamePPTTemplate,
+        });
+        fireEvent.click(screen.getByTestId('task-config-chip-ppt-template'));
+        expect(screen.queryByTestId('ppt-template-rename-btn-clean')).toBeNull();
+        fireEvent.click(screen.getByTestId('ppt-template-rename-btn-corp_q4'));
+        // Clicking rename must not select the row or close the popover.
+        expect(onChange).not.toHaveBeenCalled();
+        const input = screen.getByTestId('ppt-template-rename-input-corp_q4') as HTMLInputElement;
+        expect(input.value).toBe('企业模板');
+        fireEvent.change(input, { target: { value: '年度复盘母版' } });
+        fireEvent.submit(screen.getByTestId('ppt-template-rename-form-corp_q4'));
+        await waitFor(() => expect(onRenamePPTTemplate).toHaveBeenCalledWith('corp_q4', '年度复盘母版'));
     });
 
     it('locks the workflow chip when an expert is specified', () => {

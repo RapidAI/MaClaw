@@ -1293,3 +1293,43 @@ func TestCloudRunWindowPlaceSurvivesRestart(t *testing.T) {
 		t.Fatalf("local window place = %q", local.Draft.Place)
 	}
 }
+
+func TestRunWindowPersistsPPTTemplateAcrossReopen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "run_windows.json")
+	m, err := newRunWindowManager(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Truncate(time.Minute)
+	start := now.Add(time.Hour)
+	id, err := m.Create(RunWindowCreateRequest{
+		Name:    "季度汇报PPT",
+		Prompt:  "做一份季度汇报PPT",
+		StartAt: start.Format("2006-01-02T15:04"),
+		Draft: RunWindowDraft{
+			TaskType:        "chat",
+			ExpertID:        "builtin-pptx-maker",
+			ExpertName:      "PPT 制作专家",
+			WorkspaceKind:   "local",
+			PPTTemplateID:   "corp_q4",
+			PPTTemplateName: "企业季度汇报模板",
+		},
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Close()
+
+	reopened, err := newRunWindowManager(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(reopened.Close)
+	got, err := reopened.Get(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Draft.PPTTemplateID != "corp_q4" || got.Draft.PPTTemplateName != "企业季度汇报模板" {
+		t.Fatalf("ppt template reloaded as %#v", got.Draft)
+	}
+}

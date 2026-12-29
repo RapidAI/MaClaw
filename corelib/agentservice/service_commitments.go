@@ -2546,8 +2546,22 @@ func (s *Service) deliverCommitmentNotification(db *SQLiteStore, n NotificationO
 		AssistantMessageID string `json:"assistant_message_id"`
 		InstanceID         string `json:"instance_id"`
 		TaskOutcome        string `json:"task_outcome"`
+		ExpiredWaiting     bool   `json:"expired_waiting"`
 	}
 	_ = json.Unmarshal([]byte(n.Payload), &payload)
+	// A stale "waiting" notification for a commitment that has already closed
+	// or completed — or one that sat undelivered in the outbox for >24h (e.g.
+	// behind a head-of-line backlog or outage) — must never pollute the chat
+	// with days-old "today's weather..." text. The timeout-close notice itself
+	// carries expired_waiting=true and still delivers.
+	if strings.EqualFold(strings.TrimSpace(n.Kind), "waiting") && !payload.ExpiredWaiting {
+		if c.Status == CommitmentStatusClosed || c.Status == CommitmentStatusCompleted {
+			return nil
+		}
+		if !n.CreatedAt.IsZero() && s.now().Sub(n.CreatedAt) > 24*time.Hour {
+			return nil
+		}
+	}
 	sessionID := strings.TrimSpace(c.SessionID)
 	instanceID := firstNonEmpty(payload.InstanceID, c.BotID)
 	// A row an older build queued for an interruption the restart notice
@@ -2572,10 +2586,23 @@ func (s *Service) deliverCommitmentNotification(db *SQLiteStore, n NotificationO
 	}
 	if !stored && sessionID != "" {
 		if msgs, err := s.store.ListMessages(sessionID); err == nil {
+			wantBody := strings.TrimSpace(n.Body)
 			for _, msg := range msgs {
 				if msg.Metadata != nil && strings.TrimSpace(msg.Metadata["commitment_notification_id"]) == n.ID {
 					stored = true
 					break
+				}
+			}
+			// Never append consecutive identical waiting fallback bubbles back-to-back
+			// into the session transcript when multiple runs fail before the user replies.
+			if !stored && strings.EqualFold(strings.TrimSpace(n.Kind), "waiting") && wantBody != "" {
+				for i := len(msgs) - 1; i >= 0; i-- {
+					if msgs[i].Role == MessageRoleAssistant {
+						if strings.TrimSpace(msgs[i].Content) == wantBody {
+							stored = true
+						}
+						break
+					}
 				}
 			}
 		}

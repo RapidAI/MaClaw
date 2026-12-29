@@ -208,3 +208,128 @@ func TestCommitmentNotificationDelivererErrorRetriesRow(t *testing.T) {
 		t.Fatalf("receipt copies=%d after retry", copies)
 	}
 }
+
+func TestStaleWaitingNotificationsForClosedCommitmentAndConsecutiveDupes(t *testing.T) {
+	ctx, store, svc, p, inst, sess := notificationDelivererTestService(t)
+	delivered := []string{}
+	svc.CommitmentNotificationDeliverer = func(_ context.Context, _ NotificationOutbox, _ Commitment, body string) error {
+		delivered = append(delivered, body)
+		return nil
+	}
+
+	// 1. A closed commitment must drop stale "waiting" outbox rows without
+	// writing into as_messages or calling the deliverer, while still delivering
+	// an expired_waiting=true timeout-close notice.
+	closedC, _, err := store.CreateCommitmentIdempotent(ctx, CreateCommitmentInput{
+		MessageID: "msg-closed", TenantID: p.TenantID, UserID: p.UserID, SessionID: sess.ID, BotID: inst.ID,
+		Title: "closed task", Request: "closed task",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.db.Exec(`UPDATE commitments SET status=?, wait_reason=? WHERE id=?`, CommitmentStatusClosed, CommitmentWaitNone, closedC.ID); err != nil {
+		t.Fatal(err)
+	}
+	staleN, err := store.QueueNotification(ctx, NotificationOutbox{
+		CommitmentID: closedC.ID, TenantID: p.TenantID, UserID: p.UserID, BotID: inst.ID,
+		Kind: "waiting", Body: "任务需要你确认后再继续。",
+		Payload: `{"instance_id":"` + inst.ID + `"}`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	expiredN, err := store.QueueNotification(ctx, NotificationOutbox{
+		CommitmentID: closedC.ID, TenantID: p.TenantID, UserID: p.UserID, BotID: inst.ID,
+		Kind: "waiting", Body: "这项任务等待超时，已自动关闭。",
+		Payload: `{"instance_id":"` + inst.ID + `","expired_waiting":true}`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.processDueCommitmentNotifications(store)
+
+	for _, id := range []string{staleN.ID, expiredN.ID} {
+		var status string
+		if err := store.db.QueryRow(`SELECT status FROM notification_outbox WHERE id=?`, id).Scan(&status); err != nil {
+			t.Fatal(err)
+		}
+		if status != "sent" {
+			t.Fatalf("notification %s status=%q, want sent", id, status)
+		}
+	}
+	if len(delivered) != 1 || delivered[0] != "这项任务等待超时，已自动关闭。" {
+		t.Fatalf("delivered=%v, want only expired_waiting notice", delivered)
+	}
+	msgs, err := store.ListMessages(sess.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, msg := range msgs {
+		if msg.Content == "任务需要你确认后再继续。" {
+			t.Fatalf("stale waiting notice for closed commitment polluted session: %+v", msg)
+		}
+	}
+
+	// 2. Even for an active waiting commitment, consecutive identical waiting
+	// fallback notifications must not append duplicate bubbles back-to-back.
+	sess2, err := svc.CreateSession(ctx, p, inst.ID, CreateSessionInput{Title: "s2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitingC, _, err := store.CreateCommitmentIdempotent(ctx, CreateCommitmentInput{
+		MessageID: "msg-waiting", TenantID: p.TenantID, UserID: p.UserID, SessionID: sess2.ID, BotID: inst.ID,
+		Title: "active waiting task", Request: "active waiting task",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.db.Exec(`UPDATE commitments SET status=?, wait_reason=? WHERE id=?`, CommitmentStatusWaiting, CommitmentWaitManualReview, waitingC.ID); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		if _, err := store.QueueNotification(ctx, NotificationOutbox{
+			ID:           "notice:dup:" + NewID("run"),
+			CommitmentID: waitingC.ID, TenantID: p.TenantID, UserID: p.UserID, BotID: inst.ID,
+			Kind: "waiting", Body: "任务需要你确认后再继续。",
+			Payload: `{"instance_id":"` + inst.ID + `"}`,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	svc.processDueCommitmentNotifications(store)
+	msgs2, err := store.ListMessages(sess2.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dupCount := 0
+	for _, msg := range msgs2 {
+		if msg.Content == "任务需要你确认后再继续。" {
+			dupCount++
+		}
+	}
+	if dupCount != 1 {
+		t.Fatalf("consecutive duplicate waiting bubbles = %d, want 1", dupCount)
+	}
+
+	// 3. A waiting notification older than 24h (e.g. stuck behind an outbox
+	// backlog) must be dropped silently instead of delivering days-old text.
+	oldN, err := store.QueueNotification(ctx, NotificationOutbox{
+		ID:           "notice:old-waiting:" + NewID("run"),
+		CommitmentID: waitingC.ID, TenantID: p.TenantID, UserID: p.UserID, BotID: inst.ID,
+		Kind: "waiting", Body: "两天前的今天北京天气查到了。",
+		Payload: `{"instance_id":"` + inst.ID + `"}`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.db.Exec(`UPDATE notification_outbox SET created_at=? WHERE id=?`, time.Now().UTC().Add(-48*time.Hour).Unix(), oldN.ID); err != nil {
+		t.Fatal(err)
+	}
+	svc.processDueCommitmentNotifications(store)
+	msgs2, _ = store.ListMessages(sess2.ID)
+	for _, msg := range msgs2 {
+		if msg.Content == "两天前的今天北京天气查到了。" {
+			t.Fatalf("stale >24h waiting notice should have been dropped: %+v", msg)
+		}
+	}
+}
