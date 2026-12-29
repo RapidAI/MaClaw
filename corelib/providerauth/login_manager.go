@@ -442,23 +442,44 @@ func (m *LoginManager) initAnthropicOAuth(sess *loginSession) error {
 }
 
 func (m *LoginManager) initGitHubCopilot(sessCtx context.Context, sess *loginSession) error {
-	dc, waitFn := oauth.RunGitHubCopilotFlow(sessCtx)
-	if dc == nil {
-		return fmt.Errorf("failed to start GitHub Copilot device flow")
+	dc, resultCh, err := oauth.GitHubCopilotLogin(sessCtx)
+	if err != nil || dc == nil {
+		if err == nil {
+			err = fmt.Errorf("failed to start GitHub Copilot device flow")
+		}
+		return err
 	}
 	sess.authURL = dc.VerificationURI
 	sess.verificationURL = dc.VerificationURI
 	sess.userCode = dc.UserCode
 	sess.hint = fmt.Sprintf("打开验证页面并输入设备码 %s，授权后将自动完成。", dc.UserCode)
 	go func() {
-		res, err := waitFn()
-		if err != nil {
-			m.failSession(sess, err)
+		select {
+		case <-sessCtx.Done():
+			m.failSession(sess, sessCtx.Err())
 			return
+		case res := <-resultCh:
+			if res.Error != nil {
+				m.failSession(sess, res.Error)
+				return
+			}
+			githubToken := ""
+			if res.Token != nil {
+				githubToken = strings.TrimSpace(res.Token.AccessToken)
+			}
+			copilotToken := strings.TrimSpace(res.CopilotToken)
+			if copilotToken == "" {
+				copilotToken = githubToken
+			}
+			cred := &Credential{
+				AuthKind:       AuthKindGitHubCopilot,
+				AccessToken:    githubToken,
+				RefreshToken:   githubToken,
+				RawAccessToken: copilotToken,
+				ExpiresAt:      res.CopilotExpiresAt,
+			}
+			m.completeSession(sess, cred, nil, "")
 		}
-		cred := &Credential{AuthKind: AuthKindGitHubCopilot}
-		applyOAuthTokenResult(cred, res)
-		m.completeSession(sess, cred, nil, "")
 	}()
 	return nil
 }
@@ -588,12 +609,16 @@ func (m *LoginManager) initWorkBuddy(reqCtx, sessCtx context.Context, sess *logi
 				m.failSession(sess, sessCtx.Err())
 				return
 			case <-ticker.C:
-				acc, ready, pollErr := wb.Poll(sessCtx)
+				acc, pending, pollErr := wb.Poll(sessCtx)
 				if pollErr != nil {
 					m.failSession(sess, pollErr)
 					return
 				}
-				if !ready || acc == nil {
+				if acc == nil {
+					if !pending {
+						m.failSession(sess, fmt.Errorf("WorkBuddy login did not finish"))
+						return
+					}
 					continue
 				}
 				cred := &Credential{
@@ -617,6 +642,13 @@ func (m *LoginManager) initWorkBuddy(reqCtx, sessCtx context.Context, sess *logi
 					}
 				} else {
 					warn = err.Error()
+				}
+				if len(models) == 0 {
+					for _, item := range workbuddy.Allowlist(profile.ID) {
+						if id := strings.TrimSpace(item.ID); id != "" {
+							models = append(models, id)
+						}
+					}
 				}
 				m.completeSession(sess, cred, models, warn)
 				return
@@ -910,7 +942,7 @@ func (m *LoginManager) initGeminiUltra(sessCtx context.Context, sess *loginSessi
 			ClientID:       firstNonEmpty(res.ClientID, login.ClientID),
 			ClientSecret:   firstNonEmpty(res.ClientSecret, login.ClientSecret),
 		}
-		return cred, []string{googleaiultra.DefaultModel}, "", nil
+		return cred, googleaiultra.DefaultModels(), "", nil
 	}
 	sess.submitFn = func(ctx context.Context, raw string) (*Credential, []string, string, error) {
 		code := extractQueryOrRaw(raw, "code")

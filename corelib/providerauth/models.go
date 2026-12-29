@@ -55,14 +55,23 @@ func ListModels(ctx context.Context, cred Credential, baseURL string) ([]ModelIn
 			EnterpriseID: cred.EnterpriseID,
 			Domain:       cred.Domain,
 		}, nil)
-		if err != nil {
-			return nil, true, err
-		}
 		out := make([]ModelInfo, 0, len(list))
-		for _, m := range list {
-			if id := strings.TrimSpace(m.ID); id != "" {
-				out = append(out, ModelInfo{ID: id, Name: firstNonEmpty(m.Name, id)})
+		if err == nil {
+			for _, m := range list {
+				if id := strings.TrimSpace(m.ID); id != "" {
+					out = append(out, ModelInfo{ID: id, Name: firstNonEmpty(m.Name, id)})
+				}
 			}
+		}
+		if len(out) == 0 {
+			for _, m := range workbuddy.Allowlist(profile.ID) {
+				if id := strings.TrimSpace(m.ID); id != "" {
+					out = append(out, ModelInfo{ID: id, Name: firstNonEmpty(m.Name, id)})
+				}
+			}
+		}
+		if len(out) == 0 && err != nil {
+			return nil, true, err
 		}
 		return out, true, nil
 

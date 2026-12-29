@@ -3044,7 +3044,7 @@
       return;
     }
     if (!key && !item.key_set && !sessionId && proto !== 'google_interactions') {
-      showToast(text().llmFetchNeedURL, 'error');
+      showToast(isOAuth ? '请先完成 OAuth 授权登录或手工输入 Token' : text().llmFetchNeedURL, 'error');
       return;
     }
     var body = {
@@ -3894,7 +3894,7 @@
     var keySet = !!stored && !!stored.key_set && String(stored.auth_kind || 'api_key') === authKind;
     var sessionId = isOAuth && dialog.oauthReady ? (dialog.oauthSessionId || '') : '';
     if (!key && !keySet && !sessionId && protocol !== 'google_interactions') {
-      showToast(text().llmFetchNeedURL, 'error');
+      showToast(isOAuth ? '请先完成 OAuth 授权登录（等待提示「授权成功」），或切换到「手工输入 Token」' : text().llmFetchNeedURL, 'error');
       return;
     }
     var body = { protocol: protocol, url: url };
