@@ -743,7 +743,7 @@ func (s *desktopEnvService) handleSession(w http.ResponseWriter, r *http.Request
 	novnc := ""
 	workspaceDir := ""
 	if granted && addr != "" {
-		ticket := s.mintFrameTicket(dev, botID)
+		ticket := s.hostViewTicket(dev, botID)
 		novnc = "http://127.0.0.1:" + portOf(addr) + "/v1/desktops/frame/" + ticket + "/view.html"
 		workspaceDir = s.botWorkspaceDir(dev, account, rawBotID)
 	}
@@ -1216,6 +1216,8 @@ func (s *desktopEnvService) hostViewTicket(dev *desktopEnvDevice, botID string) 
 	s.mu.Lock()
 	for ticket, item := range s.tickets {
 		if item.Device == kind && item.NodeID == nodeID && item.BotID == botID && item.Target == "" && now.Before(item.Until) {
+			item.Until = now.Add(frameTicketTTL)
+			s.tickets[ticket] = item
 			s.mu.Unlock()
 			return ticket
 		}

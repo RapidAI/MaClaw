@@ -201,8 +201,13 @@ func gdiNativeScreenshotRectROP(x, y, w, h int, rop uintptr) (string, error) {
 // bytes per pixel) without encoding it. A viewer that encodes the frame
 // itself (a smaller JPEG, a changed-tile delta) skips the PNG round trip
 // the base64 API forces.
+//
+// Uses SRCCOPY without CAPTUREBLT: on DWM-composited Windows desktops,
+// SRCCOPY already captures layered windows, whereas CAPTUREBLT on a
+// continuous capture loop causes Windows GDI/DWM to flash layered windows
+// and the cursor on every capture tick (visible low-frequency flickering).
 func NativeScreenshotRGBA(x, y, w, h int) ([]byte, int, int, error) {
-	img, err := captureNativeRectRGBA(x, y, w, h, uintptr(srcCopy|captureBlt))
+	img, err := captureNativeRectRGBA(x, y, w, h, uintptr(srcCopy))
 	if err != nil {
 		return nil, 0, 0, err
 	}

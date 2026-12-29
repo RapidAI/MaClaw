@@ -497,13 +497,17 @@ func (s *desktopEnvService) serveHostTicketStream(w http.ResponseWriter, r *http
 			}
 		}
 
-		// Verify the bot still holds the session and slide the ticket periodically.
+		// Verify the bot still holds the session, slide the ticket, and send
+		// a lightweight keepalive so proxies/tunnels never drop idle streams.
 		if time.Since(lastTicketTick) >= hostStreamTicketRefresh {
 			if !s.frameTicketHolds(r) {
 				_ = writeText(map[string]any{"type": "closed", "reason": "session_released"})
 				return
 			}
 			s.slideFrameTicket(r)
+			if err := writeText(map[string]any{"type": "ping"}); err != nil {
+				return
+			}
 			lastTicketTick = time.Now()
 		}
 
