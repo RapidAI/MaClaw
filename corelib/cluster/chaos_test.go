@@ -783,4 +783,78 @@ func TestQuorumSyncOfflineThirdReplicaConvergesOnRecovery(t *testing.T) {
 	}
 }
 
+func TestEngineStopCancelsInFlightSeedJoinAndWitnessNotRoutable(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	p, err := sqlitex.NewProvider(sqlitex.Config{
+		DSN:                 filepath.Join(dir, "w.db"),
+		WAL:                 true,
+		BusyTimeoutMS:       5000,
+		MaxWriteOpenConns:   1,
+		MaxWriteIdleConns:   1,
+		MaxReadOpenConns:    4,
+		MaxReadIdleConns:    2,
+		DisableCheckpointer: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = p.Close() })
+
+	// Hanging seed server that only unblocks when client cancels the HTTP request.
+	inFlight := make(chan struct{}, 1)
+	hangingSeed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case inFlight <- struct{}{}:
+		default:
+		}
+		select {
+		case <-r.Context().Done():
+		case <-time.After(10 * time.Second):
+		}
+	}))
+	defer hangingSeed.Close()
+
+	eng, err := NewEngine(ctx, p.Write, p.Read, Config{
+		Enabled:       true,
+		ClusterID:     "cls-stop-fast",
+		ShardID:       "shard-0",
+		NodeID:        "w1",
+		Role:          string(coord.RoleWitness),
+		AdvertiseURL:  "http://127.0.0.1:19999",
+		ClusterSecret: "stop-secret",
+		SeedURLs:      []string{hangingSeed.URL},
+		Blob:          BlobConfig{RootDir: filepath.Join(dir, "blobs")},
+	}, EngineOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Witness role MUST report Routable=false and QualityScore=0 in QualityView.
+	eng.Lifecycle().SetState(coord.StateActive)
+	if q := eng.QualityView(); q.Routable || q.QualityScore != 0 {
+		t.Fatalf("witness node must not be routable in QualityView: %+v", q)
+	}
+
+	// Start with context.Background() and wait until Seed-Join HTTP request is in-flight.
+	eng.Start(context.Background())
+	select {
+	case <-inFlight:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("seed join request did not start in time")
+	}
+
+	// Stop() MUST cancel the in-flight 10s Seed-Join immediately (<500ms) and be safe to call repeatedly.
+	stopStart := time.Now()
+	eng.Stop()
+	if elapsed := time.Since(stopStart); elapsed >= 800*time.Millisecond {
+		t.Fatalf("Engine.Stop stalled %v waiting for in-flight Seed-Join (expected <800ms)", elapsed)
+	}
+	// Repeated Stop / Start-Stop must never panic.
+	eng.Stop()
+	eng.Start(context.Background())
+	eng.Stop()
+}
+
+
 

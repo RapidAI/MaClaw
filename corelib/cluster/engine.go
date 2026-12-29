@@ -117,9 +117,9 @@ type Engine struct {
 	peerHealthy  map[string]bool
 	peerSyncGaps map[string]string
 
-	started atomic.Bool
-	stopCh  chan struct{}
-	wg      sync.WaitGroup
+	runMu     sync.Mutex
+	runCancel context.CancelFunc
+	wg        sync.WaitGroup
 }
 
 type sqlBlobReplicaIndex struct {
@@ -289,7 +289,6 @@ func NewEngine(ctx context.Context, coordWriteDB, coordReadDB *sql.DB, cfg Confi
 		domains:       make(map[string]*cdc.Domain),
 		peerHealthy:   make(map[string]bool),
 		peerSyncGaps:  make(map[string]string),
-		stopCh:        make(chan struct{}),
 	}
 
 	// Wire Quorum LeaseManager with shard voters + optional 2-node Witness.
@@ -395,7 +394,7 @@ func (e *Engine) exchangeKeyWithPeer(ctx context.Context, peer coord.NodeRecord)
 	if peer.AdvertiseURL == "" || peer.NodeID == "" || peer.NodeID == e.cfg.NodeID {
 		return
 	}
-	prio := 100
+	prio := defaultRolePriority(coord.NodeRole(e.cfg.Role))
 	for _, nc := range e.cfg.Nodes {
 		if strings.TrimSpace(nc.NodeID) == e.cfg.NodeID && nc.Priority > 0 {
 			prio = nc.Priority
@@ -956,9 +955,21 @@ func (e *Engine) runMaintenanceOnce(ctx context.Context) {
 // Start launches the background periodic CDC sync, soft-state sweep, history pruning,
 // and non-blocking Seed-Join retry loop (when SeedURLs are configured).
 func (e *Engine) Start(ctx context.Context) {
-	if !e.cfg.Enabled || !e.started.CompareAndSwap(false, true) {
+	if !e.cfg.Enabled {
 		return
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	e.runMu.Lock()
+	if e.runCancel != nil {
+		e.runMu.Unlock()
+		return
+	}
+	runCtx, runCancel := context.WithCancel(ctx)
+	e.runCancel = runCancel
+	e.runMu.Unlock()
+
 	if len(e.cfg.SeedURLs) > 0 {
 		seeds := append([]string(nil), e.cfg.SeedURLs...)
 		e.wg.Add(1)
@@ -967,7 +978,10 @@ func (e *Engine) Start(ctx context.Context) {
 			backoff := time.Second
 			for {
 				for _, seed := range seeds {
-					joinCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+					if runCtx.Err() != nil {
+						return
+					}
+					joinCtx, cancel := context.WithTimeout(runCtx, 10*time.Second)
 					_, err := e.JoinViaSeed(joinCtx, seed)
 					cancel()
 					if err == nil {
@@ -976,10 +990,7 @@ func (e *Engine) Start(ctx context.Context) {
 				}
 				timer := time.NewTimer(backoff)
 				select {
-				case <-ctx.Done():
-					timer.Stop()
-					return
-				case <-e.stopCh:
+				case <-runCtx.Done():
 					timer.Stop()
 					return
 				case <-timer.C:
@@ -1006,17 +1017,15 @@ func (e *Engine) Start(ctx context.Context) {
 		defer pruneTicker.Stop()
 		for {
 			select {
-			case <-ctx.Done():
-				return
-			case <-e.stopCh:
+			case <-runCtx.Done():
 				return
 			case <-ticker.C:
-				syncCtx, cancel := context.WithTimeout(ctx, interval*2)
+				syncCtx, cancel := context.WithTimeout(runCtx, interval*2)
 				_ = e.SyncOnce(syncCtx)
 				e.softState.SweepExpired()
 				cancel()
 			case <-pruneTicker.C:
-				pruneCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+				pruneCtx, cancel := context.WithTimeout(runCtx, 30*time.Second)
 				e.runMaintenanceOnce(pruneCtx)
 				cancel()
 			}
@@ -1024,10 +1033,15 @@ func (e *Engine) Start(ctx context.Context) {
 	}()
 }
 
-// Stop gracefully stops background workers and waits for async blob replicators.
+// Stop cancels all in-flight background sync/seed-join workers immediately, waits for
+// them to exit cleanly, and closes async blob replicators. Safe to call multiple times.
 func (e *Engine) Stop() {
-	if e.started.CompareAndSwap(true, false) {
-		close(e.stopCh)
+	e.runMu.Lock()
+	cancel := e.runCancel
+	e.runCancel = nil
+	e.runMu.Unlock()
+	if cancel != nil {
+		cancel()
 		e.wg.Wait()
 	}
 	if e.blobs != nil {
@@ -1046,7 +1060,8 @@ func (e *Engine) QualityView() ClientQualityView {
 		maxConns = 10000
 	}
 	state := e.lifecycle.State()
-	routable := e.lifecycle.IsRoutable()
+	role := coord.NodeRole(e.cfg.Role)
+	routable := e.lifecycle.IsRoutable() && role != coord.RoleWitness && role != coord.RoleWorker
 	score := 100
 	if !routable {
 		score = 0

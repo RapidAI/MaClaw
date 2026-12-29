@@ -1021,6 +1021,7 @@ func (d *Domain) applyOneFrameTx(ctx context.Context, tx *sql.Tx, meta *TableMet
 					deleted_at_ms = 0
 			`, fr.Table, fr.SyncKey, fr.HLC.WallMs, fr.HLC.Logical, fr.HLC.NodeID)
 		}
+		d.resetFailCount(fr.Table, fr.SyncKey)
 		return true, false, nil
 
 	case SyncLWW:
@@ -1097,6 +1098,7 @@ func (d *Domain) applyLWWDeleteTx(ctx context.Context, tx *sql.Tx, meta *TableMe
 	`, fr.Table, fr.SyncKey, fr.HLC.WallMs, fr.HLC.Logical, fr.HLC.NodeID, nowMs); err != nil {
 		return false, false, err
 	}
+	d.resetFailCount(fr.Table, fr.SyncKey)
 	return true, false, nil
 }
 

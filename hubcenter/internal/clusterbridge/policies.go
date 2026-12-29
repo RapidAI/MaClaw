@@ -131,6 +131,12 @@ func HubCenterMainDBPolicies() []cdc.TableSyncPolicy {
 		gLWW("sm_skill_versions", "skill_id", "version"),
 		gLWW("sm_notification_sequences"),
 		local("sm_skill_index"), // derived local FTS/search index rebuilt locally
+		local("sm_skill_fts"),
+		local("sm_skill_fts_config"),
+		local("sm_skill_fts_content"),
+		local("sm_skill_fts_data"),
+		local("sm_skill_fts_docsize"),
+		local("sm_skill_fts_idx"),
 		gLWW("sm_auth_tokens", "token"),
 		gLWW("sm_sessions", "token"),
 		gLWW("sm_session_revocations", "token"),

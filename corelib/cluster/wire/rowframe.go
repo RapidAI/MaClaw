@@ -527,6 +527,9 @@ func DecodeBatch(data []byte) (*BatchWireFrame, error) {
 					return nil, err
 				}
 				col.BlobRefOrig = ColTag(origByte)
+				if col.BlobRefOrig != TagText && col.BlobRefOrig != TagBlob {
+					return nil, fmt.Errorf("invalid blobref orig tag %d", origByte)
+				}
 				col.Blob = make([]byte, 32)
 				if _, err := io.ReadFull(r, col.Blob); err != nil {
 					return nil, err

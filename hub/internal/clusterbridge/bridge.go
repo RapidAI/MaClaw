@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/cluster"
+	"github.com/RapidAI/CodeClaw/corelib/cluster/cdc"
 	"github.com/RapidAI/CodeClaw/corelib/cluster/coord"
 	"github.com/RapidAI/CodeClaw/corelib/cluster/mesh"
 )
@@ -84,10 +85,40 @@ func NewBridge(ctx context.Context, writeDB, readDB *sql.DB, cfg cluster.Config,
 	if err != nil {
 		return nil, err
 	}
-	if _, err := eng.RegisterDatabase(ctx, "main", writeDB, readDB, HubMainDBPolicies(), true); err != nil {
+	policies, err := filterExistingHubPolicies(ctx, writeDB, HubMainDBPolicies())
+	if err != nil {
+		return nil, fmt.Errorf("inspect hub tables: %w", err)
+	}
+	if _, err := eng.RegisterDatabase(ctx, "main", writeDB, readDB, policies, true); err != nil {
 		return nil, fmt.Errorf("register hub main cdc domain: %w", err)
 	}
 	return &Bridge{engine: eng}, nil
+}
+
+func filterExistingHubPolicies(ctx context.Context, db *sql.DB, all []cdc.TableSyncPolicy) ([]cdc.TableSyncPolicy, error) {
+	rows, err := db.QueryContext(ctx, `SELECT name FROM sqlite_master WHERE type='table'`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	existing := make(map[string]bool)
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		existing[name] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := make([]cdc.TableSyncPolicy, 0, len(all))
+	for _, p := range all {
+		if existing[p.Table] {
+			out = append(out, p)
+		}
+	}
+	return out, nil
 }
 
 // Engine returns the underlying unified cluster.Engine.

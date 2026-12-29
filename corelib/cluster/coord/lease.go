@@ -638,7 +638,14 @@ func (lm *LeaseManager) RunManaged(ctx context.Context, leaseKey string, fn func
 				return
 			case <-doneCh:
 				safeTimer.Stop()
+				lm.Release(context.Background(), leaseKey)
 				running = false
+				// Back off one renewal tick before re-acquiring so a failing fn cannot busy-loop.
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+				}
 			case <-safeTimer.C:
 				leaseCancel()
 				<-doneCh
@@ -681,6 +688,10 @@ func (lm *LeaseManager) HandleHTTP(w http.ResponseWriter, r *http.Request) {
 	var req LeaseVoteRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
 		http.Error(w, "invalid lease vote request", http.StatusBadRequest)
+		return
+	}
+	if authNode := strings.TrimSpace(r.Header.Get(wire.HeaderNodeID)); authNode != "" && authNode != req.CandidateID {
+		http.Error(w, "candidate_id does not match authenticated sender", http.StatusForbidden)
 		return
 	}
 	resp := lm.HandleVote(r.Context(), req)

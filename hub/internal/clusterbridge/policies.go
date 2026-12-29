@@ -305,6 +305,25 @@ func HubMainDBPolicies() []cdc.TableSyncPolicy {
 			RowFilterSQL: `NEW.sync_uid IS NOT NULL`,
 		},
 
+		// ── Admin Notifications, Cloud Agents, Surveys, Experts & Agent Share ──────────
+		{Table: "admin_notifications", Plane: cdc.PlaneGlobal, Mode: cdc.SyncLWW},
+		{Table: "admin_notification_reads", Plane: cdc.PlaneShard, Mode: cdc.SyncLWW},
+		{Table: "admin_notification_audiences", Plane: cdc.PlaneGlobal, Mode: cdc.SyncLWW},
+		{Table: "admin_notification_actions", Plane: cdc.PlaneGlobal, Mode: cdc.SyncLWW},
+		{Table: "admin_notification_action_states", Plane: cdc.PlaneGlobal, Mode: cdc.SyncLWW},
+		{Table: "cloud_agents", Plane: cdc.PlaneShard, Mode: cdc.SyncLWW},
+		{Table: "cloud_agent_turns", Plane: cdc.PlaneShard, Mode: cdc.SyncLWW},
+		{Table: "cloud_agent_limits", Plane: cdc.PlaneGlobal, Mode: cdc.SyncLWW},
+		{Table: "surveys", Plane: cdc.PlaneGlobal, Mode: cdc.SyncLWW},
+		{Table: "survey_questions", Plane: cdc.PlaneGlobal, Mode: cdc.SyncLWW},
+		{Table: "survey_bindings", Plane: cdc.PlaneGlobal, Mode: cdc.SyncLWW},
+		{Table: "survey_responses", Plane: cdc.PlaneShard, Mode: cdc.SyncLWW},
+		{Table: "survey_sessions", Plane: cdc.PlaneShard, Mode: cdc.SyncLWW},
+		{Table: "experts", Plane: cdc.PlaneGlobal, Mode: cdc.SyncLWW},
+		{Table: "expert_tombstones", Plane: cdc.PlaneGlobal, Mode: cdc.SyncLWW},
+		{Table: "agent_share_relations", Plane: cdc.PlaneGlobal, Mode: cdc.SyncLWW},
+		{Table: "agent_share_exposed_models", Plane: cdc.PlaneGlobal, Mode: cdc.SyncLWW},
+
 		// ── Local-Only Tables (High-churn logs, local cache, local scheduler locks) ────
 		{Table: "machine_heartbeat_log", Plane: cdc.PlaneShard, Mode: cdc.SyncLocalOnly},
 		{Table: "llm_prompt_cache", Plane: cdc.PlaneShard, Mode: cdc.SyncLocalOnly},

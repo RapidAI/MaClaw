@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -37,12 +39,16 @@ func openCoordDB(t *testing.T, name string) *sqlitex.Provider {
 // partitionTransport routes HTTP calls among in-test servers with controllable network partitions.
 type partitionTransport struct {
 	inner   wire.Transport
+	mu      *sync.RWMutex
 	blocked map[string]bool // "from->to"
 	fromID  string
 }
 
 func (pt *partitionTransport) Do(ctx context.Context, peerID, baseURL, method, path string, body []byte, contentType string) (*wire.PeerResponse, error) {
-	if pt.blocked[pt.fromID+"->"+peerID] || pt.blocked[peerID+"->"+pt.fromID] {
+	pt.mu.RLock()
+	cut := pt.blocked[pt.fromID+"->"+peerID] || pt.blocked[peerID+"->"+pt.fromID]
+	pt.mu.RUnlock()
+	if cut {
 		return nil, context.DeadlineExceeded
 	}
 	return pt.inner.Do(ctx, peerID, baseURL, method, path, body, contentType)
@@ -61,6 +67,7 @@ func TestQuorumLeaseMutualExclusionAnd2NodeWitness(t *testing.T) {
 	p2 := openCoordDB(t, "n2.db")
 	pw := openCoordDB(t, "witness.db")
 
+	var blockedMu sync.RWMutex
 	blocked := make(map[string]bool)
 	var lm1, lm2, lmw *LeaseManager
 
@@ -87,12 +94,12 @@ func TestQuorumLeaseMutualExclusionAnd2NodeWitness(t *testing.T) {
 	baseHTTP := wire.NewHTTPTransport(nil, srv1.Client(), clk)
 	lm1 = NewLeaseManager(p1.Write, p1.Read, LeaseConfig{
 		ClusterID: "c1", SelfNodeID: "n1", TTL: 15 * time.Second, GuardWindow: 2 * time.Second,
-		Clock: clk, Transport: &partitionTransport{inner: baseHTTP, blocked: blocked, fromID: "n1"},
+		Clock: clk, Transport: &partitionTransport{inner: baseHTTP, mu: &blockedMu, blocked: blocked, fromID: "n1"},
 		Voters: voters, Lifecycle: lc1,
 	})
 	lm2 = NewLeaseManager(p2.Write, p2.Read, LeaseConfig{
 		ClusterID: "c1", SelfNodeID: "n2", TTL: 15 * time.Second, GuardWindow: 2 * time.Second,
-		Clock: clk, Transport: &partitionTransport{inner: baseHTTP, blocked: blocked, fromID: "n2"},
+		Clock: clk, Transport: &partitionTransport{inner: baseHTTP, mu: &blockedMu, blocked: blocked, fromID: "n2"},
 		Voters: voters, Lifecycle: lc2,
 	})
 	lmw = NewLeaseManager(pw.Write, pw.Read, LeaseConfig{
@@ -114,8 +121,10 @@ func TestQuorumLeaseMutualExclusionAnd2NodeWitness(t *testing.T) {
 	}
 
 	// Network partition isolates n1 from BOTH n2 and Witness w1!
+	blockedMu.Lock()
 	blocked["n1->n2"] = true
 	blocked["n1->w1"] = true
+	blockedMu.Unlock()
 
 	// Advance clock by 13s: n1 passes SafeUntil (15s - 2s guard = 13s) -> n1 MUST stop holding BEFORE TTL expires!
 	clk.Advance(13 * time.Second)
@@ -393,5 +402,22 @@ func TestLeaseTakeoverAutoBumpsStaleFencingToken(t *testing.T) {
 		t.Fatalf("expected fencing token > 5 after takeover, got %d", hl.FencingToken)
 	}
 }
+
+func TestLeaseHandleHTTPRejectsSpoofedCandidateID(t *testing.T) {
+	clk := wire.NewFakeClock(1_700_000_000_000)
+	p := openCoordDB(t, "spoof.db")
+	lm := NewLeaseManager(p.Write, p.Read, LeaseConfig{
+		ClusterID: "c1", SelfNodeID: "n1", TTL: 15 * time.Second, Clock: clk,
+	})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/internal/cluster/lease/vote",
+		strings.NewReader(`{"cluster_id":"c1","lease_key":"im:t1:feishu","candidate_id":"victim-node","fencing_token":1,"release":true}`))
+	req.Header.Set(wire.HeaderNodeID, "attacker-node")
+	lm.HandleHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 Forbidden for spoofed candidate_id, got %d (%s)", rec.Code, rec.Body.String())
+	}
+}
+
 
 
