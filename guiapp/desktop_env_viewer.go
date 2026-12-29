@@ -37,7 +37,7 @@ func desktopEnvHostViewerHTML() string {
 const img=document.getElementById('frame');
 const watch=new URLSearchParams(location.search).get('view_only')==='1';
 let press=null, url='', scale=1, originX=0, originY=0, composing=false;
-function point(ev){const b=img.getBoundingClientRect();return {x:Math.round((ev.clientX-b.left)*(img.naturalWidth/b.width)),y:Math.round((ev.clientY-b.top)*(img.naturalHeight/b.height));}}
+function point(ev){const b=img.getBoundingClientRect();return {x:Math.round((ev.clientX-b.left)*(img.naturalWidth/b.width)),y:Math.round((ev.clientY-b.top)*(img.naturalHeight/b.height))};}
 async function send(body){await fetch('input',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});}
 const named={Backspace:'backspace',Delete:'delete',Enter:'enter',Escape:'escape',Tab:'tab',ArrowUp:'up',ArrowDown:'down',ArrowLeft:'left',ArrowRight:'right',Home:'home',End:'end',PageUp:'pageup',PageDown:'pagedown',Insert:'insert'};
 if(!watch){

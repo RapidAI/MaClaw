@@ -3,6 +3,9 @@ package guiapp
 import (
 	"io"
 	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -254,4 +257,58 @@ func frameTicketDeadline(svc *desktopEnvService, ticket string) time.Time {
 	svc.mu.Lock()
 	defer svc.mu.Unlock()
 	return svc.tickets[ticket].Until
+}
+
+// inlineScripts returns the body of every <script> block on a page.
+func inlineScripts(page string) []string {
+	const open, close = "<script>", "</script>"
+	var out []string
+	for {
+		i := strings.Index(page, open)
+		if i < 0 {
+			return out
+		}
+		page = page[i+len(open):]
+		j := strings.Index(page, close)
+		if j < 0 {
+			return out
+		}
+		out = append(out, page[:j])
+		page = page[j+len(close):]
+	}
+}
+
+// A syntax error anywhere in a viewer page's inline script leaves the page as
+// an empty <img>: tick() never runs, frame.png is never asked for, and the
+// person sees a black frame with the alt text. Both viewer pages are checked
+// with node --check so a broken line is caught by the suite.
+func TestDesktopEnvViewerScriptsParse(t *testing.T) {
+	pages := map[string]string{
+		"host": desktopEnvHostViewerHTML(),
+		"sim":  iosSimViewerHTML(),
+	}
+	node, nodeErr := exec.LookPath("node")
+	for name, page := range pages {
+		scripts := inlineScripts(page)
+		if len(scripts) == 0 {
+			t.Fatalf("%s viewer page has no inline script", name)
+		}
+		joined := strings.Join(scripts, "\n")
+		for _, want := range []string{"function tick(", "frame.png"} {
+			if !strings.Contains(joined, want) {
+				t.Fatalf("%s viewer script is missing %q", name, want)
+			}
+		}
+		if nodeErr != nil {
+			t.Logf("node is not installed, skipping the syntax check: %v", nodeErr)
+			continue
+		}
+		path := filepath.Join(t.TempDir(), name+".js")
+		if err := os.WriteFile(path, []byte(joined), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := exec.Command(node, "--check", path).CombinedOutput(); err != nil {
+			t.Fatalf("%s viewer script does not parse: %v\n%s", name, err, out)
+		}
+	}
 }

@@ -221,17 +221,33 @@ func ensureKnowledgeForeignKeyIndexes(ctx context.Context, db *sql.DB) error {
 		ddl  string
 	}{
 		{"idx_cards_source_id", `CREATE INDEX IF NOT EXISTS idx_cards_source_id ON knowledge_cards(source_id)`},
-		{"idx_cards_node_id", `CREATE INDEX IF NOT EXISTS idx_cards_node_id ON knowledge_cards(node_id)`},
+		{"idx_cards_node_id", `CREATE INDEX IF NOT EXISTS idx_cards_node_id ON knowledge_cards(node_id) WHERE node_id IS NOT NULL`},
 		{"idx_facts_card_id", `CREATE INDEX IF NOT EXISTS idx_facts_card_id ON knowledge_facts(card_id)`},
 		{"idx_facts_source_id", `CREATE INDEX IF NOT EXISTS idx_facts_source_id ON knowledge_facts(source_id)`},
-		{"idx_import_items_source_id", `CREATE INDEX IF NOT EXISTS idx_import_items_source_id ON import_batch_items(source_id)`},
+		{"idx_import_items_source_id", `CREATE INDEX IF NOT EXISTS idx_import_items_source_id ON knowledge_import_items(source_id) WHERE source_id IS NOT NULL`},
+	}
+	rows, err := db.QueryContext(ctx, `SELECT name FROM sqlite_master WHERE type = 'index' AND name IN ('idx_cards_source_id', 'idx_cards_node_id', 'idx_facts_card_id', 'idx_facts_source_id', 'idx_import_items_source_id')`)
+	if err != nil {
+		return fmt.Errorf("knowledge sqlite inspect foreign key indexes: %w", err)
+	}
+	existing := make(map[string]struct{}, len(indexes))
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("knowledge sqlite scan foreign key index: %w", err)
+		}
+		existing[name] = struct{}{}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return fmt.Errorf("knowledge sqlite iterate foreign key indexes: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("knowledge sqlite close foreign key index query: %w", err)
 	}
 	for _, idx := range indexes {
-		var count int
-		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?`, idx.name).Scan(&count); err != nil {
-			return fmt.Errorf("knowledge sqlite inspect index %q: %w", idx.name, err)
-		}
-		if count > 0 {
+		if _, ok := existing[idx.name]; ok {
 			continue
 		}
 		if _, err := db.ExecContext(ctx, idx.ddl); err != nil {

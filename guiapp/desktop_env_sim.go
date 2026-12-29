@@ -639,7 +639,7 @@ func iosSimViewerHTML() string {
 const img=document.getElementById('frame'), note=document.getElementById('note');
 const watch=new URLSearchParams(location.search).get('view_only')==='1';
 let press=null, url='';
-function point(ev){const b=img.getBoundingClientRect();return {x:Math.round((ev.clientX-b.left)*(img.naturalWidth/b.width)),y:Math.round((ev.clientY-b.top)*(img.naturalHeight/b.height));}}
+function point(ev){const b=img.getBoundingClientRect();return {x:Math.round((ev.clientX-b.left)*(img.naturalWidth/b.width)),y:Math.round((ev.clientY-b.top)*(img.naturalHeight/b.height))};}
 async function send(body){const res=await fetch('input',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});if(!res.ok)note.textContent=await res.text();}
 if(!watch){
 img.addEventListener('pointerdown',ev=>{if(img.naturalWidth)press=point(ev);});

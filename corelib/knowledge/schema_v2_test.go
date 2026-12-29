@@ -12,6 +12,56 @@ import (
 	_ "modernc.org/sqlite"
 )
 
+func TestNewSQLiteStoreRecreatesMissingForeignKeyIndexes(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "knowledge.db")
+	store, err := NewSQLiteStore(dbPath)
+	if err != nil {
+		t.Fatalf("NewSQLiteStore initial: %v", err)
+	}
+	expected := []struct {
+		name      string
+		table     string
+		predicate string
+	}{
+		{"idx_cards_source_id", "knowledge_cards", ""},
+		{"idx_cards_node_id", "knowledge_cards", "WHERE node_id IS NOT NULL"},
+		{"idx_facts_card_id", "knowledge_facts", ""},
+		{"idx_facts_source_id", "knowledge_facts", ""},
+		{"idx_import_items_source_id", "knowledge_import_items", "WHERE source_id IS NOT NULL"},
+	}
+	for _, idx := range expected {
+		if _, err := store.db.Exec(`DROP INDEX IF EXISTS ` + idx.name); err != nil {
+			_ = store.Close()
+			t.Fatalf("drop %s: %v", idx.name, err)
+		}
+	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("close initial store: %v", err)
+	}
+
+	reopened, err := NewSQLiteStore(dbPath)
+	if err != nil {
+		t.Fatalf("NewSQLiteStore reopen: %v", err)
+	}
+	defer reopened.Close()
+
+	for _, idx := range expected {
+		if !testIndexExists(t, reopened.db, idx.name) {
+			t.Fatalf("expected %s to be recreated", idx.name)
+		}
+		var tblName, ddl string
+		if err := reopened.db.QueryRow(`SELECT tbl_name, sql FROM sqlite_master WHERE type = 'index' AND name = ?`, idx.name).Scan(&tblName, &ddl); err != nil {
+			t.Fatalf("query %s metadata: %v", idx.name, err)
+		}
+		if tblName != idx.table {
+			t.Fatalf("%s tbl_name = %q, want %q", idx.name, tblName, idx.table)
+		}
+		if idx.predicate != "" && !strings.Contains(ddl, idx.predicate) {
+			t.Fatalf("%s ddl = %q, want predicate %q", idx.name, ddl, idx.predicate)
+		}
+	}
+}
+
 func TestNewSQLiteStoreCreatesSchemaV2(t *testing.T) {
 	store, err := NewSQLiteStore(filepath.Join(t.TempDir(), "knowledge.db"))
 	if err != nil {

@@ -88,6 +88,7 @@ func (h *IMMessageHandler) readTrustedKnowledge(principalID, query string) (stri
 	}
 	store, err := h.app.openKnowledgeStore()
 	if err != nil {
+		h.app.log("[knowledge] readTrustedKnowledge openKnowledgeStore failed: " + err.Error())
 		return "", fmt.Errorf("trusted_knowledge_read_unavailable")
 	}
 	defer store.Close()
