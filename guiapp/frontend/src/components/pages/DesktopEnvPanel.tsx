@@ -467,9 +467,15 @@ export function DesktopEnvPanel({ lang, onBack }: { lang: string; onBack: () => 
     const hasRemoveHubBinding = Boolean(desktopEnvApp()?.RemoveDesktopEnvHub);
     const hasForceReleaseBinding = Boolean(desktopEnvApp()?.ForceReleaseDesktopEnv);
     const hubAlreadyRegistered = Boolean(
-        typedHub && (status.devices || []).some((d) => d.hub_url && sameHubAddress(d.hub_url, typedHub)),
+        typedHub && (
+            (status.devices || []).some((d) => {
+                const devHub = (d.hub_url || status.hub_url || '').trim();
+                return devHub !== '' && sameHubAddress(devHub, typedHub);
+            })
+            || (status.hub_url && sameHubAddress(status.hub_url, typedHub))
+        ),
     );
-    const canAddAnotherHub = enabled && hasAddHubBinding && crossHub && !hubAlreadyRegistered;
+    const canAddAnotherHub = enabled && hasAddHubBinding && typedHub !== '' && !hubAlreadyRegistered;
     const modeText = status.mode === 'parallel'
         ? tailText(lang, 'Same account can run in parallel on different system users. One interactive session is never shared.', '同帐号可在不同系统用户上并行。同一交互会话不会被两个 Bot 同时占用。')
         : tailText(lang, 'Same account queues on this machine. Windows Home and a single foreground session only queue.', '同帐号在这台机器上排队。Windows 家庭版和只有一个前台会话时只排队。');
