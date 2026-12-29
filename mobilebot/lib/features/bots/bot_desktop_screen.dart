@@ -104,6 +104,9 @@ class _BotDesktopScreenState extends ConsumerState<BotDesktopScreen>
 
   bool get _isAndroid => _isAndroidOf(_desktop);
 
+  bool get _isHost =>
+      _desktop.isHost || widget.bot.desktopType.trim().toLowerCase() == 'host';
+
   @override
   void initState() {
     super.initState();
@@ -403,11 +406,10 @@ class _BotDesktopScreenState extends ConsumerState<BotDesktopScreen>
             .where((part) => part.startsWith('view_only='))
             .firstOrNull ??
         'view_only=1';
-    // Watch-only on a phone gets a narrower, slower stream — the full
-    // 1440px/15fps feed saturates a mobile link, so the server drops
-    // delta frames and the picture fills in bit by bit between keyframes.
-    // Takeover keeps the native stream for precision.
-    final stream = viewOnly == 'view_only=1' ? '&w=960&fps=10' : '';
+    // Watch-only on a phone gets a slightly narrower stream to save mobile
+    // bandwidth while keeping text sharp and motion smooth. Takeover keeps
+    // the native stream for precision.
+    final stream = viewOnly == 'view_only=1' ? '&w=1080&fps=15' : '';
     // Android WebView rasterizes canvas.drawImage(VideoFrame) through a
     // 16-bit ordered-dither path (halftone dots) — force the fmp4 <video>
     // pipeline instead, which composites in hardware.
@@ -419,7 +421,7 @@ class _BotDesktopScreenState extends ConsumerState<BotDesktopScreen>
     final api = _api;
     if (api == null || _desktop.novncUrl.isEmpty) return '';
     var src = api.absoluteUrl(_desktop.novncUrl);
-    final viewOnly = _controlling && _desktop.userControl ? '0' : '1';
+    final viewOnly = _controlling && (_isAndroid || _isHost || _desktop.userControl) ? '0' : '1';
     final separator = src.contains('?') ? '&' : '?';
     if (!src.contains('view_only=')) {
       src = '$src${separator}view_only=$viewOnly';
@@ -744,6 +746,7 @@ class _BotDesktopScreenState extends ConsumerState<BotDesktopScreen>
                         claiming: _claiming,
                         canToggleControl: canToggleControl,
                         isAndroid: _isAndroid,
+                        isHost: _isHost,
                         viewer: _viewer,
                         landscape: _landscape,
                         showShortcutBar: _showShortcutBar,
@@ -755,7 +758,7 @@ class _BotDesktopScreenState extends ConsumerState<BotDesktopScreen>
                                 _setControlling(!_controlling);
                               }
                             : null,
-                        onToggleViewer: _isAndroid ? null : _toggleViewer,
+                        onToggleViewer: (_isAndroid || _isHost) ? null : _toggleViewer,
                         onToggleShortcuts:
                             (!_isAndroid && _controlling && _desktop.isRunning)
                             ? () {
@@ -871,24 +874,25 @@ class _BotDesktopScreenState extends ConsumerState<BotDesktopScreen>
 
   Widget _buildBody(String url, ThemeData theme, bool isZh) {
     final api = _api;
-    if (_isAndroid && api != null) {
-      // A redroid screen has no page at all: the picture is the polled
-      // frame, never the noVNC stage — not even a URL the watch returned.
-      return AndroidDesktopBody(
-        key: ValueKey('android#${widget.bot.id}'),
-        api: api,
-        botId: widget.bot.id,
-        controlling: _controlling,
-      );
-    }
     if (_desktop.isRunning && url.isNotEmpty) {
       // Keyed so toggling view/control or the player reloads the page.
+      // Works for Linux desktops (h264/vnc), Android redroid (h264.html),
+      // and registered hardware computers (view.html WebSocket stream).
       return DesktopWebView(
         key: _webViewKey,
         url: url,
         viewer: _viewer,
         reloadNonce: '$url#$_reloadTick#$_controlling',
-        onSwitchViewer: _toggleViewer,
+        onSwitchViewer: (_isAndroid || _isHost) ? null : _toggleViewer,
+      );
+    }
+    if (_isAndroid && api != null) {
+      // Fallback for older desktopd that did not publish an H.264 stream URL.
+      return AndroidDesktopBody(
+        key: ValueKey('android#${widget.bot.id}'),
+        api: api,
+        botId: widget.bot.id,
+        controlling: _controlling,
       );
     }
     if (!_loadedOnce && _error.isEmpty) {
@@ -1031,19 +1035,32 @@ class _DesktopWebViewState extends State<DesktopWebView> {
     }
   }
 
-  /// Dispatches a synthetic keydown/keyup event into the remote noVNC/H.264 page.
+  /// Dispatches a synthetic keydown/keyup event into the remote noVNC/H.264/host page.
   void sendKey(String key, {bool ctrl = false}) {
     final safeKey = jsonEncode(key);
+    final code = _domKeyCode(key);
+    final safeCode = jsonEncode(code);
     final js = '''
       (function() {
         var target = document.activeElement || document.querySelector('canvas') || document.body;
         if (!target) return;
-        var init = { key: $safeKey, ctrlKey: ${ctrl ? 'true' : 'false'}, bubbles: true, cancelable: true };
+        var init = { key: $safeKey, code: $safeCode, ctrlKey: ${ctrl ? 'true' : 'false'}, bubbles: true, cancelable: true };
         target.dispatchEvent(new KeyboardEvent('keydown', init));
         target.dispatchEvent(new KeyboardEvent('keyup', init));
       })();
     ''';
     unawaited(_controller.runJavaScript(js));
+  }
+
+  static String _domKeyCode(String key) {
+    if (key.length == 1) {
+      final upper = key.toUpperCase();
+      final cu = upper.codeUnitAt(0);
+      if (cu >= 65 && cu <= 90) return 'Key$upper';
+      if (cu >= 48 && cu <= 57) return 'Digit$upper';
+      if (key == ' ') return 'Space';
+    }
+    return key;
   }
 
   /// Sends clipboard text into the remote desktop page (noVNC RFB clipboard or
@@ -1053,6 +1070,10 @@ class _DesktopWebViewState extends State<DesktopWebView> {
     final js = '''
       (function() {
         var text = $encoded;
+        if (typeof window.__maclawTypeText === 'function') {
+          window.__maclawTypeText(text);
+          return;
+        }
         if (window.UI && window.UI.rfb && typeof window.UI.rfb.clipboardPasteFrom === 'function') {
           window.UI.rfb.clipboardPasteFrom(text);
           return;
@@ -1348,6 +1369,7 @@ class _DesktopConsoleHud extends StatelessWidget {
   final bool claiming;
   final bool canToggleControl;
   final bool isAndroid;
+  final bool isHost;
   final String viewer;
   final bool landscape;
   final bool showShortcutBar;
@@ -1370,6 +1392,7 @@ class _DesktopConsoleHud extends StatelessWidget {
     required this.claiming,
     required this.canToggleControl,
     required this.isAndroid,
+    this.isHost = false,
     required this.viewer,
     required this.landscape,
     required this.showShortcutBar,
@@ -1450,7 +1473,9 @@ class _DesktopConsoleHud extends StatelessWidget {
               active: false,
               label: isAndroid
                   ? 'Android'
-                  : (viewer == 'h264' ? 'H.264' : 'VNC'),
+                  : (isHost
+                        ? (isZh ? '硬件电脑' : 'Host')
+                        : (viewer == 'h264' ? 'H.264' : 'VNC')),
               onTap: onToggleViewer,
             ),
             const SizedBox(width: 4),

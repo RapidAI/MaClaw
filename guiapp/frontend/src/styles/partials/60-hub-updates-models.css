@@ -2546,6 +2546,13 @@
     animation: spin 1s linear infinite;
 }
 
+/* The spinning glyph is this button's busy indicator; the global
+   button[aria-busy='true']::after ring would draw a second spinner and
+   overflow the 34px square. */
+.llm-profile-assignments button.llm-profile-catalog-btn[aria-busy]::after {
+    content: none;
+}
+
 .llm-profile-catalog-status {
     display: block;
     margin-top: 4px;

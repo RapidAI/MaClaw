@@ -50,7 +50,9 @@
 /* Buttons that render their own .vrepo-button-spinner (checkout, start coding
    task, ...) set aria-busy too; the global button[aria-busy='true']::after
    spinner in 100-pet-store-mc.css would draw a second ring beside the label. */
-.vrepo-page button[aria-busy='true']:has(.vrepo-button-spinner)::after { content: none; }
+.vrepo-page button[aria-busy='true']:has(> .vrepo-button-spinner)::after { content: none; }
+/* Row actions render the spinner inline; align it like .is-loading buttons. */
+.vrepo-machine-mapping__actions button:has(> .vrepo-button-spinner) { display: inline-flex; align-items: center; justify-content: center; gap: 7px; }
 .vrepo-button-spinner { width: 12px; height: 12px; flex: 0 0 12px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: vrepo-button-spin 700ms linear infinite; }
 
 @keyframes vrepo-button-spin {

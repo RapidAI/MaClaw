@@ -5692,12 +5692,12 @@ def owner_gate_authorized(head, gate_token):
 # (MEDIA.md, PRESENCE.md); no cua code was used.
 
 H264_MAX_STREAMS = 4
-H264_DEFAULT_FPS = 15
+H264_DEFAULT_FPS = 20
 # 10-31 papers: a takeover viewer at 30 fps with no frame dropping kept a
 # 1.5-CPU bot container at ~107% while the person only watched, and bot steps
-# timed out at 90-100 s. 20 fps with a light mpdecimate still sends a moving
-# pointer or caret (they change whole 8x8 blocks) but nothing on a still screen.
-H264_INTERACTIVE_FPS = 20
+# timed out at 90-100 s. 25 fps with a light mpdecimate sends every moving
+# pointer, caret, or scroll frame while skipping truly identical still frames.
+H264_INTERACTIVE_FPS = 25
 H264_MAX_FPS = 30
 H264_GOP_SECONDS = 2
 H264_KEEPALIVE_SECONDS = 1
@@ -5706,7 +5706,7 @@ H264_MAX_QUEUED = 3
 # the item cap above tolerates under ~200KB of send stall, which a viewer on a
 # tunnelled mobile link hits routinely. Bound the backlog by bytes instead.
 H264_MAX_QUEUED_MSE_BYTES = 4 * 1024 * 1024
-H264_MAX_INFLIGHT = 8
+H264_MAX_INFLIGHT = 12
 H264_IDR_WAIT_SECONDS = 1.0
 H264_LINGER_SECONDS = 3.0
 # A consumer resync never restarts the shared encoder. Recovery replays at
@@ -5937,10 +5937,12 @@ def h264_ffmpeg_argv(display, size, fps=H264_DEFAULT_FPS, mse=False, interactive
     else:
         container = ["-f", "flv"]
     keepalive = fps * H264_KEEPALIVE_SECONDS
-    decimate = ("mpdecimate=hi=64:lo=32:frac=0.1:max=%d" % keepalive) if interactive else ("mpdecimate=hi=768:lo=320:frac=0.33:max=%d" % keepalive)
+    decimate = ("mpdecimate=hi=32:lo=16:frac=0.05:max=%d" % keepalive) if interactive else ("mpdecimate=hi=512:lo=256:frac=0.25:max=%d" % keepalive)
     filters = decimate + ",format=yuv420p"
+    scale_flags = []
     if out_size and out_size != size:
         filters = "scale=%s,%s" % (out_size.replace("x", ":"), filters)
+        scale_flags = ["-sws_flags", "fast_bilinear"]
     return [
         "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin",
         "-f", "x11grab", "-draw_mouse", "1", "-framerate", str(fps),
@@ -5948,6 +5950,7 @@ def h264_ffmpeg_argv(display, size, fps=H264_DEFAULT_FPS, mse=False, interactive
         # A person driving the screen needs every frame: mpdecimate drops
         # small changes (a moving pointer, a caret), which reads as lag.
         "-vf", filters,
+    ] + scale_flags + [
         "-fps_mode", "vfr",
         "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
         "-profile:v", "baseline", "-level", "4.1", "-g", str(fps * H264_GOP_SECONDS), "-bf", "0",
@@ -6835,7 +6838,7 @@ function parseVideo(buf){const dv=new DataView(buf),hl=dv.getUint32(0),pl=dv.get
 function resetDecoder(){try{decoder&&decoder.state!=="closed"&&decoder.close()}catch(_){}decoder=null;needKey=true}
 function onVideo(buf){const{h,data}=parseVideo(buf);if(h.key&&decoder&&decoder.state!=="closed"&&decoder.decodeQueueSize>4)resetDecoder();
  if(!decoder||decoder.state==="closed"){if(!h.key){requestKey("missing_key");return}
-  decoder=new VideoDecoder({output:f=>{try{if(surface.width!==f.displayWidth)surface.width=f.displayWidth;if(surface.height!==f.displayHeight)surface.height=f.displayHeight;ctx.drawImage(f,0,0);markRender()}finally{setTimeout(()=>f.close(),30)}},error:()=>{resetDecoder();requestKey("decoder_error")}});
+  decoder=new VideoDecoder({output:f=>{try{if(surface.width!==f.displayWidth)surface.width=f.displayWidth;if(surface.height!==f.displayHeight)surface.height=f.displayHeight;ctx.drawImage(f,0,0);markRender()}finally{f.close()}},error:()=>{resetDecoder();requestKey("decoder_error")}});
   decoder.configure({codec:h.codec||"avc1.42C029",optimizeForLatency:true});needKey=true}
  if(needKey&&!h.key){requestKey("missing_key");return}
  if(decoder.decodeQueueSize>4&&!h.key){needKey=true;requestKey("decoder_busy");return}
@@ -6845,7 +6848,7 @@ function onVideo(buf){const{h,data}=parseVideo(buf);if(h.key&&decoder&&decoder.s
 let ms=null,sb=null,mq=[];
 function setupMSE(){const v=document.createElement("video");v.id="s";v.autoplay=v.muted=v.playsInline=true;v.tabIndex=0;v.style.cssText=surface.style.cssText;v.addEventListener("playing",markRender);v.addEventListener("timeupdate",markRender);surface.replaceWith(v);surface=v;ms=new MediaSource();v.src=URL.createObjectURL(ms);
  return new Promise(r=>ms.addEventListener("sourceopen",()=>{sb=ms.addSourceBuffer('video/mp4; codecs="avc1.42E029"');sb.mode="sequence";sb.addEventListener("updateend",pump);r()}))}
-function pump(){if(!sb||sb.updating||!mq.length)return;sb.appendBuffer(mq.shift());const b=sb.buffered,v=surface;if(b.length&&v.currentTime<b.end(0)-0.3)v.currentTime=b.end(0)-0.05;if(b.length&&b.end(0)-b.start(0)>30&&!sb.updating){try{sb.remove(b.start(0),b.end(0)-10)}catch(_){}}}
+function pump(){if(!sb||sb.updating||!mq.length)return;sb.appendBuffer(mq.shift());const b=sb.buffered,v=surface;if(b.length&&v.currentTime<b.end(0)-0.15)v.currentTime=b.end(0)-0.03;if(b.length&&b.end(0)-b.start(0)>30&&!sb.updating){try{sb.remove(b.start(0),b.end(0)-10)}catch(_){}}}
 // ---- connection
 function watchVideo(){if(!ws||ws.readyState!==1)return;const idle=performance.now()-(gotFrame?lastRender:connectAt);if(idle>1800)requestKey("stalled");if(idle>6000){try{ws.close()}catch(_){}}}
 setInterval(watchVideo,1000);
@@ -6879,6 +6882,7 @@ function bind(){const el=surface;
  el.addEventListener("pointerdown",e=>{if(!inputOn)return;el.focus();try{el.setPointerCapture(e.pointerId)}catch(_){}const b=BUTTONS[e.button];if(b)queue(Object.assign({t:"down",b},point(e)));e.preventDefault()});
  el.addEventListener("pointermove",e=>{if(inputOn)queue(Object.assign({t:"move"},point(e)))});
  el.addEventListener("pointerup",e=>{if(!inputOn)return;const b=BUTTONS[e.button];if(b)queue(Object.assign({t:"up",b},point(e)));e.preventDefault()});
+ el.addEventListener("pointercancel",e=>{if(!inputOn)return;const b=BUTTONS[e.button];if(b)queue(Object.assign({t:"up",b},point(e)))});
  el.addEventListener("contextmenu",e=>e.preventDefault());
  el.addEventListener("wheel",e=>{if(!inputOn)return;e.preventDefault();const k=e.deltaMode===1?33:e.deltaMode===2?400:1;wheelAcc[0]+=e.deltaX*k;wheelAcc[1]+=e.deltaY*k;const dx=Math.trunc(wheelAcc[0]/100),dy=Math.trunc(wheelAcc[1]/100);if(dx||dy){wheelAcc[0]-=dx*100;wheelAcc[1]-=dy*100;queue(Object.assign({t:"wheel",dx,dy},point(e)))}},{passive:false});
  window.addEventListener("keydown",e=>{if(!inputOn)return;const code=mapCode(e.code);if(!code)return;

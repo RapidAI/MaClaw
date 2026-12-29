@@ -539,6 +539,12 @@ class BotDesktop {
 
   bool get isAndroid => isAndroidDesktopType(desktopType);
 
+  /// True when this bot runs on a registered hardware computer (桌面环境服务),
+  /// whose viewer page is `/view.html` streaming over WebSocket `/stream`.
+  bool get isHost =>
+      desktopType.trim().toLowerCase() == 'host' ||
+      novncUrl.contains('/view.html');
+
   factory BotDesktop.fromJson(Map<String, dynamic> json) => BotDesktop(
     novncUrl: syncText(json['novnc_url']).trim(),
     userControl: json['user_control'] == true,

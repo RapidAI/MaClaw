@@ -48,10 +48,10 @@ const (
 	// the encoder a stray header between every picture.
 	redroidH264RawHeader = 16
 
-	// redroidH264FPS is the frame rate the encoder is told the device
-	// delivers. The device is slower than this, so ffmpeg waits for the
-	// next frame instead of inventing one.
-	redroidH264FPS = 5
+	// redroidH264FPS is the target frame rate for the encoder. With
+	// wallclock timestamps + vfr, ffmpeg encodes every captured frame
+	// immediately without pacing stalls or invented frames.
+	redroidH264FPS = 15
 
 	// redroidH264Width is the widest encoded picture. The phone is 1080
 	// wide; the stream is scaled down before the encoder sees it, so a
@@ -60,12 +60,10 @@ const (
 
 	// redroidH264Bitrate is the target bitrate of one stream, in bits per
 	// second.
-	redroidH264Bitrate = 800000
+	redroidH264Bitrate = 1200000
 
-	// redroidH264GOP is the number of frames between two key frames. At
-	// five frames per second a viewer that lost its chain waits at most
-	// two seconds for a new one.
-	redroidH264GOP = 10
+	// redroidH264GOP is the maximum number of frames between two key frames.
+	redroidH264GOP = 30
 
 	// redroidH264KeySeconds is the time between two key frames. The
 	// frame count above is only a cap: a device that captures slowly
@@ -77,11 +75,11 @@ const (
 	// redroidH264MaxQueue is how many access units a slow viewer may
 	// have waiting. Past that the deltas are dropped and the viewer asks
 	// for a key frame.
-	redroidH264MaxQueue = 6
+	redroidH264MaxQueue = 8
 
 	// redroidH264MaxGOP is how many frames of the current GOP are kept, so
 	// a viewer that joins late still gets a whole chain.
-	redroidH264MaxGOP = 30
+	redroidH264MaxGOP = 45
 
 	// redroidH264Linger is how long the encoder stays up after the last
 	// viewer left. A reconnect inside that window reuses it.
@@ -334,11 +332,14 @@ func redroidH264FFmpegArgs(width, height, outWidth, outHeight, fps int) []string
 	// suitable output format for 'ffmpeg'" before it reads a frame.
 	return []string{
 		"-hide_banner", "-loglevel", "error", "-nostdin",
+		"-use_wallclock_as_timestamps", "1",
 		"-f", "rawvideo", "-pix_fmt", "rgba",
 		"-s", fmt.Sprintf("%dx%d", width, height),
 		"-r", strconv.Itoa(fps),
 		"-i", "pipe:0",
 		"-vf", fmt.Sprintf("scale=%d:%d,format=yuv420p", outWidth, outHeight),
+		"-fps_mode", "vfr",
+		"-sws_flags", "fast_bilinear",
 		"-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
 		"-profile:v", "baseline", "-level", "4.1",
 		"-g", strconv.Itoa(redroidH264GOP), "-bf", "0",
@@ -831,8 +832,9 @@ type redroidH264Viewer struct {
 	seq    uint64
 
 	// pointer is the last position of a drag, in device pixels.
-	pointer    [2]int
-	pointerSet bool
+	pointer       [2]int
+	pointerSet    bool
+	pointerDownAt time.Time
 
 	// inject sends one android input. Tests replace it; the method is the
 	// default.

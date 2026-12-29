@@ -828,7 +828,7 @@ if (document.getElementById("computer-lock").textContent || !document.getElement
   throw new Error("phone showed the readonly line");
 }
 if (document.getElementById("computer-attention").textContent) throw new Error("phone kept the desktop attention");
-var frameTimers = mbotHarness.timers.filter(function (timer) { return timer.ms === 30000; });
+var frameTimers = mbotHarness.timers.filter(function (timer) { return timer.ms === 1000; });
 if (frameTimers.length !== 1) throw new Error("frame delay " + mbotHarness.timers.map(function (timer) { return timer.ms; }).join(","));
 var due = frameTimers[0];
 mbotHarness.timers = mbotHarness.timers.filter(function (timer) { return timer !== due; });

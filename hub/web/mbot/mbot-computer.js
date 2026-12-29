@@ -172,7 +172,7 @@
   // onDead 报告播放不了的原因（closed=连接断开，silent=一直没数据，stale=
   // 画面停更，unsupported=浏览器不解码），由调用方重连 —— 以前这里静默
   // 黑屏，接管重建的那条 socket 一失败画面就再也回不来。
-  function attachH264(canvas, socket, botId, onDead) {
+  function attachH264(canvas, socket, botId, onDead, isAndroid) {
     var ctx = canvas.getContext("2d");
     var decoder = null;
     var needKey = true;
@@ -189,8 +189,15 @@
     var gotData = false;
     var lastPaintAt = 0;
     var painted = false;
+    var lastKeyReq = 0;
     var silentTimer = 0;
     var staleTimer = 0;
+    function requestKey(reason) {
+      var now = Date.now();
+      if (now - lastKeyReq < 500) return;
+      lastKeyReq = now;
+      send("request_keyframe", reason ? { reason: reason } : {});
+    }
     function stopWatchdogs() {
       window.clearTimeout(silentTimer);
       window.clearInterval(staleTimer);
@@ -228,13 +235,15 @@
       pending = mbotH264Queue(pending, event);
       if (flushQueued) return;
       flushQueued = true;
-      window.setTimeout(function () {
+      var flush = function () {
         flushQueued = false;
         if (!pending.length) return;
         var batch = pending;
         pending = [];
         send("input", { events: batch });
-      }, 0);
+      };
+      if (typeof queueMicrotask === "function") queueMicrotask(flush);
+      else window.setTimeout(flush, 0);
     }
     function point(event) {
       var rect = canvas.getBoundingClientRect();
@@ -271,10 +280,10 @@
                 }, 3000);
               }
             } finally {
-              window.setTimeout(function () { frame.close(); }, 30);
+              frame.close();
             }
           },
-          error: function () { resetDecoder(); }
+          error: function () { resetDecoder(); requestKey("decoder_error"); }
         });
         try {
           decoder.configure({
@@ -285,8 +294,8 @@
         } catch (err) { resetDecoder(); return; }
         needKey = true;
       }
-      if (needKey && !h.key) return;
-      if (decoder.decodeQueueSize > 4 && !h.key) { needKey = true; return; }
+      if (needKey && !h.key) { requestKey("missing_key"); return; }
+      if (decoder.decodeQueueSize > 4 && !h.key) { needKey = true; requestKey("decoder_busy"); return; }
       if (h.key) needKey = false;
       try {
         decoder.decode(new EncodedVideoChunk({
@@ -294,7 +303,8 @@
           timestamp: h.ts || 0,
           data: data
         }));
-      } catch (err) { resetDecoder(); }
+        if (typeof h.seq === "number") send("frame_ack", { seq: h.seq });
+      } catch (err) { resetDecoder(); requestKey("decoder_error"); }
     }
     function onControl(message) {
       if (message.type === "hello" || message.type === "lease") {
@@ -311,6 +321,10 @@
         if (message.state && message.state !== "running") showStreamStopped();
       } else if (message.type === "input_error" && message.code === "sequence_gap" && typeof message.expected === "number") {
         seq = message.expected;
+      } else if (message.type === "clipboard" && typeof message.text === "string") {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(message.text).catch(function () {});
+        }
       }
       setLeaseBadge(botId, lease);
     }
@@ -345,8 +359,14 @@
       if (!gotData) fail("silent");
     }, mbotH264SilentStartMs());
     canvas.tabIndex = 0;
+    canvas.style.touchAction = "none";
+    canvas.addEventListener("contextmenu", function (event) {
+      if (event.preventDefault) event.preventDefault();
+    });
     canvas.addEventListener("pointerdown", function (event) {
       if (!inputOn) return;
+      if (canvas.focus) canvas.focus();
+      try { if (canvas.setPointerCapture) canvas.setPointerCapture(event.pointerId); } catch (err) {}
       var button = mbotH264Button(event.button);
       if (button) {
         var at = point(event);
@@ -368,6 +388,10 @@
       }
       if (event.preventDefault) event.preventDefault();
     });
+    canvas.addEventListener("pointercancel", function () {
+      if (!inputOn) return;
+      queue({ t: "release" });
+    });
     canvas.addEventListener("wheel", function (event) {
       if (!inputOn) return;
       if (event.preventDefault) event.preventDefault();
@@ -382,7 +406,7 @@
       wheelAcc[1] -= dy * 100;
       var at = point(event);
       queue({ t: "wheel", dx: dx, dy: dy, x: at.x, y: at.y });
-    });
+    }, { passive: false });
     canvas.addEventListener("keydown", function (event) {
       if (!inputOn) return;
       var code = mbotH264KeyCode(event.code, isMac);
@@ -390,6 +414,9 @@
       if (event.preventDefault) event.preventDefault();
       held[code] = true;
       queue({ t: "key", code: code, down: true });
+      if (isAndroid && !event.ctrlKey && !event.metaKey && !event.altKey && event.key && event.key.length === 1) {
+        queue({ t: "text", text: event.key });
+      }
     });
     canvas.addEventListener("keyup", function (event) {
       if (!inputOn) return;
@@ -398,12 +425,32 @@
       if (event.preventDefault) event.preventDefault();
       delete held[code];
       queue({ t: "key", code: code, down: false });
+      if ((event.ctrlKey || event.metaKey) && (event.code === "KeyC" || event.code === "KeyX")) {
+        window.setTimeout(function () { send("clipboard_get"); }, 250);
+      }
     });
+    var onBlur = function () { releaseHeld(); };
+    var onPaste = function (event) {
+      if (!inputOn || document.activeElement !== canvas) return;
+      var text = (event.clipboardData && event.clipboardData.getData("text/plain")) || "";
+      if (text) {
+        if (event.preventDefault) event.preventDefault();
+        send("clipboard_set", { text: text });
+      }
+    };
+    if (window.addEventListener) {
+      window.addEventListener("blur", onBlur);
+      window.addEventListener("paste", onPaste);
+    }
     // 返回的清理函数把看门狗一并拆掉，并压住 onDead：closePicture 是
     // 调用方主动拆流（换机器人、接管重建），不是故障。
     return function cleanup() {
       dead = true;
       stopWatchdogs();
+      if (window.removeEventListener) {
+        window.removeEventListener("blur", onBlur);
+        window.removeEventListener("paste", onPaste);
+      }
       resetDecoder();
     };
   }
@@ -462,7 +509,8 @@
       var holding = !!state.controlByBot[bot.id];
       setLeaseBadge(bot.id, "");
       var pointer = mbotPointerInput(bot.desktop_type, bot.id, { action: "tap" });
-      if (pointer) {
+      var socketURL = mbotHandoffSocket(view.novnc_url, window.location.href, holding);
+      if (pointer && !socketURL) {
         showComputerNote("computer-lock", "");
         showComputerNote("computer-attention", mbotWatchAttention(view));
         setStageStatusCopy(mbotStageStatus(view, ""));
@@ -474,17 +522,19 @@
           var point = tapPoint(event, img);
           var body = mbotPointerInput(bot.desktop_type, bot.id, { action: "tap", x: point.x, y: point.y });
           if (!body) return;
-          json(body.url, body.body);
+          json(body.url, body.body).then(function () {
+            window.clearTimeout(state.frameTimer);
+            state.frameTimer = window.setTimeout(function () { pollFrame(bot.id); }, 200);
+          });
         };
         pollFrame(bot.id);
         return;
       }
-      var socketURL = mbotHandoffSocket(view.novnc_url, window.location.href, holding);
       if (!socketURL) {
         // 非 vnc 页（如本地电脑的 frame-ticket view.html）没有 /h264 可连：
         // 用 iframe 直出 gated 页本身，不再把 WS 打在截图接口上。
         if (mbotHandoffPageKind(view.novnc_url, window.location.href) === "page") {
-          showHandoffFrame(view);
+          showHandoffFrame(view, holding);
           return;
         }
         setStageStatusCopy("");
@@ -503,7 +553,7 @@
       state.pictureSocket = socket;
       state.h264Close = attachH264(canvas, socket, bot.id, function (kind) {
         onH264Death(bot, view, socket, kind);
-      });
+      }, !!pointer);
     }).catch(function () {
       if (gen !== pictureGen || !state.computerOpen || state.selected !== bot.id) return;
       setStageStatusCopy("");
@@ -575,21 +625,26 @@
     setStageStatusCopy("");
   }
 
-  // 本地电脑等 frame-ticket 页面：没有 /h264，画面就是这张 gated 网页。
-  // 输入不在这里做（hub 的输入接口只覆盖手机/平板），先说清楚。
-  function showHandoffFrame(view) {
+  // 本地/硬件电脑的 frame-ticket 页面：用 iframe 直出 gated 网页（内部走
+  // 低延迟 WebSocket /stream 流 + 双向键鼠输入）。取得控制权时切为 view_only=0。
+  function showHandoffFrame(view, holding) {
     var stage = $("computer-stage");
     stage.textContent = "";
     stage.dataset.wake = "";
     var wrap = document.createElement("div");
     wrap.className = "computer-frame";
     var frame = document.createElement("iframe");
-    frame.src = view.novnc_url;
+    frame.src = typeof mbotHandoffControlURL === "function"
+      ? mbotHandoffControlURL(view.novnc_url, window.location.href, !!holding)
+      : view.novnc_url;
     frame.title = "电脑画面";
+    frame.allow = "clipboard-read; clipboard-write";
+    frame.tabIndex = 0;
     wrap.appendChild(frame);
     stage.appendChild(wrap);
-    setStageStatusCopy(mbotStageStatus(view, ""));
-    showComputerNote("computer-lock", "这台电脑的画面走网页直出；输入要在装了 MaClaw 的那台电脑上操作。");
+    if (holding && frame.focus) frame.focus();
+    setStageStatusCopy(mbotStageStatus(view, holding ? "you" : ""));
+    showComputerNote("computer-lock", holding ? "" : mbotReadOnlyCopy());
   }
 
   function pollFrame(botId) {
@@ -762,7 +817,9 @@
     $("computer-expand").classList.toggle("is-active", state.expanded);
     if (!state.expanded) return;
     var canvas = $("computer-stage").querySelector("canvas");
-    if (canvas) canvas.focus();
+    if (canvas && canvas.focus) { canvas.focus(); return; }
+    var frame = $("computer-stage").querySelector("iframe");
+    if (frame && frame.focus) frame.focus();
   }
 
   function setComputerTab(tab) {

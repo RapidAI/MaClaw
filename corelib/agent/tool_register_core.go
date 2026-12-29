@@ -418,6 +418,8 @@ func RegisterCoreTools(r *CoreToolRegistry, deps CoreToolDeps) {
 	r.Register(ToolEntry{
 		Name: "ask_user",
 		Description: "Ask the user a structured follow-up question and wait for an answer. " +
+			"Before calling ask_user, check the full conversation history and prior instructions: if the user's goal, expectation, or preference can be reasonably inferred, choose the best option and proceed automatically instead of interrupting them. " +
+			"Only call ask_user when (1) security, privacy, payments, credentials, destructive changes, or irreversible external actions (publishing, pushing, or sending externally without prior approval) are involved, or (2) a genuine strategic/direction choice cannot be inferred from context. " +
 			"When the question has a finite set of answers, always pass options (2-4 concrete choices): " +
 			"the app renders them as buttons and the person's click becomes the reply. " +
 			"Use input_type=text only when the answer is genuinely open (a name, a code, a path, a secret). " +

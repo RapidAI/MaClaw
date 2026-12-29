@@ -1,0 +1,189 @@
+// Pending user-confirmation / choice attention banner & soft audio chime for
+// DesktopBotWorkspace. Surfaces MBot asks that require a human click (confirm,
+// choice, secret) in a high-contrast floating banner at the top of the workspace
+// with a subtle, debounced Web Audio chime so the user notices even while
+// viewing another MBot or focusing elsewhere.
+
+export interface PendingAskRunLike {
+    run_id?: string;
+    commitment_id?: string;
+    waiting_for_user?: boolean;
+    commitment_open_question?: string;
+    commitment_pending_ask?: {
+        question?: string;
+        input_type?: string;
+        secret_name?: string;
+        options?: string[];
+        handoff_answers?: boolean;
+        asked_at?: string;
+    };
+}
+
+export interface PendingAskMessageLike {
+    id: string;
+    role: 'user' | 'assistant';
+    askResolved?: boolean;
+    interaction?: { kind?: string };
+    askUser?: {
+        question?: string;
+        inputType?: string;
+        options?: string[];
+        secretName?: string;
+    };
+}
+
+export interface PendingAskBotLike {
+    id: string;
+    title: string;
+}
+
+export interface PendingAskNotice {
+    key: string;
+    botId: string;
+    botTitle: string;
+    question: string;
+    optionCount: number;
+    kind: 'confirm' | 'choice' | 'secret' | 'text';
+}
+
+function compactOneLine(raw: string, maxLen = 96): string {
+    const cleaned = String(raw || '').replace(/\s+/g, ' ').trim();
+    if (cleaned.length <= maxLen) return cleaned;
+    return cleaned.slice(0, maxLen - 1) + '…';
+}
+
+function classifyAskKind(inputType?: string, optionCount = 0, secretName?: string): PendingAskNotice['kind'] {
+    const t = String(inputType || '').trim().toLowerCase();
+    if (t === 'secret' || t === 'secret_fill' || Boolean(secretName)) return 'secret';
+    if (t === 'confirm') return 'confirm';
+    if (t === 'choice' || t === 'multi_choice' || optionCount > 0) return 'choice';
+    return 'text';
+}
+
+/**
+ * Picks the highest-priority pending user confirmation/choice across all MBots
+ * that has not been dismissed yet. Skips desktop-takeover handoffs (which use
+ * the dedicated handoffNotice banner).
+ */
+export function pickPendingAskNotice(params: {
+    bots: PendingAskBotLike[];
+    selectedBotId: string;
+    activeRunsByBot: Record<string, PendingAskRunLike[] | undefined>;
+    messagesByBot: Record<string, PendingAskMessageLike[] | undefined>;
+    dismissedKeys: Set<string>;
+}): PendingAskNotice | null {
+    const { bots, selectedBotId, activeRunsByBot, messagesByBot, dismissedKeys } = params;
+    const candidates: Array<PendingAskNotice & { priority: number }> = [];
+
+    for (const bot of bots) {
+        const runs = activeRunsByBot[bot.id] || [];
+        let foundForBot = false;
+        for (const row of runs) {
+            if (!row || !row.waiting_for_user) continue;
+            const ask = row.commitment_pending_ask;
+            if (ask?.handoff_answers) continue;
+            const question = compactOneLine(ask?.question || row.commitment_open_question || '');
+            const optionCount = Array.isArray(ask?.options) ? ask!.options!.length : 0;
+            const hasStructuredAsk = Boolean(ask && (question || optionCount > 0 || ask.secret_name));
+            if (!hasStructuredAsk) continue;
+            const key = `run-ask:${bot.id}:${row.commitment_id || row.run_id || ''}:${ask?.asked_at || question}`;
+            if (dismissedKeys.has(key)) {
+                foundForBot = true;
+                continue;
+            }
+            const kind = classifyAskKind(ask?.input_type, optionCount, ask?.secret_name);
+            candidates.push({
+                key,
+                botId: bot.id,
+                botTitle: bot.title,
+                question: question || (kind === 'secret' ? '需要输入安全凭据' : '需要你的确认或选择'),
+                optionCount,
+                kind,
+                // Prioritize background bots (user isn't looking at them) slightly
+                // above the currently selected bot, though both surface clearly.
+                priority: bot.id === selectedBotId ? 1 : 2,
+            });
+            foundForBot = true;
+            break;
+        }
+        if (foundForBot) continue;
+
+        const msgs = messagesByBot[bot.id] || [];
+        for (let i = msgs.length - 1; i >= 0; i--) {
+            const msg = msgs[i];
+            if (!msg || msg.role !== 'assistant' || msg.askResolved || !msg.askUser) continue;
+            if (msg.interaction?.kind === 'native_handoff') continue;
+            const question = compactOneLine(msg.askUser.question || '');
+            const optionCount = Array.isArray(msg.askUser.options) ? msg.askUser.options.length : 0;
+            if (!question && optionCount === 0 && !msg.askUser.secretName) continue;
+            const key = `msg-ask:${bot.id}:${msg.id}`;
+            if (dismissedKeys.has(key)) break;
+            const kind = classifyAskKind(msg.askUser.inputType, optionCount, msg.askUser.secretName);
+            candidates.push({
+                key,
+                botId: bot.id,
+                botTitle: bot.title,
+                question: question || (kind === 'secret' ? '需要输入安全凭据' : '需要你的确认或选择'),
+                optionCount,
+                kind,
+                priority: bot.id === selectedBotId ? 1 : 2,
+            });
+            break;
+        }
+    }
+
+    if (candidates.length === 0) return null;
+    candidates.sort((a, b) => b.priority - a.priority);
+    const { priority: _p, ...best } = candidates[0];
+    return best;
+}
+
+const CHIME_COOLDOWN_MS = 2500;
+let lastChimeAt = 0;
+
+export function resetAttentionChimeCooldownForTest(): void {
+    lastChimeAt = 0;
+}
+
+/**
+ * Plays a gentle two-tone notification chime via Web Audio API so the user
+ * notices an MBot confirmation/choice/takeover even when focused elsewhere.
+ * Debounced to avoid overlapping chimes when multiple bots update together.
+ */
+export function playDesktopBotAttentionChime(now = Date.now()): boolean {
+    if (now - lastChimeAt < CHIME_COOLDOWN_MS) return false;
+    if (typeof window === 'undefined') return false;
+    const AudioContextCtor = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioContextCtor) return false;
+    try {
+        const ctx = new AudioContextCtor();
+        if (ctx.state === 'suspended' && typeof ctx.resume === 'function') {
+            void ctx.resume().catch(() => {});
+        }
+        const t0 = ctx.currentTime + 0.01;
+        const notes = [
+            { freq: 659.25, start: t0, dur: 0.12 },       // E5
+            { freq: 880.0, start: t0 + 0.09, dur: 0.16 }, // A5
+        ];
+        for (const note of notes) {
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(note.freq, note.start);
+            gain.gain.setValueAtTime(0.0001, note.start);
+            gain.gain.exponentialRampToValueAtTime(0.08, note.start + 0.018);
+            gain.gain.exponentialRampToValueAtTime(0.0001, note.start + note.dur);
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            osc.start(note.start);
+            osc.stop(note.start + note.dur + 0.02);
+        }
+        lastChimeAt = now;
+        if (typeof ctx.close === 'function') {
+            setTimeout(() => { void ctx.close().catch(() => {}); }, 500);
+        }
+        return true;
+    } catch {
+        return false;
+    }
+}

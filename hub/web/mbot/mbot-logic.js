@@ -545,7 +545,7 @@
     return { h: header, data: new Uint8Array(buf, 8 + headerLength, payloadLength) };
   };
 
-  root.mbotFramePollIntervalMs = function () { return 30000; };
+  root.mbotFramePollIntervalMs = function () { return 1000; };
 
   // Next POST /desktop/frame body. The token is the one the previous answer
   // returned. wake is not a frame field and is never sent here.
@@ -1366,6 +1366,7 @@
     if (kind === "android_phone") return "手机";
     if (kind === "android_tablet") return "平板";
     if (kind === "ios_simulator") return "iOS 模拟器";
+    if (kind === "host") return "硬件电脑";
     if (kind === "macos") return "Mac";
     if (kind === "windows") return "Windows";
     if (kind === "linux" || kind === "") return "电脑";
@@ -1826,6 +1827,17 @@
     if (page === "vnc.html") return "vnc";
     if (page === "view.html") return "page";
     return "";
+  };
+
+  root.mbotHandoffControlURL = function (novncUrl, pageHref, holding) {
+    if (typeof novncUrl !== "string" || !novncUrl) return "";
+    try {
+      var u = new URL(novncUrl, pageHref);
+      u.searchParams.set("view_only", holding ? "0" : "1");
+      return u.pathname + u.search + u.hash;
+    } catch (e) {
+      return novncUrl;
+    }
   };
 
   // ---------- 素材上传（与桌面端 desktopBotMaterials.ts 同协议） ----------

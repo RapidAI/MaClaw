@@ -32,12 +32,15 @@ class AndroidDesktopBody extends StatefulWidget {
 
 class _AndroidDesktopBodyState extends State<AndroidDesktopBody>
     with WidgetsBindingObserver {
-  static const _pollInterval = Duration(milliseconds: 1500);
+  static const _activePollInterval = Duration(milliseconds: 250);
+  static const _midPollInterval = Duration(milliseconds: 500);
+  static const _idlePollInterval = Duration(milliseconds: 1000);
 
   final GlobalKey _imageKey = GlobalKey();
   Timer? _timer;
   bool _pending = false;
   bool _stale = false;
+  int _unchangedStreak = 0;
   Uint8List? _frame;
   // The token of the picture in hand. It goes back with the next poll, so
   // a screen that did not change is not sent again.
@@ -69,11 +72,22 @@ class _AndroidDesktopBodyState extends State<AndroidDesktopBody>
     super.dispose();
   }
 
+  Duration _nextInterval() {
+    if (_unchangedStreak >= 6) return _idlePollInterval;
+    if (_unchangedStreak >= 2) return _midPollInterval;
+    return _activePollInterval;
+  }
+
+  void _scheduleNextPoll() {
+    if (!mounted) return;
+    _timer?.cancel();
+    _timer = Timer(_nextInterval(), _poll);
+  }
+
   Future<void> _poll() async {
     if (_pending) return;
     _pending = true;
     _timer?.cancel();
-    _timer = Timer(_pollInterval, _poll);
     try {
       final data = await widget.api.desktopFrame(
         widget.botId,
@@ -85,6 +99,7 @@ class _AndroidDesktopBodyState extends State<AndroidDesktopBody>
       if (state != 'running') {
         // asleep keeps the parent's wake pane; an empty body is an unknown
         // state, not a picture to swap in.
+        _unchangedStreak = 6;
         if (mounted) setState(() => _stale = true);
         return;
       }
@@ -97,6 +112,7 @@ class _AndroidDesktopBodyState extends State<AndroidDesktopBody>
         // answer is an unknown state — and the device's word about a
         // stopped screen still wins.
         final unchanged = data['unchanged'] == true;
+        _unchangedStreak++;
         if (mounted) {
           setState(() => _stale = !(unchanged && frameState != 'stale'));
         }
@@ -107,6 +123,7 @@ class _AndroidDesktopBodyState extends State<AndroidDesktopBody>
         if (mounted) setState(() => _stale = true);
         return;
       }
+      _unchangedStreak = 0;
       if (mounted) {
         setState(() {
           _stale = frameState == 'stale';
@@ -119,15 +136,23 @@ class _AndroidDesktopBodyState extends State<AndroidDesktopBody>
       final token = syncText(data['frame_token']);
       if (token.isNotEmpty) _frameToken = token;
     } on Object {
+      _unchangedStreak = 6;
       if (mounted) setState(() => _stale = true);
     } finally {
       _pending = false;
+      _scheduleNextPoll();
     }
   }
 
   Future<void> _send(Map<String, dynamic> input) async {
     try {
       await widget.api.desktopInput(widget.botId, input);
+      // Wake up the polling loop immediately after user interaction.
+      _unchangedStreak = 0;
+      if (!_pending && mounted) {
+        _timer?.cancel();
+        _timer = Timer(const Duration(milliseconds: 120), _poll);
+      }
     } on Object {
       // One lost touch is not a state change; the next one retries.
     }

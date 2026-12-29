@@ -375,9 +375,9 @@ def force_of(a):
     return a[a.index("-force_key_frames") + 1]
 force = force_of(argv)
 want_force = "expr:gte(t,n_forced*%d)" % sup.H264_GOP_SECONDS
-keepalive_max = "max=%d" % (15 * sup.H264_KEEPALIVE_SECONDS)
+keepalive_max = "max=%d" % (sup.H264_DEFAULT_FPS * sup.H264_KEEPALIVE_SECONDS)
 still_max = keepalive_max in argv[argv.index("-vf") + 1]
-interactive_max = keepalive_max in interactive[interactive.index("-vf") + 1]
+interactive_max = ("max=%d" % (15 * sup.H264_KEEPALIVE_SECONDS)) in interactive[interactive.index("-vf") + 1]
 print(argv[argv.index("-i") + 1], "mpdecimate" in argv[argv.index("-vf") + 1], argv[argv.index("-fps_mode") + 1], argv[argv.index("-profile:v") + 1], argv[-2], mse[-2])
 print(force, force == want_force, argv.count("-force_key_frames"), argv.index("-force_key_frames") > argv.index("-g"), force_of(mse) == force, force_of(interactive) == force, still_max, interactive_max)
 `)
@@ -851,7 +851,7 @@ a.close(); b.close()
 func TestSupervisorH264PlayerNeverPresentsUnexplainedBlack(t *testing.T) {
 	out := runSupervisorPython(t, `
 p = sup.H264_PLAYER
-print("function watchVideo()" in p, "markRender()" in p, "视频流异常" in p, "streamStopped=false;const qs" in p, "decodeQueueSize>4)resetDecoder();" in p, "setTimeout(()=>f.close(),30)" in p)
+print("function watchVideo()" in p, "markRender()" in p, "视频流异常" in p, "streamStopped=false;const qs" in p, "decodeQueueSize>4)resetDecoder();" in p, "f.close()" in p)
 print("display_state" in p, "桌面画面未运行" in p, "function onVideo(buf){const{h,data}=parseVideo(buf);gotFrame" in p)
 `)
 	if out != "True True True True True True\nTrue True False" {

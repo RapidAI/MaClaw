@@ -46,15 +46,45 @@ var redroidH264Upgrader = websocket.Upgrader{
 	CheckOrigin:     func(r *http.Request) bool { return true },
 }
 
-// redroidH264Page is the player document. The app's own player derives the
-// socket from this URL and never loads the page; a browser that opens it
-// directly gets the same URL and a note.
+// redroidH264Page is the standalone interactive player document for
+// redroid H.264 streams. Both mobile WebView and direct browser windows
+// load this page and connect to the sibling /h264 WebSocket.
 const redroidH264Page = `<!doctype html><meta charset=utf-8>` +
-	`<meta name=viewport content="width=device-width,initial-scale=1">` +
+	`<meta name=viewport content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">` +
 	`<title>android screen</title>` +
-	`<body style="font:14px system-ui;margin:2rem;color:#333">` +
-	`<p>这个地址是 MaClaw 桌面端的 H.264 画面流。桌面端会自己连接它。</p>` +
-	`<p>The app player connects to this stream itself.</p></body>`
+	`<style>html,body{margin:0;height:100%;background:#111;overflow:hidden}` +
+	`#s{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;outline:none;touch-action:none;cursor:default}` +
+	`#m{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#ddd;background:#111;font:14px/1.6 system-ui,sans-serif;text-align:center;padding:0 24px;z-index:1}</style>` +
+	`<canvas id=s tabindex=0></canvas><div id=m>正在连接设备画面…</div>` +
+	`<script>"use strict";` +
+	`const Q=new URLSearchParams(location.search),WANT_INPUT=Q.get("view_only")!=="1"&&(Q.get("view_only")==="0"||Q.get("input")==="1");` +
+	`const canvas=document.getElementById("s"),ctx=canvas.getContext("2d"),msg=document.getElementById("m");` +
+	`let ws=null,dec=null,needKey=true,seq=1,inputOn=false,fails=0,gotFrame=false,stopped=false,lastPaint=0,lastKeyReq=0,wheelAcc=[0,0];` +
+	`function showMsg(t){msg.textContent=t;msg.style.display=t?"flex":"none"}` +
+	`function send(type,extra){if(ws&&ws.readyState===1)ws.send(JSON.stringify(Object.assign({type},extra||{})))}` +
+	`function reqKey(){const now=performance.now();if(now-lastKeyReq<500)return;lastKeyReq=now;send("request_keyframe")}` +
+	`function sendEvents(events){if(!inputOn||!events.length)return;send("input",{seq:seq++,events})}` +
+	`function resetDec(){try{dec&&dec.state!=="closed"&&dec.close()}catch(_){}dec=null;needKey=true}` +
+	`function pt(e){const r=canvas.getBoundingClientRect(),w=canvas.width||1,h=canvas.height||1,sc=Math.min(r.width/w,r.height/h)||1,ox=(r.width-w*sc)/2,oy=(r.height-h*sc)/2;return{x:Math.min(1,Math.max(0,(e.clientX-r.left-ox)/(w*sc))),y:Math.min(1,Math.max(0,(e.clientY-r.top-oy)/(h*sc)))}}` +
+	`function onVideo(buf){if(typeof VideoDecoder==="undefined"){showMsg("当前浏览器不支持 H.264 画面解码");return}` +
+	`const dv=new DataView(buf),hl=dv.getUint32(0),pl=dv.getUint32(4);const h=JSON.parse(new TextDecoder().decode(new Uint8Array(buf,8,hl)));const data=new Uint8Array(buf,8+hl,pl);` +
+	`if(!dec||dec.state==="closed"){if(!h.key){reqKey();return}` +
+	`dec=new VideoDecoder({output:f=>{try{if(canvas.width!==f.displayWidth)canvas.width=f.displayWidth;if(canvas.height!==f.displayHeight)canvas.height=f.displayHeight;ctx.drawImage(f,0,0);gotFrame=true;fails=0;lastPaint=performance.now();showMsg("")}finally{f.close()}},error:()=>{resetDec();reqKey()}});` +
+	`dec.configure({codec:h.codec||"avc1.42C029",optimizeForLatency:true});needKey=true}` +
+	`if(needKey&&!h.key){reqKey();return}if(dec.decodeQueueSize>4&&!h.key){needKey=true;reqKey();return}if(h.key)needKey=false;` +
+	`try{dec.decode(new EncodedVideoChunk({type:h.key?"key":"delta",timestamp:h.ts||0,data}))}catch(_){resetDec();reqKey()}}` +
+	`function connect(){stopped=false;const url=location.href.split("#")[0].replace(/^http/,"ws").replace(/h264\.html.*$/,"h264")+(WANT_INPUT?"?input=1":"");` +
+	`ws=new WebSocket(url);ws.binaryType="arraybuffer";` +
+	`ws.onmessage=e=>{if(e.data instanceof ArrayBuffer){onVideo(e.data);return}try{const m=JSON.parse(e.data);if(m.type==="hello"){inputOn=WANT_INPUT&&!!m.input;send("request_keyframe");if(m.display_state&&m.display_state!=="running"){stopped=true;showMsg("设备画面未运行")}}else if(m.type==="display_state"&&m.state!=="running"){stopped=true;showMsg("设备画面未运行")}}catch(_){}};` +
+	`ws.onclose=()=>{ws=null;resetDec();if(stopped){setTimeout(connect,5000);return}fails++;showMsg("画面连接中断，正在重连…");setTimeout(connect,Math.min(5000,500*fails))}}` +
+	`canvas.addEventListener("pointerdown",e=>{if(!inputOn)return;canvas.focus();try{canvas.setPointerCapture(e.pointerId)}catch(_){}sendEvents([Object.assign({t:"down",b:1},pt(e))]);e.preventDefault()});` +
+	`canvas.addEventListener("pointerup",e=>{if(!inputOn)return;sendEvents([Object.assign({t:"up",b:1},pt(e))]);e.preventDefault()});` +
+	`canvas.addEventListener("pointercancel",()=>{if(inputOn)send("release")});` +
+	`window.addEventListener("blur",()=>{if(inputOn)send("release")});` +
+	`canvas.addEventListener("contextmenu",e=>e.preventDefault());` +
+	`canvas.addEventListener("wheel",e=>{if(!inputOn)return;e.preventDefault();const k=e.deltaMode===1?33:e.deltaMode===2?400:1;wheelAcc[0]+=e.deltaX*k;wheelAcc[1]+=e.deltaY*k;const dx=Math.trunc(wheelAcc[0]/100),dy=Math.trunc(wheelAcc[1]/100);if(dx||dy){wheelAcc[0]-=dx*100;wheelAcc[1]-=dy*100;sendEvents([Object.assign({t:"wheel",dx,dy},pt(e))])}},{passive:false});` +
+	`window.addEventListener("keydown",e=>{if(!inputOn)return;if(e.key==="Backspace"||e.key==="Enter"||e.key==="Escape"||e.key==="Tab"||e.key.startsWith("Arrow")){e.preventDefault();sendEvents([{t:"key",code:e.code,down:true}]);return}if(!e.ctrlKey&&!e.metaKey&&!e.altKey&&e.key&&e.key.length===1){e.preventDefault();sendEvents([{t:"text",text:e.key}])}});` +
+	`connect();</script>`
 
 // serveRedroidH264 serves one display's H.264 stream.
 func (s *Service) serveRedroidH264(w http.ResponseWriter, r *http.Request, userKey, rest string) {
@@ -260,6 +290,39 @@ type redroidH264Pointer struct {
 	DX   float64  `json:"dx"`
 	DY   float64  `json:"dy"`
 	Down bool     `json:"down"`
+	Code string   `json:"code"`
+	Text string   `json:"text"`
+}
+
+// redroidAndroidKeyCode maps common DOM KeyboardEvent.code names to
+// Android KeyEvent keycodes for redroid H.264 keyboard input.
+func redroidAndroidKeyCode(code string) (int, bool) {
+	switch code {
+	case "Backspace":
+		return 67, true
+	case "Enter", "NumpadEnter":
+		return 66, true
+	case "Escape":
+		return 4, true // KEYCODE_BACK
+	case "Tab":
+		return 61, true
+	case "Space":
+		return 62, true
+	case "ArrowUp":
+		return 19, true
+	case "ArrowDown":
+		return 20, true
+	case "ArrowLeft":
+		return 21, true
+	case "ArrowRight":
+		return 22, true
+	case "Home":
+		return 3, true // KEYCODE_HOME
+	case "Delete":
+		return 112, true
+	default:
+		return 0, false
+	}
 }
 
 // handleInput turns the player's normalized pointer events into the
@@ -275,11 +338,12 @@ func (v *redroidH264Viewer) handleInput(events []redroidH264Pointer) {
 			v.mu.Lock()
 			v.pointer = v.devicePoint(x, y)
 			v.pointerSet = true
+			v.pointerDownAt = time.Now()
 			v.mu.Unlock()
 		case "up":
 			x, y := pointerNorm(event.X, event.Y)
 			v.mu.Lock()
-			start, had := v.pointer, v.pointerSet
+			start, had, downAt := v.pointer, v.pointerSet, v.pointerDownAt
 			end := v.devicePoint(x, y)
 			v.pointerSet = false
 			v.mu.Unlock()
@@ -287,13 +351,34 @@ func (v *redroidH264Viewer) handleInput(events []redroidH264Pointer) {
 				continue
 			}
 			dx, dy := end[0]-start[0], end[1]-start[1]
+			heldMS := int(time.Since(downAt).Milliseconds())
 			if dx*dx+dy*dy <= redroidH264TapSlop*redroidH264TapSlop {
+				if !downAt.IsZero() && heldMS >= 500 {
+					dur := heldMS
+					if dur > 2000 {
+						dur = 2000
+					}
+					v.input(map[string]any{
+						"action": "swipe", "x1": float64(end[0]), "y1": float64(end[1]),
+						"x2": float64(end[0]), "y2": float64(end[1]), "duration_ms": float64(dur),
+					})
+					continue
+				}
 				v.input(map[string]any{"action": "tap", "x": float64(end[0]), "y": float64(end[1])})
 				continue
 			}
+			dur := 300
+			if !downAt.IsZero() && heldMS > 0 {
+				dur = heldMS
+				if dur < 80 {
+					dur = 80
+				} else if dur > 1500 {
+					dur = 1500
+				}
+			}
 			v.input(map[string]any{
 				"action": "swipe", "x1": float64(start[0]), "y1": float64(start[1]),
-				"x2": float64(end[0]), "y2": float64(end[1]), "duration_ms": float64(300),
+				"x2": float64(end[0]), "y2": float64(end[1]), "duration_ms": float64(dur),
 			})
 		case "wheel":
 			// The player sends one integer notch per 100 normalized
@@ -307,6 +392,17 @@ func (v *redroidH264Viewer) handleInput(events []redroidH264Pointer) {
 			// does not return until the finger has travelled, and a
 			// blocked read drops the next frame and the next click.
 			v.enqueueWheelSwipe(event.X, event.Y, event.DX, event.DY)
+		case "key":
+			if !event.Down {
+				continue
+			}
+			if code, ok := redroidAndroidKeyCode(event.Code); ok {
+				v.input(map[string]any{"action": "key", "code": float64(code)})
+			}
+		case "text":
+			if event.Text != "" {
+				v.input(map[string]any{"action": "text", "text": event.Text})
+			}
 		}
 	}
 }

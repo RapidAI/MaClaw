@@ -233,6 +233,7 @@ import {
     desktopBotDeliveryFromOutbox,
 } from './desktopBots';
 import { botWindowIsForeground, setBotWindowForeground, subscribeBotUnread, unreadBotReplyCounts, unreadSnapshotFor, watchBotReplies } from './botUnread';
+import { pickPendingAskNotice, playDesktopBotAttentionChime, type PendingAskNotice } from './desktopBotAttentionNotice';
 import { applyBotOrder, botOrderIds, dropIndexForPointer, moveBotToIndex, sameBotOrder, sortBotsByName } from './desktopBotOrder';
 import { desktopBotCorrectAttachClaim } from './desktopBotDelivery';
 import { activeRunsOccupy, botBusyPhase, reattachStalePending, turnRetiredByHub, TURN_GONE_GRACE_MS } from './desktopBotBusy';
@@ -4876,6 +4877,9 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
     const [screenPick, setScreenPick] = useState('mine');
     const [screenPickTouched, setScreenPickTouched] = useState(false);
     const [handoffNotice, setHandoffNotice] = useState<{ botId: string; reason: string; url: string } | null>(null);
+    const dismissedAskNoticeKeysRef = useRef<Set<string>>(new Set());
+    const chimePlayedKeysRef = useRef<Set<string>>(new Set());
+    const [askNoticeDismissTick, setAskNoticeDismissTick] = useState(0);
     const [modeSaving, setModeSaving] = useState(false);
     // Which bot a hand-back is in flight for; the label follows that bot only.
     const [handingBack, setHandingBack] = useState('');
@@ -11918,6 +11922,38 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
     const handleRowDelete = useCallback((botId: string) => {
         void rowActionHandlersRef.current.remove(botId);
     }, []);
+    const pendingAskNotice: PendingAskNotice | null = useMemo(
+        () => pickPendingAskNotice({
+            bots,
+            selectedBotId: selectedId,
+            activeRunsByBot,
+            messagesByBot,
+            dismissedKeys: dismissedAskNoticeKeysRef.current,
+        }),
+        [bots, selectedId, activeRunsByBot, messagesByBot, askNoticeDismissTick],
+    );
+
+    useEffect(() => {
+        const key = handoffNotice
+            ? `handoff:${handoffNotice.botId}:${handoffNotice.reason}`
+            : pendingAskNotice?.key || '';
+        if (!key || chimePlayedKeysRef.current.has(key)) return;
+        chimePlayedKeysRef.current.add(key);
+        playDesktopBotAttentionChime();
+    }, [handoffNotice, pendingAskNotice]);
+
+    const openPendingAskNotice = (notice: PendingAskNotice) => {
+        dismissedAskNoticeKeysRef.current.add(notice.key);
+        setAskNoticeDismissTick(t => t + 1);
+        setSelectedCollabId('');
+        setSelectedId(notice.botId);
+        updateMessagesByBot(prev => prev[notice.botId] ? prev : { ...prev, [notice.botId]: transcriptForBot(userId, notice.botId) });
+        requestAnimationFrame(() => {
+            const log = chatRef.current?.querySelector('.desktop-bot-chat__log');
+            if (log) log.scrollTop = log.scrollHeight;
+        });
+    };
+
     const groupedTranscript = useMemo(
         () => (selected ? groupBotFeedTranscript(messages, selected.title) : []),
         [messages, selected],
@@ -11989,6 +12025,47 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                         onClick={(event) => {
                             event.stopPropagation();
                             setHandoffNotice(null);
+                        }}
+                    >
+                        <svg width="10" height="10" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
+                            <path d="M3 3l8 8M11 3l-8 8" />
+                        </svg>
+                    </button>
+                </div>
+            ) : pendingAskNotice ? (
+                <div
+                    className="desktop-bot-handoff-notice desktop-bot-ask-notice"
+                    data-testid="desktop-bot-ask-notice"
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => openPendingAskNotice(pendingAskNotice)}
+                    onKeyDown={(event) => {
+                        if (event.target !== event.currentTarget) return;
+                        if (event.key !== 'Enter' && event.key !== ' ') return;
+                        event.preventDefault();
+                        openPendingAskNotice(pendingAskNotice);
+                    }}
+                >
+                    <strong>
+                        {pendingAskNotice.botTitle} · {
+                            pendingAskNotice.kind === 'secret'
+                                ? (lang.startsWith('en') ? 'Credential needed' : lang.includes('Hant') ? '需要輸入憑據' : '需要输入凭据')
+                                : pendingAskNotice.kind === 'confirm'
+                                    ? (lang.startsWith('en') ? 'Needs confirmation' : lang.includes('Hant') ? '需要確認' : '需要确认')
+                                    : (lang.startsWith('en') ? 'Needs your choice' : lang.includes('Hant') ? '需要你選擇' : '需要你选择')
+                        }
+                    </strong>
+                    <span>{pendingAskNotice.question}</span>
+                    <button
+                        type="button"
+                        className="desktop-bot-handoff-notice__close"
+                        data-testid="desktop-bot-ask-notice-close"
+                        aria-label={text.handoffNoticeClose}
+                        title={text.handoffNoticeClose}
+                        onClick={(event) => {
+                            event.stopPropagation();
+                            dismissedAskNoticeKeysRef.current.add(pendingAskNotice.key);
+                            setAskNoticeDismissTick(t => t + 1);
                         }}
                     >
                         <svg width="10" height="10" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">

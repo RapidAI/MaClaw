@@ -80,6 +80,7 @@ type hostStreamInputMsg struct {
 	Type    string  `json:"type"`
 	Seq     uint64  `json:"seq"`
 	W       int     `json:"w"`
+	Paused  bool    `json:"paused"`
 	Action  string  `json:"action"`
 	Text    string  `json:"text"`
 	Key     string  `json:"key"`
@@ -164,13 +165,18 @@ func mergeDirtyTiles(dirty []bool, cols, rows, tile, imgW, imgH int) []hostDirty
 
 // hostStreamEncoder tracks the previous RGBA frame for one WebSocket viewer
 // and encodes either a full JPEG or coalesced dirty-rectangle JPEGs.
+// Scratch buffers are reused across frames to minimize GC pressure at 20 FPS.
 type hostStreamEncoder struct {
-	prev           []byte
-	width, height  int
-	lastFullLowQ   bool
-	lastRegionX    int
-	lastRegionY    int
-	lastScale      float64
+	prev         []byte
+	width, height int
+	lastFullLowQ bool
+	lastRegionX  int
+	lastRegionY  int
+	lastScale    float64
+	dirty        []bool
+	frameBuf     bytes.Buffer
+	payloadBuf   bytes.Buffer
+	tileBuf      bytes.Buffer
 }
 
 func (e *hostStreamEncoder) remember(f desktopEnvViewerFrame) {
@@ -199,10 +205,16 @@ func (e *hostStreamEncoder) encode(seq uint64, f desktopEnvViewerFrame, inflight
 	total := cols * rows
 
 	canDiff := forceFullQ == 0 && len(e.prev) == len(f.pixels) && e.width == w && e.height == h
-	var dirty []bool
 	changedCount := 0
 	if canDiff {
-		dirty = make([]bool, total)
+		if cap(e.dirty) < total {
+			e.dirty = make([]bool, total)
+		} else {
+			e.dirty = e.dirty[:total]
+			for i := range e.dirty {
+				e.dirty[i] = false
+			}
+		}
 		stride := w * 4
 		for ty := 0; ty < rows; ty++ {
 			y0 := ty * tile
@@ -217,7 +229,7 @@ func (e *hostStreamEncoder) encode(seq uint64, f desktopEnvViewerFrame, inflight
 					x1 = w
 				}
 				if viewerTileChanged(e.prev, f.pixels, stride, x0, y0, x1, y1) {
-					dirty[ty*cols+tx] = true
+					e.dirty[ty*cols+tx] = true
 					changedCount++
 				}
 			}
@@ -235,9 +247,8 @@ func (e *hostStreamEncoder) encode(seq uint64, f desktopEnvViewerFrame, inflight
 		} else if inflight >= 2 {
 			q = hostStreamQualityLow
 		}
-		var buf bytes.Buffer
-		buf.Grow(48 * 1024)
-		if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: q}); err != nil {
+		e.frameBuf.Reset()
+		if err := jpeg.Encode(&e.frameBuf, img, &jpeg.Options{Quality: q}); err != nil {
 			return nil, false, err
 		}
 		e.remember(f)
@@ -252,27 +263,26 @@ func (e *hostStreamEncoder) encode(seq uint64, f desktopEnvViewerFrame, inflight
 			OY:    f.region.Y,
 			MIME:  "image/jpeg",
 			TS:    time.Now().UnixMilli(),
-		}, buf.Bytes())
+		}, e.frameBuf.Bytes())
 		return payload, false, err
 	}
 
-	rects := mergeDirtyTiles(dirty, cols, rows, tile, w, h)
+	rects := mergeDirtyTiles(e.dirty, cols, rows, tile, w, h)
 	q := hostStreamQualityRect
 	if inflight >= 2 {
 		q = hostStreamQualityLow
 	}
-	var payloadBuf bytes.Buffer
-	var rectMeta [][5]int
-	var tileBuf bytes.Buffer
+	e.payloadBuf.Reset()
+	rectMeta := make([][5]int, 0, len(rects))
 	for _, rc := range rects {
 		sub := img.SubImage(image.Rect(rc.x0, rc.y0, rc.x1, rc.y1)).(*image.RGBA)
-		tileBuf.Reset()
-		if err := jpeg.Encode(&tileBuf, sub, &jpeg.Options{Quality: q}); err != nil {
+		e.tileBuf.Reset()
+		if err := jpeg.Encode(&e.tileBuf, sub, &jpeg.Options{Quality: q}); err != nil {
 			return nil, false, err
 		}
-		b := tileBuf.Bytes()
+		b := e.tileBuf.Bytes()
 		rectMeta = append(rectMeta, [5]int{rc.x0, rc.y0, rc.x1 - rc.x0, rc.y1 - rc.y0, len(b)})
-		payloadBuf.Write(b)
+		e.payloadBuf.Write(b)
 	}
 	e.remember(f)
 	payload, err := packHostStreamMessage(hostStreamHeader{
@@ -286,7 +296,7 @@ func (e *hostStreamEncoder) encode(seq uint64, f desktopEnvViewerFrame, inflight
 		MIME:  "image/jpeg",
 		TS:    time.Now().UnixMilli(),
 		Rects: rectMeta,
-	}, payloadBuf.Bytes())
+	}, e.payloadBuf.Bytes())
 	return payload, false, err
 }
 
@@ -364,6 +374,7 @@ func (s *desktopEnvService) serveHostTicketStream(w http.ResponseWriter, r *http
 	var (
 		sentSeq  atomic.Uint64
 		ackedSeq atomic.Uint64
+		paused   atomic.Bool
 		done     = make(chan struct{})
 		wakeCh   = make(chan struct{}, 1)
 	)
@@ -391,16 +402,26 @@ func (s *desktopEnvService) serveHostTicketStream(w http.ResponseWriter, r *http
 			}
 			switch msg.Type {
 			case "frame_ack":
+				prevAck := ackedSeq.Load()
 				for {
 					cur := ackedSeq.Load()
 					if msg.Seq <= cur || ackedSeq.CompareAndSwap(cur, msg.Seq) {
 						break
 					}
 				}
-				wake()
+				// Only wake immediately if the capture loop was stalled on
+				// backpressure; otherwise let the 50ms timer pace 20 FPS cleanly.
+				if int64(sentSeq.Load())-int64(prevAck) >= hostStreamMaxInflight {
+					wake()
+				}
 			case "resize":
 				if msg.W > 0 {
 					targetW.Store(int32(clampHostStreamWidth(msg.W)))
+					wake()
+				}
+			case "pause":
+				paused.Store(msg.Paused)
+				if !msg.Paused {
 					wake()
 				}
 			case "input":
@@ -444,6 +465,12 @@ func (s *desktopEnvService) serveHostTicketStream(w http.ResponseWriter, r *http
 			lastTicketTick = time.Now()
 		}
 
+		// Pause capture completely while the viewer tab is hidden (0 CPU, 0 bytes).
+		if paused.Load() {
+			timer.Reset(hostStreamIdleStep3)
+			continue
+		}
+
 		// Backpressure: don't build up a queue of stale frames on slow links.
 		sent := sentSeq.Load()
 		acked := ackedSeq.Load()
@@ -462,7 +489,7 @@ func (s *desktopEnvService) serveHostTicketStream(w http.ResponseWriter, r *http
 		// If the last full frame was sent at lower motion quality and the
 		// screen has now been still for ~250ms, send one sharp polish frame.
 		polishQ := 0
-		if enc.lastFullLowQ && stillCount == 4 && inflight == 0 {
+		if enc.lastFullLowQ && stillCount >= 4 && inflight == 0 {
 			polishQ = hostStreamQualityPolish
 		}
 

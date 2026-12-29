@@ -38,7 +38,7 @@ const view=document.getElementById('frame'), ctx=view.getContext('2d'), hint=doc
 const watch=new URLSearchParams(location.search).get('view_only')==='1';
 let press=null, pressBtn=0, lastClickAt=0, lastClickPt=null, moveTimer=0, pendingMove=null;
 let scale=1, originX=0, originY=0, composing=false, gen=0, ready=false, frameW=0, frameH=0, delay=0;
-let ws=null, wsLive=false, wsFails=0, pollActive=false, painting=false;
+let ws=null, wsLive=false, wsFails=0, pollActive=false, paintChain=Promise.resolve(), wheelAcc=[0,0];
 const cid=Math.random().toString(36).slice(2)+Date.now().toString(36);
 const dpr=Math.max(1,Math.min(1.5,window.devicePixelRatio||1));
 function wantWidth(){return Math.max(640,Math.min(1280,Math.round((window.innerWidth||1280)*dpr/2)*2));}
@@ -55,6 +55,7 @@ function send(body){
 }
 const named={Backspace:'backspace',Delete:'delete',Enter:'enter',Escape:'escape',Tab:'tab',ArrowUp:'up',ArrowDown:'down',ArrowLeft:'left',ArrowRight:'right',Home:'home',End:'end',PageUp:'pageup',PageDown:'pagedown',Insert:'insert'};
 if(!watch){
+window.__maclawTypeText=function(text){if(text)send({action:'type',text:String(text)});};
 view.addEventListener('contextmenu',ev=>ev.preventDefault());
 view.addEventListener('pointerdown',ev=>{
   view.focus();
@@ -80,7 +81,7 @@ view.addEventListener('pointerup',ev=>{
   press=null; pressBtn=0;
   const dx=end.x-start.x, dy=end.y-start.y;
   if(btn===2){send({action:'right_click',x:end.x,y:end.y,scale:scale,origin_x:originX,origin_y:originY});ev.preventDefault();return;}
-  if(dx*dx+dy*dy<100){
+  if(dx*dx+dy*dy<144){
     const now=Date.now();
     if(lastClickPt&&(now-lastClickAt)<350&&Math.abs(end.x-lastClickPt.x)<12&&Math.abs(end.y-lastClickPt.y)<12){
       lastClickAt=0;lastClickPt=null;
@@ -101,8 +102,15 @@ view.addEventListener('wheel',ev=>{
   if(!frameW)return;
   const p=point(ev);
   const k=ev.deltaMode===1?33:ev.deltaMode===2?400:1;
-  const dx=Math.round((ev.deltaX||0)*k/3), dy=Math.round((ev.deltaY||0)*k/3);
-  if(dx||dy)send({action:'scroll',x:p.x,y:p.y,dx:dx,dy:dy,scale:scale,origin_x:originX,origin_y:originY});
+  wheelAcc[0]+=(ev.deltaX||0)*k;
+  wheelAcc[1]+=(ev.deltaY||0)*k;
+  const nx=Math.max(-5,Math.min(5,Math.trunc(wheelAcc[0]/100)));
+  const ny=Math.max(-5,Math.min(5,Math.trunc(wheelAcc[1]/100)));
+  if(!nx&&!ny)return;
+  wheelAcc[0]-=nx*100;
+  wheelAcc[1]-=ny*100;
+  const sc=scale>0?scale:1;
+  send({action:'scroll',x:p.x,y:p.y,dx:Math.round(nx*sc),dy:Math.round(-ny*sc),scale:sc,origin_x:originX,origin_y:originY});
 },{passive:false});
 window.addEventListener('compositionstart',()=>{composing=true;});
 window.addEventListener('compositionend',ev=>{composing=false;if(ev.data)send({action:'type',text:ev.data});});
@@ -144,7 +152,8 @@ function onStreamBinary(buf){
       off+=len;
       jobs.push(createImageBitmap(blob).then(bmp=>({bmp:bmp,x:x,y:y})));
     }
-    Promise.all(jobs).then(parts=>{
+    const decoded=Promise.all(jobs);
+    paintChain=paintChain.then(()=>decoded).then(parts=>{
       if(h.w>0&&h.h>0&&(view.width!==h.w||view.height!==h.h)){view.width=h.w;view.height=h.h;}
       for(const p of parts){ctx.drawImage(p.bmp,p.x,p.y);if(p.bmp.close)p.bmp.close();}
       showFrame();wsLive=true;wsFails=0;ack(h.seq);
@@ -152,13 +161,12 @@ function onStreamBinary(buf){
     return;
   }
   const blob=new Blob([new Uint8Array(buf,4+hl)],{type:h.mime||'image/jpeg'});
-  if(painting){ack(h.seq);return;}
-  painting=true;
-  createImageBitmap(blob).then(bmp=>{
+  const decoded=createImageBitmap(blob);
+  paintChain=paintChain.then(()=>decoded).then(bmp=>{
     if(view.width!==bmp.width||view.height!==bmp.height){view.width=bmp.width;view.height=bmp.height;}
     ctx.drawImage(bmp,0,0);if(bmp.close)bmp.close();
-    showFrame();wsLive=true;wsFails=0;painting=false;ack(h.seq);
-  }).catch(()=>{painting=false;ack(h.seq);});
+    showFrame();wsLive=true;wsFails=0;ack(h.seq);
+  }).catch(()=>{ack(h.seq);});
 }
 async function tick(){
 if(wsLive)return;
@@ -214,6 +222,9 @@ let resizeTimer=0;
 window.addEventListener('resize',()=>{
   clearTimeout(resizeTimer);
   resizeTimer=setTimeout(()=>{if(ws&&ws.readyState===1){try{ws.send(JSON.stringify({type:'resize',w:wantWidth()}));}catch(_){}}},300);
+});
+document.addEventListener('visibilitychange',()=>{
+  if(ws&&ws.readyState===1){try{ws.send(JSON.stringify({type:'pause',paused:!!document.hidden}));}catch(_){}}
 });
 connectStream();
 </script></body></html>`
