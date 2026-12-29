@@ -296,10 +296,10 @@ func runTUIWithOptions(startup tuiStartupOptions) {
 			"database": tuiDB.handlerCtx(),
 		},
 		ExtraHandlers: map[string]agent.ToolHandler{
-			"manage_skill":           newManageSkillHandler(app),
-			"manage_schedule":        newManageScheduleHandler(app),
-			"im_message":             newIMMessageHandler(app),
-			"tts":                    newTTSHandler(app),
+			"manage_skill":               newManageSkillHandler(app),
+			"manage_schedule":            newManageScheduleHandler(app),
+			"im_message":                 newIMMessageHandler(app),
+			"tts":                        newTTSHandler(app),
 			"knowledge_search":           app.toolKnowledgeSearch,
 			"knowledge_image_search":     app.toolKnowledgeImageSearch,
 			"knowledge_context_pack":     app.toolKnowledgeContextPack,
@@ -463,7 +463,6 @@ func buildLLMConfigFromAppConfig(cfg corelib.AppConfig) corelib.MaclawLLMConfig 
 			llm.TimeoutSec = p.TimeoutSec
 		}
 		llm.AgentType = p.AgentType
-		llm.SupportsVision = p.SupportsVision
 		llm.WireAPI = p.WireAPI
 		llm.MaxOutputTokens = p.MaxOutputTokens
 		if strings.TrimSpace(cfg.MaclawLLMModel) == "" {
@@ -471,6 +470,7 @@ func buildLLMConfigFromAppConfig(cfg corelib.AppConfig) corelib.MaclawLLMConfig 
 		} else {
 			llm.Model = corelib.MigrateZhipuCodingModel(p.Name, cfg.MaclawLLMModel)
 		}
+		llm.SupportsVision = corelib.ProviderSupportsVisionForModel(p, llm.Model)
 		break
 	}
 	if strings.TrimSpace(llm.Key) == "" && tuiAppConfigUsesHubLLMService(cfg) {

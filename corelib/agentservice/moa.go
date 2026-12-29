@@ -27,15 +27,16 @@ func materializeProviderByName(cfg corelib.AppConfig, name string) (corelib.Macl
 		if protocol == "" && corelib.IsAnthropicWireAPI(p.WireAPI) {
 			protocol = "anthropic"
 		}
+		model := strings.TrimSpace(p.Model)
 		return corelib.ApplyGlobalThinkingLevel(corelib.MaclawLLMConfig{
 			URL:             strings.TrimSpace(p.URL),
 			Key:             key,
-			Model:           strings.TrimSpace(p.Model),
+			Model:           model,
 			Protocol:        protocol,
 			ContextLength:   p.ContextLength,
 			TimeoutSec:      p.TimeoutSec,
 			MaxOutputTokens: p.MaxOutputTokens,
-			SupportsVision:  p.SupportsVision,
+			SupportsVision:  corelib.ProviderSupportsVisionForModel(p, model),
 			AgentType:       p.AgentType,
 			WireAPI:         strings.TrimSpace(p.WireAPI),
 			ProviderName:    strings.TrimSpace(p.Name),

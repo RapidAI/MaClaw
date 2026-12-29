@@ -4568,6 +4568,12 @@ func TestProviderVisionTestStatus(t *testing.T) {
 	}, "hub-model"); got != "untested" {
 		t.Fatalf("hub default without a vision probe = %q, want untested", got)
 	}
+	if got := providerVisionTestStatus(corelib.MaclawLLMProvider{
+		Name: "hub-llm", Model: "hub-model", IsHubService: true, SupportsVision: true,
+		VisionByModel: []corelib.ModelVision{{Model: "hub-model", Override: "off"}},
+	}, "hub-model"); got != "unsupported" {
+		t.Fatalf("hub explicit off override = %q, want unsupported", got)
+	}
 }
 
 func saveAssignmentVisionFixture(t *testing.T, url string) *App {

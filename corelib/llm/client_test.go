@@ -1183,6 +1183,44 @@ func TestBuildOpenAIChatRequestData_NormalizesGLMCodingPlanEndpoint(t *testing.T
 	}
 }
 
+func TestBuildOpenAIChatRequestData_KeepsImageBlocksAcrossCompatModels(t *testing.T) {
+	// Image capability is decided by the vision probe / upstream rejection,
+	// never by the model name. Request building keeps the caller's image
+	// blocks for every model so the probe measures the real upstream.
+	imageMessages := []interface{}{map[string]interface{}{
+		"role": "user",
+		"content": []interface{}{
+			map[string]interface{}{"type": "text", "text": "What color is this image?"},
+			map[string]interface{}{"type": "image_url", "image_url": map[string]interface{}{"url": "data:image/png;base64,AAAA"}},
+		},
+	}}
+	for _, cfg := range []corelib.MaclawLLMConfig{
+		{URL: "https://codegen.qianxin-inc.cn/api/v1", Model: "vendor/deepseek-v4-flash", ProviderName: "CodeGen"},
+		{URL: "https://api.deepseek.com/v1", Model: "deepseek-v4-flash"},
+		{URL: "https://open.bigmodel.cn/api/paas/v4", Model: "glm-5.1", AgentType: "Kilo Code"},
+	} {
+		_, body, err := BuildOpenAIChatRequestData(cfg, imageMessages, OpenAIChatRequestOptions{})
+		if err != nil {
+			t.Fatalf("BuildOpenAIChatRequestData(%+v): %v", cfg, err)
+		}
+		var parsed map[string]interface{}
+		if err := json.Unmarshal(body, &parsed); err != nil {
+			t.Fatalf("unmarshal body: %v", err)
+		}
+		messages, ok := parsed["messages"].([]interface{})
+		if !ok || len(messages) != 1 {
+			t.Fatalf("%+v: messages = %#v, want one message", cfg, parsed["messages"])
+		}
+		content, ok := messages[0].(map[string]interface{})["content"].([]interface{})
+		if !ok || len(content) != 2 {
+			t.Fatalf("%+v: content = %#v, want text + image_url blocks", cfg, messages[0])
+		}
+		if got, _ := content[1].(map[string]interface{})["type"].(string); got != "image_url" {
+			t.Fatalf("%+v: second block type = %q, want image_url", cfg, got)
+		}
+	}
+}
+
 func TestResponsesEndpointNormalizesBaseURL(t *testing.T) {
 	tests := []struct {
 		name string
@@ -5302,7 +5340,7 @@ func TestEnsureDeepSeekFlashJSONResponseInstructionHandlesTypedMessageSlice(t *t
 	}
 }
 
-func TestBuildOpenAIChatRequestData_TextualizesDeepSeekFlashContentBlocks(t *testing.T) {
+func TestBuildOpenAIChatRequestData_KeepsMediaBlocksForDeepSeekFlashContentBlocks(t *testing.T) {
 	messages := []interface{}{map[string]interface{}{
 		"role": "user",
 		"content": []interface{}{
@@ -5314,42 +5352,26 @@ func TestBuildOpenAIChatRequestData_TextualizesDeepSeekFlashContentBlocks(t *tes
 		},
 	}}
 
-	_, body, err := BuildOpenAIChatRequestData(
-		corelib.MaclawLLMConfig{URL: "https://api.deepseek.com/v1", Model: "deepseek-v4-flash"},
-		messages,
-		OpenAIChatRequestOptions{},
-	)
-	if err != nil {
-		t.Fatalf("BuildOpenAIChatRequestData returned error: %v", err)
-	}
-	var req map[string]interface{}
-	if err := json.Unmarshal(body, &req); err != nil {
-		t.Fatalf("failed to parse request body: %v", err)
-	}
-	message := req["messages"].([]interface{})[0].(map[string]interface{})
-	if got := message["content"]; got != "Say OK only." {
-		t.Fatalf("DeepSeek flash content = %#v, want text-only content", got)
-	}
-
-	_, body, err = BuildOpenAIChatRequestData(
-		corelib.MaclawLLMConfig{URL: "https://api.openai.com/v1", Model: "gpt-test"},
-		messages,
-		OpenAIChatRequestOptions{},
-	)
-	if err != nil {
-		t.Fatalf("BuildOpenAIChatRequestData returned error: %v", err)
-	}
-	req = map[string]interface{}{}
-	if err := json.Unmarshal(body, &req); err != nil {
-		t.Fatalf("failed to parse request body: %v", err)
-	}
-	message = req["messages"].([]interface{})[0].(map[string]interface{})
-	blocks := message["content"].([]interface{})
-	if len(blocks) != 5 {
-		t.Fatalf("OpenAI content blocks len = %d, want 5: %#v", len(blocks), blocks)
-	}
-	if got := blocks[1].(map[string]interface{})["type"]; got != "image_url" {
-		t.Fatalf("OpenAI second content block type = %#v, want image_url", got)
+	for _, cfg := range []corelib.MaclawLLMConfig{
+		{URL: "https://api.deepseek.com/v1", Model: "deepseek-v4-flash"},
+		{URL: "https://api.openai.com/v1", Model: "gpt-test"},
+	} {
+		_, body, err := BuildOpenAIChatRequestData(cfg, messages, OpenAIChatRequestOptions{})
+		if err != nil {
+			t.Fatalf("BuildOpenAIChatRequestData(%+v) returned error: %v", cfg, err)
+		}
+		var req map[string]interface{}
+		if err := json.Unmarshal(body, &req); err != nil {
+			t.Fatalf("failed to parse request body: %v", err)
+		}
+		message := req["messages"].([]interface{})[0].(map[string]interface{})
+		blocks, ok := message["content"].([]interface{})
+		if !ok || len(blocks) != 5 {
+			t.Fatalf("%+v content blocks = %#v, want 5 media-preserving blocks", cfg, message["content"])
+		}
+		if got := blocks[1].(map[string]interface{})["type"]; got != "image_url" {
+			t.Fatalf("%+v second content block type = %#v, want image_url", cfg, got)
+		}
 	}
 }
 
@@ -5386,7 +5408,6 @@ func TestBuildOpenAIChatRequestData_TextualizesTypedContentBlocks(t *testing.T) 
 		corelib.MaclawLLMConfig{URL: "https://api.deepseek.com/v1", Model: "deepseek-v4-flash"},
 		[]interface{}{message{Role: "user", Content: []contentBlock{
 			{Type: "input_text", Text: "typed "},
-			{Type: "image_url"},
 			{Type: "output_text", Text: "text"},
 		}}},
 		OpenAIChatRequestOptions{},
@@ -5404,7 +5425,37 @@ func TestBuildOpenAIChatRequestData_TextualizesTypedContentBlocks(t *testing.T) 
 	}
 }
 
-func TestBuildOpenAIChatRequestData_UsesPlaceholderForDeepSeekFlashMediaOnlyUserContent(t *testing.T) {
+func TestBuildOpenAIChatRequestData_FlattensThinkingBlocksWithoutMediaOnCompatPaths(t *testing.T) {
+	// Thinking blocks are not media. A compat message that carries thinking
+	// plus text (no image) must still collapse to the text-only string the
+	// GLM / DeepSeek-Flash paths expect, dropping the thinking block as before.
+	messages := []interface{}{map[string]interface{}{
+		"role": "assistant",
+		"content": []interface{}{
+			map[string]interface{}{"type": "thinking", "thinking": "internal trace"},
+			map[string]interface{}{"type": "text", "text": "answer"},
+		},
+	}}
+	for _, cfg := range []corelib.MaclawLLMConfig{
+		{URL: "https://api.deepseek.com/v1", Model: "deepseek-v4-flash"},
+		{URL: "https://open.bigmodel.cn/api/paas/v4", Model: "glm-5.1", AgentType: "Kilo Code"},
+	} {
+		_, body, err := BuildOpenAIChatRequestData(cfg, messages, OpenAIChatRequestOptions{})
+		if err != nil {
+			t.Fatalf("BuildOpenAIChatRequestData(%+v): %v", cfg, err)
+		}
+		var req map[string]interface{}
+		if err := json.Unmarshal(body, &req); err != nil {
+			t.Fatalf("unmarshal body: %v", err)
+		}
+		msg := req["messages"].([]interface{})[0].(map[string]interface{})
+		if got := msg["content"]; got != "answer" {
+			t.Fatalf("%+v content = %#v, want text-only %q", cfg, got, "answer")
+		}
+	}
+}
+
+func TestBuildOpenAIChatRequestData_KeepsMediaOnlyUserContentForDeepSeekFlash(t *testing.T) {
 	_, body, err := BuildOpenAIChatRequestData(
 		corelib.MaclawLLMConfig{URL: "https://api.deepseek.com/v1", Model: "deepseek-v4-flash"},
 		[]interface{}{map[string]interface{}{
@@ -5423,12 +5474,16 @@ func TestBuildOpenAIChatRequestData_UsesPlaceholderForDeepSeekFlashMediaOnlyUser
 		t.Fatalf("failed to parse request body: %v", err)
 	}
 	message := req["messages"].([]interface{})[0].(map[string]interface{})
-	if got := message["content"]; got != openAICompatUnsupportedNonTextContentPlaceholder {
-		t.Fatalf("media-only user content = %#v, want placeholder", got)
+	blocks, ok := message["content"].([]interface{})
+	if !ok || len(blocks) != 1 {
+		t.Fatalf("media-only user content = %#v, want one image_url block", message["content"])
+	}
+	if got, _ := blocks[0].(map[string]interface{})["type"].(string); got != "image_url" {
+		t.Fatalf("block type = %q, want image_url", got)
 	}
 }
 
-func TestBuildOpenAIChatRequestData_TextualizesGLMCodingPlanContentBlocks(t *testing.T) {
+func TestBuildOpenAIChatRequestData_KeepsGLMCodingPlanImageBlocks(t *testing.T) {
 	_, body, err := BuildOpenAIChatRequestData(
 		corelib.MaclawLLMConfig{URL: "https://open.bigmodel.cn/api/paas/v4", Model: "glm-5.1", AgentType: "Kilo Code"},
 		[]interface{}{map[string]interface{}{
@@ -5449,8 +5504,12 @@ func TestBuildOpenAIChatRequestData_TextualizesGLMCodingPlanContentBlocks(t *tes
 		t.Fatalf("failed to parse request body: %v", err)
 	}
 	message := req["messages"].([]interface{})[0].(map[string]interface{})
-	if got := message["content"]; got != "Say OK only." {
-		t.Fatalf("GLM coding content = %#v, want text-only content", got)
+	blocks, ok := message["content"].([]interface{})
+	if !ok || len(blocks) != 3 {
+		t.Fatalf("GLM coding content = %#v, want structured text+image blocks", message["content"])
+	}
+	if got, _ := blocks[1].(map[string]interface{})["type"].(string); got != "image_url" {
+		t.Fatalf("GLM coding second block = %q, want image_url", got)
 	}
 }
 

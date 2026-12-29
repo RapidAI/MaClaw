@@ -1052,9 +1052,20 @@ func ProviderVisionDecision(provider MaclawLLMProvider, model string) (sees, kno
 		}
 	}
 	recorded := ModelVisionOverride(provider, model) == "auto"
-	// A provider that never recorded this model keeps the legacy boolean.
+	// A provider that never recorded per-model verdicts keeps the legacy
+	// boolean for its configured default model. Any other model is unknown
+	// and probe-eligible: the boolean describes provider.Model, not it.
 	if !recorded && len(provider.VisionModels) == 0 && len(provider.VisionTestedModels) == 0 {
-		return ProviderSupportsVisionForModel(provider, model), true, false
+		// The official hub resolves the model server-side; its legacy
+		// boolean is the whole answer and is never probed locally.
+		if provider.IsHubService || strings.EqualFold(strings.TrimSpace(provider.Name), "hub-llm") {
+			return ProviderSupportsVisionForModel(provider, model), true, false
+		}
+		if strings.EqualFold(strings.TrimSpace(provider.Model), model) {
+			return ProviderSupportsVisionForModel(provider, model), true, false
+		}
+		// The legacy boolean describes provider.Model, not this model.
+		return false, false, true
 	}
 	if (provider.IsHubService || strings.EqualFold(strings.TrimSpace(provider.Name), "hub-llm")) &&
 		(strings.EqualFold(model, "auto") || strings.EqualFold(model, "default")) {
@@ -1072,6 +1083,15 @@ func ProviderVisionDecision(provider MaclawLLMProvider, model string) (sees, kno
 func ProviderSupportsVisionForModel(provider MaclawLLMProvider, model string) bool {
 	model = strings.TrimSpace(model)
 	if model == "" {
+		return false
+	}
+	// An explicit per-model override is the operator's latest decision and
+	// wins over both the probed history and the legacy boolean. Unknown
+	// models without an override keep the probed/legacy answer below.
+	switch ModelVisionOverride(provider, model) {
+	case "on":
+		return true
+	case "off":
 		return false
 	}
 	// A populated history is authoritative. Once a provider has been probed for
@@ -1977,33 +1997,6 @@ func IsDeepSeekFlashOpenAICompat(cfg MaclawLLMConfig) bool {
 		cfg.URL,
 	}, " "))
 	return strings.Contains(text, "deepseek") && strings.Contains(text, "flash")
-}
-
-// DeepSeekFlashAcceptsImages reports whether this Flash checkpoint reads image
-// parts. Older deepseek-v4-flash builds are text-only and reject image blocks,
-// so those requests are flattened. V4.1 Flash and the current deepseek-flash
-// alias understand images natively; flattening them makes a vision probe
-// answer "no image".
-func DeepSeekFlashAcceptsImages(model string) bool {
-	model = strings.ToLower(strings.TrimSpace(model))
-	if i := strings.LastIndex(model, "/"); i >= 0 {
-		model = model[i+1:]
-	}
-	if i := strings.IndexByte(model, '['); i > 0 {
-		model = strings.TrimSpace(model[:i])
-	}
-	// V4.1 checkpoints read images natively; relays rename them with dashes
-	// (Mistral serves "deepseek-v4-1-flash-1017"), so substring matching keeps
-	// those variants from being flattened to text-only by mistake.
-	if strings.Contains(model, "v4.1-flash") || strings.Contains(model, "v4-1-flash") {
-		return true
-	}
-	switch model {
-	case "deepseek-v4.1-flash", "deepseek-v4.1-flash-free", "deepseek-flash", "deepseek-v4-flash-vision-exp":
-		return true
-	default:
-		return false
-	}
 }
 
 func IsGLMCodingPlanUserAgent(agent string) bool {

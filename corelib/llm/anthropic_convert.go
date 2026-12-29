@@ -304,19 +304,21 @@ func openAIImageURLToAnthropicSource(block map[string]interface{}) map[string]in
 // OpenAI-compatible URL (data URL for base64 sources, plain URL otherwise).
 // Returns "" when the source holds no usable payload.
 func anthropicImageSourceToDataURL(source map[string]interface{}) string {
-	switch strings.ToLower(stringField(source, "type")) {
+	// Trim every field the same way the compat media predicate does, so a
+	// block classified as kept media cannot be dropped here (or vice versa).
+	switch strings.ToLower(strings.TrimSpace(stringField(source, "type"))) {
 	case "base64":
-		data := stringField(source, "data")
+		data := strings.TrimSpace(stringField(source, "data"))
 		if data == "" {
 			return ""
 		}
-		mime := stringField(source, "media_type")
+		mime := strings.TrimSpace(stringField(source, "media_type"))
 		if mime == "" {
 			mime = "image/png"
 		}
 		return "data:" + mime + ";base64," + data
 	case "url":
-		return stringField(source, "url")
+		return strings.TrimSpace(stringField(source, "url"))
 	}
 	return ""
 }

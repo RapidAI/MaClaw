@@ -953,7 +953,7 @@ func (a *App) validateUserDataMigrationLLMProviders() map[string]interface{} {
 		} else if _, err := a.TestMaclawLLM(corelib.MaclawLLMConfig{
 			URL: provider.URL, Key: provider.Key, Model: provider.Model, Protocol: provider.Protocol,
 			ContextLength: provider.ContextLength, TimeoutSec: provider.TimeoutSec, MaxOutputTokens: provider.MaxOutputTokens,
-			SupportsVision: provider.SupportsVision, AgentType: provider.AgentType, WireAPI: provider.WireAPI,
+			SupportsVision: corelib.ProviderSupportsVisionForModel(provider, provider.Model), AgentType: provider.AgentType, WireAPI: provider.WireAPI,
 			ProviderName: name, AuthType: provider.AuthType,
 		}); err != nil {
 			// Do not expose provider errors here: upstream failures may contain request

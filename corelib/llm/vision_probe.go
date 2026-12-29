@@ -23,6 +23,12 @@ func ProbeVision(ctx context.Context, cfg corelib.MaclawLLMConfig) (supported, k
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	// The probe speaks the OpenAI chat or Anthropic messages wire. Native
+	// Gemini wires and ACP stdio providers cannot answer this request shape,
+	// so leave them unknown instead of sending a request they cannot parse.
+	if cfg.IsGoogleProtocol() || cfg.IsGoogleInteractionsProtocol() || strings.EqualFold(strings.TrimSpace(cfg.Protocol), "acp") {
+		return false, false
+	}
 	ctx, cancel := context.WithTimeout(ctx, visionProbeTimeout)
 	defer cancel()
 	messages := []interface{}{map[string]interface{}{

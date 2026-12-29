@@ -987,6 +987,9 @@ func NewApp() *App {
 		notifCache:        newNotificationCache(),
 		pinnedNotifs:      &pinnedCache{},
 	}
+	// Runtime image refusals recorded by the shared agent loop persist through
+	// this App instance (see vision_runtime_evidence.go).
+	visionRuntimeEvidenceApp.Store(app)
 	// The legacy direct-search chain (embedded hub mobile search, provider
 	// paths) selects browser fallback engines under the same persisted
 	// strategy as the main web_search path. Reading it per call keeps saved
@@ -3326,6 +3329,9 @@ func (a *App) startup(ctx context.Context) {
 	a.migrateSkillEvolutionDefaultOnce()
 	// One-time repair vector search for installs overwritten by a bulk zero write.
 	a.migrateVectorSearchDefaultOnce()
+	// One-time drop of negative vision probes recorded while request building
+	// still stripped image blocks.
+	a.migrateVisionProbeImagesOnce()
 	// Initialize independent credential store (OAuth tokens separated from config.json).
 	a.credentialStore = oauth.NewFileCredentialStore(oauth.DefaultCredentialStorePath())
 	// A connected GitHub account upgrades every GitHub-backed feature (skill

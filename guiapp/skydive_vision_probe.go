@@ -34,6 +34,9 @@ func skydiveMaybeProbeVisionAsync(ctx context.Context, a *App, cfg corelib.Macla
 	if model == "" || strings.TrimSpace(cfg.URL) == "" {
 		return
 	}
+	if isACPLLMConfig(cfg) || cfg.IsGoogleProtocol() || cfg.IsGoogleInteractionsProtocol() {
+		return
+	}
 	if testing.Testing() && skydiveVisionProbeFn == nil {
 		return
 	}

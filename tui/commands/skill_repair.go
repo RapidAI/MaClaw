@@ -267,21 +267,28 @@ func repairLLMConfigFromAppConfig(cfg corelib.AppConfig) corelib.MaclawLLMConfig
 	}
 	current := strings.TrimSpace(cfg.MaclawLLMCurrentProvider)
 	matchedProvider := false
+	var matched corelib.MaclawLLMProvider
 	for _, p := range cfg.MaclawLLMProviders {
 		if current != "" && p.Name != current {
 			continue
 		}
 		applyRepairLLMProvider(&llmCfg, p)
+		matched = p
 		matchedProvider = true
 		break
 	}
 	if !matchedProvider && len(cfg.MaclawLLMProviders) > 0 && llmCfg.URL == "" && llmCfg.Model == "" {
 		applyRepairLLMProvider(&llmCfg, cfg.MaclawLLMProviders[0])
+		matched = cfg.MaclawLLMProviders[0]
+		matchedProvider = true
 	}
 	if llmCfg.Key == "" && strings.TrimSpace(cfg.RemoteViewerToken) != "" {
 		llmCfg.Key = strings.TrimSpace(cfg.RemoteViewerToken)
 	}
 	llmCfg.Model = corelib.MigrateZhipuCodingModel(llmCfg.ProviderName, llmCfg.Model)
+	if matchedProvider {
+		llmCfg.SupportsVision = corelib.ProviderSupportsVisionForModel(matched, llmCfg.Model)
+	}
 	return llmCfg
 }
 
@@ -307,7 +314,6 @@ func applyRepairLLMProvider(llmCfg *corelib.MaclawLLMConfig, p corelib.MaclawLLM
 		llmCfg.TimeoutSec = p.TimeoutSec
 	}
 	llmCfg.AgentType = p.AgentType
-	llmCfg.SupportsVision = p.SupportsVision
 	llmCfg.WireAPI = p.WireAPI
 	llmCfg.ProviderName = strings.TrimSpace(p.Name)
 }
