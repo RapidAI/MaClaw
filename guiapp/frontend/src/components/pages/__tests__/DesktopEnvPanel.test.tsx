@@ -213,7 +213,12 @@ describe('desktop environment panel', () => {
         const code = await screen.findByTestId('desktop-env-code');
         fireEvent.change(code, { target: { value: 'aabbccddeeff0011' } });
         fireEvent.click(screen.getByTestId('desktop-env-register'));
-        await waitFor(() => expect(appMock().SetDesktopEnvEnabled).toHaveBeenCalledWith(true, 'https://other.example', 'aabbccddeeff0011'));
+        await waitFor(() => expect(appMock().AddDesktopEnvHub).toHaveBeenCalledWith(
+            'https://other.example',
+            'alice@example.com',
+            'aabbccddeeff0011',
+            'macos',
+        ));
     });
 
     it('finishes a registration the hub asked a verification code for', async () => {

@@ -63,8 +63,15 @@ func (s *desktopEnvService) enable(ctx context.Context, hubURL, code string) err
 	}
 	if code != "" {
 		// A pasted code enrolls one computer: this computer's own
-		// screen. A second computer needs its own code.
-		if err := s.enrollDevice(ctx, hub, s.account(), code, desktopEnvDeviceMacOS); err != nil {
+		// screen. A second computer needs its own code. For a cross-Hub
+		// target, prefer the signed-in email/phone over the signed-in Hub's
+		// internal user ID (which does not exist on another Hub).
+		acct := s.account()
+		if !s.sameHub(hub) {
+			signed := s.signedInAccount()
+			acct = firstNonEmpty(signed.email, signed.phone, acct)
+		}
+		if err := s.enrollDevice(ctx, hub, acct, code, desktopEnvDeviceMacOS); err != nil {
 			s.setError(err)
 			return err
 		}
@@ -208,7 +215,12 @@ func (s *desktopEnvService) enrollDevice(ctx context.Context, hub, account, code
 	}
 	account = strings.TrimSpace(account)
 	if account == "" {
-		account = s.account()
+		if !s.sameHub(hub) {
+			signed := s.signedInAccount()
+			account = firstNonEmpty(signed.email, signed.phone, s.account())
+		} else {
+			account = s.account()
+		}
 	}
 	if account == "" {
 		return errors.New("this GUI is not signed in to a MaClaw account")
@@ -269,7 +281,12 @@ func (s *desktopEnvService) enrollDeviceDirect(ctx context.Context, hub, account
 	}
 	account = strings.TrimSpace(account)
 	if account == "" {
-		account = s.account()
+		if !s.sameHub(hub) {
+			signed := s.signedInAccount()
+			account = firstNonEmpty(signed.email, signed.phone, s.account())
+		} else {
+			account = s.account()
+		}
 	}
 	if account == "" {
 		return errors.New("this GUI is not signed in to a MaClaw account")
@@ -347,7 +364,7 @@ func (s *desktopEnvService) saveEnrolledDevice(ctx context.Context, hub, account
 	}
 	s.status = desktopenv.StatusOnline
 	s.errText = ""
-	if account != "" {
+	if account != "" && (len(s.devices) <= 1 || s.sameHub(hub) || len(s.claim.Codes) > 0 || s.claim.Pending) {
 		// Codes still to spend belong to an enroll that has not finished.
 		// Replacing the claim here drops them when a later computer fails.
 		// A code that was just spent stays pending until this snapshot is

@@ -337,8 +337,9 @@ func (r *Registry) IssueDesktopEnvCodeBy(ctx context.Context, tenantID, ownerUse
 	return code, nil
 }
 
-// PeekCodeTenant returns the tenant ID of an unspent, unexpired code without
-// spending or mutating it.
+// PeekCodeTenant returns the tenant ID of an unspent, unexpired, adoptable
+// edge code without spending or mutating it. Rotation codes and non-GUI
+// personal codes return false so unauthenticated callers cannot probe them.
 func (r *Registry) PeekCodeTenant(code string) (string, bool) {
 	if r == nil || !Enabled() {
 		return "", false
@@ -355,6 +356,15 @@ func (r *Registry) PeekCodeTenant(code string) (string, bool) {
 	}
 	if !r.now().Before(item.Until) {
 		delete(r.codes, key)
+		return "", false
+	}
+	if item.Rotate {
+		return "", false
+	}
+	if item.HostKind != "" && item.HostKind != "gui" {
+		return "", false
+	}
+	if strings.TrimSpace(item.OwnerUserID) != "" && item.HostKind != "gui" {
 		return "", false
 	}
 	return item.TenantID, true
@@ -391,8 +401,12 @@ func (r *Registry) AdoptGUIEnrollment(code, account, ownerUserID, deviceKind, pl
 	if item.HostKind != "" && item.HostKind != "gui" {
 		return Code{}, false
 	}
-	if bound := strings.TrimSpace(item.BoundAccount); bound != "" && !strings.EqualFold(bound, strings.TrimSpace(account)) {
-		return Code{}, false
+	if bound := strings.TrimSpace(item.BoundAccount); bound != "" {
+		acct := strings.TrimSpace(account)
+		resolved := strings.TrimSpace(ownerUserID)
+		if !strings.EqualFold(bound, acct) && (resolved == "" || !strings.EqualFold(bound, resolved)) {
+			return Code{}, false
+		}
 	}
 	if owner := strings.TrimSpace(item.OwnerUserID); owner != "" && item.HostKind != "gui" {
 		return Code{}, false

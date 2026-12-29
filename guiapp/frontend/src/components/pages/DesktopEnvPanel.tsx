@@ -389,6 +389,12 @@ export function DesktopEnvPanel({ lang, onBack }: { lang: string; onBack: () => 
     const register = async () => {
         const app = desktopEnvApp();
         if (crossHub) {
+            if (app?.AddDesktopEnvHub) {
+                const kind = selectedDevices[0] || DESKTOP_ENV_MACOS;
+                const ok = await run(() => app.AddDesktopEnvHub!(hub.trim(), account.trim(), code.trim(), kind), { status: 'online' });
+                if (ok) setCode('');
+                return;
+            }
             const setEnabled = app?.SetDesktopEnvEnabled;
             if (!setEnabled) {
                 setError(tailText(lang, 'The desktop environment service is unavailable.', '桌面环境服务还不可用。'));
