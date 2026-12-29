@@ -4,6 +4,7 @@ package guiautomation
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"syscall"
 	"time"
@@ -37,12 +38,15 @@ var (
 )
 
 const (
-	mouseEventLeftDown   = 0x0002
-	mouseEventLeftUp     = 0x0004
-	mouseEventRightDown  = 0x0008
-	mouseEventRightUp    = 0x0010
-	mouseEventWheel      = 0x0800
-	mouseEventHWheel     = 0x01000
+	mouseEventMove        = 0x0001
+	mouseEventLeftDown    = 0x0002
+	mouseEventLeftUp      = 0x0004
+	mouseEventRightDown   = 0x0008
+	mouseEventRightUp     = 0x0010
+	mouseEventWheel       = 0x0800
+	mouseEventHWheel      = 0x01000
+	mouseEventVirtualDesk = 0x4000
+	mouseEventAbsolute    = 0x8000
 	inputMouse           = 0
 	inputKeyboard        = 1
 	keyeventfExtendedKey = 0x0001
@@ -112,10 +116,51 @@ func clampXY(x, y int) (int, int) {
 	return clampToVirtual(x, y, vx, vy, vw, vh)
 }
 
+func sendMouseAbsoluteMove(x, y int) error {
+	vx := systemMetric(smXVirtualScreen)
+	vy := systemMetric(smYVirtualScreen)
+	vw := systemMetric(smCXVirtualScreen)
+	vh := systemMetric(smCYVirtualScreen)
+	flags := uint32(mouseEventMove | mouseEventAbsolute)
+	if vw > 1 && vh > 1 {
+		flags |= mouseEventVirtualDesk
+	} else {
+		vx, vy = 0, 0
+		vw = systemMetric(smCXScreen)
+		vh = systemMetric(smCYScreen)
+	}
+	if vw <= 1 {
+		vw = 1
+	}
+	if vh <= 1 {
+		vh = 1
+	}
+	dx := int32(math.Round(float64(x-vx) * 65535.0 / float64(vw-1)))
+	dy := int32(math.Round(float64(y-vy) * 65535.0 / float64(vh-1)))
+	in := winInputMouse{
+		Type: inputMouse,
+		Mi: winMouseInput{
+			Dx:    dx,
+			Dy:    dy,
+			Flags: flags,
+		},
+	}
+	n, _, err := procSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
+	if int(n) != 1 {
+		return inputOSError("SendInput mouse", int(n), 1, err)
+	}
+	return nil
+}
+
 func setCursor(x, y int) error {
 	x, y = clampXY(x, y)
 	r, _, err := procSetCursorPos.Call(uintptr(x), uintptr(y))
 	if r == 0 {
+		// Some virtual/RDP display setups reject SetCursorPos while still
+		// accepting SendInput with absolute virtual-desktop coordinates.
+		if sendErr := sendMouseAbsoluteMove(x, y); sendErr == nil {
+			return nil
+		}
 		return inputOSError("SetCursorPos", 0, 1, err)
 	}
 	return nil

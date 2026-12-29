@@ -41,8 +41,12 @@ let press=null, pressBtn=0, lastClickAt=0, lastClickPt=null, moveTimer=0, pendin
 let scale=1, originX=0, originY=0, composing=false, gen=0, ready=false, frameW=0, frameH=0, delay=0;
 let ws=null, wsLive=false, wsFails=0, pollActive=false, paintChain=Promise.resolve(), wheelAcc=[0,0];
 const cid=Math.random().toString(36).slice(2)+Date.now().toString(36);
-const dpr=Math.max(1,Math.min(2,window.devicePixelRatio||1));
-function wantWidth(){return Math.max(960,Math.min(1920,Math.round((window.innerWidth||1600)*dpr/2)*2));}
+function wantWidth(){
+  const dpr=Math.max(1,Math.min(3,window.devicePixelRatio||1));
+  const cssW=Math.max(document.documentElement.clientWidth||0,window.innerWidth||0);
+  if(!cssW)return 1600;
+  return Math.max(480,Math.min(4096,Math.round(cssW*dpr/2)*2));
+}
 function point(ev){
   const b=view.getBoundingClientRect();
   const w=frameW||view.width||1, h=frameH||view.height||1;
@@ -212,7 +216,8 @@ function connectStream(){
   if(typeof WebSocket==='undefined'||typeof createImageBitmap!=='function'){startLiveFallback();return;}
   const base=new URL('stream',location.href);
   base.protocol=location.protocol==='https:'?'wss:':'ws:';
-  base.search='w='+wantWidth()+(watch?'&view_only=1':'');
+  lastSentW=wantWidth();
+  base.search='w='+lastSentW+(watch?'&view_only=1':'');
   ws=new WebSocket(base.href);ws.binaryType='arraybuffer';
   ws.onmessage=ev=>{
     if(ev.data instanceof ArrayBuffer){onStreamBinary(ev.data);return;}
@@ -221,7 +226,12 @@ function connectStream(){
         const m=JSON.parse(ev.data);
         if(m.type==='idle_warning'){showBanner('长时间未操作，将在 '+(m.seconds||30)+' 秒后自动交还控制权',0);}
         else if(m.type==='control_revoked'){watch=true;showBanner(m.reason==='idle_timeout'?'长时间未操作，已自动交还控制权':'控制权已释放',5000);try{parent.postMessage({type:'maclaw-host-control-revoked',reason:m.reason||''},'*');}catch(_){}}
-        else if(m.type==='input_denied'){showBanner(m.reason==='bot_active'?'Bot 正在操作这台电脑，暂不可抢占':('输入未生效：'+(m.reason||'无权限')),3000);}
+        else if(m.type==='input_denied'){
+          const reason=String(m.reason||'');
+          if(reason==='bot_active')showBanner('Bot 正在操作这台电脑，暂不可抢占',2500);
+          else if(reason.indexOf('desktop input denied')>=0)showBanner('输入被目标系统拒绝：目标电脑可能处于锁屏、远程桌面已断开，或前台为管理员窗口（请解锁/保持控制台在线，或以管理员身份运行 MaClaw）',6000);
+          else showBanner('输入未生效：'+(reason||'无权限'),3000);
+        }
       }catch(_){}
     }
   };
@@ -232,11 +242,17 @@ function connectStream(){
   };
   ws.onerror=()=>{};
 }
-let resizeTimer=0;
-window.addEventListener('resize',()=>{
+let resizeTimer=0, lastSentW=0;
+function notifyResize(){
   clearTimeout(resizeTimer);
-  resizeTimer=setTimeout(()=>{if(ws&&ws.readyState===1){try{ws.send(JSON.stringify({type:'resize',w:wantWidth()}));}catch(_){}}},300);
-});
+  resizeTimer=setTimeout(()=>{
+    const w=wantWidth();
+    if(w===lastSentW)return;
+    if(ws&&ws.readyState===1){try{ws.send(JSON.stringify({type:'resize',w:w}));lastSentW=w;}catch(_){}}
+  },150);
+}
+window.addEventListener('resize',notifyResize);
+if(typeof ResizeObserver==='function'){try{new ResizeObserver(notifyResize).observe(document.documentElement);}catch(_){}}
 document.addEventListener('visibilitychange',()=>{
   if(ws&&ws.readyState===1){try{ws.send(JSON.stringify({type:'pause',paused:!!document.hidden}));}catch(_){}}
 });

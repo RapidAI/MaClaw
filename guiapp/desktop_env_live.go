@@ -32,8 +32,8 @@ import (
 
 const (
 	desktopEnvViewerDefaultWidth = 1600
-	desktopEnvViewerMinWidth     = 640
-	desktopEnvViewerMaxWidth     = 1920
+	desktopEnvViewerMinWidth     = 480
+	desktopEnvViewerMaxWidth     = 4096
 	desktopEnvViewerQuality      = 70
 	desktopEnvViewerTile         = 64
 	// desktopEnvViewerFullPercent is the share of changed tiles that makes a
@@ -129,7 +129,7 @@ func scaleViewerFrame(src *image.RGBA, region desktop.ShotRegion, screenW, scree
 	out := src
 	if tw != sw || th != sh {
 		out = image.NewRGBA(image.Rect(0, 0, tw, th))
-		xdraw.ApproxBiLinear.Scale(out, out.Bounds(), src, src.Bounds(), xdraw.Src, nil)
+		xdraw.BiLinear.Scale(out, out.Bounds(), src, src.Bounds(), xdraw.Src, nil)
 	}
 	picScale := scale
 	if region.Width > 0 {
