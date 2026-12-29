@@ -958,7 +958,9 @@ function PluginPreviewBody({
             const action = parsePluginBridgeMessage(event.origin, page.port, event.data);
             if (!action) return;
             if (action.type === "maclaw:copy") {
-                void navigator.clipboard?.writeText?.(action.text);
+                void navigator.clipboard?.writeText?.(action.text)?.catch(() => {
+                    // ignore clipboard permission errors in sandboxed webviews
+                });
                 return;
             }
             if (action.type === "maclaw:draft") {

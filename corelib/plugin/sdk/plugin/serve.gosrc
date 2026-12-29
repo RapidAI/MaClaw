@@ -19,6 +19,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 )
 
 // Tool is one model-callable tool published after list_tools.
@@ -866,8 +867,13 @@ func writeWire(msg wire) {
 
 func clipErr(err error) string {
 	s := err.Error()
-	if len(s) > 4*1024 {
-		return s[:4*1024]
+	const max = 4 * 1024
+	if len(s) <= max {
+		return s
 	}
-	return s
+	end := max
+	for end > 0 && !utf8.RuneStart(s[end]) {
+		end--
+	}
+	return s[:end]
 }

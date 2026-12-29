@@ -736,10 +736,7 @@ func isSharingViolation(err error) bool {
 }
 
 func clip(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n]
+	return clipUTF8Bytes(s, n)
 }
 
 func dirFingerprint(root string) (string, error) {
