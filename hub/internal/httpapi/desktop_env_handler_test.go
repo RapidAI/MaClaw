@@ -179,3 +179,117 @@ func TestDesktopEnvDeleteRejectsAnotherAccountWhenOwnerIsEmpty(t *testing.T) {
 
 func strPtr(s string) *string { return &s }
 
+func TestDesktopEnvEnrollCrossHubForeignTenant(t *testing.T) {
+	t.Setenv("HUB_EDGE_NODES", "on")
+	settings := &edgeMemSettings{}
+	reg := edgenode.NewRegistry(settings)
+	pool := desktoppool.New(settings, nil)
+
+	book := desktopEnvBook("tenant-target")
+	issued, err := book.Issue("alice@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Cross-Hub caller sends either an empty tenant_id or another Hub's tenant_id.
+	body, _ := json.Marshal(map[string]any{
+		"code":         issued.Code,
+		"account":      "alice@example.com",
+		"tenant_id":    "tenant-other-hub",
+		"desktopd_key": "desk-secret",
+		"version":      "gui-desktopd",
+		"name":         "DESKTOP-CROSS",
+		"platform":     "windows",
+	})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/edge/desktop-env/enroll", bytes.NewReader(body))
+	PostDesktopEnvEnrollHandler(reg, pool, nil).ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("cross-hub enroll status %d: %s", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		NodeID   string `json:"node_id"`
+		TenantID string `json:"tenant_id"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if out.NodeID == "" || out.TenantID != "tenant-target" {
+		t.Fatalf("unexpected enroll result: %+v", out)
+	}
+	// Anti-DoS guarantee: foreign tenant_id must not create a new code book.
+	if desktopEnvBookIfExists("tenant-other-hub") != nil {
+		t.Fatal("foreign tenant_id unexpectedly created a code book")
+	}
+}
+
+func TestDesktopEnvEnrollAdminEdgeCodeAndSelfDelete(t *testing.T) {
+	t.Setenv("HUB_EDGE_NODES", "on")
+	settings := &edgeMemSettings{}
+	reg := edgenode.NewRegistry(settings)
+	pool := desktoppool.New(settings, nil)
+
+	// Admin issues a node code directly from the Hub admin panel.
+	adminCode, err := reg.IssueCodeBy(context.Background(), "tenant-mypapers", "DESKTOP-IOJ9BTN", "root")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	body, _ := json.Marshal(map[string]any{
+		"code":         adminCode.Code,
+		"account":      "364479@qq.com",
+		"tenant_id":    "",
+		"desktopd_key": "desk-secret-admin",
+		"version":      "gui-desktopd",
+		"name":         "DESKTOP-IOJ9BTN",
+		"platform":     "windows",
+	})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/edge/desktop-env/enroll", bytes.NewReader(body))
+	PostDesktopEnvEnrollHandler(reg, pool, nil).ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("admin edge code enroll status %d: %s", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		NodeID     string `json:"node_id"`
+		NodeSecret string `json:"node_secret"`
+		TenantID   string `json:"tenant_id"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if out.NodeID == "" || out.NodeSecret == "" {
+		t.Fatalf("missing credentials: %+v", out)
+	}
+	node, err := reg.Lookup(context.Background(), out.NodeID)
+	if err != nil {
+		t.Fatalf("lookup enrolled node: %v", err)
+	}
+	if node.HostKind != "gui" || node.Platform != "windows" {
+		t.Fatalf("expected gui/windows node, got host_kind=%q platform=%q", node.HostKind, node.Platform)
+	}
+	view, err := pool.View(context.Background(), "tenant-mypapers")
+	if err != nil || len(view.Servers) != 1 {
+		t.Fatalf("expected 1 desktop pool server, got err=%v count=%d", err, len(view.Servers))
+	}
+
+	// Self-unregister using X-Node-Id + Bearer <node_secret> must remove both
+	// the node and its shared desktop pool server row.
+	delRec := httptest.NewRecorder()
+	delReq := httptest.NewRequest(http.MethodDelete, "/api/v1/self-desktop-env/"+out.NodeID, nil)
+	delReq.SetPathValue("node_id", out.NodeID)
+	delReq.Header.Set("X-Node-Id", out.NodeID)
+	delReq.Header.Set("Authorization", "Bearer "+out.NodeSecret)
+	DeleteDesktopEnvHandler(reg, nil, pool, nil, nil).ServeHTTP(delRec, delReq)
+	if delRec.Code != http.StatusOK {
+		t.Fatalf("self-delete status %d: %s", delRec.Code, delRec.Body.String())
+	}
+	if _, err := reg.Lookup(context.Background(), out.NodeID); err == nil {
+		t.Fatal("node still registered after self-delete")
+	}
+	viewAfter, err := pool.View(context.Background(), "tenant-mypapers")
+	if err != nil || len(viewAfter.Servers) != 0 {
+		t.Fatalf("expected 0 desktop pool servers after self-delete, got err=%v count=%d", err, len(viewAfter.Servers))
+	}
+}
+

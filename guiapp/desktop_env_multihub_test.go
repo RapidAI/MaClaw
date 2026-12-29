@@ -246,3 +246,61 @@ func TestDesktopEnvStreamHumanIdleRevokeAndBotNonPreemption(t *testing.T) {
 		t.Fatalf("human click should not have preempted active bot: clicks=%v", rec.clicks)
 	}
 }
+
+func TestDesktopEnvEnrollDeviceOmitsForeignTenantIDCrossHub(t *testing.T) {
+	var gotTenant string
+	var gotCode string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/edge/desktop-env/enroll" {
+			http.NotFound(w, r)
+			return
+		}
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		gotTenant, _ = body["tenant_id"].(string)
+		gotCode, _ = body["code"].(string)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"node_id":     "node-cross-1",
+			"node_secret": "secret-cross-1",
+		})
+	}))
+	defer srv.Close()
+
+	app := &App{
+		testHomeDir:      t.TempDir(),
+		configCacheValid: true,
+		configCache: corelib.AppConfig{
+			RemoteHubURL:   "https://maclaw.callpro.mn",
+			RemoteTenantID: "tenant-callpro",
+			RemoteEmail:    "owner@callpro.mn",
+			RemoteUserID:   "user-callpro",
+		},
+	}
+
+	svc := app.desktopEnv()
+	t.Cleanup(func() {
+		svc.mu.Lock()
+		devs := make([]*desktopEnvDevice, 0, len(svc.devices))
+		for _, d := range svc.devices {
+			devs = append(devs, d)
+		}
+		svc.mu.Unlock()
+		for _, d := range devs {
+			if d.link != nil {
+				d.link.stop()
+			}
+			svc.stopDeviceListen(d)
+		}
+	})
+	if err := svc.enrollDevice(context.Background(), srv.URL, "364479@qq.com", " EA7EE800C27B8482 ", desktopEnvDeviceMacOS); err != nil {
+		t.Fatalf("enrollDevice cross-hub failed: %v", err)
+	}
+	if gotTenant != "" {
+		t.Fatalf("cross-hub enroll sent foreign tenant_id %q, want empty", gotTenant)
+	}
+	if gotCode != "EA7EE800C27B8482" {
+		t.Fatalf("cross-hub enroll code=%q, want trimmed", gotCode)
+	}
+}

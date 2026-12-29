@@ -337,6 +337,42 @@ func (r *Registry) IssueDesktopEnvCodeBy(ctx context.Context, tenantID, ownerUse
 	return code, nil
 }
 
+// AdoptGUIEnrollment promotes an unspent, non-rotation edge enrollment code
+// (such as one issued from the Hub admin panel) so a GUI desktop environment
+// enrolling cross-Hub gets HostKind="gui", DeviceKind, and Platform recorded.
+// It does not spend the code.
+func (r *Registry) AdoptGUIEnrollment(code, deviceKind, platform string) (Code, bool) {
+	if r == nil || !Enabled() {
+		return Code{}, false
+	}
+	key := strings.ToUpper(strings.TrimSpace(code))
+	if key == "" {
+		return Code{}, false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	item, ok := r.codes[key]
+	if !ok {
+		return Code{}, false
+	}
+	if !r.now().Before(item.Until) {
+		delete(r.codes, key)
+		return Code{}, false
+	}
+	if item.Rotate {
+		return Code{}, false
+	}
+	item.HostKind = "gui"
+	if d := strings.TrimSpace(deviceKind); d != "" {
+		item.DeviceKind = d
+	}
+	if p := strings.TrimSpace(platform); p != "" {
+		item.Platform = p
+	}
+	r.codes[key] = item
+	return item, true
+}
+
 // IssueRotateCode is a one-time code for a node that is already registered.
 // Spending it replaces that node's secret and hub token. The old secret stops
 // working. The node id, tenant, and owner stay, and the node cap is not used.

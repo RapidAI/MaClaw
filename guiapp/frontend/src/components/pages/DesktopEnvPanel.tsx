@@ -184,6 +184,7 @@ function desktopEnvErrorText(lang: string, raw: string, os?: string): string {
         case 'enrollment code is required':
             return tailText(lang, 'The enrollment code is required.', '请输入注册码。');
         case 'enrollment code is invalid':
+        case 'registration code is not valid':
             return tailText(lang, 'The enrollment code is invalid.', '注册码无效。');
         case 'enrollment code has expired':
             return tailText(lang, 'The enrollment code has expired.', '注册码已过期。');

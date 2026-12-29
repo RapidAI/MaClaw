@@ -218,10 +218,16 @@ func (s *desktopEnvService) enrollDevice(ctx context.Context, hub, account, code
 		simulator = s.iosSim().UDID
 	}
 	name := s.deviceName(kind)
+	// Only send this GUI's tenant_id when enrolling against the same Hub it is
+	// signed in to; another Hub has its own tenant namespace.
+	tenantID := ""
+	if s.sameHub(hub) {
+		tenantID = s.tenant()
+	}
 	body := map[string]any{
-		"code":         code,
+		"code":         strings.TrimSpace(code),
 		"account":      account,
-		"tenant_id":    s.tenant(),
+		"tenant_id":    tenantID,
 		"desktopd_key": key,
 		"version":      "gui-desktopd",
 		"has_desktopd": true,

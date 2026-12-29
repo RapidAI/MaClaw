@@ -52,6 +52,41 @@ func desktopEnvBookKey(tenantID string) string {
 	return tenantID
 }
 
+// findDesktopEnvBookByCode locates the existing CodeBook that holds code
+// without ever creating a new book. It checks the caller-supplied tenant first
+// and falls back to scanning existing tenant books so a cross-Hub GUI (which
+// does not know the target Hub's tenant ID) can still spend a code issued on
+// this Hub.
+func findDesktopEnvBookByCode(tenantID, code string) (string, *desktopenv.CodeBook) {
+	key := desktopEnvBookKey(tenantID)
+	if book := desktopEnvBookIfExists(key); book != nil {
+		if _, err := book.Peek(code); !errors.Is(err, desktopenv.ErrCodeInvalid) {
+			return key, book
+		}
+	}
+	desktopEnvBookMu.Lock()
+	candidates := make([]struct {
+		tenant string
+		book   *desktopenv.CodeBook
+	}, 0, len(desktopEnvBooks))
+	for tid, b := range desktopEnvBooks {
+		if tid == key || b == nil {
+			continue
+		}
+		candidates = append(candidates, struct {
+			tenant string
+			book   *desktopenv.CodeBook
+		}{tenant: tid, book: b})
+	}
+	desktopEnvBookMu.Unlock()
+	for _, c := range candidates {
+		if _, err := c.book.Peek(code); !errors.Is(err, desktopenv.ErrCodeInvalid) {
+			return c.tenant, c.book
+		}
+	}
+	return "", nil
+}
+
 // PostDesktopEnvCodeHandler POST /api/v1/bots/desktop-env/code
 // issues a one-time code bound to the calling machine's user.
 func PostDesktopEnvCodeHandler(identity botAuthenticator) http.HandlerFunc {
@@ -123,9 +158,37 @@ func PostDesktopEnvEnrollHandler(reg *edgenode.Registry, pool *desktoppool.Pool,
 		// The enroll endpoint is unauthenticated: the code is the credential.
 		// It must not create a code book for an arbitrary tenant, or a caller
 		// could grow this map with books nobody will ever use.
-		book := desktopEnvBookIfExists(in.TenantID)
+		bookTenant, book := findDesktopEnvBookByCode(in.TenantID, in.Code)
 		if book == nil {
-			writeError(w, http.StatusBadRequest, "DESKTOP_ENV_ENROLL", "registration code is not valid")
+			// Cross-Hub registrations commonly paste an edge enrollment code
+			// issued directly in the target Hub's admin panel (stored in
+			// edgenode.Registry rather than desktopEnvBooks). Promote it to a
+			// GUI host enrollment and forward directly to PostEdgeEnrollHandler.
+			adopted, ok := reg.AdoptGUIEnrollment(in.Code, desktopEnvDeviceKind(in.Device), desktopEnvPlatform(in.Platform))
+			if !ok {
+				writeError(w, http.StatusBadRequest, "DESKTOP_ENV_ENROLL", "registration code is not valid")
+				return
+			}
+			forward := map[string]any{
+				"code":           adopted.Code,
+				"desktopd_key":   in.DesktopdKey,
+				"version":        in.Version,
+				"has_desktopd":   true,
+				"has_srv":        false,
+				"advertise_url":  in.AdvertiseURL,
+				"direct_base":    in.DirectBase,
+				"host_ram_bytes": in.HostRAMBytes,
+				"host_cpus":      in.HostCPUs,
+			}
+			body, err := json.Marshal(forward)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "DESKTOP_ENV_ENROLL", "enrollment could not be forwarded")
+				return
+			}
+			req := r.Clone(r.Context())
+			req.Body = io.NopCloser(bytes.NewReader(body))
+			req.ContentLength = int64(len(body))
+			PostEdgeEnrollHandler(reg, pool, bots).ServeHTTP(w, req)
 			return
 		}
 		// One code is one computer: a code issued for the iOS simulator
@@ -157,7 +220,7 @@ func PostDesktopEnvEnrollHandler(reg *edgenode.Registry, pool *desktoppool.Pool,
 		// The code was issued to the account that will own the computer. The
 		// requester is the machine that asked for it, which is another
 		// account when somebody registers a computer for somebody else.
-		issued, err := reg.IssueDesktopEnvCodeBy(r.Context(), in.TenantID, account, desktopEnvNodeName(in.Name), spent.IssuedBy, device, desktopEnvPlatform(in.Platform))
+		issued, err := reg.IssueDesktopEnvCodeBy(r.Context(), bookTenant, account, desktopEnvNodeName(in.Name), spent.IssuedBy, device, desktopEnvPlatform(in.Platform))
 		if err != nil {
 			writeError(w, http.StatusBadRequest, "DESKTOP_ENV_ENROLL", err.Error())
 			return
@@ -165,7 +228,7 @@ func PostDesktopEnvEnrollHandler(reg *edgenode.Registry, pool *desktoppool.Pool,
 		forward := map[string]any{
 			"code":           issued.Code,
 			"account":        account,
-			"tenant_id":      strings.TrimSpace(in.TenantID),
+			"tenant_id":      bookTenant,
 			"desktopd_key":   in.DesktopdKey,
 			"version":        in.Version,
 			"has_desktopd":   true,
@@ -284,7 +347,11 @@ func DeleteDesktopEnvHandler(reg *edgenode.Registry, broker *edgenode.Broker, po
 			if viewErr == nil {
 				for _, server := range view.Servers {
 					if server.NodeID == nodeID {
-						_, _ = pool.DetachOwnedServer(r.Context(), tenantID, ownerUserID, server.ID)
+						if ownerUserID != "" {
+							_, _ = pool.DetachOwnedServer(r.Context(), tenantID, ownerUserID, server.ID)
+						} else {
+							_ = pool.DeleteServer(r.Context(), tenantID, server.ID)
+						}
 					}
 				}
 			}
