@@ -401,3 +401,46 @@ func TestScheduledRunInterruptedByRestartStaysSilentAndReturnsToTimerWait(t *tes
 		t.Fatalf("expected recurring schedule to return to waiting/timer after restart, got status=%s wait=%s", after.Status, after.WaitReason)
 	}
 }
+
+func TestUserInputReminderSelfHealsRestartStuckScheduleAndHumanizesBlocker(t *testing.T) {
+	svc, store, p, _, sessID := newScheduleRecoveryTestService(t)
+	ctx := context.Background()
+
+	taskID := "task-stuck-restart"
+	c, err := store.UpsertScheduleCommitment(ctx, ScheduleCommitmentProjectionInput{
+		TaskID:     taskID,
+		TenantID:   p.TenantID,
+		UserID:     p.UserID,
+		BotID:      "bot-1",
+		SessionID:  sessID,
+		Title:      "verify-online-update",
+		Request:    "例行检查在线更新",
+		NextWakeAt: time.Now().UTC().Add(30 * time.Minute),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetCommitmentWait(ctx, c.ID, c.ExecutionEpoch, CommitmentWaitManualReview, "waiting for review", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.db.ExecContext(ctx, `UPDATE commitments SET blocker=? WHERE id=?`, "interrupted by restart", c.ID); err != nil {
+		t.Fatal(err)
+	}
+	stuck, err := store.GetCommitment(ctx, c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.executeUserInputReminder(ctx, store, stuck, Wakeup{ID: "wk-1"}); err != nil {
+		t.Fatal(err)
+	}
+	healed, err := store.GetCommitment(ctx, c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if healed.Status != CommitmentStatusWaiting || healed.WaitReason != CommitmentWaitTimer {
+		t.Fatalf("expected stuck schedule to self-heal to waiting/timer, got status=%s wait=%s", healed.Status, healed.WaitReason)
+	}
+	if got := humanizeManualReviewBlocker("interrupted by restart"); got != "服务重启导致上次执行中断" {
+		t.Fatalf("humanizeManualReviewBlocker = %q, want Chinese explanation", got)
+	}
+}

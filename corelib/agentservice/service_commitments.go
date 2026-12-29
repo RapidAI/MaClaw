@@ -3160,6 +3160,13 @@ func (s *Service) executeUserInputReminder(ctx context.Context, db *SQLiteStore,
 		_ = db.CancelCommitment(ctx, c.ID, "internal_wake_blocked", "unasked hub dispatch skipped reminder")
 		return nil
 	}
+	// A recurring scheduled commitment stuck in manual_review solely because a
+	// prior server restart interrupted one occurrence should self-heal back to
+	// timer waiting instead of nagging the person with raw internal errors.
+	if ScheduleTaskIDFromCommitmentID(c.ID) != "" && c.WaitReason == CommitmentWaitManualReview && isRestartManualReviewBlocker(c.Blocker) {
+		_ = db.ReopenScheduleCommitmentAfterRestart(ctx, c.ID, c.ExecutionEpoch)
+		return nil
+	}
 	now := time.Now().UTC()
 	waitingSince := c.UpdatedAt
 	if waitingSince.IsZero() {
@@ -3173,7 +3180,7 @@ func (s *Service) executeUserInputReminder(ctx context.Context, db *SQLiteStore,
 		body := "这项任务等待" + what + "已超过 " + strconv.FormatInt(int64(commitmentWaitingCloseAfter/time.Hour), 10) + " 小时，我先按未继续关闭，避免它一直占着任务列表。若还需要继续，直接重新告诉我一声即可。"
 		if question := strings.TrimSpace(c.OpenQuestion); question != "" {
 			body += "\n\n当时等待确认的问题：" + question
-		} else if blocker := strings.TrimSpace(c.Blocker); blocker != "" && c.WaitReason == CommitmentWaitManualReview {
+		} else if blocker := humanizeManualReviewBlocker(c.Blocker); blocker != "" && c.WaitReason == CommitmentWaitManualReview {
 			body += "\n\n关闭前的原因：" + blocker
 		}
 		instanceID, _ := db.InstanceIDForSession(ctx, c.TenantID, c.UserID, c.SessionID)
@@ -3208,7 +3215,7 @@ func (s *Service) executeUserInputReminder(ctx context.Context, db *SQLiteStore,
 	}
 	body := strings.TrimSpace(c.OpenQuestion)
 	if body == "" && c.WaitReason == CommitmentWaitManualReview {
-		if blocker := strings.TrimSpace(c.Blocker); blocker != "" {
+		if blocker := humanizeManualReviewBlocker(c.Blocker); blocker != "" {
 			body = "这项任务需要人工确认后才能安全继续。原因：" + blocker + "\n如果确认可以继续，请直接回复；如果不需要继续，也可以明确说取消。"
 		} else {
 			body = "这项任务需要人工确认后才能安全继续。请回复是否继续，或明确说取消。"
@@ -3292,6 +3299,28 @@ func (s *Service) executeUserInputReminder(ctx context.Context, db *SQLiteStore,
 	fireKey := c.ID + ":user-input-reminder:" + strconv.FormatInt(next.Unix(), 10)
 	_, _ = db.ScheduleWakeup(ctx, c.ID, fireKey, "user_input_reminder", `{}`, next)
 	return nil
+}
+
+func isRestartManualReviewBlocker(raw string) bool {
+	low := strings.ToLower(strings.TrimSpace(raw))
+	if low == "" {
+		return false
+	}
+	return strings.Contains(low, "interrupted by restart") ||
+		strings.Contains(low, "service restarted while the run was in progress") ||
+		strings.EqualFold(low, strings.TrimSpace(runRestartStoppedError)) ||
+		strings.EqualFold(low, strings.TrimSpace(runInterruptedError))
+}
+
+func humanizeManualReviewBlocker(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if isRestartManualReviewBlocker(trimmed) {
+		return "服务重启导致上次执行中断"
+	}
+	return trimmed
 }
 
 // LatestCommitmentExternalJob returns the newest durable external-job edge

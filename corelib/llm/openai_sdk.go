@@ -50,15 +50,16 @@ func openAISDKChatRaw(ctx context.Context, cfg corelib.MaclawLLMConfig, body []b
 	// client's redirect policy intact for ordinary callers, while the adapter
 	// itself only prevents transport-level body replay after it replaces the
 	// exact JSON payload.
-	// Skip gzip if body is <1KiB or not an Agent Share endpoint.
-	wireBody, gzipped := maybeCompressAgentShareBody(BuildOpenAIChatCompletionsEndpoint(corelib.NormalizeGLMCodingPlanOpenAIBaseURL(cfg.URL, cfg.UserAgent())), body)
-	rawClient := openAISDKClientWithRawBody(client, wireBody, nil)
+	// Agent Share request bodies are gzip-compressed at the wire layer, beneath
+	// the tool-surface receipt gate: the gate must verify the canonical JSON
+	// body, so only the bytes it releases may be gzip-encoded (see
+	// wrapAgentShareGzipTransport).
+	agentShareEndpoint := BuildOpenAIChatCompletionsEndpoint(corelib.NormalizeGLMCodingPlanOpenAIBaseURL(cfg.URL, cfg.UserAgent()))
+	client = wrapAgentShareGzipTransport(client, agentShareEndpoint)
+	rawClient := openAISDKClientWithRawBody(client, body, nil)
 	cfg = bindOpenCodeSessionFromJSONBody(ctx, cfg, body)
 	cfg.URL = corelib.OpenCodeUpstreamBaseFor(cfg.URL, openAIBodyModel(body), cfg.Key)
 	opts := openAISDKOptions(cfg, rawClient)
-	if gzipped {
-		opts = append(opts, option.WithHeader("Content-Encoding", "gzip"))
-	}
 	openaiClient := openai.NewClient(opts...)
 	var err error
 	_, err = openaiClient.Chat.Completions.New(
@@ -120,8 +121,16 @@ var agentShareReqGzipPool = sync.Pool{
 	},
 }
 
-func maybeCompressAgentShareBody(endpoint string, body []byte) ([]byte, bool) {
-	if len(body) < 1024 || !strings.Contains(endpoint, "/api/v1/agent-share/") {
+const agentShareMinGzipBodyBytes = 1024
+
+func agentShareEndpointPath(endpoint string) bool {
+	return strings.Contains(endpoint, "/api/v1/agent-share/")
+}
+
+// gzipAgentShareBody compresses one uncompressed Agent Share JSON body. Small
+// or incompressible bodies are returned unchanged.
+func gzipAgentShareBody(body []byte) ([]byte, bool) {
+	if len(body) < agentShareMinGzipBodyBytes {
 		return body, false
 	}
 	var buf bytes.Buffer
@@ -136,6 +145,90 @@ func maybeCompressAgentShareBody(endpoint string, body []byte) ([]byte, bool) {
 		return body, false
 	}
 	return buf.Bytes(), true
+}
+
+// agentShareGzipTransport compresses an uncompressed Agent Share JSON request
+// body with gzip on its way to the network.
+//
+// It is the Agent Share wire encoder, the same class as Qoder's COSY encoder:
+// it must sit UNDER the tool-surface receipt gate (corelib.ToolSurfaceWireGate).
+// The gate verifies the canonical JSON body and releases the bytes it verified;
+// this transport then compresses exactly those bytes. Installing the encoder
+// above the gate makes the gate parse gzip bytes and reject a well-formed tool
+// surface as "surface_integrity_failure: invalid outbound request JSON".
+type agentShareGzipTransport struct {
+	next http.RoundTripper
+}
+
+func (t *agentShareGzipTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	next := t.next
+	if next == nil {
+		next = http.DefaultTransport
+	}
+	if req == nil || req.URL == nil || req.Body == nil || req.Method != http.MethodPost ||
+		!agentShareEndpointPath(req.URL.Path) ||
+		strings.TrimSpace(req.Header.Get("Content-Encoding")) != "" {
+		return next.RoundTrip(req)
+	}
+	body, err := io.ReadAll(req.Body)
+	_ = req.Body.Close()
+	if err != nil {
+		return nil, err
+	}
+	compressed, ok := gzipAgentShareBody(body)
+	if !ok {
+		req.Body = io.NopCloser(bytes.NewReader(body))
+		req.ContentLength = int64(len(body))
+		return next.RoundTrip(req)
+	}
+	wire := req.Clone(req.Context())
+	wire.Body = io.NopCloser(bytes.NewReader(compressed))
+	wire.ContentLength = int64(len(compressed))
+	// Keep the body non-rewindable: a transparent transport retry must return
+	// to the request owner for a fresh tool surface and receipt.
+	wire.GetBody = nil
+	wire.Header.Set("Content-Encoding", "gzip")
+	return next.RoundTrip(wire)
+}
+
+// wrapAgentShareGzipTransport returns a client whose Agent Share POST bodies
+// are gzip-compressed at the wire layer.
+//
+//   - With a tool-surface gate on the client, the compressor is nested
+//     underneath it: the gate verifies JSON, the compressor encodes the bytes
+//     the gate released. Mutating the gate's next hop matches the established
+//     provider-encoder pattern (corelib/qoder) and is safe because production
+//     chat attempts build a request-local gate per attempt.
+//   - Without a gate (probes, summaries), the compressor wraps the transport
+//     directly: nothing inspects the JSON above it.
+func wrapAgentShareGzipTransport(client *http.Client, endpoint string) *http.Client {
+	if !agentShareEndpointPath(endpoint) {
+		return client
+	}
+	if client == nil {
+		client = http.DefaultClient
+	}
+	if gate, ok := client.Transport.(corelib.ToolSurfaceWireGate); ok {
+		if _, nested := gate.ToolSurfaceNext().(*agentShareGzipTransport); !nested {
+			prev := gate.ToolSurfaceNext()
+			if prev == nil {
+				prev = http.DefaultTransport
+			}
+			gate.SetToolSurfaceNext(&agentShareGzipTransport{next: prev})
+		}
+		return client
+	}
+	clone := *client
+	base := clone.Transport
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	if _, wrapped := base.(*agentShareGzipTransport); wrapped {
+		clone.Transport = base
+		return &clone
+	}
+	clone.Transport = &agentShareGzipTransport{next: base}
+	return &clone
 }
 
 func openAIHTTPChatStream(ctx context.Context, cfg corelib.MaclawLLMConfig, body []byte, client *http.Client, onToken TokenCallback, onReasoning TokenCallback) (*Response, int, []byte, error) {
@@ -155,15 +248,11 @@ func openAIHTTPChatStream(ctx context.Context, cfg corelib.MaclawLLMConfig, body
 	defer cancelRoute()
 	reqCtx, cancelReq, markHeaders, headerDeadline := streamingRequestContext(routeCtx)
 	defer cancelReq()
-	wireBody, gzipped := maybeCompressAgentShareBody(endpoint, body)
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, endpoint, bytes.NewReader(wireBody))
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return nil, 0, nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if gzipped {
-		req.Header.Set("Content-Encoding", "gzip")
-	}
 	req.Header.Set("Accept", "text/event-stream")
 	req.Header.Set("User-Agent", cfg.UserAgent())
 	req.Header.Set("Cache-Control", "no-cache")
@@ -175,6 +264,10 @@ func openAIHTTPChatStream(ctx context.Context, cfg corelib.MaclawLLMConfig, body
 	corelib.SetCodeGenClientNameHeaderIfNeededWithName(req, cfg.UserAgent())
 	corelib.ApplyOpenCodeSessionHeader(req, cfg)
 
+	// Agent Share request bodies are gzip-compressed beneath the tool-surface
+	// receipt gate; the gate verifies JSON, the encoder below it compresses the
+	// bytes the gate released.
+	client = wrapAgentShareGzipTransport(client, endpoint)
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, 0, nil, normalizeStreamSetupError(headerDeadline, err)

@@ -342,7 +342,7 @@ func dispatchInstall(text string) bool {
 	return dispatchInstallWord.MatchString(strings.ToLower(text))
 }
 
-const dispatchWakePrompt = "你的 Hub 信箱里有其他 MBot 发来的新消息（见说明里的 Messages），它们的报告主人已经在动态里看到了。需要回复队友就用 action=notify_main kind=reply，还要别的 MBot 干活就用 action=delegate；主人的任务还没完成就接着做完。只是确认、致谢或收尾的消息不用回复。最后给主人的话只说新增的东西，没有就一句话结束，不要描述信箱或工具回执。/ New messages from teammate MBots are in your Hub mailbox; the person already sees their reports. Reply with notify_main kind=reply or hand work on with delegate, finish the person's task if it is not done, and do not reply to acknowledgements. Tell the person only what is new, else one short sentence; never describe the mailbox or tool receipts."
+const dispatchWakePrompt = "你的 Hub 信箱里有其他 MBot 发来的新消息（见说明里的 Messages），它们的报告主人已经在动态里看到了。需要回复队友就用 action=notify_main kind=reply，还要别的 MBot 干活就用 action=delegate；主人的任务还没完成就接着做完。只是确认、致谢或收尾的消息不用回复。最后给主人的话只说新增的东西；如果没有需要告诉主人的新进展或无需主人处理，最后回复只写 NO_UPDATE，不要写「没有新事项」「没打扰你」之类的客套话，不要描述信箱或工具回执。/ New messages from teammate MBots are in your Hub mailbox; the person already sees their reports. Reply with notify_main kind=reply or hand work on with delegate, finish the person's task if it is not done, and do not reply to acknowledgements. Tell the person only what is new; if there is nothing new for the person, reply with only NO_UPDATE instead of filler; never describe the mailbox or tool receipts."
 
 // roomWakeLead is the turn text for a group-room message. The words are the
 // person's, and the room shows only action=say. It must not reuse the
