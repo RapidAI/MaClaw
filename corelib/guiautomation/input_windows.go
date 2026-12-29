@@ -313,9 +313,13 @@ func targetWindowElevated(x, y int, usePoint bool) bool {
 	}
 	var hwnd uintptr
 	if usePoint {
-		// On amd64 Windows, POINT (two int32s) is passed packed into a single 64-bit register.
-		pt := uintptr(uint32(int32(x))) | (uintptr(uint32(int32(y))) << 32)
-		hwnd, _, _ = procWindowFromPoint.Call(pt)
+		if unsafe.Sizeof(uintptr(0)) == 8 {
+			// On 64-bit Windows, POINT (two int32s) is passed packed in one register.
+			packed := uint64(uint32(int32(x))) | (uint64(uint32(int32(y))) << 32)
+			hwnd, _, _ = procWindowFromPoint.Call(uintptr(packed))
+		} else {
+			hwnd, _, _ = procWindowFromPoint.Call(uintptr(uint32(int32(x))), uintptr(uint32(int32(y))))
+		}
 	} else {
 		hwnd, _, _ = procGetForegroundWindow.Call()
 	}
@@ -555,6 +559,9 @@ func (w *windowsInputSimulator) Scroll(x, y, deltaX, deltaY int) error {
 }
 
 func (w *windowsInputSimulator) DragDrop(fromX, fromY, toX, toY int) error {
+	if targetWindowElevated(fromX, fromY, true) {
+		return ErrElevatedTarget
+	}
 	if err := setCursor(fromX, fromY); err != nil {
 		return err
 	}
