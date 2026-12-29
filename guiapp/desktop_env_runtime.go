@@ -747,7 +747,7 @@ func (s *desktopEnvService) handleView(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 	novnc := ""
 	if held && addr != "" {
-		ticket := s.mintFrameTicket(dev, holder.BotID)
+		ticket := s.hostViewTicket(dev, holder.BotID)
 		novnc = "http://127.0.0.1:" + portOf(addr) + "/v1/desktops/frame/" + ticket + "/view.html?view_only=1"
 	}
 	writeDesktopJSON(w, map[string]any{
@@ -1133,6 +1133,29 @@ type frameTicket struct {
 	Device string
 }
 
+// hostViewTicket returns the viewer ticket already issued for this bot on
+// this computer while it is still live. Reusing it keeps the published
+// novnc_url byte-identical across Hub polls: a changed raw URL is re-gated
+// into a new handoff path, which reloads the viewer page (a flash of the
+// loading hint) even though the person is only watching.
+func (s *desktopEnvService) hostViewTicket(dev *desktopEnvDevice, botID string) string {
+	botID = strings.TrimSpace(botID)
+	kind := ""
+	if dev != nil {
+		kind = dev.kind
+	}
+	now := time.Now()
+	s.mu.Lock()
+	for ticket, item := range s.tickets {
+		if item.Device == kind && item.BotID == botID && item.Target == "" && now.Before(item.Until) {
+			s.mu.Unlock()
+			return ticket
+		}
+	}
+	s.mu.Unlock()
+	return s.mintFrameTicket(dev, botID)
+}
+
 // mintFrameTicket is a viewer ticket for one computer.
 func (s *desktopEnvService) mintFrameTicket(dev *desktopEnvDevice, botID string) string {
 	var buf [16]byte
@@ -1276,6 +1299,14 @@ func (s *desktopEnvService) handleFrameTicket(w http.ResponseWriter, r *http.Req
 		}
 		return
 	}
+	if strings.HasSuffix(r.URL.Path, "/stream") {
+		if !ok {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		s.serveHostTicketStream(w, r, item)
+		return
+	}
 	if strings.HasSuffix(r.URL.Path, "/input") {
 		if !ok {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
@@ -1286,6 +1317,10 @@ func (s *desktopEnvService) handleFrameTicket(w http.ResponseWriter, r *http.Req
 	}
 	if desktopEnvViewerPage(r.URL.Path) {
 		writeDesktopEnvViewer(w, desktopEnvHostViewerHTML())
+		return
+	}
+	if strings.HasSuffix(r.URL.Path, "/live") {
+		s.handleViewerLive(w, r)
 		return
 	}
 	s.handleScreenshot(w, r)
@@ -1309,6 +1344,9 @@ func (s *desktopEnvService) writeHostTicketInput(w http.ResponseWriter, r *http.
 		Key     string  `json:"key"`
 		X       int     `json:"x"`
 		Y       int     `json:"y"`
+		X2      int     `json:"x2"`
+		Y2      int     `json:"y2"`
+		DX      int     `json:"dx"`
 		DY      int     `json:"dy"`
 		Scale   float64 `json:"scale"`
 		OriginX int     `json:"origin_x"`
@@ -1318,28 +1356,10 @@ func (s *desktopEnvService) writeHostTicketInput(w http.ResponseWriter, r *http.
 		http.Error(w, "invalid input", http.StatusBadRequest)
 		return
 	}
-	var args []string
-	switch in.Action {
-	case "type":
-		if in.Text == "" {
-			http.Error(w, "invalid input", http.StatusBadRequest)
-			return
-		}
-		// One argument, so a space in the text stays a space.
-		args = []string{"type", in.Text}
-	case "key":
-		keys := desktopEnvViewerKeys(in.Key)
-		if len(keys) == 0 {
-			http.Error(w, "invalid input", http.StatusBadRequest)
-			return
-		}
-		args = append([]string{"key"}, keys...)
-	default:
-		x, y := desktopEnvViewerPoint(in.X, in.Y, in.Scale, in.OriginX, in.OriginY)
-		args = []string{in.Action, fmt.Sprintf("%d", x), fmt.Sprintf("%d", y)}
-		if in.Action == "scroll" {
-			args = append(args, fmt.Sprintf("%d", desktopEnvViewerDelta(in.DY, in.Scale)))
-		}
+	args, err := buildHostViewerInputArgs(in.Action, in.Text, in.Key, in.X, in.Y, in.X2, in.Y2, in.DX, in.DY, in.Scale, in.OriginX, in.OriginY)
+	if err != nil {
+		http.Error(w, "invalid input", http.StatusBadRequest)
+		return
 	}
 	if err := applyDesktopInput(s.input, args); err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
@@ -1545,12 +1565,24 @@ func applyDesktopInputUnlocked(input guiautomation.InputSimulator, args []string
 	case "click":
 		x, y := atoiArg(args, 1), atoiArg(args, 2)
 		return input.Click(x, y)
+	case "right_click":
+		return input.RightClick(atoiArg(args, 1), atoiArg(args, 2))
+	case "double_click":
+		return input.DoubleClick(atoiArg(args, 1), atoiArg(args, 2))
+	case "move":
+		return input.Move(atoiArg(args, 1), atoiArg(args, 2))
+	case "drag":
+		return input.DragDrop(atoiArg(args, 1), atoiArg(args, 2), atoiArg(args, 3), atoiArg(args, 4))
 	case "type":
 		return input.Type(strings.Join(args[1:], " "))
 	case "key":
 		return input.KeyCombo(args[1:]...)
 	case "scroll":
-		return input.Scroll(atoiArg(args, 1), atoiArg(args, 2), 0, atoiArg(args, 3))
+		dx := 0
+		if len(args) > 4 {
+			dx = atoiArg(args, 4)
+		}
+		return input.Scroll(atoiArg(args, 1), atoiArg(args, 2), dx, atoiArg(args, 3))
 	default:
 		return fmt.Errorf("unsupported input %q", args[0])
 	}

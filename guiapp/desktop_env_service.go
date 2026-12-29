@@ -143,6 +143,9 @@ type desktopEnvService struct {
 	simRun   iosSimRunner
 	simGOOS  string
 	tickets  map[string]frameTicket
+	// liveFrames are the viewer pages' last frame and generation, keyed by
+	// ticket and page id, so each answer can carry only changed tiles.
+	liveFrames map[string]*desktopEnvLiveState
 	prefs    desktopEnvPrefs
 	status   string
 	errText  string

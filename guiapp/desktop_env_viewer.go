@@ -31,32 +31,93 @@ func writeDesktopEnvViewer(w http.ResponseWriter, page string) {
 // page does not listen for either.
 func desktopEnvHostViewerHTML() string {
 	return `<!doctype html>
-<html lang="zh"><head><meta charset="utf-8"><title>电脑画面</title>
-<style>html,body{margin:0;height:100%;background:#111;color:#eee}body{display:flex;align-items:center;justify-content:center}img{max-width:100%;max-height:100%;object-fit:contain;touch-action:none;outline:none;display:none}img.on{display:block}#hint{margin:0;font:13px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif;color:#9aa4b2;letter-spacing:.02em}</style>
-</head><body><img id="frame" alt="电脑画面" tabindex="0"><p id="hint">正在获取画面…</p><script>
-const img=document.getElementById('frame'), hint=document.getElementById('hint');
+<html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"><title>电脑画面</title>
+<style>html,body{margin:0;height:100%;background:#111;color:#eee;overflow:hidden}body{display:flex;align-items:center;justify-content:center}canvas{max-width:100%;max-height:100%;object-fit:contain;touch-action:none;outline:none;display:none}canvas.on{display:block}#hint{margin:0;font:13px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif;color:#9aa4b2;letter-spacing:.02em;position:absolute}</style>
+</head><body><canvas id="frame" tabindex="0"></canvas><p id="hint">正在获取画面…</p><script>
+const view=document.getElementById('frame'), ctx=view.getContext('2d'), hint=document.getElementById('hint');
 const watch=new URLSearchParams(location.search).get('view_only')==='1';
-let press=null, url='', scale=1, originX=0, originY=0, composing=false;
-function point(ev){const b=img.getBoundingClientRect();return {x:Math.round((ev.clientX-b.left)*(img.naturalWidth/b.width)),y:Math.round((ev.clientY-b.top)*(img.naturalHeight/b.height))};}
-async function send(body){await fetch('input',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});}
+let press=null, pressBtn=0, lastClickAt=0, lastClickPt=null, moveTimer=0, pendingMove=null;
+let scale=1, originX=0, originY=0, composing=false, gen=0, ready=false, frameW=0, frameH=0, delay=0;
+let ws=null, wsLive=false, wsFails=0, pollActive=false, painting=false;
+const cid=Math.random().toString(36).slice(2)+Date.now().toString(36);
+const dpr=Math.max(1,Math.min(1.5,window.devicePixelRatio||1));
+function wantWidth(){return Math.max(640,Math.min(1280,Math.round((window.innerWidth||1280)*dpr/2)*2));}
+const want=wantWidth();
+function point(ev){
+  const b=view.getBoundingClientRect();
+  const w=frameW||view.width||1, h=frameH||view.height||1;
+  const s=Math.min(b.width/w,b.height/h)||1, ox=(b.width-w*s)/2, oy=(b.height-h*s)/2;
+  return {x:Math.min(w-1,Math.max(0,Math.round((ev.clientX-b.left-ox)/s))),y:Math.min(h-1,Math.max(0,Math.round((ev.clientY-b.top-oy)/s)))};
+}
+function send(body){
+  if(ws&&ws.readyState===1){try{ws.send(JSON.stringify(Object.assign({type:'input'},body)));return;}catch(_){}}
+  fetch('input',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}).catch(()=>{});
+}
 const named={Backspace:'backspace',Delete:'delete',Enter:'enter',Escape:'escape',Tab:'tab',ArrowUp:'up',ArrowDown:'down',ArrowLeft:'left',ArrowRight:'right',Home:'home',End:'end',PageUp:'pageup',PageDown:'pagedown',Insert:'insert'};
 if(!watch){
-img.addEventListener('pointerdown',ev=>{img.focus();if(img.naturalWidth)press=point(ev);});
-img.addEventListener('pointerup',ev=>{if(!press)return;const end=point(ev),start=press;press=null;const dx=end.x-start.x,dy=end.y-start.y;if(dx*dx+dy*dy<144)send({action:'click',x:start.x,y:start.y,scale:scale,origin_x:originX,origin_y:originY});else send({action:'scroll',x:start.x,y:start.y,dy:start.y-end.y,scale:scale,origin_x:originX,origin_y:originY});});
+view.addEventListener('contextmenu',ev=>ev.preventDefault());
+view.addEventListener('pointerdown',ev=>{
+  view.focus();
+  try{view.setPointerCapture(ev.pointerId);}catch(_){}
+  if(frameW){press=point(ev);pressBtn=ev.button||0;}
+  ev.preventDefault();
+});
+view.addEventListener('pointermove',ev=>{
+  if(!frameW||press)return;
+  pendingMove=point(ev);
+  if(!moveTimer){
+    moveTimer=setTimeout(()=>{
+      moveTimer=0;
+      if(!pendingMove)return;
+      const p=pendingMove;pendingMove=null;
+      send({action:'move',x:p.x,y:p.y,scale:scale,origin_x:originX,origin_y:originY});
+    },40);
+  }
+});
+view.addEventListener('pointerup',ev=>{
+  if(!press)return;
+  const end=point(ev), start=press, btn=pressBtn;
+  press=null; pressBtn=0;
+  const dx=end.x-start.x, dy=end.y-start.y;
+  if(btn===2){send({action:'right_click',x:end.x,y:end.y,scale:scale,origin_x:originX,origin_y:originY});ev.preventDefault();return;}
+  if(dx*dx+dy*dy<100){
+    const now=Date.now();
+    if(lastClickPt&&(now-lastClickAt)<350&&Math.abs(end.x-lastClickPt.x)<12&&Math.abs(end.y-lastClickPt.y)<12){
+      lastClickAt=0;lastClickPt=null;
+      send({action:'double_click',x:end.x,y:end.y,scale:scale,origin_x:originX,origin_y:originY});
+    }else{
+      lastClickAt=now;lastClickPt=end;
+      send({action:'click',x:end.x,y:end.y,scale:scale,origin_x:originX,origin_y:originY});
+    }
+  }else{
+    lastClickAt=0;lastClickPt=null;
+    send({action:'drag',x:start.x,y:start.y,x2:end.x,y2:end.y,scale:scale,origin_x:originX,origin_y:originY});
+  }
+  ev.preventDefault();
+});
+view.addEventListener('pointercancel',()=>{press=null;pressBtn=0;});
+view.addEventListener('wheel',ev=>{
+  ev.preventDefault();
+  if(!frameW)return;
+  const p=point(ev);
+  const k=ev.deltaMode===1?33:ev.deltaMode===2?400:1;
+  const dx=Math.round((ev.deltaX||0)*k/3), dy=Math.round((ev.deltaY||0)*k/3);
+  if(dx||dy)send({action:'scroll',x:p.x,y:p.y,dx:dx,dy:dy,scale:scale,origin_x:originX,origin_y:originY});
+},{passive:false});
 window.addEventListener('compositionstart',()=>{composing=true;});
 window.addEventListener('compositionend',ev=>{composing=false;if(ev.data)send({action:'type',text:ev.data});});
 window.addEventListener('keydown',ev=>{
 if(composing||ev.isComposing)return;
 if(ev.ctrlKey||ev.metaKey||ev.altKey){
 const k=(ev.key||'').toLowerCase();
-if(k.length!==1)return;
+if(k.length!==1&&!named[ev.key])return;
 ev.preventDefault();
 const parts=[];
 if(ev.ctrlKey)parts.push('ctrl');
 if(ev.metaKey)parts.push('meta');
 if(ev.altKey)parts.push('alt');
 if(ev.shiftKey)parts.push('shift');
-parts.push(k);
+parts.push(named[ev.key]||k);
 send({action:'key',key:parts.join(' ')});
 return;}
 if(named[ev.key]){ev.preventDefault();send({action:'key',key:named[ev.key]});return;}
@@ -64,8 +125,97 @@ if(/^F([1-9]|1[0-2])$/.test(ev.key)){ev.preventDefault();send({action:'key',key:
 if(ev.key&&ev.key.length===1){ev.preventDefault();send({action:'type',text:ev.key});}
 });
 }
-async function tick(){try{const res=await fetch('frame.png?ts='+Date.now());if(!res.ok){if(!img.classList.contains('on'))hint.textContent='暂时取不到画面（HTTP '+res.status+'），正在重试…';return;}const sc=parseFloat(res.headers.get('X-Desktop-Shot-Scale'));if(sc>0)scale=sc;const region=(res.headers.get('X-Desktop-Shot-Region')||'').split(',');if(region.length===4){originX=+region[0]||0;originY=+region[1]||0;}const blob=await res.blob();const next=URL.createObjectURL(blob);img.onload=()=>{if(url)URL.revokeObjectURL(url);url=next;img.classList.add('on');hint.style.display='none';};img.src=next;}catch(e){if(!img.classList.contains('on'))hint.textContent='正在获取画面…';}}
-(function loop(){tick().finally(()=>setTimeout(loop,500));})();
+function showFrame(){if(ready)return;ready=true;view.classList.add('on');hint.style.display='none';}
+function ack(seq){if(ws&&ws.readyState===1){try{ws.send(JSON.stringify({type:'frame_ack',seq:seq}));}catch(_){}}}
+function onStreamBinary(buf){
+  const dv=new DataView(buf), hl=dv.getUint32(0);
+  const h=JSON.parse(new TextDecoder().decode(new Uint8Array(buf,4,hl)));
+  if(h.scale>0)scale=h.scale;
+  if(typeof h.ox==='number')originX=h.ox;
+  if(typeof h.oy==='number')originY=h.oy;
+  if(h.w>0)frameW=h.w;
+  if(h.h>0)frameH=h.h;
+  if(h.mode==='rects'&&Array.isArray(h.rects)&&h.rects.length){
+    let off=4+hl;
+    const jobs=[];
+    for(const rc of h.rects){
+      const x=rc[0],y=rc[1],len=rc[4];
+      const blob=new Blob([new Uint8Array(buf,off,len)],{type:h.mime||'image/jpeg'});
+      off+=len;
+      jobs.push(createImageBitmap(blob).then(bmp=>({bmp:bmp,x:x,y:y})));
+    }
+    Promise.all(jobs).then(parts=>{
+      if(h.w>0&&h.h>0&&(view.width!==h.w||view.height!==h.h)){view.width=h.w;view.height=h.h;}
+      for(const p of parts){ctx.drawImage(p.bmp,p.x,p.y);if(p.bmp.close)p.bmp.close();}
+      showFrame();wsLive=true;wsFails=0;ack(h.seq);
+    }).catch(()=>{ack(h.seq);});
+    return;
+  }
+  const blob=new Blob([new Uint8Array(buf,4+hl)],{type:h.mime||'image/jpeg'});
+  if(painting){ack(h.seq);return;}
+  painting=true;
+  createImageBitmap(blob).then(bmp=>{
+    if(view.width!==bmp.width||view.height!==bmp.height){view.width=bmp.width;view.height=bmp.height;}
+    ctx.drawImage(bmp,0,0);if(bmp.close)bmp.close();
+    showFrame();wsLive=true;wsFails=0;painting=false;ack(h.seq);
+  }).catch(()=>{painting=false;ack(h.seq);});
+}
+async function tick(){
+if(wsLive)return;
+try{
+const res=await fetch('live?ts='+Date.now()+'&w='+want+'&v='+gen+'&cid='+cid);
+if(!res.ok){if(!ready)hint.textContent='暂时取不到画面（HTTP '+res.status+'），正在重试…';delay=400;return;}
+const buf=await res.arrayBuffer();
+if(buf.byteLength<54)return;
+const dv=new DataView(buf);
+if(dv.getUint32(0,true)!==0x3146424d)return;
+const mode=dv.getUint8(4), fw=dv.getUint16(6,true), fh=dv.getUint16(8,true), tile=dv.getUint16(10,true);
+const nextGen=dv.getUint32(14,true);
+originX=dv.getInt32(26,true); originY=dv.getInt32(30,true);
+const sc=dv.getFloat64(42,true); if(sc>0)scale=sc;
+if(mode===0){delay=Math.min(220,delay+60);return;}
+if(mode===1){
+const bmp=await createImageBitmap(new Blob([new Uint8Array(buf,54)],{type:'image/jpeg'}));
+if(view.width!==fw||view.height!==fh){view.width=fw;view.height=fh;}
+ctx.drawImage(bmp,0,0); if(bmp.close)bmp.close();
+frameW=fw; frameH=fh; gen=nextGen; showFrame(); delay=0; return;
+}
+const count=dv.getUint32(50,true); let off=54; const jobs=[];
+for(let i=0;i<count;i++){
+const tx=dv.getUint16(off,true), ty=dv.getUint16(off+2,true), len=dv.getUint32(off+4,true); off+=8;
+jobs.push(createImageBitmap(new Blob([new Uint8Array(buf,off,len)],{type:'image/jpeg'})).then(bmp=>({bmp:bmp,x:tx*tile,y:ty*tile})));
+off+=len;
+}
+const tiles=await Promise.all(jobs);
+for(const t of tiles){ctx.drawImage(t.bmp,t.x,t.y);if(t.bmp.close)t.bmp.close();}
+gen=nextGen; showFrame(); delay=0;
+}catch(e){delay=500;}
+}
+function startLiveFallback(){
+  if(pollActive)return;
+  pollActive=true;
+  (function loop(){if(wsLive){pollActive=false;return;}tick().finally(()=>setTimeout(loop,delay));})();
+}
+function connectStream(){
+  if(typeof WebSocket==='undefined'||typeof createImageBitmap!=='function'){startLiveFallback();return;}
+  const base=new URL('stream',location.href);
+  base.protocol=location.protocol==='https:'?'wss:':'ws:';
+  base.search='w='+wantWidth()+(watch?'&view_only=1':'');
+  ws=new WebSocket(base.href);ws.binaryType='arraybuffer';
+  ws.onmessage=ev=>{if(ev.data instanceof ArrayBuffer)onStreamBinary(ev.data);};
+  ws.onclose=()=>{
+    ws=null;wsLive=false;wsFails++;
+    if(wsFails>=2)startLiveFallback();
+    setTimeout(connectStream,Math.min(5000,500*wsFails));
+  };
+  ws.onerror=()=>{};
+}
+let resizeTimer=0;
+window.addEventListener('resize',()=>{
+  clearTimeout(resizeTimer);
+  resizeTimer=setTimeout(()=>{if(ws&&ws.readyState===1){try{ws.send(JSON.stringify({type:'resize',w:wantWidth()}));}catch(_){}}},300);
+});
+connectStream();
 </script></body></html>`
 }
 

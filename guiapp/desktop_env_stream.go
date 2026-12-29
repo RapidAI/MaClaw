@@ -1,0 +1,547 @@
+package guiapp
+
+import (
+	"bytes"
+	"encoding/binary"
+	"encoding/json"
+	"fmt"
+	"image"
+	"image/jpeg"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/gorilla/websocket"
+
+	"github.com/RapidAI/CodeClaw/corelib/desktopenv"
+)
+
+// Hardware computer live screen streaming over WebSocket with low bandwidth.
+//
+// Bandwidth reduction techniques:
+//   - Direct RGBA capture on Windows (no PNG encode/decode roundtrip)
+//   - 64x64 tile diffing with 2D rectangle coalescing (horizontal + vertical
+//     merge) so partial UI updates send 1-3 compact JPEG rects (1-4 KB) instead
+//     of full frames (50-80 KB) or dozens of per-tile JPEG headers
+//   - Zero bytes sent when the screen is static (adaptive poll backoff 50ms->350ms)
+//   - Adaptive JPEG quality (46..66 during motion/congestion, 76 idle polish
+//     once the screen settles) with frame_ack backpressure
+//   - Resolution capped at 1280px by default (configurable via ?w=)
+//   - Bidirectional low-latency mouse/keyboard input on the same WebSocket
+
+const (
+	hostStreamMinInterval   = 50 * time.Millisecond  // 20 FPS active
+	hostStreamIdleStep1     = 100 * time.Millisecond // 10 FPS after 5 still frames
+	hostStreamIdleStep2     = 200 * time.Millisecond // 5 FPS after 15 still frames
+	hostStreamIdleStep3     = 350 * time.Millisecond // ~3 FPS after 40 still frames
+	hostStreamDefaultMaxW   = 1280
+	hostStreamMinW          = 480
+	hostStreamMaxW          = 1600
+	hostStreamTileSize      = 64
+	hostStreamFullThreshold = 45 // % of changed tiles above which full JPEG is cheaper
+	hostStreamQualityRect   = 66
+	hostStreamQualityFull   = 58
+	hostStreamQualityLow    = 46
+	hostStreamQualityPolish = 76
+	hostStreamMaxInflight   = 3
+	hostStreamWriteTimeout  = 10 * time.Second
+	hostStreamTicketRefresh = 30 * time.Second
+)
+
+var hostStreamUpgrader = websocket.Upgrader{
+	ReadBufferSize:  8 * 1024,
+	WriteBufferSize: 64 * 1024,
+	CheckOrigin:     func(r *http.Request) bool { return true },
+}
+
+// hostStreamHeader is the JSON header prefixed to every binary frame message:
+// [4-byte BE headerLen][JSON header][payload bytes]
+// For mode=="full", payload is one full-frame JPEG.
+// For mode=="rects", Rects lists [x, y, w, h, byteLen] tuples matching the
+// concatenated JPEG payloads that follow.
+type hostStreamHeader struct {
+	Seq   uint64   `json:"seq"`
+	Mode  string   `json:"mode"`
+	W     int      `json:"w"`
+	H     int      `json:"h"`
+	Scale float64  `json:"scale"`
+	OX    int      `json:"ox"`
+	OY    int      `json:"oy"`
+	MIME  string   `json:"mime"`
+	TS    int64    `json:"ts"`
+	Rects [][5]int `json:"rects,omitempty"`
+}
+
+// hostStreamInputMsg is one viewer control message sent over the WebSocket.
+type hostStreamInputMsg struct {
+	Type    string  `json:"type"`
+	Seq     uint64  `json:"seq"`
+	W       int     `json:"w"`
+	Action  string  `json:"action"`
+	Text    string  `json:"text"`
+	Key     string  `json:"key"`
+	X       int     `json:"x"`
+	Y       int     `json:"y"`
+	X2      int     `json:"x2"`
+	Y2      int     `json:"y2"`
+	DX      int     `json:"dx"`
+	DY      int     `json:"dy"`
+	Scale   float64 `json:"scale"`
+	OriginX int     `json:"origin_x"`
+	OriginY int     `json:"origin_y"`
+}
+
+type hostDirtyRect struct {
+	x0, y0, x1, y1 int
+}
+
+// mergeDirtyTiles coalesces adjacent changed 64x64 tiles horizontally and
+// vertically into a minimal set of non-overlapping rectangles. This avoids
+// paying ~600 bytes of duplicate JPEG headers per tile when a contiguous
+// region (e.g. a text line, toolbar, or dialog) updates.
+func mergeDirtyTiles(dirty []bool, cols, rows, tile, imgW, imgH int) []hostDirtyRect {
+	type hSpan struct {
+		x0, x1 int
+		y0, y1 int
+	}
+	var active []hSpan
+	var finished []hostDirtyRect
+
+	for ty := 0; ty < rows; ty++ {
+		y0 := ty * tile
+		y1 := y0 + tile
+		if y1 > imgH {
+			y1 = imgH
+		}
+		var rowSpans []hSpan
+		for tx := 0; tx < cols; tx++ {
+			if !dirty[ty*cols+tx] {
+				continue
+			}
+			x0 := tx * tile
+			for tx+1 < cols && dirty[ty*cols+tx+1] {
+				tx++
+			}
+			x1 := (tx + 1) * tile
+			if x1 > imgW {
+				x1 = imgW
+			}
+			rowSpans = append(rowSpans, hSpan{x0: x0, x1: x1, y0: y0, y1: y1})
+		}
+
+		// Extend active spans that match a span in this row; flush the rest.
+		nextActive := make([]hSpan, 0, len(rowSpans))
+		usedRow := make([]bool, len(rowSpans))
+		for _, a := range active {
+			merged := false
+			for i, rs := range rowSpans {
+				if !usedRow[i] && rs.x0 == a.x0 && rs.x1 == a.x1 {
+					nextActive = append(nextActive, hSpan{x0: a.x0, x1: a.x1, y0: a.y0, y1: rs.y1})
+					usedRow[i] = true
+					merged = true
+					break
+				}
+			}
+			if !merged {
+				finished = append(finished, hostDirtyRect{x0: a.x0, y0: a.y0, x1: a.x1, y1: a.y1})
+			}
+		}
+		for i, rs := range rowSpans {
+			if !usedRow[i] {
+				nextActive = append(nextActive, rs)
+			}
+		}
+		active = nextActive
+	}
+	for _, a := range active {
+		finished = append(finished, hostDirtyRect{x0: a.x0, y0: a.y0, x1: a.x1, y1: a.y1})
+	}
+	return finished
+}
+
+// hostStreamEncoder tracks the previous RGBA frame for one WebSocket viewer
+// and encodes either a full JPEG or coalesced dirty-rectangle JPEGs.
+type hostStreamEncoder struct {
+	prev           []byte
+	width, height  int
+	lastFullLowQ   bool
+	lastRegionX    int
+	lastRegionY    int
+	lastScale      float64
+}
+
+func (e *hostStreamEncoder) remember(f desktopEnvViewerFrame) {
+	if cap(e.prev) < len(f.pixels) {
+		e.prev = make([]byte, len(f.pixels))
+	}
+	e.prev = e.prev[:len(f.pixels)]
+	copy(e.prev, f.pixels)
+	e.width, e.height = f.width, f.height
+	e.lastRegionX, e.lastRegionY = f.region.X, f.region.Y
+	e.lastScale = f.scale
+}
+
+// encode produces a binary WebSocket message or returns (nil, true, nil) when
+// nothing changed. forceFullQ > 0 forces a full-frame encode at that quality
+// (used for idle sharpness polish after low-quality motion).
+func (e *hostStreamEncoder) encode(seq uint64, f desktopEnvViewerFrame, inflight int64, forceFullQ int) ([]byte, bool, error) {
+	w, h := f.width, f.height
+	if w <= 0 || h <= 0 || len(f.pixels) < w*h*4 {
+		return nil, false, errDesktopEnvViewerFrame
+	}
+	img := &image.RGBA{Pix: f.pixels, Stride: w * 4, Rect: image.Rect(0, 0, w, h)}
+	tile := hostStreamTileSize
+	cols := (w + tile - 1) / tile
+	rows := (h + tile - 1) / tile
+	total := cols * rows
+
+	canDiff := forceFullQ == 0 && len(e.prev) == len(f.pixels) && e.width == w && e.height == h
+	var dirty []bool
+	changedCount := 0
+	if canDiff {
+		dirty = make([]bool, total)
+		stride := w * 4
+		for ty := 0; ty < rows; ty++ {
+			y0 := ty * tile
+			y1 := y0 + tile
+			if y1 > h {
+				y1 = h
+			}
+			for tx := 0; tx < cols; tx++ {
+				x0 := tx * tile
+				x1 := x0 + tile
+				if x1 > w {
+					x1 = w
+				}
+				if viewerTileChanged(e.prev, f.pixels, stride, x0, y0, x1, y1) {
+					dirty[ty*cols+tx] = true
+					changedCount++
+				}
+			}
+		}
+		if changedCount == 0 {
+			return nil, true, nil
+		}
+	}
+
+	useFull := !canDiff || total == 0 || changedCount*100 >= total*hostStreamFullThreshold
+	if useFull {
+		q := hostStreamQualityFull
+		if forceFullQ > 0 {
+			q = forceFullQ
+		} else if inflight >= 2 {
+			q = hostStreamQualityLow
+		}
+		var buf bytes.Buffer
+		buf.Grow(48 * 1024)
+		if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: q}); err != nil {
+			return nil, false, err
+		}
+		e.remember(f)
+		e.lastFullLowQ = q < hostStreamQualityPolish
+		payload, err := packHostStreamMessage(hostStreamHeader{
+			Seq:   seq,
+			Mode:  "full",
+			W:     w,
+			H:     h,
+			Scale: f.scale,
+			OX:    f.region.X,
+			OY:    f.region.Y,
+			MIME:  "image/jpeg",
+			TS:    time.Now().UnixMilli(),
+		}, buf.Bytes())
+		return payload, false, err
+	}
+
+	rects := mergeDirtyTiles(dirty, cols, rows, tile, w, h)
+	q := hostStreamQualityRect
+	if inflight >= 2 {
+		q = hostStreamQualityLow
+	}
+	var payloadBuf bytes.Buffer
+	var rectMeta [][5]int
+	var tileBuf bytes.Buffer
+	for _, rc := range rects {
+		sub := img.SubImage(image.Rect(rc.x0, rc.y0, rc.x1, rc.y1)).(*image.RGBA)
+		tileBuf.Reset()
+		if err := jpeg.Encode(&tileBuf, sub, &jpeg.Options{Quality: q}); err != nil {
+			return nil, false, err
+		}
+		b := tileBuf.Bytes()
+		rectMeta = append(rectMeta, [5]int{rc.x0, rc.y0, rc.x1 - rc.x0, rc.y1 - rc.y0, len(b)})
+		payloadBuf.Write(b)
+	}
+	e.remember(f)
+	payload, err := packHostStreamMessage(hostStreamHeader{
+		Seq:   seq,
+		Mode:  "rects",
+		W:     w,
+		H:     h,
+		Scale: f.scale,
+		OX:    f.region.X,
+		OY:    f.region.Y,
+		MIME:  "image/jpeg",
+		TS:    time.Now().UnixMilli(),
+		Rects: rectMeta,
+	}, payloadBuf.Bytes())
+	return payload, false, err
+}
+
+func packHostStreamMessage(hdr hostStreamHeader, payload []byte) ([]byte, error) {
+	head, err := json.Marshal(hdr)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]byte, 4+len(head)+len(payload))
+	binary.BigEndian.PutUint32(out[0:4], uint32(len(head)))
+	copy(out[4:], head)
+	copy(out[4+len(head):], payload)
+	return out, nil
+}
+
+func clampHostStreamWidth(w int) int {
+	if w <= 0 {
+		return hostStreamDefaultMaxW
+	}
+	if w < hostStreamMinW {
+		return hostStreamMinW
+	}
+	if w > hostStreamMaxW {
+		return hostStreamMaxW
+	}
+	return w - w%2
+}
+
+// serveHostTicketStream upgrades the viewer to a low-latency, low-bandwidth
+// binary WebSocket stream carrying coalesced dirty-rect JPEG deltas +
+// bidirectional mouse/keyboard input.
+func (s *desktopEnvService) serveHostTicketStream(w http.ResponseWriter, r *http.Request, item frameTicket) {
+	if !s.frameTicketHolds(r) {
+		http.Error(w, "interactive session is not held by this bot", http.StatusConflict)
+		return
+	}
+	q := r.URL.Query()
+	wantInput := q.Get("view_only") != "1"
+	reqW, _ := strconv.Atoi(strings.TrimSpace(q.Get("w")))
+	var targetW atomic.Int32
+	targetW.Store(int32(clampHostStreamWidth(reqW)))
+
+	conn, err := hostStreamUpgrader.Upgrade(w, r, nil)
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+
+	var writeMu sync.Mutex
+	writeText := func(v any) error {
+		raw, err := json.Marshal(v)
+		if err != nil {
+			return err
+		}
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		_ = conn.SetWriteDeadline(time.Now().Add(hostStreamWriteTimeout))
+		return conn.WriteMessage(websocket.TextMessage, raw)
+	}
+	writeBinary := func(data []byte) error {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		_ = conn.SetWriteDeadline(time.Now().Add(hostStreamWriteTimeout))
+		return conn.WriteMessage(websocket.BinaryMessage, data)
+	}
+
+	if err := writeText(map[string]any{
+		"type":  "hello",
+		"proto": "maclaw-frame/1",
+		"input": wantInput,
+	}); err != nil {
+		return
+	}
+
+	var (
+		sentSeq  atomic.Uint64
+		ackedSeq atomic.Uint64
+		done     = make(chan struct{})
+		wakeCh   = make(chan struct{}, 1)
+	)
+	wake := func() {
+		select {
+		case wakeCh <- struct{}{}:
+		default:
+		}
+	}
+
+	// Reader goroutine: handles frame_ack, resize, and low-latency input.
+	go func() {
+		defer close(done)
+		for {
+			msgType, raw, err := conn.ReadMessage()
+			if err != nil {
+				return
+			}
+			if msgType != websocket.TextMessage {
+				continue
+			}
+			var msg hostStreamInputMsg
+			if json.Unmarshal(raw, &msg) != nil {
+				continue
+			}
+			switch msg.Type {
+			case "frame_ack":
+				for {
+					cur := ackedSeq.Load()
+					if msg.Seq <= cur || ackedSeq.CompareAndSwap(cur, msg.Seq) {
+						break
+					}
+				}
+				wake()
+			case "resize":
+				if msg.W > 0 {
+					targetW.Store(int32(clampHostStreamWidth(msg.W)))
+					wake()
+				}
+			case "input":
+				if !wantInput {
+					continue
+				}
+				if err := s.applyHostStreamInput(r, item, msg); err == nil {
+					s.slideFrameTicket(r)
+					// Wake the capture loop immediately so the user sees the
+					// effect of their click/keystroke on the very next tick.
+					wake()
+				}
+			}
+		}
+	}()
+
+	var (
+		enc            hostStreamEncoder
+		stillCount     int
+		lastTicketTick = time.Now()
+	)
+	timer := time.NewTimer(0)
+	defer timer.Stop()
+
+	for {
+		select {
+		case <-done:
+			return
+		case <-wakeCh:
+			stillCount = 0
+		case <-timer.C:
+		}
+
+		// Verify the bot still holds the session and slide the ticket periodically.
+		if time.Since(lastTicketTick) >= hostStreamTicketRefresh {
+			if !s.frameTicketHolds(r) {
+				_ = writeText(map[string]any{"type": "closed", "reason": "session_released"})
+				return
+			}
+			s.slideFrameTicket(r)
+			lastTicketTick = time.Now()
+		}
+
+		// Backpressure: don't build up a queue of stale frames on slow links.
+		sent := sentSeq.Load()
+		acked := ackedSeq.Load()
+		inflight := int64(sent) - int64(acked)
+		if inflight >= hostStreamMaxInflight {
+			timer.Reset(hostStreamMinInterval)
+			continue
+		}
+
+		frame, err := desktopEnvCaptureViewerFrame(s, int(targetW.Load()))
+		if err != nil {
+			timer.Reset(hostStreamIdleStep2)
+			continue
+		}
+
+		// If the last full frame was sent at lower motion quality and the
+		// screen has now been still for ~250ms, send one sharp polish frame.
+		polishQ := 0
+		if enc.lastFullLowQ && stillCount == 4 && inflight == 0 {
+			polishQ = hostStreamQualityPolish
+		}
+
+		nextSeq := sent + 1
+		payload, unchanged, err := enc.encode(nextSeq, frame, inflight, polishQ)
+		if err != nil {
+			timer.Reset(hostStreamIdleStep1)
+			continue
+		}
+		if unchanged {
+			stillCount++
+			interval := hostStreamMinInterval
+			switch {
+			case stillCount >= 40:
+				interval = hostStreamIdleStep3
+			case stillCount >= 15:
+				interval = hostStreamIdleStep2
+			case stillCount >= 5:
+				interval = hostStreamIdleStep1
+			}
+			timer.Reset(interval)
+			continue
+		}
+
+		if polishQ == 0 {
+			stillCount = 0
+		} else {
+			stillCount++
+		}
+		sentSeq.Store(nextSeq)
+		if err := writeBinary(payload); err != nil {
+			return
+		}
+		timer.Reset(hostStreamMinInterval)
+	}
+}
+
+func (s *desktopEnvService) applyHostStreamInput(r *http.Request, item frameTicket, msg hostStreamInputMsg) error {
+	hold, held := desktopenv.Hold{}, false
+	if s != nil && s.lock != nil {
+		hold, held = s.lock.BotHold(item.BotID)
+	}
+	if !held || hold.User == iosSimSessionUser {
+		return fmt.Errorf("interactive session is not held by this bot")
+	}
+	args, err := buildHostViewerInputArgs(msg.Action, msg.Text, msg.Key, msg.X, msg.Y, msg.X2, msg.Y2, msg.DX, msg.DY, msg.Scale, msg.OriginX, msg.OriginY)
+	if err != nil {
+		return err
+	}
+	return applyDesktopInput(s.input, args)
+}
+
+func buildHostViewerInputArgs(action, text, key string, x, y, x2, y2, dx, dy int, scale float64, originX, originY int) ([]string, error) {
+	switch strings.TrimSpace(action) {
+	case "type":
+		if text == "" {
+			return nil, fmt.Errorf("invalid input")
+		}
+		return []string{"type", text}, nil
+	case "key":
+		keys := desktopEnvViewerKeys(key)
+		if len(keys) == 0 {
+			return nil, fmt.Errorf("invalid input")
+		}
+		return append([]string{"key"}, keys...), nil
+	case "drag":
+		sx, sy := desktopEnvViewerPoint(x, y, scale, originX, originY)
+		ex, ey := desktopEnvViewerPoint(x2, y2, scale, originX, originY)
+		return []string{"drag", fmt.Sprintf("%d", sx), fmt.Sprintf("%d", sy), fmt.Sprintf("%d", ex), fmt.Sprintf("%d", ey)}, nil
+	case "scroll":
+		sx, sy := desktopEnvViewerPoint(x, y, scale, originX, originY)
+		sdx := desktopEnvViewerDelta(dx, scale)
+		sdy := desktopEnvViewerDelta(dy, scale)
+		return []string{"scroll", fmt.Sprintf("%d", sx), fmt.Sprintf("%d", sy), fmt.Sprintf("%d", sdy), fmt.Sprintf("%d", sdx)}, nil
+	case "click", "right_click", "double_click", "move":
+		sx, sy := desktopEnvViewerPoint(x, y, scale, originX, originY)
+		return []string{action, fmt.Sprintf("%d", sx), fmt.Sprintf("%d", sy)}, nil
+	default:
+		sx, sy := desktopEnvViewerPoint(x, y, scale, originX, originY)
+		return []string{action, fmt.Sprintf("%d", sx), fmt.Sprintf("%d", sy)}, nil
+	}
+}

@@ -46,7 +46,7 @@ func TestDesktopEnvViewerPageShowsTheScreen(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || !strings.Contains(resp.Header.Get("Content-Type"), "text/html") {
 		t.Fatalf("viewer page status %d type %q", resp.StatusCode, resp.Header.Get("Content-Type"))
 	}
-	if !strings.Contains(string(body), "frame.png") {
+	if !strings.Contains(string(body), "live?") && !strings.Contains(string(body), "frame.png") {
 		t.Fatalf("the viewer page does not ask for the picture: %q", string(body))
 	}
 
@@ -132,7 +132,7 @@ func TestDesktopEnvHostViewerFollowsTheScreen(t *testing.T) {
 	body, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
 	html := string(body)
-	if !strings.Contains(html, "setTimeout") || !strings.Contains(html, "view_only") || !strings.Contains(html, "frame.png") || !strings.Contains(html, "keydown") || !strings.Contains(html, "compositionend") {
+	if !strings.Contains(html, "setTimeout") || !strings.Contains(html, "view_only") || !strings.Contains(html, "live?") || !strings.Contains(html, "keydown") || !strings.Contains(html, "compositionend") {
 		t.Fatalf("viewer page does not follow the screen or take keys: %q", html)
 	}
 	if !strings.Contains(iosSimViewerHTML(), "view_only") {
@@ -283,12 +283,18 @@ func inlineScripts(page string) []string {
 // person sees a black frame with the alt text. Both viewer pages are checked
 // with node --check so a broken line is caught by the suite.
 func TestDesktopEnvViewerScriptsParse(t *testing.T) {
-	pages := map[string]string{
-		"host": desktopEnvHostViewerHTML(),
-		"sim":  iosSimViewerHTML(),
+	type viewerCase struct {
+		page    string
+		script  []string
+		pageTag string
+	}
+	pages := map[string]viewerCase{
+		"host": {page: desktopEnvHostViewerHTML(), script: []string{"function tick(", "live?", "classList.add('on')"}, pageTag: "display:none}canvas.on{display:block}"},
+		"sim":  {page: iosSimViewerHTML(), script: []string{"function tick(", "frame.png", "classList.add('on')"}, pageTag: "display:none}img.on{display:block}"},
 	}
 	node, nodeErr := exec.LookPath("node")
-	for name, page := range pages {
+	for name, vc := range pages {
+		page := vc.page
 		scripts := inlineScripts(page)
 		if len(scripts) == 0 {
 			t.Fatalf("%s viewer page has no inline script", name)
@@ -296,12 +302,12 @@ func TestDesktopEnvViewerScriptsParse(t *testing.T) {
 		joined := strings.Join(scripts, "\n")
 		// Until the first frame arrives the picture element must stay hidden:
 		// an empty <img alt> paints a broken-image icon instead of the screen.
-		for _, want := range []string{"function tick(", "frame.png", "classList.add('on')"} {
+		for _, want := range vc.script {
 			if !strings.Contains(joined, want) {
 				t.Fatalf("%s viewer script is missing %q", name, want)
 			}
 		}
-		if !strings.Contains(page, "display:none}img.on{display:block}") {
+		if !strings.Contains(page, vc.pageTag) {
 			t.Fatalf("%s viewer page shows the picture before its first frame arrives", name)
 		}
 		if nodeErr != nil {

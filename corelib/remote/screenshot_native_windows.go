@@ -186,28 +186,52 @@ func gdiNativeScreenshotRect(x, y, w, h int) (string, error) {
 }
 
 func gdiNativeScreenshotRectROP(x, y, w, h int, rop uintptr) (string, error) {
+	img, err := captureNativeRectRGBA(x, y, w, h, rop)
+	if err != nil {
+		return "", err
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		return "", fmt.Errorf("png encode: %w", err)
+	}
+	return base64.StdEncoding.EncodeToString(buf.Bytes()), nil
+}
+
+// NativeScreenshotRGBA captures a rectangle as top-down RGBA pixels (four
+// bytes per pixel) without encoding it. A viewer that encodes the frame
+// itself (a smaller JPEG, a changed-tile delta) skips the PNG round trip
+// the base64 API forces.
+func NativeScreenshotRGBA(x, y, w, h int) ([]byte, int, int, error) {
+	img, err := captureNativeRectRGBA(x, y, w, h, uintptr(srcCopy|captureBlt))
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	return img.Pix, img.Rect.Dx(), img.Rect.Dy(), nil
+}
+
+func captureNativeRectRGBA(x, y, w, h int, rop uintptr) (*image.RGBA, error) {
 	if w < 1 || h < 1 {
-		return "", fmt.Errorf("invalid screenshot rect %d,%d %dx%d", x, y, w, h)
+		return nil, fmt.Errorf("invalid screenshot rect %d,%d %dx%d", x, y, w, h)
 	}
 	if w > 16384 || h > 16384 {
-		return "", fmt.Errorf("screenshot rect too large %dx%d", w, h)
+		return nil, fmt.Errorf("screenshot rect too large %dx%d", w, h)
 	}
 
 	hDC, _, _ := procGetDC.Call(0)
 	if hDC == 0 {
-		return "", fmt.Errorf("GetDC failed")
+		return nil, fmt.Errorf("GetDC failed")
 	}
 	defer procReleaseDC.Call(0, hDC)
 
 	memDC, _, _ := procCreateCompatibleDC.Call(hDC)
 	if memDC == 0 {
-		return "", fmt.Errorf("CreateCompatibleDC failed")
+		return nil, fmt.Errorf("CreateCompatibleDC failed")
 	}
 	defer procDeleteDC.Call(memDC)
 
 	hBitmap, _, _ := procCreateCompatibleBitmap.Call(hDC, uintptr(w), uintptr(h))
 	if hBitmap == 0 {
-		return "", fmt.Errorf("CreateCompatibleBitmap failed")
+		return nil, fmt.Errorf("CreateCompatibleBitmap failed")
 	}
 	defer procDeleteObject.Call(hBitmap)
 
@@ -216,7 +240,7 @@ func gdiNativeScreenshotRectROP(x, y, w, h int, rop uintptr) (string, error) {
 
 	ret, _, _ := procBitBlt.Call(memDC, 0, 0, uintptr(w), uintptr(h), hDC, uintptr(int32(x)), uintptr(int32(y)), rop)
 	if ret == 0 {
-		return "", fmt.Errorf("BitBlt failed")
+		return nil, fmt.Errorf("BitBlt failed")
 	}
 
 	bmi := bitmapInfoHeader{
@@ -236,7 +260,7 @@ func gdiNativeScreenshotRectROP(x, y, w, h int, rop uintptr) (string, error) {
 		dibRGBColors,
 	)
 	if ret == 0 {
-		return "", fmt.Errorf("GetDIBits failed")
+		return nil, fmt.Errorf("GetDIBits failed")
 	}
 
 	img := image.NewRGBA(image.Rect(0, 0, w, h))
@@ -246,11 +270,7 @@ func gdiNativeScreenshotRectROP(x, y, w, h int, rop uintptr) (string, error) {
 		img.Pix[i+2] = pixelData[i+0]
 		img.Pix[i+3] = 255
 	}
-	var buf bytes.Buffer
-	if err := png.Encode(&buf, img); err != nil {
-		return "", fmt.Errorf("png encode: %w", err)
-	}
-	return base64.StdEncoding.EncodeToString(buf.Bytes()), nil
+	return img, nil
 }
 
 // NativeScreenshotVirtual captures the full virtual desktop (all monitors).

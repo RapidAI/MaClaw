@@ -1052,6 +1052,10 @@ func NewRouterWithReadDB(
 	mux.HandleFunc("POST /api/v1/bots/desktop-computer/restart", PostUserDesktopComputerHandler(desktopPool, identity, computerViews, "restart"))
 	mux.HandleFunc("POST /api/v1/bots/desktop-computer/reset", PostUserDesktopComputerHandler(desktopPool, identity, computerViews, "reset"))
 	mux.HandleFunc("GET /api/v1/desktop-handoff/{token}/{rest...}", GetDesktopHandoffHandler(botSvc))
+	// The picture page posts clicks and keystrokes to the sibling /input
+	// path through the same handoff token; a GET-only route refused them
+	// (404) so takeover could not reach the computer.
+	mux.HandleFunc("POST /api/v1/desktop-handoff/{token}/{rest...}", GetDesktopHandoffHandler(botSvc))
 	mux.HandleFunc("GET /api/v1/cloud-workspaces/entitlement", CloudWorkspaceEntitlementHandler(cloudWorkspaceSvc, identity))
 	mux.HandleFunc("POST /api/v1/cloud-workspace-sessions", CloudWorkspaceIssueInstanceSessionHandler(cloudWorkspaceSvc, identity))
 	mux.HandleFunc("DELETE /api/v1/cloud-workspace-sessions/{session_id}", CloudWorkspaceRevokeInstanceSessionHandler(cloudWorkspaceSvc, identity))
