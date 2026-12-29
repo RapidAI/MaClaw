@@ -2744,3 +2744,81 @@ if (mbotCollabGetCount("/api/v1/bot-collab") !== collabBeforeRejectOk + 1) {
 if (friendsFailBody.textContent.indexOf("carol@example.com") >= 0) throw new Error("rejected invitation stayed rendered");
 mbotClick(document.getElementById("settings-close"));
 console.log("COLLAB_ACTION_ERRORS ok");
+
+// ---------- 设置 -> 机器人卡片：每页 20 个，筛选作用于所有 bot 卡片 ----------
+var pagedBots = [];
+for (var pbi = 1; pbi <= 25; pbi++) {
+  pagedBots.push({
+    id: "paged-bot-" + pbi,
+    name: (pbi === 3 || pbi === 23 ? "跨页目标-" : "常规机器人-") + pbi,
+    description: pbi === 24 ? "第二页专属备注" : ("说明-" + pbi),
+    desktop_type: pbi === 22 ? "android_phone" : "linux"
+  });
+}
+mbotHarness.settingsBodies = mbotHarness.settingsBodies || {};
+mbotHarness.settingsBodies["/api/v1/bots"] = { status: 200, data: { items: pagedBots } };
+mbotClick(document.getElementById("open-settings"));
+mbotClick(mbotFind(document.getElementById("settings-nav"), function (el) { return el.tagName === "button" && el.textContent === "机器人"; }, "机器人分页"));
+var pagedBody = document.getElementById("settings-body");
+function mbotAllBotCards(rootEl) {
+  var found = [];
+  (function walk(node) {
+    if (!node) return;
+    if (node.classList && node.classList.contains("bot-card")) found.push(node);
+    var kids = node.children || [];
+    for (var i = 0; i < kids.length; i++) walk(kids[i]);
+  })(rootEl);
+  return found;
+}
+if (mbotAllBotCards(pagedBody).length !== 20) throw new Error("first page card count " + mbotAllBotCards(pagedBody).length);
+if (pagedBody.textContent.indexOf("第 1 / 2 页") < 0) throw new Error("missing page 1/2 indicator: " + pagedBody.textContent);
+if (pagedBody.textContent.indexOf("共 25 个") < 0) throw new Error("missing total count: " + pagedBody.textContent);
+var prevPageBtn = mbotButtonIn(pagedBody, "上一页", "prev page");
+var nextPageBtn = mbotButtonIn(pagedBody, "下一页", "next page");
+if (!prevPageBtn.disabled || nextPageBtn.disabled) throw new Error("page 1 pager button states wrong");
+mbotClick(nextPageBtn);
+if (mbotAllBotCards(pagedBody).length !== 5) throw new Error("second page card count " + mbotAllBotCards(pagedBody).length);
+if (pagedBody.textContent.indexOf("第 2 / 2 页") < 0) throw new Error("missing page 2/2 indicator: " + pagedBody.textContent);
+
+// 在第 2 页输入筛选词，必须按全部 25 张卡片筛选（同时命中第 1 页的 #3 和第 2 页的 #23）
+function mbotFireInput(el) {
+  var list = (el._listeners && el._listeners.input) || [];
+  for (var i = 0; i < list.length; i++) list[i]({ target: el, isComposing: false });
+}
+var botFilterInput = mbotFind(pagedBody, function (el) { return el.tagName === "input" && el.className === "bot-cards-filter"; }, "bot cards filter");
+botFilterInput.value = "跨页目标";
+mbotFireInput(botFilterInput);
+var filteredCards = mbotAllBotCards(pagedBody);
+if (filteredCards.length !== 2) throw new Error("cross-page filter count " + filteredCards.length);
+var filteredNames = filteredCards.map(function (c) {
+  return mbotFind(c, function (el) { return el.tagName === "input" && el.className === "bot-card-name"; }, "name").value;
+}).join(",");
+if (filteredNames !== "跨页目标-3,跨页目标-23") throw new Error("cross-page filter names " + filteredNames);
+if (pagedBody.textContent.indexOf("匹配 2 / 共 25 个") < 0) throw new Error("missing filtered count: " + pagedBody.textContent);
+
+// 改名保存后，内存数据同步更新，立刻可以按新名字跨页筛选到
+var renameInput = mbotFind(filteredCards[0], function (el) { return el.tagName === "input" && el.className === "bot-card-name"; }, "rename input");
+renameInput.value = "已改名机器人";
+mbotClick(mbotButtonIn(filteredCards[0], "保存", "save renamed bot"));
+botFilterInput.value = "已改名机器人";
+mbotFireInput(botFilterInput);
+if (mbotAllBotCards(pagedBody).length !== 1) throw new Error("renamed bot should be searchable immediately");
+
+// 无匹配时可一键清除筛选恢复第 1 页 20 张卡片
+botFilterInput.value = "完全不存在的机器人";
+mbotFireInput(botFilterInput);
+if (mbotAllBotCards(pagedBody).length !== 0) throw new Error("no-match should render 0 cards");
+mbotClick(mbotButtonIn(pagedBody, "清除筛选", "clear bot filter"));
+if (mbotAllBotCards(pagedBody).length !== 20) throw new Error("clear filter should restore 20 cards on page 1");
+
+// 关闭设置浮层后重新打开，应重置筛选词和页码回到第 1 页全量列表
+botFilterInput.value = "跨页目标";
+mbotFireInput(botFilterInput);
+mbotClick(document.getElementById("settings-close"));
+mbotClick(document.getElementById("open-settings"));
+mbotClick(mbotFind(document.getElementById("settings-nav"), function (el) { return el.tagName === "button" && el.textContent === "机器人"; }, "机器人重开"));
+if (mbotAllBotCards(pagedBody).length !== 20) throw new Error("reopening settings should reset bot filter and page");
+
+delete mbotHarness.settingsBodies["/api/v1/bots"];
+mbotClick(document.getElementById("settings-close"));
+console.log("BOT_CARDS_PAGINATION ok");

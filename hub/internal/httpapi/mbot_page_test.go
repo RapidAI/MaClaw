@@ -446,6 +446,44 @@ if (w.mbotChatStatus([{ run_id: "r", status: "running", stale: true }]).tone !==
 if (w.mbotRunStepText({ status: "in_progress", commitment_status: "in_progress", next_step: "running" }) !== "") throw new Error("placeholder next_step should be hidden");
 if (w.mbotRunStepText({ status: "waiting", commitment_status: "waiting", commitment_wait_reason: "user_pause", next_step: "paused by you" }) !== "已暂停") throw new Error("user_pause step text");
 if (w.mbotRunAction("b", "r", "pause", "pause").body.reason !== "pause") throw new Error("pause reason override");
+if (w.mbotBotCardsPageSize !== 20) throw new Error("bot cards page size " + w.mbotBotCardsPageSize);
+const manyBots = [];
+for (let bi = 1; bi <= 45; bi++) {
+  manyBots.push({
+    id: "bot-" + bi,
+    name: (bi % 2 === 0 ? "研发助手-" : "客服助手-") + bi,
+    description: bi === 37 ? "跨页命中的特别备注" : ("备注-" + bi),
+    llm_provider: bi === 42 ? "Anthropic" : "OpenAI"
+  });
+}
+const bp1 = w.mbotPaginateBotCards(manyBots, "", 1);
+if (bp1.items.length !== 20 || bp1.total !== 45 || bp1.page !== 1 || bp1.totalPages !== 3 || bp1.items[0].id !== "bot-1" || bp1.items[19].id !== "bot-20") {
+  throw new Error("bot cards page 1 " + JSON.stringify(bp1));
+}
+const bp3 = w.mbotPaginateBotCards(manyBots, "", 99);
+if (bp3.items.length !== 5 || bp3.page !== 3 || bp3.items[0].id !== "bot-41" || bp3.items[4].id !== "bot-45") {
+  throw new Error("bot cards page clamp " + JSON.stringify(bp3));
+}
+const bfCross = w.mbotPaginateBotCards(manyBots, "跨页命中", 1);
+if (bfCross.total !== 1 || bfCross.items.length !== 1 || bfCross.items[0].id !== "bot-37" || bfCross.totalPages !== 1) {
+  throw new Error("bot cards cross-page filter " + JSON.stringify(bfCross));
+}
+const bfAll = w.mbotPaginateBotCards(manyBots, "研发助手", 2);
+if (bfAll.total !== 22 || bfAll.totalPages !== 2 || bfAll.page !== 2 || bfAll.items.length !== 2 || bfAll.items[0].id !== "bot-42" || bfAll.items[1].id !== "bot-44") {
+  throw new Error("bot cards filtered pagination " + JSON.stringify(bfAll));
+}
+const bfNone = w.mbotPaginateBotCards(manyBots, "不存在的关键词", 1);
+if (bfNone.total !== 0 || bfNone.items.length !== 0 || bfNone.totalPages !== 1 || bfNone.page !== 1) {
+  throw new Error("bot cards empty filter " + JSON.stringify(bfNone));
+}
+const bfType = w.mbotPaginateBotCards(manyBots, "手机设备", 1, 20, function (b) { return b.id === "bot-44" ? "手机设备" : "云端电脑"; });
+if (bfType.total !== 1 || bfType.items[0].id !== "bot-44") {
+  throw new Error("bot cards type label filter " + JSON.stringify(bfType));
+}
+const bfMulti = w.mbotPaginateBotCards(manyBots, "研发助手 anthropic", 1);
+if (bfMulti.total !== 1 || bfMulti.items[0].id !== "bot-42") {
+  throw new Error("bot cards multi-term filter " + JSON.stringify(bfMulti));
+}
 vm.runInContext([
   'var header = JSON.stringify({ key: true, codec: "avc1.42C029", seq: 7 });',
   "var headerBytes = new TextEncoder().encode(header);",

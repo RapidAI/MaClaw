@@ -1913,4 +1913,60 @@
     return { show: true, label: "免费额度", value: value, notice: notice };
   };
 
+  // ---------- 设置页机器人卡片筛选与分页 ----------
+
+  root.mbotBotCardsPageSize = 20;
+
+  // 在全部 bot 卡片上按关键词筛选（名称、备注、ID、类型标签、节点、服务商、主机器人标记）。
+  // 支持空格分隔的多关键词 AND 匹配，单个关键词保持子串匹配。
+  root.mbotFilterBotCards = function (bots, query, typeLabelFn) {
+    var list = Array.isArray(bots) ? bots : [];
+    var trimmed = String(query || "").trim().toLowerCase();
+    if (!trimmed) return list.slice();
+    var terms = trimmed.split(/\s+/);
+    var out = [];
+    for (var i = 0; i < list.length; i++) {
+      var bot = list[i] || {};
+      var kindLabel = typeof typeLabelFn === "function" ? typeLabelFn(bot) : "";
+      var haystack = [
+        bot.name,
+        bot.description,
+        bot.id,
+        kindLabel,
+        bot.node_name,
+        bot.node_id,
+        bot.llm_provider,
+        bot.primary ? "主机器人" : "",
+        bot.llm_provider_official ? "官方服务" : ""
+      ].filter(Boolean).join(" ").toLowerCase();
+      var matched = true;
+      for (var t = 0; t < terms.length; t++) {
+        if (haystack.indexOf(terms[t]) < 0) {
+          matched = false;
+          break;
+        }
+      }
+      if (matched) out.push(bot);
+    }
+    return out;
+  };
+
+  // 先在所有 bot 卡片中筛选，再按每页 pageSize（默认 20）切片分页。
+  root.mbotPaginateBotCards = function (bots, query, page, pageSize, typeLabelFn) {
+    var size = Number(pageSize) > 0 ? Math.floor(Number(pageSize)) : root.mbotBotCardsPageSize;
+    var filtered = root.mbotFilterBotCards(bots, query, typeLabelFn);
+    var total = filtered.length;
+    var totalPages = Math.max(1, Math.ceil(total / size));
+    var rawPage = Math.floor(Number(page) || 1);
+    var currentPage = Math.min(Math.max(1, rawPage), totalPages);
+    var start = (currentPage - 1) * size;
+    return {
+      items: filtered.slice(start, start + size),
+      total: total,
+      page: currentPage,
+      totalPages: totalPages,
+      pageSize: size
+    };
+  };
+
 })(typeof window !== "undefined" ? window : this);

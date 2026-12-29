@@ -48,8 +48,11 @@
     return details;
   }
 
+  var botCardsState = { query: "", page: 1 };
+
   // The robot page is a list of the person's robots: name it, note it, make
-  // it the main one, take it away.
+  // it the main one, take it away. Cards paginate at 20 per page and filter
+  // across the full list rather than just the current page.
   function renderBotCards(host, gen) {
     dataJSON("/api/v1/bots").then(function (res) {
       if (gen !== settingsGen) return;
@@ -73,7 +76,114 @@
         host.appendChild(empty);
         return;
       }
-      for (var i = 0; i < bots.length; i++) host.appendChild(botCard(bots[i], gen));
+
+      var toolbar = document.createElement("div");
+      toolbar.className = "bot-cards-toolbar";
+      var filterInput = document.createElement("input");
+      filterInput.type = "search";
+      filterInput.className = "bot-cards-filter";
+      filterInput.placeholder = "筛选机器人（名称、备注或 ID）";
+      filterInput.setAttribute("aria-label", "筛选机器人");
+      filterInput.value = botCardsState.query || "";
+      var countEl = document.createElement("span");
+      countEl.className = "bot-cards-count";
+      toolbar.appendChild(filterInput);
+      toolbar.appendChild(countEl);
+      host.appendChild(toolbar);
+
+      var listHost = document.createElement("div");
+      listHost.className = "bot-cards-list";
+      host.appendChild(listHost);
+
+      var pagerHost = document.createElement("div");
+      pagerHost.className = "bot-cards-pager";
+      pagerHost.setAttribute("role", "navigation");
+      pagerHost.setAttribute("aria-label", "机器人分页");
+      host.appendChild(pagerHost);
+
+      function drawBotCardsPage() {
+        var pageData = mbotPaginateBotCards(bots, botCardsState.query, botCardsState.page, mbotBotCardsPageSize, app.mbotTypeLabel);
+        botCardsState.page = pageData.page;
+        var hasQuery = !!String(botCardsState.query || "").trim();
+        countEl.textContent = hasQuery
+          ? ("匹配 " + pageData.total + " / 共 " + bots.length + " 个")
+          : ("共 " + bots.length + " 个");
+        listHost.textContent = "";
+        pagerHost.textContent = "";
+        if (!pageData.items.length) {
+          var noMatch = document.createElement("div");
+          noMatch.className = "bot-cards-empty";
+          var noMatchText = document.createElement("span");
+          noMatchText.textContent = "没有匹配的机器人。";
+          noMatch.appendChild(noMatchText);
+          if (hasQuery) {
+            var clearBtn = document.createElement("button");
+            clearBtn.type = "button";
+            clearBtn.className = "bot-cards-clear-btn";
+            clearBtn.textContent = "清除筛选";
+            clearBtn.addEventListener("click", function () {
+              botCardsState.query = "";
+              botCardsState.page = 1;
+              filterInput.value = "";
+              drawBotCardsPage();
+            });
+            noMatch.appendChild(clearBtn);
+          }
+          listHost.appendChild(noMatch);
+          return;
+        }
+        for (var i = 0; i < pageData.items.length; i++) {
+          listHost.appendChild(botCard(pageData.items[i], gen, bots));
+        }
+        if (pageData.totalPages > 1) {
+          var prevBtn = document.createElement("button");
+          prevBtn.type = "button";
+          prevBtn.className = "bot-cards-page-btn";
+          prevBtn.textContent = "上一页";
+          prevBtn.disabled = pageData.page <= 1;
+          prevBtn.addEventListener("click", function () {
+            if (botCardsState.page <= 1) return;
+            botCardsState.page -= 1;
+            drawBotCardsPage();
+            if (typeof host.scrollTop === "number") host.scrollTop = 0;
+          });
+          var pageInfo = document.createElement("span");
+          pageInfo.className = "bot-cards-page-info";
+          pageInfo.textContent = "第 " + pageData.page + " / " + pageData.totalPages + " 页";
+          var nextBtn = document.createElement("button");
+          nextBtn.type = "button";
+          nextBtn.className = "bot-cards-page-btn";
+          nextBtn.textContent = "下一页";
+          nextBtn.disabled = pageData.page >= pageData.totalPages;
+          nextBtn.addEventListener("click", function () {
+            if (botCardsState.page >= pageData.totalPages) return;
+            botCardsState.page += 1;
+            drawBotCardsPage();
+            if (typeof host.scrollTop === "number") host.scrollTop = 0;
+          });
+          pagerHost.appendChild(prevBtn);
+          pagerHost.appendChild(pageInfo);
+          pagerHost.appendChild(nextBtn);
+        }
+      }
+
+      var filterComposing = false;
+      function applyBotCardsFilter() {
+        botCardsState.query = filterInput.value || "";
+        botCardsState.page = 1;
+        drawBotCardsPage();
+      }
+      filterInput.addEventListener("compositionstart", function () { filterComposing = true; });
+      filterInput.addEventListener("compositionend", function () {
+        filterComposing = false;
+        applyBotCardsFilter();
+      });
+      filterInput.addEventListener("input", function (event) {
+        if (filterComposing || (event && event.isComposing)) return;
+        applyBotCardsFilter();
+      });
+
+      drawBotCardsPage();
     }).catch(function () {
       if (gen !== settingsGen) return;
       host.textContent = "读不到这一页";
@@ -136,7 +246,7 @@
     };
   }
 
-  function botCard(bot, gen) {
+  function botCard(bot, gen, allBots) {
     var card = document.createElement("div");
     card.className = "bot-card";
     var name = document.createElement("input");
@@ -167,14 +277,22 @@
     save.textContent = "保存";
     var look = botLookPicker(bot.color, bot.shape);
     save.addEventListener("click", function () {
+      var nextName = name.value.trim();
+      var nextDesc = desc.value.trim();
+      var nextColor = look.color();
+      var nextShape = look.shape();
       dataJSON("/api/v1/bots/" + encodeURIComponent(bot.id), {
-        name: name.value.trim(),
-        description: desc.value.trim(),
-        color: look.color(),
-        shape: look.shape()
+        name: nextName,
+        description: nextDesc,
+        color: nextColor,
+        shape: nextShape
       }, "PATCH").then(function (res) {
         if (gen !== settingsGen) return;
         if (!res || res.status >= 400) { save.textContent = "没有保存成功"; return; }
+        bot.name = nextName;
+        bot.description = nextDesc;
+        bot.color = nextColor;
+        bot.shape = nextShape;
         save.textContent = "已保存";
         loadBots();
       }).catch(function () { save.textContent = "没有保存成功"; });
@@ -188,7 +306,15 @@
         dataJSON("/api/v1/bots/" + encodeURIComponent(bot.id) + "/primary", {}, "POST").then(function (res) {
           if (gen !== settingsGen) return;
           if (!res || res.status >= 400) { primary.textContent = "没有设置成功"; return; }
+          if (Array.isArray(allBots)) {
+            for (var ai = 0; ai < allBots.length; ai++) {
+              if (allBots[ai]) allBots[ai].primary = allBots[ai].id === bot.id;
+            }
+          } else {
+            bot.primary = true;
+          }
           primary.textContent = "已设为主机器人";
+          primary.disabled = true;
           loadBots();
         }).catch(function () { primary.textContent = "没有设置成功"; });
       });
@@ -255,6 +381,7 @@
               return;
             }
             currentMode = opt.id;
+            bot.desktop_mode = opt.id;
             modeButtons.forEach(function (pair) {
               pair.el.classList.toggle("is-active", pair.id === currentMode);
             });
@@ -2806,6 +2933,10 @@
   function openSettingsPage(page) {
     var overlay = $("settings");
     if (!overlay) return;
+    if (overlay.classList.contains("hidden")) {
+      botCardsState.query = "";
+      botCardsState.page = 1;
+    }
     overlay.classList.remove("hidden");
     renderSettings(page || "account");
     focusFirst(overlay, [".settings-item", "button"]);

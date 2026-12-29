@@ -2240,6 +2240,61 @@ html[data-step="code"] .login-steps li { background: var(--primary); }
 .bot-card-meta { margin: 0; font-size: 12.5px; color: var(--soft); }
 .bot-card-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 
+.bot-cards-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.bot-cards-filter {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+  height: 36px;
+  margin-bottom: 0;
+  border: 1px solid var(--line-strong);
+  background: var(--panel-soft);
+  border-radius: var(--radius-sm);
+  padding: 0 10px;
+  font-size: 13.5px;
+  color: var(--ink);
+  transition: border-color .15s ease, box-shadow .15s ease, background-color .15s ease;
+}
+.bot-cards-filter:hover { border-color: var(--faint); }
+.bot-cards-filter:focus {
+  outline: none;
+  border-color: var(--primary);
+  box-shadow: var(--ring);
+  background: var(--panel);
+}
+.bot-cards-count {
+  flex: 0 0 auto;
+  font-size: 12.5px;
+  color: var(--soft);
+  white-space: nowrap;
+}
+.bot-cards-empty {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 12px 0;
+  font-size: 13.5px;
+  color: var(--soft);
+}
+.bot-cards-pager {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 4px;
+}
+.bot-cards-pager:empty { display: none; }
+.bot-cards-page-info {
+  font-size: 12.5px;
+  color: var(--soft);
+}
+
 /* The group name lives in the head of the group chat, not in the composer. */
 .room-name-input {
   flex: 1;
