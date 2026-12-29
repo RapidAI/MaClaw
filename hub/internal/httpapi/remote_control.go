@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 	"github.com/RapidAI/CodeClaw/hub/internal/device"
 	"github.com/RapidAI/CodeClaw/hub/internal/notification"
 	"github.com/RapidAI/CodeClaw/hub/internal/remotecontrol"
+	"github.com/RapidAI/CodeClaw/hub/internal/store"
 	"github.com/RapidAI/CodeClaw/hub/internal/ws"
 )
 
@@ -158,6 +160,57 @@ func registerRemoteControl(mux *http.ServeMux, db *sql.DB, identity *auth.Identi
 	mux.HandleFunc("POST /api/remote-control/federation/grants/{id}/decision", h.federationDecision)
 	mux.HandleFunc("POST /api/remote-control/federation/grants/{id}/op", h.federationOp)
 	mux.HandleFunc("POST /api/remote-control/federation/grants/{id}/stream", h.federationStream)
+
+	if notifSvc != nil {
+		notifSvc.RegisterActionHandler(notification.SourceRemoteControlInvite, func(ctx context.Context, req notification.ActionExecutionRequest) (notification.ActionOutcome, error) {
+			grantID := strings.TrimSpace(req.Notification.SourceID)
+			if grantID == "" {
+				return notification.ActionOutcome{}, fmt.Errorf("remote control grant id missing")
+			}
+			userID := strings.TrimSpace(req.UserID)
+			if userID == "" {
+				userID = MachineUserIDFromContext(ctx)
+			}
+			tenantID := store.NormalizeTenantID(MachineTenantIDFromContext(ctx))
+			switch req.Action.ID {
+			case "accept":
+				if _, err := svc.Accept(ctx, tenantID, userID, req.MachineID, grantID); err != nil {
+					return notification.ActionOutcome{}, err
+				}
+				return notification.ActionOutcome{Status: "completed", ResultMessage: "已接受"}, nil
+			case "decline", "reject":
+				if err := svc.Reject(ctx, tenantID, userID, grantID); err != nil {
+					return notification.ActionOutcome{}, err
+				}
+				return notification.ActionOutcome{Status: "completed", ResultMessage: "已拒绝"}, nil
+			case "ignore":
+				if err := svc.Ignore(ctx, tenantID, userID, grantID); err != nil {
+					return notification.ActionOutcome{}, err
+				}
+				return notification.ActionOutcome{Status: "completed", ResultMessage: "已忽略"}, nil
+			default:
+				return notification.ActionOutcome{}, fmt.Errorf("unsupported remote control action %q", req.Action.ID)
+			}
+		})
+		notifSvc.RegisterActionHandler(notification.SourceRemoteControlNotice, func(ctx context.Context, req notification.ActionExecutionRequest) (notification.ActionOutcome, error) {
+			grantID := strings.TrimSpace(req.Notification.SourceID)
+			if grantID == "" {
+				return notification.ActionOutcome{}, fmt.Errorf("remote control grant id missing")
+			}
+			userID := strings.TrimSpace(req.UserID)
+			if userID == "" {
+				userID = MachineUserIDFromContext(ctx)
+			}
+			tenantID := store.NormalizeTenantID(MachineTenantIDFromContext(ctx))
+			if req.Action.ID != "end" && req.Action.ID != "revoke" {
+				return notification.ActionOutcome{}, fmt.Errorf("unsupported remote control notice action %q", req.Action.ID)
+			}
+			if err := svc.Revoke(ctx, tenantID, userID, req.MachineID, grantID); err != nil {
+				return notification.ActionOutcome{}, err
+			}
+			return notification.ActionOutcome{Status: "completed", ResultMessage: "已结束远控"}, nil
+		})
+	}
 	mux.HandleFunc("POST /api/remote-control/federation/grants/{id}/status", h.federationStatus)
 	return svc
 }

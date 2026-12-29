@@ -9,7 +9,10 @@ import (
 // keeps one connection per machine id, so the companion pulls its unread cache
 // over HTTP until full main startup takes over websocket notifications.
 
-const fileCompanionNotificationWatchInterval = 10 * time.Second
+const (
+	fileCompanionNotificationWatchInterval    = 10 * time.Second
+	fileCompanionNotificationWatchMaxInterval = 30 * time.Second
+)
 
 var fileCompanionNotificationWatch struct {
 	mu      sync.Mutex
@@ -17,8 +20,10 @@ var fileCompanionNotificationWatch struct {
 	running bool
 }
 
-// startFileCompanionNotificationWatch begins the unread pull. Calling it twice
-// keeps the watcher that is already running.
+// startFileCompanionNotificationWatch begins the unread pull with adaptive
+// backoff: starts at 10s when active, backs off to 30s on consecutive
+// unchanged/304 responses, and snaps back to 10s as soon as a change lands.
+// Calling it twice keeps the watcher that is already running.
 func (a *App) startFileCompanionNotificationWatch() {
 	if a == nil {
 		return
@@ -36,16 +41,30 @@ func (a *App) startFileCompanionNotificationWatch() {
 	go func() {
 		logFileCompanion("notification watch started")
 		// A share that arrived while this window was closed is waiting on the
-		// first pull. Later pulls sit on the interval.
-		a.syncFileCompanionNotifications()
-		ticker := time.NewTicker(fileCompanionNotificationWatchInterval)
-		defer ticker.Stop()
+		// first pull. Later pulls use adaptive backoff to cut idle HTTP load.
+		changed := a.syncFileCompanionNotificationsChanged()
+		interval := fileCompanionNotificationWatchInterval
+		idleStreak := 0
+		if !changed {
+			idleStreak = 1
+		}
+		timer := time.NewTimer(interval)
+		defer timer.Stop()
 		for {
 			select {
 			case <-stop:
 				return
-			case <-ticker.C:
-				a.syncFileCompanionNotifications()
+			case <-timer.C:
+				if a.syncFileCompanionNotificationsChanged() {
+					idleStreak = 0
+					interval = fileCompanionNotificationWatchInterval
+				} else {
+					idleStreak++
+					if idleStreak >= 3 && interval < fileCompanionNotificationWatchMaxInterval {
+						interval = fileCompanionNotificationWatchMaxInterval
+					}
+				}
+				timer.Reset(interval)
 			}
 		}
 	}()
@@ -81,22 +100,27 @@ func fileCompanionNotificationWatchRunning() bool {
 // become unread again when the Hub's unread response was already in flight,
 // and a row they had read would leave the panel.
 func (a *App) syncFileCompanionNotifications() {
+	_ = a.syncFileCompanionNotificationsChanged()
+}
+
+func (a *App) syncFileCompanionNotificationsChanged() bool {
 	if a == nil || a.notifCache == nil {
-		return
+		return false
 	}
 	items, err := fileCompanionUnreadNotifications(a)
 	if err != nil {
-		return
+		return false
 	}
 	out, readGen, changed := a.notifCache.mergePulledUnread(items)
 	if !changed {
-		return
+		return false
 	}
 	// A click can land after the merge copy. If it did, send the cache from
 	// that moment and its newer generation. A copy that lost the race keeps
 	// the older generation, and the bell ignores it.
 	payload, gen := a.notifCache.syncPayload(readGen, out)
 	a.emitNotificationSync(payload, gen)
+	return true
 }
 
 // mergePulledUnread folds a Hub unread list into the cache. Ids this process

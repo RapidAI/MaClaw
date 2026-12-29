@@ -38,6 +38,7 @@ export const AssistantTitleBarNotifications = memo(function AssistantTitleBarNot
         setCategoryFilter,
         markRead,
         markAllRead,
+        executeAction,
         urgentToast,
         dismissUrgentToast,
     } = useNotifications();
@@ -138,6 +139,17 @@ export const AssistantTitleBarNotifications = memo(function AssistantTitleBarNot
         [groupInvites, botCollabNotices, hubNotifications],
     );
     const [selectedNotification, setSelectedNotification] = useState<AdminNotification | null>(null);
+    const handleNotificationAction = useCallback(async (
+        notificationId: string,
+        action: Parameters<typeof executeAction>[1],
+        params?: Record<string, unknown>,
+    ) => {
+        const res = await executeAction(notificationId, action, params, lang);
+        if (res?.revoked) {
+            setSelectedNotification((prev) => (prev?.id === notificationId ? null : prev));
+        }
+        return res;
+    }, [executeAction, lang]);
     // Clear the selection and close the panel: a successful share action puts
     // the companion in front, so the main window must not sit over it.
     const dismissSelectedNotification = useCallback(() => {
@@ -206,9 +218,10 @@ export const AssistantTitleBarNotifications = memo(function AssistantTitleBarNot
         : null;
     const openGroupInviteId = resolvedSelected?.groupInviteId || "";
     // One decision is in flight for the whole list. Every open invite's buttons
-    // follow that lock, otherwise another row looks ready and the click is dropped.
-    const groupInviteBusy = Boolean(openGroupInviteId) && Boolean(groupInviteBusyId);
-    const groupInviteHold = groupInviteBusy && !groupInviteError
+    // (both list-row quick actions and detail view) follow that lock so duplicate
+    // clicks cannot race while a decision is in flight.
+    const groupInviteBusy = Boolean(groupInviteBusyId);
+    const groupInviteHold = Boolean(openGroupInviteId) && groupInviteBusy && !groupInviteError
         ? groupInviteBusyId === openGroupInviteId
             ? localizeText(lang, "Handling this invitation.", "正在处理这条邀请。", "正在處理這條邀請。")
             : localizeText(lang, "Another invitation is still being handled.", "正在处理另一条邀请。", "正在處理另一條邀請。")
@@ -249,11 +262,13 @@ export const AssistantTitleBarNotifications = memo(function AssistantTitleBarNot
                     notifications={notificationsWithInvites}
                     categoryFilter={asNotificationCategory(categoryFilter)}
                     onCategoryChange={(category) => setCategoryFilter(category)}
+                    onMarkRead={markRead}
                     onMarkAllRead={markAllRead}
                     onSelectNotification={handleSelectNotification}
                     onClose={handleClosePanel}
                     selectedNotification={resolvedSelected}
                     onBackFromDetail={handleBackFromDetail}
+                    onNotificationAction={handleNotificationAction}
                     onGroupInviteAction={decideGroupInvite}
                     groupInviteBusy={groupInviteBusy}
                     groupInviteHold={groupInviteHold}
@@ -291,6 +306,7 @@ export const AssistantTitleBarNotifications = memo(function AssistantTitleBarNot
                     lang={lang}
                     onDismiss={dismissUrgentToast}
                     onOpen={handleOpenFromToast}
+                    onNotificationAction={handleNotificationAction}
                 />
             )}
         </>

@@ -1,4 +1,4 @@
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { startVisibleInterval } from "../../utils/visibleInterval";
 import { localizeText } from "./aiAssistantI18n";
 import type { AdminNotification } from "./useNotifications";
@@ -26,14 +26,31 @@ let stopPollTimer: (() => void) | null = null;
 let focusBound = false;
 let epoch = 0;
 let flight = 0;
+let lastFocusRefreshAt = 0;
 let langRef = { current: "zh" };
+
+function sameBotCollabInvites(a: BotCollabInvite[], b: BotCollabInvite[]): boolean {
+    if (a === b) return true;
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+        if (
+            a[i].id !== b[i].id
+            || a[i].fromContact !== b[i].fromContact
+            || a[i].toContact !== b[i].toContact
+            || a[i].createdAt !== b[i].createdAt
+        ) {
+            return false;
+        }
+    }
+    return true;
+}
 
 function emit() {
     listeners.forEach((listener) => listener());
 }
 
 function publish(next: Store) {
-    if (next.invites === store.invites) return;
+    if (sameBotCollabInvites(next.invites, store.invites)) return;
     store = next;
     emit();
 }
@@ -45,6 +62,7 @@ function subscribe(listener: () => void) {
         if (listeners.size === 0 && pollers === 0) {
             epoch += 1;
             flight += 1;
+            lastFocusRefreshAt = 0;
             store = { invites: [] };
         }
     };
@@ -96,6 +114,9 @@ export async function refreshBotCollabInvites(): Promise<void> {
 }
 
 function requestFocusRefresh() {
+    const now = Date.now();
+    if (now - lastFocusRefreshAt < 750) return;
+    lastFocusRefreshAt = now;
     void refreshBotCollabInvites();
 }
 
@@ -105,7 +126,7 @@ function onWindowFocus() {
 
 function startPolling() {
     if (!stopPollTimer) {
-        stopPollTimer = startVisibleInterval(requestFocusRefresh, 15_000);
+        stopPollTimer = startVisibleInterval(requestFocusRefresh, 60_000);
     }
     if (!focusBound) {
         window.addEventListener("focus", onWindowFocus);
@@ -186,6 +207,9 @@ export function useBotCollabInvites(active: boolean, lang: string) {
             if (pollers === 0) stopPolling();
         };
     }, [active]);
-    const notices = snapshot.invites.map((invite) => describeInvite(invite, currentLang));
+    const notices = useMemo(
+        () => snapshot.invites.map((invite) => describeInvite(invite, currentLang)),
+        [snapshot.invites, currentLang],
+    );
     return { invites: snapshot.invites, notices };
 }

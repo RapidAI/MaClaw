@@ -122,17 +122,17 @@ export const NotificationItem = memo(function NotificationItem({ notification, o
     }
   }, [notification, onClick]);
 
-  // Container style — unread gets subtle highlight background
+  // Container style — unread gets subtle highlight background and hairline border
   const containerStyle: CSSProperties = {
     display: "flex",
     flexDirection: "column",
     gap: "4px",
     padding: "10px 12px",
     cursor: "pointer",
-    borderRadius: "6px",
-    transition: "background 150ms ease",
+    borderRadius: "8px",
+    transition: "background 150ms ease, border-color 150ms ease",
     background: is_read ? "transparent" : "var(--theme-info-bg)",
-    borderLeft: is_read ? "3px solid transparent" : `3px solid ${theme.linkColor || "var(--theme-primary)"}`,
+    border: is_read ? "1px solid transparent" : "1px solid var(--theme-border-subtle)",
   };
 
   // Title style — unread is bold

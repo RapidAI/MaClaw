@@ -210,7 +210,7 @@ function onWindowFocus() {
 
 function startPolling() {
     if (!stopPollTimer) {
-        stopPollTimer = startVisibleInterval(requestFocusRefresh, 30_000);
+        stopPollTimer = startVisibleInterval(requestFocusRefresh, 60_000);
     }
     if (!focusBound) {
         window.addEventListener("focus", onWindowFocus);

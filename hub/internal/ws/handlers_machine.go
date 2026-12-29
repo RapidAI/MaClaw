@@ -2475,6 +2475,22 @@ func marshalWSBroadcast(msg any) any {
 	}
 }
 
+// NewPreparedRawMessage wraps pre-serialized JSON bytes in a shared preparedWSMessage
+// so fanout broadcasts serialize and compress the WebSocket frame once across all
+// online recipients instead of re-marshaling per connection.
+func NewPreparedRawMessage(rawJSON []byte) any {
+	if len(rawJSON) == 0 {
+		return nil
+	}
+	data := make([]byte, len(rawJSON)+1)
+	copy(data, rawJSON)
+	data[len(rawJSON)] = '\n'
+	return &preparedWSMessage{
+		data:     data,
+		compress: len(data) >= wsCompressMinBytes && len(data) <= wsCompressMaxBytes,
+	}
+}
+
 func (m *preparedWSMessage) writeTo(conn *websocket.Conn) error {
 	if m == nil {
 		return errors.New("WebSocket connection is unavailable")

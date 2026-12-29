@@ -76,6 +76,29 @@ func (s *Store) InitSchema(ctx context.Context) error {
 			PRIMARY KEY (notification_id, audience_id)
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_admin_notif_audiences_lookup ON admin_notification_audiences(audience_id, notification_id)`,
+		`CREATE TABLE IF NOT EXISTS admin_notification_actions (
+			notification_id TEXT NOT NULL,
+			action_id       TEXT NOT NULL,
+			label           TEXT NOT NULL,
+			style           TEXT NOT NULL DEFAULT 'secondary',
+			kind            TEXT NOT NULL DEFAULT 'callback',
+			target          TEXT NOT NULL DEFAULT '',
+			confirm_text    TEXT NOT NULL DEFAULT '',
+			sort_order      INTEGER NOT NULL DEFAULT 0,
+			PRIMARY KEY (notification_id, action_id)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_admin_notif_actions_notif ON admin_notification_actions(notification_id, sort_order)`,
+		`CREATE TABLE IF NOT EXISTS admin_notification_action_states (
+			notification_id TEXT NOT NULL,
+			user_id         TEXT NOT NULL DEFAULT '',
+			action_id       TEXT NOT NULL,
+			status          TEXT NOT NULL DEFAULT 'completed',
+			result_message  TEXT NOT NULL DEFAULT '',
+			acted_by        TEXT NOT NULL DEFAULT '',
+			acted_at        TEXT NOT NULL,
+			PRIMARY KEY (notification_id, user_id)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_admin_notif_action_states_notif ON admin_notification_action_states(notification_id)`,
 	}
 	for _, stmt := range stmts {
 		if _, err := s.db.ExecContext(ctx, stmt); err != nil {
@@ -105,6 +128,8 @@ func (s *Store) InitSchema(ctx context.Context) error {
 		`ALTER TABLE admin_notifications ADD COLUMN source_lang TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE admin_notifications ADD COLUMN locales_json TEXT NOT NULL DEFAULT ''`,
 		`CREATE INDEX IF NOT EXISTS idx_admin_notif_pinned ON admin_notifications(status, pinned, created_at)`,
+		`CREATE INDEX IF NOT EXISTS idx_admin_notif_unread ON admin_notifications(status, pinned, created_at DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_admin_notif_expire ON admin_notifications(status, expire_at)`,
 	} {
 		_, _ = s.db.ExecContext(ctx, stmt)
 	}
@@ -168,13 +193,27 @@ func (s *Store) Create(ctx context.Context, n *Notification) error {
 	if err != nil {
 		return err
 	}
-	return s.replaceAudiences(ctx, n.ID, n.AudienceIDs)
+	if len(n.AudienceIDs) > 0 {
+		if err := s.insertAudiences(ctx, n.ID, n.AudienceIDs); err != nil {
+			return err
+		}
+	}
+	if len(n.Actions) > 0 {
+		if err := s.insertActions(ctx, n.ID, n.Actions); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Store) replaceAudiences(ctx context.Context, notificationID string, audienceIDs []string) error {
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM admin_notification_audiences WHERE notification_id = ?`, notificationID); err != nil {
 		return err
 	}
+	return s.insertAudiences(ctx, notificationID, audienceIDs)
+}
+
+func (s *Store) insertAudiences(ctx context.Context, notificationID string, audienceIDs []string) error {
 	for _, aid := range audienceIDs {
 		aid = strings.TrimSpace(aid)
 		if aid == "" {
@@ -187,11 +226,292 @@ func (s *Store) replaceAudiences(ctx context.Context, notificationID string, aud
 	return nil
 }
 
+func (s *Store) replaceActions(ctx context.Context, notificationID string, actions []NotificationAction) error {
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM admin_notification_actions WHERE notification_id = ?`, notificationID); err != nil {
+		return err
+	}
+	return s.insertActions(ctx, notificationID, actions)
+}
+
+func (s *Store) insertActions(ctx context.Context, notificationID string, actions []NotificationAction) error {
+	if len(actions) == 0 {
+		return nil
+	}
+	for i, a := range actions {
+		sortOrder := a.SortOrder
+		if sortOrder == 0 {
+			sortOrder = i + 1
+		}
+		style := string(a.Style)
+		if style == "" {
+			style = string(ActionStyleSecondary)
+		}
+		kind := string(a.Kind)
+		if kind == "" {
+			kind = string(ActionKindCallback)
+		}
+		if _, err := s.db.ExecContext(ctx,
+			`INSERT INTO admin_notification_actions (notification_id, action_id, label, style, kind, target, confirm_text, sort_order)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			notificationID, a.ID, a.Label, style, kind, a.Target, a.ConfirmText, sortOrder,
+		); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// RecordActionState records the outcome of an executed notification action for a user
+// (or globally when userID is ""). Uses UPSERT so retries update cleanly.
+func (s *Store) RecordActionState(ctx context.Context, notificationID, userID string, state NotificationActionState) error {
+	actedAt := strings.TrimSpace(state.ActedAt)
+	if actedAt == "" {
+		actedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	status := strings.TrimSpace(state.Status)
+	if status == "" {
+		status = "completed"
+	}
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO admin_notification_action_states (notification_id, user_id, action_id, status, result_message, acted_by, acted_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?)
+		 ON CONFLICT(notification_id, user_id) DO UPDATE SET
+			action_id = excluded.action_id,
+			status = excluded.status,
+			result_message = excluded.result_message,
+			acted_by = excluded.acted_by,
+			acted_at = excluded.acted_at`,
+		notificationID, strings.TrimSpace(userID), state.ActionID, status, state.ResultMessage, state.ActedBy, actedAt,
+	)
+	return err
+}
+
+// actionActorKey returns the persistence key for per-user action states:
+// linked machines share userID so all of a user's devices stay in sync,
+// while unlinked machines (userID == "") stay isolated under "m:<machineID>"
+// so they never pollute the global fallback slot on AudienceAll broadcasts.
+func actionActorKey(userID, machineID string) string {
+	if u := strings.TrimSpace(userID); u != "" {
+		return u
+	}
+	if m := strings.TrimSpace(machineID); m != "" {
+		return "m:" + m
+	}
+	return ""
+}
+
+// GetActionState returns the stored action state for a notification and user (falling back to global '').
+func (s *Store) GetActionState(ctx context.Context, notificationID, userID string) (*NotificationActionState, error) {
+	userID = strings.TrimSpace(userID)
+	var st NotificationActionState
+	err := s.db.QueryRowContext(ctx,
+		`SELECT action_id, status, result_message, acted_by, acted_at
+		 FROM admin_notification_action_states
+		 WHERE notification_id = ? AND user_id IN (?, '')
+		 ORDER BY CASE WHEN user_id = ? THEN 0 ELSE 1 END
+		 LIMIT 1`,
+		notificationID, userID, userID,
+	).Scan(&st.ActionID, &st.Status, &st.ResultMessage, &st.ActedBy, &st.ActedAt)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		if isMissingTableError(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &st, nil
+}
+
+// attachActionsAndStates batch-loads actions and optional user action states for a slice of notifications.
+func (s *Store) attachActionsAndStates(ctx context.Context, items []*Notification, userID string) {
+	if len(items) == 0 {
+		return
+	}
+	byID := make(map[string]*Notification, len(items))
+	ids := make([]string, 0, len(items))
+	for _, item := range items {
+		if item == nil || item.ID == "" {
+			continue
+		}
+		if _, dup := byID[item.ID]; dup {
+			continue
+		}
+		byID[item.ID] = item
+		ids = append(ids, item.ID)
+	}
+	if len(ids) == 0 {
+		return
+	}
+
+	// 1. Batch-load declarative actions.
+	qActions, argsActions := buildInQuery(
+		`SELECT notification_id, action_id, label, style, kind, target, confirm_text, sort_order
+		 FROM admin_notification_actions
+		 WHERE notification_id IN (%s)
+		 ORDER BY notification_id, sort_order ASC, action_id ASC`,
+		ids,
+	)
+	if rows, err := s.db.QueryContext(ctx, qActions, argsActions...); err == nil {
+		for rows.Next() {
+			var (
+				notifID string
+				a       NotificationAction
+				style   string
+				kind    string
+			)
+			if scanErr := rows.Scan(&notifID, &a.ID, &a.Label, &style, &kind, &a.Target, &a.ConfirmText, &a.SortOrder); scanErr == nil {
+				a.Style = ActionStyle(style)
+				a.Kind = ActionKind(kind)
+				if target := byID[notifID]; target != nil {
+					target.Actions = append(target.Actions, a)
+				}
+			}
+		}
+		_ = rows.Close()
+	}
+
+	// 2. Batch-load action states for this user (and global '' fallback).
+	qStates, argsStates := buildInQuery(
+		`SELECT notification_id, user_id, action_id, status, result_message, acted_by, acted_at
+		 FROM admin_notification_action_states
+		 WHERE notification_id IN (%s) AND (user_id = ? OR user_id = '')`,
+		ids,
+	)
+	userID = strings.TrimSpace(userID)
+	argsStates = append(argsStates, userID)
+	if rows, err := s.db.QueryContext(ctx, qStates, argsStates...); err == nil {
+		userMatched := make(map[string]bool, len(ids))
+		for rows.Next() {
+			var (
+				notifID string
+				rowUser string
+				st      NotificationActionState
+			)
+			if scanErr := rows.Scan(&notifID, &rowUser, &st.ActionID, &st.Status, &st.ResultMessage, &st.ActedBy, &st.ActedAt); scanErr == nil {
+				target := byID[notifID]
+				if target == nil {
+					continue
+				}
+				// Prefer per-user state over global fallback.
+				if rowUser == userID && userID != "" {
+					cp := st
+					target.ActionState = &cp
+					userMatched[notifID] = true
+				} else if !userMatched[notifID] {
+					cp := st
+					target.ActionState = &cp
+				}
+			}
+		}
+		_ = rows.Close()
+	}
+}
+
+// MachineUserID resolves the owning user_id for a machine, or "" if unavailable.
+func (s *Store) MachineUserID(ctx context.Context, machineID string) string {
+	machineID = strings.TrimSpace(machineID)
+	if machineID == "" {
+		return ""
+	}
+	var userID sql.NullString
+	err := s.db.QueryRowContext(ctx, `SELECT user_id FROM machines WHERE id = ?`, machineID).Scan(&userID)
+	if err != nil || !userID.Valid {
+		return ""
+	}
+	return strings.TrimSpace(userID.String)
+}
+
+// CanMachineAccessNotification verifies whether machineID belongs to n's
+// declared audience using the normalized relational audience tables.
+func (s *Store) CanMachineAccessNotification(ctx context.Context, machineID string, n *Notification) (bool, error) {
+	if n == nil {
+		return false, nil
+	}
+	if n.AudienceType == AudienceAll || n.AudienceType == "" {
+		return true, nil
+	}
+	machineID = strings.TrimSpace(machineID)
+	if machineID == "" {
+		return false, nil
+	}
+	switch n.AudienceType {
+	case AudienceUser:
+		userID := s.MachineUserID(ctx, machineID)
+		if userID == "" {
+			return false, nil
+		}
+		for _, aid := range n.AudienceIDs {
+			if strings.TrimSpace(aid) == userID {
+				return true, nil
+			}
+		}
+		var one int
+		err := s.db.QueryRowContext(ctx,
+			`SELECT 1 FROM admin_notification_audiences WHERE notification_id = ? AND audience_id = ? LIMIT 1`,
+			n.ID, userID,
+		).Scan(&one)
+		if err == sql.ErrNoRows {
+			return false, nil
+		}
+		return err == nil, err
+
+	case AudienceTenant:
+		var one int
+		err := s.db.QueryRowContext(ctx,
+			`SELECT 1
+			 FROM machines m
+			 LEFT JOIN users u ON u.id = m.user_id
+			 JOIN admin_notification_audiences a
+			   ON a.notification_id = ?
+			  AND a.audience_id = COALESCE(NULLIF(u.tenant_id, ''), m.tenant_id)
+			 WHERE m.id = ?
+			 LIMIT 1`,
+			n.ID, machineID,
+		).Scan(&one)
+		if err == sql.ErrNoRows {
+			return false, nil
+		}
+		if err != nil && isMissingTableError(err) {
+			return false, nil
+		}
+		return err == nil, err
+
+	case AudienceDepartment:
+		var one int
+		err := s.db.QueryRowContext(ctx,
+			`SELECT 1
+			 FROM machines m
+			 JOIN org_members om ON om.user_id = m.user_id
+			 JOIN admin_notification_audiences a
+			   ON a.notification_id = ?
+			  AND a.audience_id = om.department_id
+			 WHERE m.id = ?
+			 LIMIT 1`,
+			n.ID, machineID,
+		).Scan(&one)
+		if err == sql.ErrNoRows {
+			return false, nil
+		}
+		if err != nil && isMissingTableError(err) {
+			return false, nil
+		}
+		return err == nil, err
+	}
+	return false, nil
+}
+
 // GetByID retrieves a single notification by its ID.
 func (s *Store) GetByID(ctx context.Context, id string) (*Notification, error) {
 	row := s.db.QueryRowContext(ctx,
 		`SELECT `+notificationColumns+` FROM admin_notifications WHERE id = ?`, id)
-	return scanNotification(row)
+	n, err := scanNotification(row)
+	if err != nil || n == nil {
+		return n, err
+	}
+	s.attachActionsAndStates(ctx, []*Notification{n}, "")
+	return n, nil
 }
 
 // listFilterClause builds the shared WHERE clause for List and Count so both
@@ -249,7 +569,11 @@ func (s *Store) List(ctx context.Context, filter ListFilter) ([]*Notification, e
 		}
 		results = append(results, n)
 	}
-	return results, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	s.attachActionsAndStates(ctx, results, "")
+	return results, nil
 }
 
 // Count returns how many notifications the filter matches, ignoring
@@ -390,6 +714,97 @@ func (s *Store) RevokePublishedBySource(ctx context.Context, source string, sour
 	return changed, nil
 }
 
+// RevokedNoticeInfo describes one revoked notification so callers can route
+// targeted WebSocket revoke events instead of broadcasting cluster-wide.
+type RevokedNoticeInfo struct {
+	ID           string
+	Pinned       bool
+	AudienceType AudienceType
+	AudienceIDs  []string
+}
+
+// RevokePublishedBySourceDetailed marks matching published notifications revoked
+// and returns their IDs, pinned flag, and audience metadata for targeted WS push.
+func (s *Store) RevokePublishedBySourceDetailed(ctx context.Context, source string, sourceIDs []string) ([]RevokedNoticeInfo, error) {
+	source = strings.TrimSpace(source)
+	if source == "" || len(sourceIDs) == 0 {
+		return nil, nil
+	}
+	unique := make([]string, 0, len(sourceIDs))
+	seen := map[string]bool{}
+	for _, id := range sourceIDs {
+		id = strings.TrimSpace(id)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		unique = append(unique, id)
+	}
+	if len(unique) == 0 {
+		return nil, nil
+	}
+	const chunkSize = 400
+	now := time.Now().UTC().Format(time.RFC3339)
+	changed := make([]RevokedNoticeInfo, 0)
+	for start := 0; start < len(unique); start += chunkSize {
+		end := start + chunkSize
+		if end > len(unique) {
+			end = len(unique)
+		}
+		part := unique[start:end]
+		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(part)), ",")
+		argsFor := func(lead ...interface{}) []interface{} {
+			args := make([]interface{}, 0, len(lead)+len(part))
+			args = append(args, lead...)
+			for _, id := range part {
+				args = append(args, id)
+			}
+			return args
+		}
+		rows, err := s.db.QueryContext(ctx,
+			`SELECT id, pinned, audience_type, audience_ids FROM admin_notifications WHERE source = ? AND status = ? AND source_id IN (`+placeholders+`)`,
+			argsFor(source, string(StatusPublished))...)
+		if err != nil {
+			return changed, err
+		}
+		infos := make([]RevokedNoticeInfo, 0, len(part))
+		for rows.Next() {
+			var (
+				info         RevokedNoticeInfo
+				pinnedInt    int
+				audienceType string
+				audienceJSON string
+			)
+			if scanErr := rows.Scan(&info.ID, &pinnedInt, &audienceType, &audienceJSON); scanErr != nil {
+				_ = rows.Close()
+				return changed, scanErr
+			}
+			info.Pinned = pinnedInt != 0
+			info.AudienceType = AudienceType(audienceType)
+			_ = json.Unmarshal([]byte(audienceJSON), &info.AudienceIDs)
+			infos = append(infos, info)
+		}
+		if rowErr := rows.Err(); rowErr != nil {
+			_ = rows.Close()
+			return changed, rowErr
+		}
+		_ = rows.Close()
+		if len(infos) == 0 {
+			continue
+		}
+		res, err := s.db.ExecContext(ctx,
+			`UPDATE admin_notifications SET status = ?, updated_at = ? WHERE source = ? AND status = ? AND source_id IN (`+placeholders+`)`,
+			argsFor(string(StatusRevoked), now, source, string(StatusPublished))...)
+		if err != nil {
+			return changed, err
+		}
+		if affected, _ := res.RowsAffected(); affected > 0 {
+			changed = append(changed, infos...)
+		}
+	}
+	return changed, nil
+}
+
 // Delete removes a notification and its read receipts from the database.
 func (s *Store) Delete(ctx context.Context, id string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -402,6 +817,12 @@ func (s *Store) Delete(ctx context.Context, id string) error {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM admin_notification_audiences WHERE notification_id = ?`, id); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM admin_notification_actions WHERE notification_id = ?`, id); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM admin_notification_action_states WHERE notification_id = ?`, id); err != nil {
 		return err
 	}
 	res, err := tx.ExecContext(ctx, `DELETE FROM admin_notifications WHERE id = ?`, id)
@@ -448,7 +869,12 @@ func (s *Store) FindBySource(ctx context.Context, source, sourceID string) (*Not
 		 FROM admin_notifications WHERE source = ? AND source_id = ?
 		 ORDER BY updated_at DESC, rowid DESC LIMIT 1`,
 		source, sourceID)
-	return scanNotification(row)
+	n, err := scanNotification(row)
+	if err != nil || n == nil {
+		return n, err
+	}
+	s.attachActionsAndStates(ctx, []*Notification{n}, "")
+	return n, nil
 }
 
 // UpdateFromCascade updates an existing notification with incoming cascade data.
@@ -494,7 +920,10 @@ func (s *Store) UpdateFromCascade(ctx context.Context, id string, incoming *Noti
 	if err != nil {
 		return err
 	}
-	return s.replaceAudiences(ctx, id, incoming.AudienceIDs)
+	if err := s.replaceAudiences(ctx, id, incoming.AudienceIDs); err != nil {
+		return err
+	}
+	return s.replaceActions(ctx, id, incoming.Actions)
 }
 
 // ExpirePublishedBefore marks all published notifications with expire_at <= t as expired.
@@ -521,14 +950,14 @@ func (s *Store) MarkRead(ctx context.Context, machineID, notificationID string) 
 }
 
 // MarkAllRead marks all published, non-expired, unread notifications as read for a machine.
-// Only marks notifications that the machine hasn't already read.
+// Selects only notification IDs (avoiding full content/locale scans) and inserts in one tx.
 func (s *Store) MarkAllRead(ctx context.Context, machineID string) error {
 	now := time.Now().UTC().Format(time.RFC3339)
-	notifications, err := s.queryUnreadForMachine(ctx, machineID, now, 0)
+	ids, err := s.queryUnreadIDsForMachine(ctx, machineID, now)
 	if err != nil {
 		return err
 	}
-	if len(notifications) == 0 {
+	if len(ids) == 0 {
 		return nil
 	}
 
@@ -544,19 +973,80 @@ func (s *Store) MarkAllRead(ctx context.Context, machineID string) error {
 	}
 	defer stmt.Close()
 
-	for _, n := range notifications {
-		if _, err := stmt.ExecContext(ctx, n.ID, machineID, now); err != nil {
+	for _, id := range ids {
+		if _, err := stmt.ExecContext(ctx, id, machineID, now); err != nil {
 			return err
 		}
 	}
 	return tx.Commit()
 }
 
+func (s *Store) queryUnreadIDsForMachine(ctx context.Context, machineID, now string) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT n.id
+		 FROM admin_notifications n
+		 JOIN machines m ON m.id = ?
+		 LEFT JOIN users u ON u.id = m.user_id
+		 LEFT JOIN admin_notification_reads r ON r.notification_id = n.id AND r.machine_id = ?
+		 WHERE n.status = 'published'
+		   AND (n.expire_at IS NULL OR n.expire_at > ?)
+		   AND r.notification_id IS NULL
+		   AND n.pinned = 0
+		   AND (
+		     n.audience_type = 'all'
+		     OR (n.audience_type = 'tenant' AND EXISTS (
+		       SELECT 1 FROM admin_notification_audiences a
+		       WHERE a.notification_id = n.id AND a.audience_id = COALESCE(NULLIF(u.tenant_id, ''), m.tenant_id)
+		     ))
+		     OR (n.audience_type = 'user' AND EXISTS (
+		       SELECT 1 FROM admin_notification_audiences a
+		       WHERE a.notification_id = n.id AND a.audience_id = m.user_id
+		     ))
+		     OR (n.audience_type = 'department' AND EXISTS (
+		       SELECT 1 FROM org_members om
+		       JOIN admin_notification_audiences a ON a.audience_id = om.department_id
+		       WHERE a.notification_id = n.id AND om.user_id = m.user_id
+		     ))
+		   )`,
+		machineID, machineID, now)
+	if err == nil {
+		defer rows.Close()
+		return scanStringColumn(rows)
+	}
+	// Fallback to existing full query for partial test schemas lacking org_members/users/machines.
+	notifications, fallbackErr := s.queryUnreadForMachine(ctx, machineID, now, 0)
+	if fallbackErr != nil {
+		return nil, fallbackErr
+	}
+	ids := make([]string, 0, len(notifications))
+	for _, n := range notifications {
+		ids = append(ids, n.ID)
+	}
+	return ids, nil
+}
+
 // GetUnreadForMachine returns up to 10 unread notifications targeted to the
 // authenticated machine's user/tenant, excluding expired and revoked items.
 func (s *Store) GetUnreadForMachine(ctx context.Context, machineID string) ([]*Notification, error) {
+	return s.GetUnreadForMachineLimit(ctx, machineID, 10)
+}
+
+// GetUnreadForMachineLimit returns up to limit unread notifications for a machine
+// with declarative actions and per-user action states batch-attached.
+func (s *Store) GetUnreadForMachineLimit(ctx context.Context, machineID string, limit int) ([]*Notification, error) {
+	if limit <= 0 {
+		limit = 10
+	}
 	now := time.Now().UTC().Format(time.RFC3339)
-	return s.queryUnreadForMachine(ctx, machineID, now, 10)
+	items, err := s.queryUnreadForMachine(ctx, machineID, now, limit)
+	if err != nil {
+		return nil, err
+	}
+	if len(items) > 0 {
+		userID := s.MachineUserID(ctx, machineID)
+		s.attachActionsAndStates(ctx, items, actionActorKey(userID, machineID))
+	}
+	return items, nil
 }
 
 func (s *Store) queryUnreadForMachine(ctx context.Context, machineID, now string, limit int) ([]*Notification, error) {
@@ -608,7 +1098,7 @@ func (s *Store) queryUnreadForMachineWithDepartments(ctx context.Context, machin
 		       WHERE a.notification_id = n.id AND om.user_id = m.user_id
 		     ))
 		   )
-		 ORDER BY n.created_at DESC
+		 ORDER BY n.created_at DESC, n.rowid DESC
 		 `+limitSQL,
 		machineID, machineID, now)
 	if err != nil {
@@ -628,7 +1118,7 @@ func (s *Store) getUnreadForMachineLegacy(ctx context.Context, machineID, now st
 		   AND (n.expire_at IS NULL OR n.expire_at > ?)
 		   AND r.notification_id IS NULL
 		   AND n.pinned = 0
-		 ORDER BY n.created_at DESC
+		 ORDER BY n.created_at DESC, n.rowid DESC
 		 `+limitSQL,
 		machineID, now)
 	if err != nil {
@@ -663,7 +1153,7 @@ func (s *Store) getUnreadForMachineWithoutDepartments(ctx context.Context, machi
 		       WHERE a.notification_id = n.id AND a.audience_id = m.user_id
 		     ))
 		   )
-		 ORDER BY n.created_at DESC
+		 ORDER BY n.created_at DESC, n.rowid DESC
 		 `+limitSQL,
 		machineID, machineID, now)
 	if err != nil {
@@ -705,7 +1195,12 @@ func (s *Store) GetPinnedForMachine(ctx context.Context, machineID string) ([]*N
 	if err != nil {
 		return nil, err
 	}
-	return append(permanent, regular...), nil
+	combined := append(permanent, regular...)
+	if len(combined) > 0 {
+		userID := s.MachineUserID(ctx, machineID)
+		s.attachActionsAndStates(ctx, combined, actionActorKey(userID, machineID))
+	}
+	return combined, nil
 }
 
 func (s *Store) queryPinnedForMachine(ctx context.Context, machineID, now string, pinnedFilter string, limit int) ([]*Notification, error) {
@@ -752,7 +1247,7 @@ func (s *Store) queryPinnedForMachineWithDepartments(ctx context.Context, machin
 		       WHERE a.notification_id = n.id AND om.user_id = m.user_id
 		     ))
 		   )
-		 ORDER BY n.created_at DESC
+		 ORDER BY n.created_at DESC, n.rowid DESC
 		 `+unreadLimitSQL(limit),
 		machineID, now)
 	if err != nil {
@@ -782,7 +1277,7 @@ func (s *Store) queryPinnedForMachineWithoutDepartments(ctx context.Context, mac
 		       WHERE a.notification_id = n.id AND a.audience_id = m.user_id
 		     ))
 		   )
-		 ORDER BY n.created_at DESC
+		 ORDER BY n.created_at DESC, n.rowid DESC
 		 `+unreadLimitSQL(limit),
 		machineID, now)
 	if err != nil {
@@ -799,7 +1294,7 @@ func (s *Store) queryPinnedForMachineLegacy(ctx context.Context, machineID, now,
 		 WHERE n.status = 'published'
 		   AND (n.expire_at IS NULL OR n.expire_at > ?)
 		   AND `+pinnedFilter+`
-		 ORDER BY n.created_at DESC
+		 ORDER BY n.created_at DESC, n.rowid DESC
 		 `+unreadLimitSQL(limit),
 		now)
 	if err != nil {
@@ -858,6 +1353,75 @@ func (s *Store) GetReadStats(ctx context.Context, notificationID string) (*ReadS
 		ReadCount: readCount,
 		ReadRate:  readRate,
 	}, nil
+}
+
+// GetReadStatsBatch computes delivery/read statistics for a slice of notifications
+// using a single GROUP BY read-count query and cached audience counts (eliminating N+1).
+func (s *Store) GetReadStatsBatch(ctx context.Context, notifications []*Notification) (map[string]*ReadStats, error) {
+	result := make(map[string]*ReadStats, len(notifications))
+	ids := make([]string, 0, len(notifications))
+	for _, n := range notifications {
+		if n != nil && n.ID != "" {
+			ids = append(ids, n.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return result, nil
+	}
+
+	readCounts := make(map[string]int, len(ids))
+	q, args := buildInQuery(
+		`SELECT notification_id, COUNT(*) FROM admin_notification_reads WHERE notification_id IN (%s) GROUP BY notification_id`,
+		ids,
+	)
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var id string
+		var cnt int
+		if scanErr := rows.Scan(&id, &cnt); scanErr == nil {
+			readCounts[id] = cnt
+		}
+	}
+	_ = rows.Close()
+
+	// Cache AudienceAll user count so multiple all-audience rows on one page query once.
+	var (
+		allCountKnown bool
+		allCount      int
+	)
+	for _, n := range notifications {
+		if n == nil || n.ID == "" {
+			continue
+		}
+		var totalPush int
+		if n.AudienceType == AudienceAll && allCountKnown {
+			totalPush = allCount
+		} else {
+			cnt, cntErr := s.CountAudienceUsers(ctx, n)
+			if cntErr != nil {
+				continue
+			}
+			totalPush = cnt
+			if n.AudienceType == AudienceAll {
+				allCount = cnt
+				allCountKnown = true
+			}
+		}
+		rc := readCounts[n.ID]
+		var rate float64
+		if totalPush > 0 {
+			rate = float64(rc) / float64(totalPush)
+		}
+		result[n.ID] = &ReadStats{
+			TotalPush: totalPush,
+			ReadCount: rc,
+			ReadRate:  rate,
+		}
+	}
+	return result, nil
 }
 
 // ---------------------------------------------------------------------------

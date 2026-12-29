@@ -1,7 +1,11 @@
 package httpapi
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -41,13 +45,14 @@ type createNotificationRequest struct {
 	// must be decoded here: this DTO is separate from notification.CreateRequest,
 	// and encoding/json drops fields it does not know. An omitted repeat still
 	// means once, which the service applies.
-	DisplayRepeat string   `json:"display_repeat"`
-	DisplayCycle  string   `json:"display_cycle"`
-	DisplayLimit  int      `json:"display_limit"`
-	SourceLang    string   `json:"source_lang"`
-	TargetLangs   []string `json:"target_langs"`
-	PublishAt     *string  `json:"publish_at,omitempty"`
-	ExpireAt      *string  `json:"expire_at,omitempty"`
+	DisplayRepeat string                            `json:"display_repeat"`
+	DisplayCycle  string                            `json:"display_cycle"`
+	DisplayLimit  int                               `json:"display_limit"`
+	SourceLang    string                            `json:"source_lang"`
+	TargetLangs   []string                          `json:"target_langs"`
+	Actions       []notification.NotificationAction `json:"actions,omitempty"`
+	PublishAt     *string                           `json:"publish_at,omitempty"`
+	ExpireAt      *string                           `json:"expire_at,omitempty"`
 }
 
 // HandleCreateNotification handles POST /api/v1/admin/notifications.
@@ -105,6 +110,7 @@ func (h *NotificationHandler) HandleCreateNotification(w http.ResponseWriter, r 
 		DisplayLimit:  req.DisplayLimit,
 		SourceLang:    req.SourceLang,
 		TargetLangs:   req.TargetLangs,
+		Actions:       req.Actions,
 		CreatedBy:     createdBy,
 		PublishAt:     publishAt,
 		ExpireAt:      expireAt,
@@ -171,21 +177,8 @@ func (h *NotificationHandler) HandleListNotifications(w http.ResponseWriter, r *
 		Category: category,
 		Offset:   offset,
 		Limit:    limit,
-		// The admin console manages admin-created notices. Share delivery rows
-		// are raised by the companion module and must stay out of that list.
-		ExcludeSources: []string{
-			notification.SourceCompanionGroupInvite,
-			notification.SourceCompanionShare,
-			notification.SourceCompanionGroupDigest,
-			notification.SourceCompanionHostTransfer,
-			notification.SourceCompanionHostTransferNotice,
-			notification.SourceRemoteControlInvite,
-			notification.SourceRemoteControlNotice,
-			notification.SourceRemoteControlResult,
-			notification.SourceBotCollabInvite,
-			notification.SourceBotCollabResult,
-			notification.SourceBotCollabMessage,
-		},
+		// The admin console manages admin-created notices only.
+		ExcludeSources: notification.SubsystemSources,
 	}
 
 	notifications, err := h.svc.ListNotifications(r.Context(), filter)
@@ -202,23 +195,25 @@ func (h *NotificationHandler) HandleListNotifications(w http.ResponseWriter, r *
 		return
 	}
 
-	// Collect notification IDs for batched read stats query.
+	// Batch read stats for all published notifications on this page (eliminates N+1 queries).
 	type notificationWithStats struct {
 		*notification.Notification
 		Stats *notification.ReadStats `json:"stats,omitempty"`
 	}
 
+	published := make([]*notification.Notification, 0, len(notifications))
+	for _, n := range notifications {
+		if n != nil && n.Status == notification.StatusPublished {
+			published = append(published, n)
+		}
+	}
+	statsByID, _ := h.svc.GetReadStatsBatch(r.Context(), published)
+
 	items := make([]notificationWithStats, 0, len(notifications))
 	for _, n := range notifications {
 		item := notificationWithStats{Notification: n}
-		// GetReadStats per notification is acceptable for admin list (typically
-		// small page sizes 10-50). A batched query could optimize further but
-		// adds complexity for marginal gain on admin-only endpoints.
-		if n.Status == notification.StatusPublished {
-			stats, err := h.svc.GetReadStats(r.Context(), n.ID)
-			if err == nil {
-				item.Stats = stats
-			}
+		if n.Status == notification.StatusPublished && statsByID != nil {
+			item.Stats = statsByID[n.ID]
 		}
 		items = append(items, item)
 	}
@@ -323,6 +318,8 @@ func (h *NotificationHandler) HandleDeleteNotification(w http.ResponseWriter, r 
 // ---------------------------------------------------------------------------
 
 // HandleUnread handles GET /api/v1/notifications/unread.
+// Supports weak ETag / If-None-Match (HTTP 304 Not Modified) to minimize
+// bandwidth and client JSON decoding on periodic fallback syncs.
 func (h *NotificationHandler) HandleUnread(w http.ResponseWriter, r *http.Request) {
 	machineID := MachineIDFromContext(r.Context())
 	if machineID == "" {
@@ -332,7 +329,7 @@ func (h *NotificationHandler) HandleUnread(w http.ResponseWriter, r *http.Reques
 
 	limit := 10
 	if l := r.URL.Query().Get("limit"); l != "" {
-		if v, err := strconv.Atoi(l); err == nil && v > 0 && v <= 10 {
+		if v, err := strconv.Atoi(l); err == nil && v > 0 && v <= 30 {
 			limit = v
 		}
 	}
@@ -342,8 +339,11 @@ func (h *NotificationHandler) HandleUnread(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusInternalServerError, "NOTIFICATION_UNREAD_FAILED", err.Error())
 		return
 	}
+	if notifications == nil {
+		notifications = []notification.ClientNotification{}
+	}
 
-	writeJSON(w, http.StatusOK, notifications)
+	writeJSONWithETag(w, r, http.StatusOK, notifications)
 }
 
 // ---------------------------------------------------------------------------
@@ -352,7 +352,7 @@ func (h *NotificationHandler) HandleUnread(w http.ResponseWriter, r *http.Reques
 
 // HandlePinned handles GET /api/v1/notifications/pinned. It returns the
 // permanent pin first, then the latest regular pinned messages, so the GUI
-// banner can play them left to right.
+// banner can play them left to right. Supports ETag / If-None-Match (304).
 func (h *NotificationHandler) HandlePinned(w http.ResponseWriter, r *http.Request) {
 	machineID := MachineIDFromContext(r.Context())
 	if machineID == "" {
@@ -370,9 +370,75 @@ func (h *NotificationHandler) HandlePinned(w http.ResponseWriter, r *http.Reques
 		notifications = []notification.ClientNotification{}
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{
+	writeJSONWithETag(w, r, http.StatusOK, map[string]any{
 		"ok":    true,
 		"items": notifications,
+	})
+}
+
+// ---------------------------------------------------------------------------
+// POST /api/v1/notifications/{id}/actions/{action_id} — Execute action (machine auth)
+// ---------------------------------------------------------------------------
+
+type executeNotificationActionRequest struct {
+	Params map[string]any `json:"params,omitempty"`
+}
+
+// HandleExecuteAction handles POST /api/v1/notifications/{id}/actions/{action_id}.
+// This provides a single, uniform cross-client endpoint for executing any
+// declarative notification action and broadcasting its settled state to all
+// connected clients of the user.
+func (h *NotificationHandler) HandleExecuteAction(w http.ResponseWriter, r *http.Request) {
+	machineID := MachineIDFromContext(r.Context())
+	if machineID == "" {
+		writeError(w, http.StatusUnauthorized, "MACHINE_UNAUTHORIZED", "machine auth required")
+		return
+	}
+
+	id := strings.TrimSpace(r.PathValue("id"))
+	actionID := strings.TrimSpace(r.PathValue("action_id"))
+	if id == "" {
+		writeError(w, http.StatusBadRequest, "NOTIFICATION_ID_REQUIRED", "notification id is required")
+		return
+	}
+	if actionID == "" {
+		writeError(w, http.StatusBadRequest, "ACTION_ID_REQUIRED", "action id is required")
+		return
+	}
+
+	var req executeNotificationActionRequest
+	if r.Body != nil {
+		r.Body = http.MaxBytesReader(w, r.Body, 256<<10)
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err != io.EOF {
+			writeError(w, http.StatusBadRequest, "INVALID_JSON", "invalid request body: "+err.Error())
+			return
+		}
+	}
+
+	result, err := h.svc.ExecuteAction(r.Context(), machineID, id, actionID, req.Params)
+	if err != nil {
+		msg := err.Error()
+		switch {
+		case errors.Is(err, notification.ErrNotificationForbidden):
+			writeError(w, http.StatusForbidden, "NOTIFICATION_FORBIDDEN", msg)
+		case strings.Contains(msg, "not found"):
+			writeError(w, http.StatusNotFound, "NOTIFICATION_NOT_FOUND", msg)
+		case strings.Contains(msg, "unknown action") || strings.Contains(msg, "is required"):
+			writeError(w, http.StatusBadRequest, "NOTIFICATION_ACTION_INVALID", msg)
+		case strings.Contains(msg, "no longer active") || strings.Contains(msg, "expired"):
+			writeError(w, http.StatusConflict, "NOTIFICATION_INACTIVE", msg)
+		default:
+			writeError(w, http.StatusInternalServerError, "NOTIFICATION_ACTION_FAILED", msg)
+		}
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":              true,
+		"notification_id": result.NotificationID,
+		"action_state":    result.ActionState,
+		"revoked":         result.Revoked,
+		"followup_target": result.FollowupTarget,
 	})
 }
 
@@ -477,9 +543,30 @@ func (h *NotificationHandler) HandleCascade(w http.ResponseWriter, r *http.Reque
 // Helpers
 // ---------------------------------------------------------------------------
 
+// writeJSONWithETag serializes v once, attaches a weak ETag header, and answers
+// HTTP 304 Not Modified when the client's If-None-Match matches.
+func writeJSONWithETag(w http.ResponseWriter, r *http.Request, status int, v any) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "ENCODE_FAILED", err.Error())
+		return
+	}
+	sum := sha256.Sum256(raw)
+	etag := `W/"` + hex.EncodeToString(sum[:12]) + `"`
+	w.Header().Set("ETag", etag)
+	w.Header().Set("Cache-Control", "no-cache")
+	if inm := strings.TrimSpace(r.Header.Get("If-None-Match")); inm != "" && (inm == etag || strings.TrimPrefix(inm, "W/") == strings.TrimPrefix(etag, "W/")) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = w.Write(raw)
+}
+
 // isNotificationValidationError checks whether the error is a service-layer
 // validation error (title/content/category/audience/priority constraints,
-// plus the pinned-card link/button constraints).
+// plus the pinned-card link/button and declarative action constraints).
 func isNotificationValidationError(err error) bool {
 	msg := err.Error()
 	return strings.Contains(msg, "is required") ||
@@ -491,5 +578,9 @@ func isNotificationValidationError(err error) bool {
 		strings.Contains(msg, "button_text") ||
 		strings.Contains(msg, "display_repeat") ||
 		strings.Contains(msg, "display_cycle") ||
-		strings.Contains(msg, "display_limit")
+		strings.Contains(msg, "display_limit") ||
+		strings.Contains(msg, "action ") ||
+		strings.Contains(msg, "action[") ||
+		strings.Contains(msg, "actions exceeds") ||
+		strings.Contains(msg, "duplicate action")
 }

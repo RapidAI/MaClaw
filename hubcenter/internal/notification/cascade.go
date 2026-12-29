@@ -45,9 +45,20 @@ func NewCascadeService(store Store) *CascadeService {
 // DispatchToHubs concurrently pushes a notification to all target Hub instances.
 // Each Hub's push result is recorded via store.RecordCascadeResult.
 // Concurrency is bounded to 10 goroutines to avoid resource exhaustion.
+// When the payload is identical across hubs (AudienceAll / AudienceHub), JSON is
+// serialized once up front rather than once per target Hub.
 func (c *CascadeService) DispatchToHubs(ctx context.Context, notif *Notification, targetHubs []HubEndpoint) error {
 	if len(targetHubs) == 0 {
 		return nil
+	}
+
+	var sharedBody []byte
+	if notif != nil && (notif.AudienceType == AudienceAll || notif.AudienceType == AudienceHub) {
+		if payloadNotif, err := cascadeNotificationForHub(notif, ""); err == nil {
+			if body, merr := json.Marshal(CascadeRequest{Notification: payloadNotif}); merr == nil {
+				sharedBody = body
+			}
+		}
 	}
 
 	const maxConcurrency = 10
@@ -60,7 +71,12 @@ func (c *CascadeService) DispatchToHubs(ctx context.Context, notif *Notification
 		go func(h HubEndpoint) {
 			defer wg.Done()
 			defer func() { <-sem }() // release semaphore
-			err := c.pushToHub(ctx, h, notif)
+			var err error
+			if sharedBody != nil {
+				err = c.postCascadeBody(ctx, h, sharedBody)
+			} else {
+				err = c.pushToHub(ctx, h, notif)
+			}
 			now := time.Now().UTC()
 			result := &CascadeResult{
 				NotificationID: notif.ID,
@@ -83,9 +99,18 @@ func (c *CascadeService) DispatchToHubs(ctx context.Context, notif *Notification
 
 // DispatchRevoke concurrently sends a revoke message to all target Hub instances.
 // Concurrency is bounded to 10 goroutines to avoid resource exhaustion.
+// The revoke JSON body is marshaled once and shared across all target Hubs.
 func (c *CascadeService) DispatchRevoke(ctx context.Context, notifID string, targetHubs []HubEndpoint) error {
 	if len(targetHubs) == 0 {
 		return nil
+	}
+
+	revokeBody, err := json.Marshal(CascadeRevokeRequest{
+		NotificationID: notifID,
+		Action:         "revoke",
+	})
+	if err != nil {
+		return fmt.Errorf("marshal revoke request: %w", err)
 	}
 
 	const maxConcurrency = 10
@@ -98,7 +123,7 @@ func (c *CascadeService) DispatchRevoke(ctx context.Context, notifID string, tar
 		go func(h HubEndpoint) {
 			defer wg.Done()
 			defer func() { <-sem }() // release semaphore
-			err := c.pushRevokeToHub(ctx, h, notifID)
+			err := c.postCascadeBody(ctx, h, revokeBody)
 			now := time.Now().UTC()
 			result := &CascadeResult{
 				NotificationID: notifID,
@@ -130,7 +155,10 @@ func (c *CascadeService) pushToHub(ctx context.Context, hub HubEndpoint, notif *
 	if err != nil {
 		return fmt.Errorf("marshal cascade request: %w", err)
 	}
+	return c.postCascadeBody(ctx, hub, body)
+}
 
+func (c *CascadeService) postCascadeBody(ctx context.Context, hub HubEndpoint, body []byte) error {
 	endpoint := trimTrailingSlash(hub.URL) + "/api/v1/notifications/cascade"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
@@ -206,30 +234,7 @@ func (c *CascadeService) pushRevokeToHub(ctx context.Context, hub HubEndpoint, n
 	if err != nil {
 		return fmt.Errorf("marshal revoke request: %w", err)
 	}
-
-	endpoint := trimTrailingSlash(hub.URL) + "/api/v1/notifications/cascade"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
-	if err != nil {
-		return fmt.Errorf("create request: %w", err)
-	}
-	req.Header.Set("Authorization", "Bearer "+hub.CascadeAuthToken)
-	req.Header.Set("Content-Type", "application/json")
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		if ctx.Err() != nil {
-			return &CascadeError{StatusCode: 0, Category: "timeout", Cause: err}
-		}
-		return &CascadeError{StatusCode: 0, Category: "error", Cause: err}
-	}
-	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64*1024))
-
-	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		return nil
-	}
-
-	return classifyHTTPError(resp.StatusCode)
+	return c.postCascadeBody(ctx, hub, body)
 }
 
 // CascadeError represents a classified cascade push failure.

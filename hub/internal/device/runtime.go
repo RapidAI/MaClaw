@@ -640,6 +640,79 @@ func (s *Service) sendDirect(machineID string, msg any) error {
 	return nil
 }
 
+// BroadcastOnlineRaw fans out one pre-serialized JSON frame to all currently online
+// machines in machineIDs using a single shared prepared WebSocket frame.
+// Offline machines are skipped without enqueuing into PendingMessages (suited for
+// push+pull subsystems such as notifications) and without per-machine logging or
+// repeated lock acquisitions.
+func (s *Service) BroadcastOnlineRaw(machineIDs []string, rawJSON []byte) int {
+	if s == nil || s.runtime == nil || len(machineIDs) == 0 || len(rawJSON) == 0 {
+		return 0
+	}
+	conns := make([]*ws.ConnContext, 0, len(machineIDs))
+	seen := make(map[string]struct{}, len(machineIDs))
+	s.runtime.mu.RLock()
+	for _, id := range machineIDs {
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		if conn := s.runtime.desktopsByMachine[id]; conn != nil && conn.Conn != nil {
+			conns = append(conns, conn)
+		}
+	}
+	s.runtime.mu.RUnlock()
+	if len(conns) == 0 {
+		return 0
+	}
+	framed := ws.NewPreparedRawMessage(rawJSON)
+	if framed == nil {
+		return 0
+	}
+
+	delivered := 0
+	for _, conn := range conns {
+		if conn.Send(framed) {
+			delivered++
+		}
+	}
+	return delivered
+}
+
+// BroadcastAllOnlineRaw fans out one pre-serialized JSON frame to every currently
+// connected desktop machine using a single shared prepared WebSocket frame.
+func (s *Service) BroadcastAllOnlineRaw(rawJSON []byte) int {
+	if s == nil || s.runtime == nil || len(rawJSON) == 0 {
+		return 0
+	}
+	s.runtime.mu.RLock()
+	conns := make([]*ws.ConnContext, 0, len(s.runtime.desktopsByMachine))
+	for _, conn := range s.runtime.desktopsByMachine {
+		if conn != nil && conn.Conn != nil {
+			conns = append(conns, conn)
+		}
+	}
+	s.runtime.mu.RUnlock()
+	if len(conns) == 0 {
+		return 0
+	}
+	framed := ws.NewPreparedRawMessage(rawJSON)
+	if framed == nil {
+		return 0
+	}
+
+	delivered := 0
+	for _, conn := range conns {
+		if conn.Send(framed) {
+			delivered++
+		}
+	}
+	return delivered
+}
+
 // GracefulCloseAll sends WebSocket close(1001, "server going away") to all
 // connected machines, signaling a planned shutdown (e.g., Hub redeployment).
 // Clients that receive close(1001) use fast reconnect (100ms backoff) instead

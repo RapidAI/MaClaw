@@ -66,12 +66,6 @@ func (a *App) handleNotificationPush(payload json.RawMessage) {
 		if push.Notification.Priority == "urgent" {
 			emitNotificationFrontendEvent(a, "notification:urgent-toast", push.Notification)
 		}
-		// A pinned message changes what the sidebar banner shows. The push
-		// payload itself is not enough (the banner caps at 1 permanent + 3
-		// latest), so re-pull the authoritative pinned list.
-		if push.Notification.Pinned {
-			go a.PullPinnedNotifications()
-		}
 
 	case "revoke":
 		if push.NotifID == "" {
@@ -79,7 +73,31 @@ func (a *App) handleNotificationPush(payload json.RawMessage) {
 		}
 		a.notifCache.Remove(push.NotifID)
 		emitNotificationFrontendEvent(a, "notification:revoke", push.NotifID)
-		// The revoke may target a pinned row; re-pull keeps the banner exact.
-		go a.PullPinnedNotifications()
+		// Only re-pull the pinned banner when the revoked notice was pinned (or
+		// is currently in the local pinned cache), avoiding an HTTP thundering
+		// herd across clients whenever a non-pinned invite/share is settled.
+		if push.Pinned || (a.pinnedNotifs != nil && a.pinnedNotifs.Contains(push.NotifID)) {
+			go a.PullPinnedNotifications()
+		}
+
+	case "update":
+		if push.NotifID == "" {
+			return
+		}
+		if updated, ok := a.notifCache.UpdateActionState(push.NotifID, push.ActionState, push.IsRead); ok {
+			emitNotificationFrontendEvent(a, "notification:update", updated)
+			a.publishNotificationCache()
+		}
+
+	case "read":
+		if push.NotifID == "" {
+			return
+		}
+		a.notifCache.MarkRead(push.NotifID)
+		a.publishNotificationCache()
+
+	case "read_all":
+		a.notifCache.MarkAllRead()
+		a.publishNotificationCache()
 	}
 }

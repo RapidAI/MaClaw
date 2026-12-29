@@ -2085,6 +2085,7 @@ func NewRouterWithReadDB(
 		mux.HandleFunc("GET /api/v1/notifications/pinned", machineAuth(notifHandler.HandlePinned))
 		mux.HandleFunc("POST /api/v1/notifications/{id}/read", machineAuth(notifHandler.HandleMarkRead))
 		mux.HandleFunc("POST /api/v1/notifications/read-all", machineAuth(notifHandler.HandleMarkAllRead))
+		mux.HandleFunc("POST /api/v1/notifications/{id}/actions/{action_id}", machineAuth(notifHandler.HandleExecuteAction))
 
 		// Cascade route: HubCenter uses the registered installation ID as a pre-shared token.
 		mux.HandleFunc("POST /api/v1/notifications/cascade", requireCascadeAuth(notifHandler.HandleCascade))

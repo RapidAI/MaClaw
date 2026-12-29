@@ -3,6 +3,7 @@ package guiapp
 import (
 	"encoding/json"
 	"errors"
+	"net/http"
 	"strings"
 	"testing"
 )
@@ -155,3 +156,124 @@ func TestReplaceUnreadNotificationsAnnouncesInvite(t *testing.T) {
 		t.Fatalf("notice %+v", (*notifs)[0])
 	}
 }
+
+func TestHandleNotificationPushActionUpdateAndCrossClientReadSync(t *testing.T) {
+	events := captureNotificationEvents(t)
+	app := &App{notifCache: newNotificationCache()}
+	app.notifCache.Add(&PushNotificationDTO{
+		ID:        "n-act",
+		Title:     "Approval needed",
+		Content:   "Please confirm",
+		Category:  "custom",
+		Priority:  "important",
+		CreatedAt: "2026-12-28T00:00:00Z",
+		Actions: []NotificationAction{
+			{ID: "approve", Label: "Approve", Style: "primary", Kind: "callback"},
+		},
+	})
+	app.notifCache.Add(&PushNotificationDTO{
+		ID:        "n-other",
+		Title:     "Other notice",
+		Content:   "FYI",
+		Category:  "system_announcement",
+		Priority:  "normal",
+		CreatedAt: "2026-12-28T00:01:00Z",
+	})
+
+	// Cross-client action update arrives.
+	updRaw, _ := json.Marshal(NotificationPushPayload{
+		Action:  "update",
+		NotifID: "n-act",
+		IsRead:  true,
+		ActionState: &NotificationActionState{
+			ActionID:      "approve",
+			Status:        "completed",
+			ResultMessage: "已批准",
+		},
+	})
+	app.handleNotificationPush(updRaw)
+
+	if app.GetUnreadCount() != 1 {
+		t.Fatalf("unread count after action update = %d, want 1", app.GetUnreadCount())
+	}
+	if len(*events) != 2 || (*events)[0].name != "notification:update" || (*events)[1].name != "notification:sync" {
+		t.Fatalf("events after update = %+v, want [notification:update, notification:sync]", *events)
+	}
+	updated, ok := (*events)[0].data[0].(ClientNotification)
+	if !ok || updated.ActionState == nil || updated.ActionState.ActionID != "approve" || updated.ActionState.ResultMessage != "已批准" || !updated.IsRead {
+		t.Fatalf("updated payload = %#v, want completed approve action state and is_read=true", (*events)[0].data)
+	}
+
+	// Cross-client read_all arrives.
+	readAllRaw, _ := json.Marshal(NotificationPushPayload{Action: "read_all"})
+	app.handleNotificationPush(readAllRaw)
+	if app.GetUnreadCount() != 0 {
+		t.Fatalf("unread count after read_all = %d, want 0", app.GetUnreadCount())
+	}
+	if len(*events) != 3 || (*events)[2].name != "notification:sync" {
+		t.Fatalf("events after read_all = %+v, want trailing notification:sync", *events)
+	}
+}
+
+func TestHandleNotificationPushReadSingleItemSyncsCache(t *testing.T) {
+	events := captureNotificationEvents(t)
+	app := &App{notifCache: newNotificationCache()}
+	app.notifCache.Add(&PushNotificationDTO{
+		ID:        "n-1",
+		Title:     "One",
+		Content:   "body",
+		Category:  "custom",
+		Priority:  "normal",
+		CreatedAt: "2026-12-28T00:00:00Z",
+	})
+
+	raw, _ := json.Marshal(NotificationPushPayload{Action: "read", NotifID: "n-1"})
+	app.handleNotificationPush(raw)
+
+	if app.GetUnreadCount() != 0 {
+		t.Fatalf("unread count after read = %d, want 0", app.GetUnreadCount())
+	}
+	if len(*events) != 1 || (*events)[0].name != "notification:sync" {
+		t.Fatalf("events after read = %+v, want notification:sync", *events)
+	}
+}
+
+func TestParseNotificationHubErrorMessage(t *testing.T) {
+	if got := parseNotificationHubErrorMessage(strings.NewReader(`{"code":"NOTIFICATION_FORBIDDEN","message":"远控邀请已过期"}`)); got != "远控邀请已过期" {
+		t.Fatalf("message = %q, want 远控邀请已过期", got)
+	}
+	if got := parseNotificationHubErrorMessage(strings.NewReader(`{"error":"access denied"}`)); got != "access denied" {
+		t.Fatalf("error = %q, want access denied", got)
+	}
+	if got := parseNotificationHubErrorMessage(strings.NewReader(`not-json`)); got != "" {
+		t.Fatalf("non-json = %q, want empty", got)
+	}
+}
+
+func TestNotifHTTPClientPreservesProxyAndCacheClearsETag(t *testing.T) {
+	tr, ok := notifHTTPClient.Transport.(*http.Transport)
+	if !ok || tr == nil {
+		t.Fatalf("expected *http.Transport on notifHTTPClient, got %T", notifHTTPClient.Transport)
+	}
+	if tr.Proxy == nil {
+		t.Fatal("notifHTTPClient.Transport.Proxy is nil; HTTP_PROXY support lost")
+	}
+
+	nc := newNotificationCache()
+	nc.setUnreadETag(`W/"v1"`)
+	nc.MarkRead("n-1")
+	if got := nc.getUnreadETag(); got != "" {
+		t.Fatalf("unreadETag after MarkRead = %q, want empty", got)
+	}
+	nc.setUnreadETag(`W/"v2"`)
+	nc.Remove("n-1")
+	if got := nc.getUnreadETag(); got != "" {
+		t.Fatalf("unreadETag after Remove = %q, want empty", got)
+	}
+	nc.setUnreadETag(`W/"v3"`)
+	nc.MarkAllRead()
+	if got := nc.getUnreadETag(); got != "" {
+		t.Fatalf("unreadETag after MarkAllRead = %q, want empty", got)
+	}
+}
+

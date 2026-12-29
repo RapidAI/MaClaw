@@ -2224,6 +2224,8 @@ export function LogFrontendDiagnostic(arg1:Record<string, any>):Promise<void>;
 
 export function MarkAllNotificationsRead():Promise<void>;
 
+export function ExecuteNotificationAction(arg1:string,arg2:string,arg3:Record<string,any>):Promise<any>;
+
 export function MarkNotificationRead(arg1:string):Promise<void>;
 
 export function MaterializeMobileDocumentOriginal(arg1:string):Promise<string>;

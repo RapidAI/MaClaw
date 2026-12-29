@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { BrowserOpenURL } from "../../../wailsjs/runtime";
@@ -7,9 +7,11 @@ import { companionHostTransferToken, companionShareToken, isCompanionGroupDigest
 import { localizeText } from "../../i18n";
 import { respondAgentShareRequest } from "../../utils/agentShareApi";
 import { pickNotificationText } from "../../i18n/notificationLocale";
-import { tailText } from "../../i18n/mnTail"
+import { tailText } from "../../i18n/mnTail";
 import { listBotCollabBots, respondBotCollabInvite, type BotCollabBotOption } from "./BotCollabInvites";
 import { BOT_COLLAB_MESSAGE_SOURCE, BOT_COLLAB_RESULT_SOURCE, openBotCollabChat } from "../bots/collab/botCollabChat";
+import { NotificationActionBar } from "./NotificationActionBar";
+import { isSpecializedActionSource, type NotificationActionSpec } from "./notificationActions";
 
 function noticeErrorText(err: unknown, fallback: string): string {
   const raw = err instanceof Error
@@ -31,6 +33,8 @@ export interface NotificationDetailProps {
   onBack: () => void;
   onClose?: () => void;
   lang?: string;
+  /** Unified cross-client action callback for declarative Hub actions. */
+  onNotificationAction?: (notificationId: string, action: NotificationActionSpec, params?: Record<string, unknown>) => Promise<unknown> | void;
   onGroupInviteAction?: (groupId: string, action: "accept" | "decline" | "ignore") => void;
   groupInviteBusy?: boolean;
   groupInviteHold?: string;
@@ -71,10 +75,9 @@ const REMARK_PLUGINS = [remarkGfm];
 // ---------------------------------------------------------------------------
 // NotificationDetail component
 //
-// Renders the full notification content as sanitized Markdown.
-// XSS protection: react-markdown without rehype-raw does NOT render raw HTML.
-// All HTML tags in the Markdown source are escaped (displayed as text), which
-// prevents script injection, iframe embedding, and on* event handler attacks.
+// Renders the full notification content as sanitized Markdown with a sticky
+// bottom action dock so confirmation/response controls stay immediately
+// accessible even on long notices.
 // ---------------------------------------------------------------------------
 
 export const NotificationDetail: React.FC<NotificationDetailProps> = React.memo(({
@@ -82,6 +85,7 @@ export const NotificationDetail: React.FC<NotificationDetailProps> = React.memo(
   onBack,
   onClose,
   lang,
+  onNotificationAction,
   onGroupInviteAction,
   groupInviteBusy = false,
   groupInviteHold = "",
@@ -99,7 +103,6 @@ export const NotificationDetail: React.FC<NotificationDetailProps> = React.memo(
   remoteControlError = "",
   remoteControlDecided = "",
 }) => {
-  const isZh = lang?.startsWith("zh");
   const catLabel = CATEGORY_LABELS[notification.category] || CATEGORY_LABELS.custom;
   const shareToken = companionShareToken(notification);
   const hostTransferToken = companionHostTransferToken(notification);
@@ -170,6 +173,8 @@ export const NotificationDetail: React.FC<NotificationDetailProps> = React.memo(
   const bodyText = (text.content || "").trim();
   const hasDistinctBody = Boolean(bodyText) && bodyText !== titleText;
 
+  const activeNotificationIdRef = useRef(notification.id);
+  activeNotificationIdRef.current = notification.id;
   const [agentShareBusy, setAgentShareBusy] = useState(false);
   const [agentShareDecided, setAgentShareDecided] = useState<string>("");
   const [agentShareError, setAgentShareError] = useState<string>("");
@@ -183,17 +188,49 @@ export const NotificationDetail: React.FC<NotificationDetailProps> = React.memo(
     : "";
   const handleAgentShareDecision = async (action: "accept" | "reject" | "ignore") => {
     if (!agentShareId || agentShareBusy) return;
+    const reqNotifId = notification.id;
     setAgentShareBusy(true);
     setAgentShareError("");
     try {
       await respondAgentShareRequest(agentShareId, action);
-      setAgentShareDecided(action);
+      if (activeNotificationIdRef.current === reqNotifId) {
+        setAgentShareDecided(action);
+      }
     } catch (err: any) {
-      setAgentShareError(err?.message || String(err));
+      if (activeNotificationIdRef.current === reqNotifId) {
+        setAgentShareError(err?.message || String(err));
+      }
     } finally {
-      setAgentShareBusy(false);
+      if (activeNotificationIdRef.current === reqNotifId) {
+        setAgentShareBusy(false);
+      }
     }
   };
+
+  const settledActionId = notification.action_state?.status === "completed" ? notification.action_state.action_id : "";
+  const effectiveRemoteDecided = remoteControlDecided || settledActionId;
+  const effectiveAgentShareDecided = agentShareDecided || settledActionId;
+
+  const hasDeclarativeActions = !isSpecializedActionSource(notification)
+    && ((notification.actions?.length ?? 0) > 0 || notification.action_state?.status === "completed");
+
+  const hasRemoteControlInvite = notification.source === "remote_control_invite" && Boolean(notification.source_id) && Boolean(onRemoteControl);
+  const hasRemoteControlNotice = notification.source === "remote_control_notice" && Boolean(notification.source_id) && Boolean(onRemoteControl);
+
+  const hasDockContent = Boolean(
+    botCollabChatOpenable
+    || (notification.groupInviteId && (onGroupInviteAction || groupInviteHold || groupInviteActionError.trim() || groupInviteError))
+    || botCollabInviteId
+    || (isGroupDigest && (onDigestOpen || shareOpenError.trim()))
+    || (shareToken && (onShareOpen || shareOpenError.trim()))
+    || (hostTransferToken && (onHostTransfer || hostTransferError.trim()))
+    || hasRemoteControlInvite
+    || hasRemoteControlNotice
+    || remoteControlError?.trim()
+    || agentShareId
+    || agentShareError.trim()
+    || hasDeclarativeActions,
+  );
 
   return (
     <div
@@ -203,41 +240,45 @@ export const NotificationDetail: React.FC<NotificationDetailProps> = React.memo(
       {/* Header with back button */}
       <div className="ndet-head">
         <button
+          type="button"
           data-testid="notification-detail-back"
           onClick={onBack}
           className="ndet-back"
           aria-label={localizeText(lang, "Back to list", "返回列表", "返回列表")}
         >
-          <span className="ndet-back-arrow" aria-hidden="true">←</span>
+          <svg className="ndet-back-arrow" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M10 3.5 5.5 8 10 12.5" />
+          </svg>
           <span>{localizeText(lang, "Back", "返回", "返回")}</span>
         </button>
         {onClose && (
           <button
+            type="button"
             data-testid="notification-detail-close"
             onClick={onClose}
             className="ndet-close"
             aria-label={localizeText(lang, "Close", "关闭", "關閉")}
           >
-            ×
+            <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+              <path d="M4 4l8 8M12 4l-8 8" />
+            </svg>
           </button>
         )}
       </div>
 
-      {/* Content area */}
+      {/* Scrollable reading area */}
       <div className="ndet-content">
         {/* Title */}
         <h3 className="ndet-title">
           {titleText}
         </h3>
 
-        {/* Meta row: category + date + priority */}
+        {/* Meta row: category + priority + date */}
         <div className="ndet-meta">
-          {/* Category pill */}
           <span className={`ndet-cat notification-cat--${notification.category}`}>
             {tailText(lang ?? "", catLabel.en, catLabel.zh)}
           </span>
 
-          {/* Priority badge */}
           {notification.priority !== "normal" && (
             <span className={`ndet-priority ndet-priority--${notification.priority}`}>
               {notification.priority === "urgent"
@@ -246,7 +287,6 @@ export const NotificationDetail: React.FC<NotificationDetailProps> = React.memo(
             </span>
           )}
 
-          {/* Date */}
           <span className="ndet-date">
             {formattedDate}
           </span>
@@ -276,265 +316,285 @@ export const NotificationDetail: React.FC<NotificationDetailProps> = React.memo(
             {localizeText(lang, "No additional details.", "没有更多正文。", "沒有更多正文。")}
           </div>
         ) : null}
-        {botCollabChatOpenable ? (
-          <div className="ndet-invite-actions" data-testid="notification-bot-collab-chat-actions">
-            <button
-              type="button"
-              className="ndet-invite-accept"
-              data-testid="notification-bot-collab-open-chat"
-              onClick={() => openBotCollabChat()}
-            >
-              {localizeText(lang, "Open collaboration chat", "打开协作会话", "開啟協作會話")}
-            </button>
-          </div>
-        ) : null}
-        {notification.groupInviteId && onGroupInviteAction ? (
-          <div className="ndet-invite-actions">
-            <button
-              type="button"
-              className="ndet-invite-accept"
-              data-testid="notification-group-invite-accept"
-              disabled={groupInviteBusy}
-              aria-busy={groupInviteBusy}
-              onClick={() => onGroupInviteAction(notification.groupInviteId || "", "accept")}
-            >
-              {localizeText(lang, "Accept", "接受", "接受")}
-            </button>
-            <button
-              type="button"
-              className="ndet-invite-decline"
-              data-testid="notification-group-invite-decline"
-              disabled={groupInviteBusy}
-              aria-busy={groupInviteBusy}
-              onClick={() => onGroupInviteAction(notification.groupInviteId || "", "decline")}
-            >
-              {localizeText(lang, "Decline", "拒绝", "拒絕")}
-            </button>
-            <button
-              type="button"
-              className="ndet-invite-ignore"
-              data-testid="notification-group-invite-ignore"
-              disabled={groupInviteBusy}
-              aria-busy={groupInviteBusy}
-              onClick={() => onGroupInviteAction(notification.groupInviteId || "", "ignore")}
-            >
-              {localizeText(lang, "Ignore", "忽略", "忽略")}
-            </button>
-          </div>
-        ) : null}
-        {notification.groupInviteId && groupInviteHold ? (
-          <p className="ndet-invite-note" data-testid="notification-group-invite-hold" role="status">{groupInviteHold}</p>
-        ) : null}
-        {notification.groupInviteId && groupInviteActionError.trim() ? (
-          <p className="ndet-invite-error" data-testid="notification-group-invite-action-error" role="status">{groupInviteActionError.trim()}</p>
-        ) : null}
-        {notification.groupInviteId && groupInviteError ? (
-          <p className="ndet-invite-error" data-testid="notification-group-invite-error" role="status">{groupInviteError}</p>
-        ) : null}
-        {botCollabInviteId ? (
-          <div className="ndet-invite-actions" data-testid="notification-bot-collab-actions">
-            {!collabPickerOpen && !collabDecided ? (
-              <>
-                <button
-                  type="button"
-                  className="ndet-invite-accept"
-                  data-testid="notification-bot-collab-accept"
-                  disabled={collabBusy}
-                  aria-busy={collabBusy}
-                  onClick={() => { void openBotCollabPicker(); }}
-                >
-                  {localizeText(lang, "Accept", "接受", "接受")}
-                </button>
-                <button
-                  type="button"
-                  className="ndet-invite-decline"
-                  data-testid="notification-bot-collab-reject"
-                  disabled={collabBusy}
-                  onClick={() => { void decideBotCollab("reject"); }}
-                >
-                  {localizeText(lang, "Decline", "拒绝", "拒絕")}
-                </button>
-                <button
-                  type="button"
-                  className="ndet-invite-ignore"
-                  data-testid="notification-bot-collab-ignore"
-                  disabled={collabBusy}
-                  onClick={() => { void decideBotCollab("ignore"); }}
-                >
-                  {localizeText(lang, "Ignore", "忽略", "忽略")}
-                </button>
-              </>
-            ) : null}
-            {collabPickerOpen ? (
-              <div className="ndet-collab-picker" data-testid="notification-bot-collab-picker">
-                <p className="ndet-invite-note">
-                  {localizeText(lang, "Choose which MBots may collaborate:", "选择参与协作的 MBot：", "選擇參與協作的 MBot：")}
-                </p>
-                {collabBots.map((bot) => (
-                  <label key={bot.id} className="ndet-collab-bot-row">
-                    <input
-                      type="checkbox"
-                      checked={Boolean(collabPicked[bot.id])}
-                      onChange={(event) => {
-                        const checked = event.target.checked;
-                        setCollabPicked((prev) => ({ ...prev, [bot.id]: checked }));
-                      }}
-                    />
-                    <span>{bot.name}</span>
-                  </label>
-                ))}
-                <div className="ndet-invite-actions">
+      </div>
+
+      {/* Sticky bottom action dock — keeps decision controls immediately reachable */}
+      {hasDockContent ? (
+        <div className="ndet-action-dock" data-testid="notification-detail-action-dock">
+          {botCollabChatOpenable ? (
+            <div className="ndet-invite-actions" data-testid="notification-bot-collab-chat-actions">
+              <button
+                type="button"
+                className="ndet-invite-accept"
+                data-testid="notification-bot-collab-open-chat"
+                onClick={() => openBotCollabChat()}
+              >
+                {localizeText(lang, "Open collaboration chat", "打开协作会话", "開啟協作會話")}
+              </button>
+            </div>
+          ) : null}
+          {notification.groupInviteId && onGroupInviteAction ? (
+            <div className="ndet-invite-actions">
+              <button
+                type="button"
+                className="ndet-invite-accept"
+                data-testid="notification-group-invite-accept"
+                disabled={groupInviteBusy}
+                aria-busy={groupInviteBusy}
+                onClick={() => onGroupInviteAction(notification.groupInviteId || "", "accept")}
+              >
+                {localizeText(lang, "Accept", "接受", "接受")}
+              </button>
+              <button
+                type="button"
+                className="ndet-invite-decline"
+                data-testid="notification-group-invite-decline"
+                disabled={groupInviteBusy}
+                aria-busy={groupInviteBusy}
+                onClick={() => onGroupInviteAction(notification.groupInviteId || "", "decline")}
+              >
+                {localizeText(lang, "Decline", "拒绝", "拒絕")}
+              </button>
+              <button
+                type="button"
+                className="ndet-invite-ignore"
+                data-testid="notification-group-invite-ignore"
+                disabled={groupInviteBusy}
+                aria-busy={groupInviteBusy}
+                onClick={() => onGroupInviteAction(notification.groupInviteId || "", "ignore")}
+              >
+                {localizeText(lang, "Ignore", "忽略", "忽略")}
+              </button>
+            </div>
+          ) : null}
+          {notification.groupInviteId && groupInviteHold ? (
+            <p className="ndet-invite-note" data-testid="notification-group-invite-hold" role="status">{groupInviteHold}</p>
+          ) : null}
+          {notification.groupInviteId && groupInviteActionError.trim() ? (
+            <p className="ndet-invite-error" data-testid="notification-group-invite-action-error" role="status">{groupInviteActionError.trim()}</p>
+          ) : null}
+          {notification.groupInviteId && groupInviteError ? (
+            <p className="ndet-invite-error" data-testid="notification-group-invite-error" role="status">{groupInviteError}</p>
+          ) : null}
+          {botCollabInviteId ? (
+            <div className="ndet-invite-actions" data-testid="notification-bot-collab-actions">
+              {!collabPickerOpen && !collabDecided ? (
+                <>
                   <button
                     type="button"
                     className="ndet-invite-accept"
-                    data-testid="notification-bot-collab-confirm"
+                    data-testid="notification-bot-collab-accept"
                     disabled={collabBusy}
-                    onClick={confirmBotCollab}
+                    aria-busy={collabBusy}
+                    onClick={() => { void openBotCollabPicker(); }}
                   >
-                    {localizeText(lang, "Confirm", "确认协作", "確認協作")}
+                    {localizeText(lang, "Accept", "接受", "接受")}
+                  </button>
+                  <button
+                    type="button"
+                    className="ndet-invite-decline"
+                    data-testid="notification-bot-collab-reject"
+                    disabled={collabBusy}
+                    onClick={() => { void decideBotCollab("reject"); }}
+                  >
+                    {localizeText(lang, "Decline", "拒绝", "拒絕")}
                   </button>
                   <button
                     type="button"
                     className="ndet-invite-ignore"
+                    data-testid="notification-bot-collab-ignore"
                     disabled={collabBusy}
-                    onClick={() => { setCollabPickerOpen(false); setCollabError(""); }}
+                    onClick={() => { void decideBotCollab("ignore"); }}
                   >
-                    {localizeText(lang, "Cancel", "取消", "取消")}
+                    {localizeText(lang, "Ignore", "忽略", "忽略")}
                   </button>
+                </>
+              ) : null}
+              {collabPickerOpen ? (
+                <div className="ndet-collab-picker" data-testid="notification-bot-collab-picker">
+                  <p className="ndet-invite-note">
+                    {localizeText(lang, "Choose which MBots may collaborate:", "选择参与协作的 MBot：", "選擇參與協作的 MBot：")}
+                  </p>
+                  <div className="ndet-collab-bot-list">
+                    {collabBots.map((bot) => (
+                      <label key={bot.id} className="ndet-collab-bot-row">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(collabPicked[bot.id])}
+                          onChange={(event) => {
+                            const checked = event.target.checked;
+                            setCollabPicked((prev) => ({ ...prev, [bot.id]: checked }));
+                          }}
+                        />
+                        <span>{bot.name}</span>
+                      </label>
+                    ))}
+                  </div>
+                  <div className="ndet-invite-actions">
+                    <button
+                      type="button"
+                      className="ndet-invite-accept"
+                      data-testid="notification-bot-collab-confirm"
+                      disabled={collabBusy}
+                      onClick={confirmBotCollab}
+                    >
+                      {localizeText(lang, "Confirm", "确认协作", "確認協作")}
+                    </button>
+                    <button
+                      type="button"
+                      className="ndet-invite-ignore"
+                      disabled={collabBusy}
+                      onClick={() => { setCollabPickerOpen(false); setCollabError(""); }}
+                    >
+                      {localizeText(lang, "Cancel", "取消", "取消")}
+                    </button>
+                  </div>
                 </div>
-              </div>
-            ) : null}
-            {collabDecided ? (
-              <p className="ndet-invite-note" data-testid="notification-bot-collab-decided" role="status">
-                {collabDecided === "accept"
-                  ? localizeText(lang, "Collaboration accepted", "已接受协作", "已接受協作")
-                  : collabDecided === "reject"
-                    ? localizeText(lang, "Invitation declined", "已拒绝协作邀请", "已拒絕協作邀請")
-                    : localizeText(lang, "Invitation ignored", "已忽略协作邀请", "已忽略協作邀請")}
+              ) : null}
+              {collabDecided ? (
+                <p className="ndet-invite-decided" data-testid="notification-bot-collab-decided" role="status">
+                  {collabDecided === "accept"
+                    ? localizeText(lang, "Collaboration accepted", "已接受协作", "已接受協作")
+                    : collabDecided === "reject"
+                      ? localizeText(lang, "Invitation declined", "已拒绝协作邀请", "已拒絕協作邀請")
+                      : localizeText(lang, "Invitation ignored", "已忽略协作邀请", "已忽略協作邀請")}
+                </p>
+              ) : null}
+              {collabError ? (
+                <p className="ndet-invite-error" data-testid="notification-bot-collab-error" role="status">{collabError}</p>
+              ) : null}
+            </div>
+          ) : null}
+          {isGroupDigest && onDigestOpen ? (
+            <div className="ndet-invite-actions">
+              <button
+                type="button"
+                className="ndet-invite-accept"
+                data-testid="notification-digest-open"
+                disabled={shareOpenBusy}
+                aria-busy={shareOpenBusy}
+                onClick={() => onDigestOpen?.()}
+              >
+                {shareOpenBusy
+                  ? localizeText(lang, "Opening…", "打开中…", "開啟中…")
+                  : localizeText(lang, "Confirm", "确认", "確認")}
+              </button>
+            </div>
+          ) : null}
+          {isGroupDigest && shareOpenError.trim() ? (
+            <p className="ndet-invite-error" data-testid="notification-share-error" role="alert">{shareOpenError.trim()}</p>
+          ) : null}
+          {shareToken && onShareOpen ? (
+            <div className="ndet-invite-actions">
+              <button
+                type="button"
+                className="ndet-invite-accept"
+                data-testid="notification-share-open"
+                disabled={shareOpenBusy}
+                aria-busy={shareOpenBusy}
+                onClick={() => onShareOpen?.(shareToken)}
+              >
+                {shareOpenBusy
+                  ? localizeText(lang, "Opening…", "打开中…", "開啟中…")
+                  : localizeText(lang, "Open", "打开", "開啟")}
+              </button>
+            </div>
+          ) : null}
+          {shareToken && shareOpenError.trim() ? (
+            <p className="ndet-invite-error" data-testid="notification-share-error" role="alert">{shareOpenError.trim()}</p>
+          ) : null}
+          {hostTransferToken && onHostTransfer ? (
+            <div className="ndet-invite-actions">
+              <button
+                type="button"
+                className="ndet-invite-accept"
+                data-testid="notification-host-transfer-accept"
+                disabled={hostTransferBusy}
+                aria-busy={hostTransferBusy}
+                onClick={() => onHostTransfer(hostTransferToken, "accept")}
+              >
+                {localizeText(lang, "Accept", "接受", "接受")}
+              </button>
+              <button
+                type="button"
+                className="ndet-invite-decline"
+                data-testid="notification-host-transfer-decline"
+                disabled={hostTransferBusy}
+                aria-busy={hostTransferBusy}
+                onClick={() => onHostTransfer(hostTransferToken, "decline")}
+              >
+                {localizeText(lang, "Decline", "拒绝", "拒絕")}
+              </button>
+            </div>
+          ) : null}
+          {hostTransferToken && hostTransferError.trim() ? (
+            <p className="ndet-invite-error" data-testid="notification-host-transfer-error" role="alert">{hostTransferError.trim()}</p>
+          ) : null}
+          {hasRemoteControlInvite && onRemoteControl ? (
+            effectiveRemoteDecided ? (
+              <p className="ndet-invite-decided" data-testid="notification-remote-decided" role="status">
+                {effectiveRemoteDecided === "accept"
+                  ? localizeText(lang, "Accepted", "已接受", "已接受")
+                  : effectiveRemoteDecided === "decline" || effectiveRemoteDecided === "reject"
+                    ? localizeText(lang, "Declined", "已拒绝", "已拒絕")
+                    : localizeText(lang, "Ignored", "已忽略", "已忽略")}
               </p>
-            ) : null}
-            {collabError ? (
-              <p className="ndet-invite-error" data-testid="notification-bot-collab-error" role="status">{collabError}</p>
-            ) : null}
-          </div>
-        ) : null}
-        {isGroupDigest && onDigestOpen ? (
-          <div className="ndet-invite-actions">
-            <button
-              type="button"
-              className="ndet-invite-accept"
-              data-testid="notification-digest-open"
-              disabled={shareOpenBusy}
-              aria-busy={shareOpenBusy}
-              onClick={() => onDigestOpen?.()}
-            >
-              {shareOpenBusy
-                ? localizeText(lang, "Opening…", "打开中…", "開啟中…")
-                : localizeText(lang, "Confirm", "确认", "確認")}
-            </button>
-          </div>
-        ) : null}
-        {isGroupDigest && shareOpenError.trim() ? (
-          <p className="ndet-invite-error" data-testid="notification-share-error" role="alert">{shareOpenError.trim()}</p>
-        ) : null}
-        {shareToken && onShareOpen ? (
-          <div className="ndet-invite-actions">
-            <button
-              type="button"
-              className="ndet-invite-accept"
-              data-testid="notification-share-open"
-              disabled={shareOpenBusy}
-              aria-busy={shareOpenBusy}
-              onClick={() => onShareOpen?.(shareToken)}
-            >
-              {shareOpenBusy
-                ? localizeText(lang, "Opening…", "打开中…", "開啟中…")
-                : localizeText(lang, "Open", "打开", "開啟")}
-            </button>
-          </div>
-        ) : null}
-        {shareToken && shareOpenError.trim() ? (
-          <p className="ndet-invite-error" data-testid="notification-share-error" role="alert">{shareOpenError.trim()}</p>
-        ) : null}
-        {hostTransferToken && onHostTransfer ? (
-          <div className="ndet-invite-actions">
-            <button
-              type="button"
-              className="ndet-invite-accept"
-              data-testid="notification-host-transfer-accept"
-              disabled={hostTransferBusy}
-              aria-busy={hostTransferBusy}
-              onClick={() => onHostTransfer(hostTransferToken, "accept")}
-            >
-              {localizeText(lang, "Accept", "接受", "接受")}
-            </button>
-            <button
-              type="button"
-              className="ndet-invite-decline"
-              data-testid="notification-host-transfer-decline"
-              disabled={hostTransferBusy}
-              aria-busy={hostTransferBusy}
-              onClick={() => onHostTransfer(hostTransferToken, "decline")}
-            >
-              {localizeText(lang, "Decline", "拒绝", "拒絕")}
-            </button>
-          </div>
-        ) : null}
-        {hostTransferToken && hostTransferError.trim() ? (
-          <p className="ndet-invite-error" data-testid="notification-host-transfer-error" role="alert">{hostTransferError.trim()}</p>
-        ) : null}
-        {notification.source === "remote_control_invite" && notification.source_id && onRemoteControl ? (
-          remoteControlDecided ? (
-            <p className="ndet-invite-decided" data-testid="notification-remote-decided" role="status">
-              {remoteControlDecided === "accept"
-                ? localizeText(lang, "Accepted", "已接受", "已接受")
-                : remoteControlDecided === "decline"
-                  ? localizeText(lang, "Declined", "已拒绝", "已拒絕")
-                  : localizeText(lang, "Ignored", "已忽略", "已忽略")}
-            </p>
-          ) : (
-            <div className="ndet-invite-actions">
-              <button type="button" className="ndet-invite-accept" data-testid="notification-remote-accept" disabled={remoteControlBusy} onClick={() => onRemoteControl(notification.source_id || "", "accept")}>{localizeText(lang, "Accept", "接受", "接受")}</button>
-              <button type="button" className="ndet-invite-decline" data-testid="notification-remote-decline" disabled={remoteControlBusy} onClick={() => onRemoteControl(notification.source_id || "", "decline")}>{localizeText(lang, "Decline", "拒绝", "拒絕")}</button>
-              <button type="button" className="ndet-invite-ignore" data-testid="notification-remote-ignore" disabled={remoteControlBusy} onClick={() => onRemoteControl(notification.source_id || "", "ignore")}>{localizeText(lang, "Ignore", "忽略", "忽略")}</button>
-            </div>
-          )
-        ) : null}
-        {notification.source === "remote_control_notice" && notification.source_id && onRemoteControl ? (
-          remoteControlDecided ? (
-            <p className="ndet-invite-decided" data-testid="notification-remote-decided" role="status">
-              {localizeText(lang, "Remote control ended", "已结束远控", "已結束遠控")}
-            </p>
-          ) : (
-            <div className="ndet-invite-actions">
-              <button type="button" className="ndet-invite-decline" data-testid="notification-remote-end" disabled={remoteControlBusy} onClick={() => onRemoteControl(notification.source_id || "", "end")}>{localizeText(lang, "End remote control", "结束远控", "結束遠控")}</button>
-            </div>
-          )
-        ) : null}
-        {remoteControlError?.trim() ? (
-          <p className="ndet-invite-error" data-testid="notification-remote-error" role="alert">{remoteControlError.trim()}</p>
-        ) : null}
-        {agentShareId ? (
-          agentShareDecided ? (
-            <p className="ndet-invite-decided" data-testid="notification-agentshare-decided" role="status">
-              {agentShareDecided === "accept"
-                ? localizeText(lang, "Accepted — configure models in Settings → Agent Share", "已接受，请前往「设置 → Agent Share」配置本地服务商与模型", "已接受，請前往「設定 → Agent Share」配置本地服務商與模型")
-                : agentShareDecided === "reject"
-                  ? localizeText(lang, "Rejected", "已拒绝", "已拒絕")
-                  : localizeText(lang, "Ignored", "已忽略", "已忽略")}
-            </p>
-          ) : (
-            <div className="ndet-invite-actions">
-              <button type="button" className="ndet-invite-accept" data-testid="notification-agentshare-accept" disabled={agentShareBusy} onClick={() => { void handleAgentShareDecision("accept"); }}>{localizeText(lang, "Accept", "接受", "接受")}</button>
-              <button type="button" className="ndet-invite-decline" data-testid="notification-agentshare-reject" disabled={agentShareBusy} onClick={() => { void handleAgentShareDecision("reject"); }}>{localizeText(lang, "Reject", "拒绝", "拒絕")}</button>
-              <button type="button" className="ndet-invite-ignore" data-testid="notification-agentshare-ignore" disabled={agentShareBusy} onClick={() => { void handleAgentShareDecision("ignore"); }}>{localizeText(lang, "Ignore", "忽略", "忽略")}</button>
-            </div>
-          )
-        ) : null}
-        {agentShareError.trim() ? (
-          <p className="ndet-invite-error" data-testid="notification-agentshare-error" role="alert">{agentShareError.trim()}</p>
-        ) : null}
-      </div>
+            ) : (
+              <div className="ndet-invite-actions">
+                <button type="button" className="ndet-invite-accept" data-testid="notification-remote-accept" disabled={remoteControlBusy} onClick={() => onRemoteControl(notification.source_id || "", "accept")}>{localizeText(lang, "Accept", "接受", "接受")}</button>
+                <button type="button" className="ndet-invite-decline" data-testid="notification-remote-decline" disabled={remoteControlBusy} onClick={() => onRemoteControl(notification.source_id || "", "decline")}>{localizeText(lang, "Decline", "拒绝", "拒絕")}</button>
+                <button type="button" className="ndet-invite-ignore" data-testid="notification-remote-ignore" disabled={remoteControlBusy} onClick={() => onRemoteControl(notification.source_id || "", "ignore")}>{localizeText(lang, "Ignore", "忽略", "忽略")}</button>
+              </div>
+            )
+          ) : null}
+          {hasRemoteControlNotice && onRemoteControl ? (
+            effectiveRemoteDecided ? (
+              <p className="ndet-invite-decided" data-testid="notification-remote-decided" role="status">
+                {localizeText(lang, "Remote control ended", "已结束远控", "已結束遠控")}
+              </p>
+            ) : (
+              <div className="ndet-invite-actions">
+                <button type="button" className="ndet-invite-danger" data-testid="notification-remote-end" disabled={remoteControlBusy} onClick={() => onRemoteControl(notification.source_id || "", "end")}>{localizeText(lang, "End remote control", "结束远控", "結束遠控")}</button>
+              </div>
+            )
+          ) : null}
+          {remoteControlError?.trim() ? (
+            <p className="ndet-invite-error" data-testid="notification-remote-error" role="alert">{remoteControlError.trim()}</p>
+          ) : null}
+          {agentShareId ? (
+            effectiveAgentShareDecided ? (
+              <p className="ndet-invite-decided" data-testid="notification-agentshare-decided" role="status">
+                {effectiveAgentShareDecided === "accept"
+                  ? localizeText(lang, "Accepted — configure models in Settings → Agent Share", "已接受，请前往「设置 → Agent Share」配置本地服务商与模型", "已接受，請前往「設定 → Agent Share」配置本地服務商與模型")
+                  : effectiveAgentShareDecided === "reject" || effectiveAgentShareDecided === "decline"
+                    ? localizeText(lang, "Rejected", "已拒绝", "已拒絕")
+                    : localizeText(lang, "Ignored", "已忽略", "已忽略")}
+              </p>
+            ) : (
+              <div className="ndet-invite-actions">
+                <button type="button" className="ndet-invite-accept" data-testid="notification-agentshare-accept" disabled={agentShareBusy} onClick={() => { void handleAgentShareDecision("accept"); }}>{localizeText(lang, "Accept", "接受", "接受")}</button>
+                <button type="button" className="ndet-invite-decline" data-testid="notification-agentshare-reject" disabled={agentShareBusy} onClick={() => { void handleAgentShareDecision("reject"); }}>{localizeText(lang, "Reject", "拒绝", "拒絕")}</button>
+                <button type="button" className="ndet-invite-ignore" data-testid="notification-agentshare-ignore" disabled={agentShareBusy} onClick={() => { void handleAgentShareDecision("ignore"); }}>{localizeText(lang, "Ignore", "忽略", "忽略")}</button>
+              </div>
+            )
+          ) : null}
+          {agentShareError.trim() ? (
+            <p className="ndet-invite-error" data-testid="notification-agentshare-error" role="alert">{agentShareError.trim()}</p>
+          ) : null}
+          {hasDeclarativeActions ? (
+            <NotificationActionBar
+              notificationId={notification.id}
+              actions={notification.actions ?? []}
+              actionState={notification.action_state}
+              lang={lang}
+              onExecute={async (action) => {
+                if (!onNotificationAction) return;
+                await onNotificationAction(notification.id, action);
+              }}
+            />
+          ) : null}
+        </div>
+      ) : null}
     </div>
   );
 });

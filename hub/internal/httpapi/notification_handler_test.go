@@ -249,3 +249,167 @@ func TestHandleCreateNotificationKeepsBannerSchedule(t *testing.T) {
 		t.Fatalf("invalid repeat: expected 400, got %d body=%s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestHandleExecuteActionEndToEnd(t *testing.T) {
+	handler, svc, _ := newNotificationHandlerTestService(t)
+	ctx := context.Background()
+
+	var invoked int
+	svc.RegisterActionHandler("http_action_test", func(_ context.Context, req notification.ActionExecutionRequest) (notification.ActionOutcome, error) {
+		invoked++
+		return notification.ActionOutcome{
+			ResultMessage: "已处理-" + req.Action.ID,
+		}, nil
+	})
+
+	n, err := svc.CreateNotification(ctx, notification.CreateRequest{
+		Title:        "HTTP Action Notice",
+		Content:      "Please confirm.",
+		Category:     notification.CategoryCustom,
+		Priority:     notification.PriorityImportant,
+		AudienceType: notification.AudienceAll,
+		Source:       "http_action_test",
+		SourceID:     "src-1",
+		Actions: []notification.NotificationAction{
+			{ID: "confirm", Label: "确认", Style: notification.ActionStylePrimary},
+			{ID: "cancel", Label: "取消", Style: notification.ActionStyleSecondary},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateNotification: %v", err)
+	}
+	if err := svc.PublishNotification(ctx, n.ID); err != nil {
+		t.Fatalf("PublishNotification: %v", err)
+	}
+
+	// Execute valid action.
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/notifications/"+n.ID+"/actions/confirm", strings.NewReader(`{"params":{"reason":"ok"}}`))
+	req.SetPathValue("id", n.ID)
+	req.SetPathValue("action_id", "confirm")
+	req = req.WithContext(context.WithValue(req.Context(), machineIDContextKey{}, "machine-001"))
+	req = req.WithContext(context.WithValue(req.Context(), machineUserIDContextKey{}, "user-001"))
+	rec := httptest.NewRecorder()
+	handler.HandleExecuteAction(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("HandleExecuteAction: expected 200, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Ok          bool                                  `json:"ok"`
+		ActionState *notification.NotificationActionState `json:"action_state"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode action response: %v", err)
+	}
+	if !resp.Ok || resp.ActionState == nil || resp.ActionState.ActionID != "confirm" || resp.ActionState.ResultMessage != "已处理-confirm" {
+		t.Fatalf("unexpected action response: %+v", resp)
+	}
+	if invoked != 1 {
+		t.Fatalf("invoked = %d, want 1", invoked)
+	}
+
+	// Unknown action returns 400.
+	reqBad := httptest.NewRequest(http.MethodPost, "/api/v1/notifications/"+n.ID+"/actions/unknown", nil)
+	reqBad.SetPathValue("id", n.ID)
+	reqBad.SetPathValue("action_id", "unknown")
+	reqBad = reqBad.WithContext(context.WithValue(reqBad.Context(), machineIDContextKey{}, "machine-001"))
+	reqBad = reqBad.WithContext(context.WithValue(reqBad.Context(), machineUserIDContextKey{}, "user-001"))
+	recBad := httptest.NewRecorder()
+	handler.HandleExecuteAction(recBad, reqBad)
+	if recBad.Code != http.StatusBadRequest {
+		t.Fatalf("unknown action: expected 400, got %d body=%s", recBad.Code, recBad.Body.String())
+	}
+}
+
+func TestHandleUnreadAndPinnedETagNotModified(t *testing.T) {
+	handler, svc, _ := newNotificationHandlerTestService(t)
+	ctx := context.Background()
+
+	n, err := svc.CreateNotification(ctx, notification.CreateRequest{
+		Title:        "ETag test notice",
+		Content:      "body",
+		Category:     notification.CategorySystemAnnouncement,
+		AudienceType: notification.AudienceAll,
+		Pinned:       true,
+	})
+	if err != nil {
+		t.Fatalf("CreateNotification: %v", err)
+	}
+	if err := svc.PublishNotification(ctx, n.ID); err != nil {
+		t.Fatalf("PublishNotification: %v", err)
+	}
+
+	// Unread first fetch -> 200 with ETag.
+	req1 := httptest.NewRequest(http.MethodGet, "/api/v1/notifications/unread", nil)
+	req1 = req1.WithContext(context.WithValue(req1.Context(), machineIDContextKey{}, "machine-etag"))
+	rec1 := httptest.NewRecorder()
+	handler.HandleUnread(rec1, req1)
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("unread first: expected 200, got %d", rec1.Code)
+	}
+	etag := rec1.Header().Get("ETag")
+	if etag == "" {
+		t.Fatal("unread first: missing ETag header")
+	}
+
+	// Unread second fetch with If-None-Match -> 304.
+	req2 := httptest.NewRequest(http.MethodGet, "/api/v1/notifications/unread", nil)
+	req2.Header.Set("If-None-Match", etag)
+	req2 = req2.WithContext(context.WithValue(req2.Context(), machineIDContextKey{}, "machine-etag"))
+	rec2 := httptest.NewRecorder()
+	handler.HandleUnread(rec2, req2)
+	if rec2.Code != http.StatusNotModified {
+		t.Fatalf("unread conditional: expected 304, got %d", rec2.Code)
+	}
+
+	// Pinned first fetch -> 200 with ETag, second fetch -> 304.
+	preq1 := httptest.NewRequest(http.MethodGet, "/api/v1/notifications/pinned", nil)
+	preq1 = preq1.WithContext(context.WithValue(preq1.Context(), machineIDContextKey{}, "machine-etag"))
+	prec1 := httptest.NewRecorder()
+	handler.HandlePinned(prec1, preq1)
+	if prec1.Code != http.StatusOK {
+		t.Fatalf("pinned first: expected 200, got %d", prec1.Code)
+	}
+	petag := prec1.Header().Get("ETag")
+	if petag == "" {
+		t.Fatal("pinned first: missing ETag header")
+	}
+	preq2 := httptest.NewRequest(http.MethodGet, "/api/v1/notifications/pinned", nil)
+	preq2.Header.Set("If-None-Match", petag)
+	preq2 = preq2.WithContext(context.WithValue(preq2.Context(), machineIDContextKey{}, "machine-etag"))
+	prec2 := httptest.NewRecorder()
+	handler.HandlePinned(prec2, preq2)
+	if prec2.Code != http.StatusNotModified {
+		t.Fatalf("pinned conditional: expected 304, got %d", prec2.Code)
+	}
+}
+
+func TestHandleExecuteActionForbiddenForUnauthorizedMachine(t *testing.T) {
+	handler, svc, _ := newNotificationHandlerTestService(t)
+	ctx := context.Background()
+
+	n, err := svc.CreateNotification(ctx, notification.CreateRequest{
+		Title:        "Private Notice",
+		Content:      "Only for user-alice",
+		Category:     notification.CategoryCustom,
+		AudienceType: notification.AudienceUser,
+		AudienceIDs:  []string{"user-alice"},
+		Actions:      []notification.NotificationAction{{ID: "confirm", Label: "确认", Style: notification.ActionStylePrimary}},
+	})
+	if err != nil {
+		t.Fatalf("CreateNotification: %v", err)
+	}
+	if err := svc.PublishNotification(ctx, n.ID); err != nil {
+		t.Fatalf("PublishNotification: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/notifications/"+n.ID+"/actions/confirm", nil)
+	req.SetPathValue("id", n.ID)
+	req.SetPathValue("action_id", "confirm")
+	req = req.WithContext(context.WithValue(req.Context(), machineIDContextKey{}, "machine-bob"))
+	rec := httptest.NewRecorder()
+	handler.HandleExecuteAction(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("unauthorized machine: expected 403, got %d body=%s", rec.Code, rec.Body.String())
+	}
+}
+

@@ -5,17 +5,38 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
 )
 
 // notifHTTPClient is a shared HTTP client for notification API calls with a
-// 30-second timeout. Using http.DefaultClient would hang indefinitely if the
-// Hub is unreachable.
-var notifHTTPClient = &http.Client{
-	Timeout: 30 * time.Second,
+// 30-second timeout and keep-alive connection pooling cloned from
+// http.DefaultTransport so proxy env vars, HTTP/2, and dial/TLS timeouts remain intact.
+var notifHTTPClient = newNotifHTTPClient()
+
+func newNotifHTTPClient() *http.Client {
+	tr, ok := http.DefaultTransport.(*http.Transport)
+	var cloned *http.Transport
+	if ok && tr != nil {
+		cloned = tr.Clone()
+	} else {
+		cloned = &http.Transport{
+			Proxy:               http.ProxyFromEnvironment,
+			ForceAttemptHTTP2:   true,
+			TLSHandshakeTimeout: 10 * time.Second,
+		}
+	}
+	cloned.MaxIdleConns = 16
+	cloned.MaxIdleConnsPerHost = 8
+	cloned.IdleConnTimeout = 90 * time.Second
+	return &http.Client{
+		Timeout:   30 * time.Second,
+		Transport: cloned,
+	}
 }
 
 var emitNotificationFrontendEvent = func(a *App, name string, data ...interface{}) {
@@ -23,6 +44,35 @@ var emitNotificationFrontendEvent = func(a *App, name string, data ...interface{
 		return
 	}
 	a.emitEvent(name, data...)
+}
+
+// NotificationAction describes a declarative cross-client interactive action on a notification.
+type NotificationAction struct {
+	ID          string `json:"id"`
+	Label       string `json:"label"`
+	Style       string `json:"style,omitempty"`
+	Kind        string `json:"kind,omitempty"`
+	Target      string `json:"target,omitempty"`
+	ConfirmText string `json:"confirm_text,omitempty"`
+	SortOrder   int    `json:"sort_order,omitempty"`
+}
+
+// NotificationActionState records the settled outcome of a notification action across clients.
+type NotificationActionState struct {
+	ActionID      string `json:"action_id"`
+	Status        string `json:"status"`
+	ResultMessage string `json:"result_message,omitempty"`
+	ActedBy       string `json:"acted_by,omitempty"`
+	ActedAt       string `json:"acted_at,omitempty"`
+}
+
+// NotificationActionResult is returned by ExecuteNotificationAction to the frontend.
+type NotificationActionResult struct {
+	Ok             bool                    `json:"ok"`
+	NotificationID string                  `json:"notification_id"`
+	ActionState    NotificationActionState `json:"action_state"`
+	Revoked        bool                    `json:"revoked,omitempty"`
+	FollowupTarget string                  `json:"followup_target,omitempty"`
 }
 
 // ClientNotification is the view returned to GUI clients for display.
@@ -43,16 +93,21 @@ type ClientNotification struct {
 	// SourceLang is the language the admin wrote. Locales holds that text
 	// plus the translations. The panel picks the current UI language at
 	// render time, so a language switch does not need another pull.
-	SourceLang string                            `json:"source_lang,omitempty"`
-	Locales    map[string]NotificationLocaleCopy `json:"locales,omitempty"`
+	SourceLang  string                            `json:"source_lang,omitempty"`
+	Locales     map[string]NotificationLocaleCopy `json:"locales,omitempty"`
+	Actions     []NotificationAction              `json:"actions,omitempty"`
+	ActionState *NotificationActionState          `json:"action_state,omitempty"`
 }
 
 // NotificationPushPayload is the payload for WebSocket notification.push envelope.
 // Mirrors hub/internal/notification.NotificationPushPayload.
 type NotificationPushPayload struct {
-	Action       string               `json:"action"`                    // "new" | "revoke"
-	Notification *PushNotificationDTO `json:"notification,omitempty"`    // action=new
-	NotifID      string               `json:"notification_id,omitempty"` // action=revoke
+	Action       string                   `json:"action"`                    // "new" | "revoke" | "update" | "read" | "read_all"
+	Notification *PushNotificationDTO     `json:"notification,omitempty"`    // action=new
+	NotifID      string                   `json:"notification_id,omitempty"` // action=revoke|update|read
+	Pinned       bool                     `json:"pinned,omitempty"`          // action=revoke
+	ActionState  *NotificationActionState `json:"action_state,omitempty"`    // action=update
+	IsRead       bool                     `json:"is_read,omitempty"`         // action=update|read
 }
 
 // PushNotificationDTO is the notification object received via WebSocket push.
@@ -65,11 +120,13 @@ type PushNotificationDTO struct {
 	CreatedAt string `json:"created_at"`
 	// Pinned marks a 置顶消息: the GUI shows it as a floating banner card
 	// above the sidebar status row, so the push must refresh that banner.
-	Pinned     bool                              `json:"pinned,omitempty"`
-	Source     string                            `json:"source,omitempty"`
-	SourceID   string                            `json:"source_id,omitempty"`
-	SourceLang string                            `json:"source_lang,omitempty"`
-	Locales    map[string]NotificationLocaleCopy `json:"locales,omitempty"`
+	Pinned      bool                              `json:"pinned,omitempty"`
+	Source      string                            `json:"source,omitempty"`
+	SourceID    string                            `json:"source_id,omitempty"`
+	SourceLang  string                            `json:"source_lang,omitempty"`
+	Locales     map[string]NotificationLocaleCopy `json:"locales,omitempty"`
+	Actions     []NotificationAction              `json:"actions,omitempty"`
+	ActionState *NotificationActionState          `json:"action_state,omitempty"`
 }
 
 // PinnedNotification is one 置顶消息 returned to the frontend banner. The Hub
@@ -115,6 +172,40 @@ type pinnedHubResponse struct {
 type pinnedCache struct {
 	mu    sync.RWMutex
 	items []PinnedNotification
+	etag  string
+}
+
+func (pc *pinnedCache) getETag() string {
+	if pc == nil {
+		return ""
+	}
+	pc.mu.RLock()
+	defer pc.mu.RUnlock()
+	return pc.etag
+}
+
+func (pc *pinnedCache) setETag(etag string) {
+	if pc == nil {
+		return
+	}
+	pc.mu.Lock()
+	pc.etag = etag
+	pc.mu.Unlock()
+}
+
+// Contains reports whether id is currently cached as a pinned notification.
+func (pc *pinnedCache) Contains(id string) bool {
+	if pc == nil || id == "" {
+		return false
+	}
+	pc.mu.RLock()
+	defer pc.mu.RUnlock()
+	for _, item := range pc.items {
+		if item.ID == id {
+			return true
+		}
+	}
+	return false
 }
 
 func (pc *pinnedCache) replace(items []PinnedNotification) (changed bool) {
@@ -187,9 +278,8 @@ func (a *App) GetPinnedNotifications() []PinnedNotification {
 
 // PullPinnedNotifications fetches the pinned list from the Hub and, when it
 // changed, publishes it to the frontend as notification:pinned. Called on
-// WebSocket reconnect and whenever a pinned push/revoke lands. The whole
-// fetch→replace→publish is serialized by pinnedPullMu so concurrent callers
-// cannot interleave an older response past a newer one.
+// WebSocket reconnect and whenever a pinned push/revoke lands. Uses ETag /
+// If-None-Match (304 Not Modified) and pinnedPullMu serialization.
 func (a *App) PullPinnedNotifications() error {
 	if a == nil || a.pinnedNotifs == nil {
 		return fmt.Errorf("notification system not initialized")
@@ -198,16 +288,23 @@ func (a *App) PullPinnedNotifications() error {
 	defer a.pinnedPullMu.Unlock()
 
 	var resp pinnedHubResponse
-	err := a.doNotificationHubRequest(
+	newETag, notModified, err := a.doNotificationHubRequestConditional(
 		context.Background(),
 		http.MethodGet,
 		"/api/v1/notifications/pinned",
 		nil,
+		a.pinnedNotifs.getETag(),
 		&resp,
 	)
 	if err != nil {
 		a.log("[notification] PullPinnedNotifications API failed: " + err.Error())
 		return err
+	}
+	if notModified {
+		return nil
+	}
+	if newETag != "" {
+		a.pinnedNotifs.setETag(newETag)
 	}
 	items := resp.Items
 	if items == nil {
@@ -247,8 +344,10 @@ type notificationCache struct {
 	// the next pull can put it back. readGen changes on every mark and forget
 	// so a list copied for the bell can be discarded when a click lands after
 	// the copy.
-	readGen  uint64
-	readMark map[string]struct{}
+	readGen    uint64
+	readMark   map[string]struct{}
+	unreadETag string
+	pullMu     sync.Mutex
 }
 
 func newNotificationCache() *notificationCache {
@@ -264,17 +363,19 @@ func (nc *notificationCache) Add(n *PushNotificationDTO) {
 		return
 	}
 	cn := ClientNotification{
-		ID:         n.ID,
-		Title:      n.Title,
-		Content:    n.Content,
-		Category:   n.Category,
-		Priority:   n.Priority,
-		IsRead:     false,
-		CreatedAt:  n.CreatedAt,
-		Source:     n.Source,
-		SourceID:   n.SourceID,
-		SourceLang: n.SourceLang,
-		Locales:    cloneNotificationLocales(n.Locales),
+		ID:          n.ID,
+		Title:       n.Title,
+		Content:     n.Content,
+		Category:    n.Category,
+		Priority:    n.Priority,
+		IsRead:      false,
+		CreatedAt:   n.CreatedAt,
+		Source:      n.Source,
+		SourceID:    n.SourceID,
+		SourceLang:  n.SourceLang,
+		Locales:     cloneNotificationLocales(n.Locales),
+		Actions:     cloneClientActions(n.Actions),
+		ActionState: cloneClientActionState(n.ActionState),
 	}
 	nc.mu.Lock()
 	defer nc.mu.Unlock()
@@ -282,6 +383,7 @@ func (nc *notificationCache) Add(n *PushNotificationDTO) {
 	// Deduplicate — if same ID already exists, remove old entry first.
 	// A push is a new delivery of this id, so an older local read does not hide it.
 	nc.clearReadMarkLocked(cn.ID)
+	nc.unreadETag = ""
 	for i, item := range nc.items {
 		if item.ID == cn.ID {
 			nc.items = append(nc.items[:i], nc.items[i+1:]...)
@@ -296,6 +398,54 @@ func (nc *notificationCache) Add(n *PushNotificationDTO) {
 	if len(nc.items) > notificationCacheCapacity {
 		nc.items = nc.items[:notificationCacheCapacity]
 	}
+}
+
+// UpdateActionState applies a cross-client action outcome (and optional read mark)
+// to a cached notification, returning the updated item and true if found.
+func (nc *notificationCache) UpdateActionState(id string, state *NotificationActionState, isRead bool) (ClientNotification, bool) {
+	if nc == nil || id == "" {
+		return ClientNotification{}, false
+	}
+	nc.mu.Lock()
+	defer nc.mu.Unlock()
+	nc.unreadETag = ""
+	if isRead {
+		nc.noteReadLocked(id)
+	}
+	for i := range nc.items {
+		if nc.items[i].ID == id {
+			if state != nil {
+				nc.items[i].ActionState = cloneClientActionState(state)
+			}
+			if isRead {
+				nc.items[i].IsRead = true
+			}
+			cp := nc.items[i]
+			cp.Locales = cloneNotificationLocales(cp.Locales)
+			cp.Actions = cloneClientActions(cp.Actions)
+			cp.ActionState = cloneClientActionState(cp.ActionState)
+			return cp, true
+		}
+	}
+	return ClientNotification{}, false
+}
+
+func (nc *notificationCache) getUnreadETag() string {
+	if nc == nil {
+		return ""
+	}
+	nc.mu.RLock()
+	defer nc.mu.RUnlock()
+	return nc.unreadETag
+}
+
+func (nc *notificationCache) setUnreadETag(etag string) {
+	if nc == nil {
+		return
+	}
+	nc.mu.Lock()
+	nc.unreadETag = etag
+	nc.mu.Unlock()
 }
 
 // AddClient inserts a ClientNotification directly (used when pulling from Hub).
@@ -323,6 +473,7 @@ func (nc *notificationCache) AddClient(cn ClientNotification) {
 func (nc *notificationCache) Remove(id string) {
 	nc.mu.Lock()
 	defer nc.mu.Unlock()
+	nc.unreadETag = ""
 	nc.clearReadMarkLocked(id)
 	for i, item := range nc.items {
 		if item.ID == id {
@@ -337,6 +488,7 @@ func (nc *notificationCache) Remove(id string) {
 func (nc *notificationCache) MarkRead(id string) {
 	nc.mu.Lock()
 	defer nc.mu.Unlock()
+	nc.unreadETag = ""
 	nc.noteReadLocked(id)
 	for i := range nc.items {
 		if nc.items[i].ID == id {
@@ -351,6 +503,7 @@ func (nc *notificationCache) MarkRead(id string) {
 func (nc *notificationCache) MarkAllRead() []string {
 	nc.mu.Lock()
 	defer nc.mu.Unlock()
+	nc.unreadETag = ""
 	ids := make([]string, 0, len(nc.items))
 	for i := range nc.items {
 		nc.items[i].IsRead = true
@@ -393,6 +546,7 @@ func (nc *notificationCache) ForgetReadMarks(ids []string) {
 	}
 	nc.mu.Lock()
 	defer nc.mu.Unlock()
+	nc.unreadETag = ""
 	if len(nc.readMark) == 0 {
 		return
 	}
@@ -496,7 +650,7 @@ func (a *App) MarkNotificationRead(notificationID string) error {
 	err := a.doNotificationHubRequest(
 		context.Background(),
 		http.MethodPost,
-		"/api/v1/notifications/"+notificationID+"/read",
+		"/api/v1/notifications/"+url.PathEscape(notificationID)+"/read",
 		nil,
 		nil,
 	)
@@ -536,33 +690,100 @@ func (a *App) MarkAllNotificationsRead() error {
 	return nil
 }
 
+// ExecuteNotificationAction invokes the unified Hub action endpoint
+// POST /api/v1/notifications/{id}/actions/{action_id} and immediately updates
+// the local cache and frontend state.
+func (a *App) ExecuteNotificationAction(notificationID, actionID string, params map[string]interface{}) (*NotificationActionResult, error) {
+	notificationID = strings.TrimSpace(notificationID)
+	actionID = strings.TrimSpace(actionID)
+	if notificationID == "" {
+		return nil, fmt.Errorf("notification ID is required")
+	}
+	if actionID == "" {
+		return nil, fmt.Errorf("action ID is required")
+	}
+	if a == nil || a.notifCache == nil {
+		return nil, fmt.Errorf("notification system not initialized")
+	}
+
+	var body any
+	if len(params) > 0 {
+		body = map[string]any{"params": params}
+	}
+	var resp NotificationActionResult
+	err := a.doNotificationHubRequest(
+		context.Background(),
+		http.MethodPost,
+		"/api/v1/notifications/"+url.PathEscape(notificationID)+"/actions/"+url.PathEscape(actionID),
+		body,
+		&resp,
+	)
+	if err != nil {
+		a.log("[notification] ExecuteNotificationAction API failed: " + err.Error())
+		return nil, err
+	}
+
+	if resp.Revoked {
+		a.notifCache.Remove(notificationID)
+		emitNotificationFrontendEvent(a, "notification:revoke", notificationID)
+	} else {
+		state := resp.ActionState
+		if updated, ok := a.notifCache.UpdateActionState(notificationID, &state, true); ok {
+			emitNotificationFrontendEvent(a, "notification:update", updated)
+		}
+		a.publishNotificationCache()
+	}
+	return &resp, nil
+}
+
+// errNotificationNotModified signals HTTP 304 Not Modified on conditional ETag pulls.
+var errNotificationNotModified = fmt.Errorf("notifications not modified")
+
 // fileCompanionUnreadNotifications reads GET /api/v1/notifications/unread.
 // The reconnect pull and the companion title-bar watch both go through it.
-// Tests replace the function; the default uses the machine token in config.
+// Tests replace the function; the default uses the machine token in config
+// with ETag / If-None-Match conditional caching (HTTP 304).
 var fileCompanionUnreadNotifications = func(a *App) ([]ClientNotification, error) {
 	var result []ClientNotification
-	err := a.doNotificationHubRequest(
+	etag := ""
+	if a != nil && a.notifCache != nil {
+		etag = a.notifCache.getUnreadETag()
+	}
+	newETag, notModified, err := a.doNotificationHubRequestConditional(
 		context.Background(),
 		http.MethodGet,
 		"/api/v1/notifications/unread",
 		nil,
+		etag,
 		&result,
 	)
-	return result, err
+	if err != nil {
+		return nil, err
+	}
+	if notModified {
+		return nil, errNotificationNotModified
+	}
+	if newETag != "" && a != nil && a.notifCache != nil {
+		a.notifCache.setUnreadETag(newETag)
+	}
+	return result, nil
 }
 
 // PullUnreadNotifications fetches unread notifications from the Hub API and
 // replaces the local cache. Called on WebSocket reconnect (after auth.ok).
-// A changed list also raises the system notices. The companion watch uses the
-// same fetch with announcements left off, so the two processes do not each
-// pop a balloon for one share.
+// Serialized via pullMu so reconnect bursts never overlap HTTP pulls.
 func (a *App) PullUnreadNotifications() error {
 	if a == nil || a.notifCache == nil {
 		return fmt.Errorf("notification system not initialized")
 	}
+	a.notifCache.pullMu.Lock()
+	defer a.notifCache.pullMu.Unlock()
 
 	result, err := fileCompanionUnreadNotifications(a)
 	if err != nil {
+		if err == errNotificationNotModified {
+			return nil
+		}
 		a.log("[notification] PullUnreadNotifications API failed: " + err.Error())
 		return err
 	}
@@ -646,6 +867,8 @@ func copyNotifications(items []ClientNotification) []ClientNotification {
 	out := make([]ClientNotification, len(items))
 	for i, item := range items {
 		item.Locales = cloneNotificationLocales(item.Locales)
+		item.Actions = cloneClientActions(item.Actions)
+		item.ActionState = cloneClientActionState(item.ActionState)
 		out[i] = item
 	}
 	return out
@@ -684,7 +907,48 @@ func clientNotificationEqual(left, right ClientNotification) bool {
 		left.Source == right.Source &&
 		left.SourceID == right.SourceID &&
 		left.SourceLang == right.SourceLang &&
-		localeMapsEqual(left.Locales, right.Locales)
+		localeMapsEqual(left.Locales, right.Locales) &&
+		clientActionsEqual(left.Actions, right.Actions) &&
+		clientActionStateEqual(left.ActionState, right.ActionState)
+}
+
+func cloneClientActions(in []NotificationAction) []NotificationAction {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]NotificationAction, len(in))
+	copy(out, in)
+	return out
+}
+
+func clientActionsEqual(left, right []NotificationAction) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	for i := range left {
+		if left[i] != right[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func cloneClientActionState(in *NotificationActionState) *NotificationActionState {
+	if in == nil {
+		return nil
+	}
+	cp := *in
+	return &cp
+}
+
+func clientActionStateEqual(left, right *NotificationActionState) bool {
+	if left == nil && right == nil {
+		return true
+	}
+	if left == nil || right == nil {
+		return false
+	}
+	return *left == *right
 }
 
 func cloneNotificationLocales(in map[string]NotificationLocaleCopy) map[string]NotificationLocaleCopy {
@@ -716,18 +980,23 @@ func localeMapsEqual(left, right map[string]NotificationLocaleCopy) bool {
 // ---------------------------------------------------------------------------
 
 func (a *App) doNotificationHubRequest(ctx context.Context, method, path string, payload any, out any) error {
+	_, _, err := a.doNotificationHubRequestConditional(ctx, method, path, payload, "", out)
+	return err
+}
+
+func (a *App) doNotificationHubRequestConditional(ctx context.Context, method, path string, payload any, ifNoneMatch string, out any) (etag string, notModified bool, err error) {
 	if a == nil {
-		return fmt.Errorf("app is nil")
+		return "", false, fmt.Errorf("app is nil")
 	}
 	cfg, err := a.LoadConfig()
 	if err != nil {
-		return err
+		return "", false, err
 	}
 	base := strings.TrimRight(strings.TrimSpace(cfg.RemoteHubURL), "/")
 	machineID := strings.TrimSpace(cfg.RemoteMachineID)
 	token := strings.TrimSpace(cfg.RemoteMachineToken)
 	if base == "" || machineID == "" || token == "" {
-		return fmt.Errorf("remote hub machine identity is incomplete")
+		return "", false, fmt.Errorf("remote hub machine identity is incomplete")
 	}
 
 	var body *bytes.Reader
@@ -736,32 +1005,68 @@ func (a *App) doNotificationHubRequest(ctx context.Context, method, path string,
 	} else {
 		raw, merr := json.Marshal(payload)
 		if merr != nil {
-			return merr
+			return "", false, merr
 		}
 		body = bytes.NewReader(raw)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, method, base+path, body)
 	if err != nil {
-		return err
+		return "", false, err
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("X-Machine-ID", machineID)
+	if strings.TrimSpace(ifNoneMatch) != "" {
+		req.Header.Set("If-None-Match", strings.TrimSpace(ifNoneMatch))
+	}
 	if payload != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
 
 	resp, err := notifHTTPClient.Do(req)
 	if err != nil {
-		return err
+		return "", false, err
 	}
-	defer resp.Body.Close()
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 8192))
+		_ = resp.Body.Close()
+	}()
 
+	respETag := strings.TrimSpace(resp.Header.Get("ETag"))
+	if resp.StatusCode == http.StatusNotModified {
+		return respETag, true, nil
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("hub returned HTTP %d for %s %s", resp.StatusCode, method, path)
+		if msg := parseNotificationHubErrorMessage(resp.Body); msg != "" {
+			return "", false, fmt.Errorf("%s", msg)
+		}
+		return "", false, fmt.Errorf("hub returned HTTP %d for %s %s", resp.StatusCode, method, path)
 	}
 	if out == nil {
-		return nil
+		return respETag, false, nil
 	}
-	return json.NewDecoder(resp.Body).Decode(out)
+	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+		return "", false, err
+	}
+	return respETag, false, nil
+}
+
+func parseNotificationHubErrorMessage(body io.Reader) string {
+	raw, err := io.ReadAll(io.LimitReader(body, 8192))
+	if err != nil || len(raw) == 0 {
+		return ""
+	}
+	var payload struct {
+		Message string `json:"message"`
+		Error   string `json:"error"`
+	}
+	if json.Unmarshal(raw, &payload) == nil {
+		if m := strings.TrimSpace(payload.Message); m != "" {
+			return m
+		}
+		if e := strings.TrimSpace(payload.Error); e != "" {
+			return e
+		}
+	}
+	return ""
 }

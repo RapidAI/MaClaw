@@ -150,11 +150,32 @@ type Notification struct {
 	Locales    map[string]LocaleCopy `json:"locales,omitempty"`
 	Source     string                `json:"source"`
 	SourceID   string                `json:"source_id"`
+	Actions    []NotificationAction  `json:"actions,omitempty"`
+	ActionState *NotificationActionState `json:"action_state,omitempty"`
 	CreatedBy  string                `json:"created_by"`
 	PublishAt  *time.Time            `json:"publish_at,omitempty"`
 	ExpireAt   *time.Time            `json:"expire_at,omitempty"`
 	CreatedAt  time.Time             `json:"created_at"`
 	UpdatedAt  time.Time             `json:"updated_at"`
+}
+
+// SubsystemSources lists every non-admin Hub subsystem notification source so
+// admin consoles can exclude them uniformly without missing newly added modules.
+var SubsystemSources = []string{
+	SourceCompanionGroupInvite,
+	SourceCompanionShare,
+	SourceCompanionGroupDigest,
+	SourceCompanionHostTransfer,
+	SourceCompanionHostTransferNotice,
+	SourceRemoteControlInvite,
+	SourceRemoteControlNotice,
+	SourceRemoteControlResult,
+	SourceBotCollabInvite,
+	SourceBotCollabResult,
+	SourceBotCollabMessage,
+	SourceAgentShareRequest,
+	SourceAgentShareResult,
+	SourceAgentShareRevoked,
 }
 
 // DefaultPinnedButtonText is the Simplified Chinese label used when an admin
@@ -192,9 +213,11 @@ type CreateRequest struct {
 	SourceLang  string                `json:"source_lang,omitempty"`
 	TargetLangs []string              `json:"target_langs,omitempty"`
 	Locales     map[string]LocaleCopy `json:"locales,omitempty"`
-	CreatedBy   string                `json:"created_by"`
-	PublishAt   *time.Time            `json:"publish_at,omitempty"`
-	ExpireAt    *time.Time            `json:"expire_at,omitempty"`
+	// Actions declares cross-client interactive actions (confirm/accept/reject/open/etc.).
+	Actions   []NotificationAction `json:"actions,omitempty"`
+	CreatedBy string               `json:"created_by"`
+	PublishAt *time.Time           `json:"publish_at,omitempty"`
+	ExpireAt  *time.Time           `json:"expire_at,omitempty"`
 	// Source and SourceID tag a notice raised by another Hub subsystem instead
 	// of by an admin. They default to "hub" and "" for admin notices.
 	Source   string `json:"source,omitempty"`
@@ -236,15 +259,26 @@ type ClientNotification struct {
 	Locales       map[string]LocaleCopy `json:"locales,omitempty"`
 	// Source and SourceID let a client recognize a notice raised by a Hub
 	// subsystem, such as a reading-group invitation, and act on it.
-	Source   string `json:"source,omitempty"`
-	SourceID string `json:"source_id,omitempty"`
+	Source      string                   `json:"source,omitempty"`
+	SourceID    string                   `json:"source_id,omitempty"`
+	Actions     []NotificationAction     `json:"actions,omitempty"`
+	ActionState *NotificationActionState `json:"action_state,omitempty"`
 }
 
 // NotificationPushPayload is the payload for WebSocket notification.push envelope.
+// Action values:
+//   - "new":      a newly published notification (Notification populated, stripped of audience_ids)
+//   - "revoke":   a notification was revoked (NotifID + optional Pinned flag)
+//   - "update":   cross-client action outcome sync (NotifID + ActionState + IsRead)
+//   - "read":     cross-client read receipt sync (NotifID)
+//   - "read_all": cross-client mark-all-read sync
 type NotificationPushPayload struct {
-	Action       string        `json:"action"`                    // "new" | "revoke"
-	Notification *Notification `json:"notification,omitempty"`    // action=new
-	NotifID      string        `json:"notification_id,omitempty"` // action=revoke
+	Action       string                   `json:"action"`                    // "new" | "revoke" | "update" | "read" | "read_all"
+	Notification *Notification            `json:"notification,omitempty"`    // action=new
+	NotifID      string                   `json:"notification_id,omitempty"` // action=revoke|update|read
+	Pinned       bool                     `json:"pinned,omitempty"`          // action=revoke: true only when a pinned notice was revoked
+	ActionState  *NotificationActionState `json:"action_state,omitempty"`    // action=update
+	IsRead       bool                     `json:"is_read,omitempty"`         // action=update|read
 }
 
 // ReadStats holds delivery/read statistics for a notification.

@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -254,6 +255,40 @@ func registerAgentShare(
 	// Data-plane OpenAI-compatible endpoints (authenticated via Bearer maclaw_as_xxx).
 	mux.HandleFunc("GET /api/v1/agent-share/v1/models", h.handleOpenAIModels)
 	mux.HandleFunc("POST /api/v1/agent-share/v1/chat/completions", h.handleOpenAIChatCompletions)
+
+	if notifSvc != nil {
+		notifSvc.RegisterActionHandler(notification.SourceAgentShareRequest, func(ctx context.Context, req notification.ActionExecutionRequest) (notification.ActionOutcome, error) {
+			shareID := strings.Split(strings.TrimSpace(req.Notification.SourceID), ":")[0]
+			if shareID == "" {
+				return notification.ActionOutcome{}, fmt.Errorf("agent share id missing")
+			}
+			action := req.Action.ID
+			if action == "decline" {
+				action = "reject"
+			}
+			userID := strings.TrimSpace(req.UserID)
+			if userID == "" {
+				userID = MachineUserIDFromContext(ctx)
+			}
+			tenantID := store.NormalizeTenantID(MachineTenantIDFromContext(ctx))
+			if _, err := svc.RespondRequest(ctx, tenantID, userID, req.MachineID, shareID, action); err != nil {
+				return notification.ActionOutcome{}, err
+			}
+			msg := "已处理"
+			switch action {
+			case "accept":
+				msg = "已接受"
+			case "reject":
+				msg = "已拒绝"
+			case "ignore":
+				msg = "已忽略"
+			}
+			return notification.ActionOutcome{
+				Status:        "completed",
+				ResultMessage: msg,
+			}, nil
+		})
+	}
 
 	return svc
 }

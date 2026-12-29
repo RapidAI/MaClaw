@@ -4438,6 +4438,10 @@ export function MarkAllNotificationsRead() {
   return window['go']['main']['App']['MarkAllNotificationsRead']();
 }
 
+export function ExecuteNotificationAction(arg1, arg2, arg3) {
+  return window['go']['main']['App']['ExecuteNotificationAction'](arg1, arg2, arg3);
+}
+
 export function MarkNotificationRead(arg1) {
   return window['go']['main']['App']['MarkNotificationRead'](arg1);
 }

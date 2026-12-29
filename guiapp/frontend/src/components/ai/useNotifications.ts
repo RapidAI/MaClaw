@@ -1,6 +1,16 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { EventsOn, EventsOff } from "../../../wailsjs/runtime";
 import { normalizeNotificationLocales, type NotificationLocaleCopy } from "../../i18n/notificationLocale";
+import {
+  dispatchDeclarativeNotificationAction,
+  normalizeNotificationActions,
+  normalizeNotificationActionState,
+  notificationActionsEqual,
+  notificationActionStateEqual,
+  type NotificationActionResult,
+  type NotificationActionSpec,
+  type NotificationActionState,
+} from "./notificationActions";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -33,6 +43,10 @@ export interface AdminNotification {
   /** Language the admin wrote. Display picks locales for the current UI language. */
   source_lang?: string;
   locales?: Record<string, NotificationLocaleCopy | undefined>;
+  /** Unified declarative actions declared by Hub for cross-client interaction. */
+  actions?: NotificationActionSpec[];
+  /** Settled action outcome synced across all connected clients. */
+  action_state?: NotificationActionState;
 }
 
 interface NotificationState {
@@ -55,6 +69,13 @@ export interface UseNotificationsReturn extends NotificationState {
   markRead: (notificationId: string) => void;
   /** Mark all notifications as read */
   markAllRead: () => void;
+  /** Execute a declarative notification action via the unified Hub endpoint */
+  executeAction: (
+    notificationId: string,
+    action: NotificationActionSpec,
+    params?: Record<string, unknown>,
+    lang?: string,
+  ) => Promise<NotificationActionResult | null>;
   /** The latest urgent notification for toast display (consumed once read) */
   urgentToast: AdminNotification | null;
   /** Dismiss the urgent toast */
@@ -138,6 +159,8 @@ function normalizeNotification(raw: unknown): AdminNotification | null {
     source_id: asString(record.source_id) || asString(record.SourceID) || undefined,
     source_lang: asString(record.source_lang) || asString(record.SourceLang) || undefined,
     locales: normalizeNotificationLocales(record.locales ?? record.Locales),
+    actions: normalizeNotificationActions(record.actions ?? record.Actions),
+    action_state: normalizeNotificationActionState(record.action_state ?? record.ActionState),
   };
 }
 
@@ -161,6 +184,8 @@ function notificationsEqual(a: readonly AdminNotification[], b: readonly AdminNo
       || left.source !== right.source
       || left.source_id !== right.source_id
       || left.source_lang !== right.source_lang
+      || !notificationActionsEqual(left.actions, right.actions)
+      || !notificationActionStateEqual(left.action_state, right.action_state)
     ) {
       return false;
     }
@@ -375,6 +400,34 @@ export function useNotifications(): UseNotificationsReturn {
     );
   }, []);
 
+  const handleUpdate = useCallback((notification: AdminNotification) => {
+    const notice = normalizeNotification(notification);
+    if (!notice) return;
+    hasSyncedRef.current = true;
+    loadToken.current += 1;
+    setState((prev) => {
+      let matched = false;
+      const updated = prev.notifications.map((n) => {
+        if (n.id !== notice.id) return n;
+        matched = true;
+        return {
+          ...n,
+          ...notice,
+          actions: notice.actions ?? n.actions,
+          action_state: notice.action_state ?? n.action_state,
+        };
+      });
+      if (!matched) return prev;
+      const unreadCount = updated.filter((n) => !n.is_read).length;
+      return { ...prev, notifications: updated, unreadCount };
+    });
+    setUrgentToast((prev) => {
+      if (!prev || prev.id !== notice.id) return prev;
+      if (notice.action_state?.status === "completed" || notice.is_read) return null;
+      return { ...prev, ...notice };
+    });
+  }, []);
+
   const handleUrgentToast = useCallback((notification: AdminNotification) => {
     const notice = normalizeNotification(notification);
     if (!notice) return;
@@ -390,6 +443,7 @@ export function useNotifications(): UseNotificationsReturn {
     const unsub2 = EventsOn("notification:revoke", handleRevoke);
     const unsub3 = EventsOn("notification:sync", handleSync);
     const unsub4 = EventsOn("notification:urgent-toast", handleUrgentToast);
+    const unsub5 = EventsOn("notification:update", handleUpdate);
 
     return () => {
       if (typeof unsub1 === "function") unsub1();
@@ -403,8 +457,11 @@ export function useNotifications(): UseNotificationsReturn {
 
       if (typeof unsub4 === "function") unsub4();
       else EventsOff("notification:urgent-toast");
+
+      if (typeof unsub5 === "function") unsub5();
+      else EventsOff("notification:update");
     };
-  }, [handleNew, handleRevoke, handleSync, handleUrgentToast]);
+  }, [handleNew, handleRevoke, handleSync, handleUrgentToast, handleUpdate]);
 
   // Subscribe first, then read the cache. A sync that arrives while that read
   // is in flight is then visible to this hook and wins over the older snapshot.
@@ -469,6 +526,40 @@ export function useNotifications(): UseNotificationsReturn {
     setUrgentToast(null);
   }, []);
 
+  const executeAction = useCallback(async (
+    notificationId: string,
+    action: NotificationActionSpec,
+    params: Record<string, unknown> = {},
+    lang?: string,
+  ): Promise<NotificationActionResult | null> => {
+    const res = await dispatchDeclarativeNotificationAction(notificationId, action, params, lang);
+    if (!res) {
+      // Local open_url / nav / client_event still marks the notice read.
+      markRead(notificationId);
+      return null;
+    }
+    if (res.revoked) {
+      handleRevoke(notificationId);
+      return res;
+    }
+    const nextState = normalizeNotificationActionState(res.action_state);
+    if (nextState) {
+      setState((prev) => {
+        let changed = false;
+        const updated = prev.notifications.map((n) => {
+          if (n.id !== notificationId) return n;
+          changed = true;
+          return { ...n, is_read: true, action_state: nextState };
+        });
+        if (!changed) return prev;
+        const unreadCount = updated.filter((n) => !n.is_read).length;
+        return { ...prev, notifications: updated, unreadCount };
+      });
+    }
+    setUrgentToast((prev) => (prev?.id === notificationId ? null : prev));
+    return res;
+  }, [handleRevoke, markRead]);
+
   const dismissUrgentToast = useCallback(() => {
     setUrgentToast(null);
   }, []);
@@ -495,6 +586,7 @@ export function useNotifications(): UseNotificationsReturn {
     setCategoryFilter,
     markRead,
     markAllRead,
+    executeAction,
     urgentToast,
     dismissUrgentToast,
   };

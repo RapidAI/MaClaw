@@ -3,9 +3,11 @@ package notification
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -13,20 +15,110 @@ import (
 	"github.com/google/uuid"
 )
 
+// ErrNotificationForbidden is returned when a machine tries to execute an action
+// on a notification outside its authorized audience.
+var ErrNotificationForbidden = errors.New("notification access denied")
+
+type keyedActionLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
 // Service implements the notification business logic layer.
 type Service struct {
 	store      *Store
 	wsHub      WSBroadcaster
 	imPush     IMPusher
 	translator Translator
+
+	actionMu       sync.RWMutex
+	actionHandlers map[string]ActionHandler
+
+	actionLockMu sync.Mutex
+	actionLocks  map[string]*keyedActionLock
+
+	scheduleWake chan struct{}
 }
 
 // NewService creates a new notification Service.
 func NewService(store *Store, wsBroadcaster WSBroadcaster, imPusher IMPusher) *Service {
 	return &Service{
-		store:  store,
-		wsHub:  wsBroadcaster,
-		imPush: imPusher,
+		store:          store,
+		wsHub:          wsBroadcaster,
+		imPush:         imPusher,
+		actionHandlers: make(map[string]ActionHandler),
+		actionLocks:    make(map[string]*keyedActionLock),
+		scheduleWake:   make(chan struct{}, 1),
+	}
+}
+
+// acquireActionLock serializes concurrent ExecuteAction calls for the same
+// (notification, user) pair so rapid double-clicks or multi-device races
+// cannot invoke an ActionHandler twice.
+func (s *Service) acquireActionLock(key string) func() {
+	s.actionLockMu.Lock()
+	if s.actionLocks == nil {
+		s.actionLocks = make(map[string]*keyedActionLock)
+	}
+	entry := s.actionLocks[key]
+	if entry == nil {
+		entry = &keyedActionLock{}
+		s.actionLocks[key] = entry
+	}
+	entry.refs++
+	s.actionLockMu.Unlock()
+
+	entry.mu.Lock()
+	return func() {
+		entry.mu.Unlock()
+		s.actionLockMu.Lock()
+		entry.refs--
+		if entry.refs <= 0 {
+			delete(s.actionLocks, key)
+		}
+		s.actionLockMu.Unlock()
+	}
+}
+
+// RegisterActionHandler registers a server-side callback executor for notifications
+// created under source. Any client can then invoke POST /api/v1/notifications/{id}/actions/{action_id}
+// uniformly without hardcoding per-module endpoints.
+func (s *Service) RegisterActionHandler(source string, handler ActionHandler) {
+	if s == nil {
+		return
+	}
+	source = strings.TrimSpace(source)
+	if source == "" {
+		return
+	}
+	s.actionMu.Lock()
+	defer s.actionMu.Unlock()
+	if s.actionHandlers == nil {
+		s.actionHandlers = make(map[string]ActionHandler)
+	}
+	if handler == nil {
+		delete(s.actionHandlers, source)
+		return
+	}
+	s.actionHandlers[source] = handler
+}
+
+func (s *Service) lookupActionHandler(source string) ActionHandler {
+	if s == nil {
+		return nil
+	}
+	s.actionMu.RLock()
+	defer s.actionMu.RUnlock()
+	return s.actionHandlers[strings.TrimSpace(source)]
+}
+
+func (s *Service) signalScheduleWake() {
+	if s == nil || s.scheduleWake == nil {
+		return
+	}
+	select {
+	case s.scheduleWake <- struct{}{}:
+	default:
 	}
 }
 
@@ -152,6 +244,11 @@ func (s *Service) CreateNotification(ctx context.Context, req CreateRequest) (*N
 		return nil, err
 	}
 
+	normalizedActions, err := NormalizeActions(req.Actions)
+	if err != nil {
+		return nil, err
+	}
+
 	now := time.Now().UTC()
 	sourceLang, locales := s.localesForCreate(ctx, req)
 	source := strings.TrimSpace(req.Source)
@@ -179,6 +276,7 @@ func (s *Service) CreateNotification(ctx context.Context, req CreateRequest) (*N
 		Locales:       locales,
 		Source:        source,
 		SourceID:      strings.TrimSpace(req.SourceID),
+		Actions:       normalizedActions,
 		CreatedBy:     req.CreatedBy,
 		PublishAt:     req.PublishAt,
 		ExpireAt:      req.ExpireAt,
@@ -192,6 +290,10 @@ func (s *Service) CreateNotification(ctx context.Context, req CreateRequest) (*N
 
 	if err := s.store.Create(ctx, n); err != nil {
 		return nil, fmt.Errorf("persist notification: %w", err)
+	}
+
+	if n.PublishAt != nil {
+		s.signalScheduleWake()
 	}
 
 	return n, nil
@@ -232,13 +334,16 @@ func (s *Service) PublishDue(ctx context.Context, now time.Time) error {
 	return nil
 }
 
-// RunScheduledPublisher releases due drafts once a minute until ctx ends.
+// RunScheduledPublisher releases due drafts every 15 seconds (or immediately when
+// signaled) and expires overdue published notices until ctx ends.
 func (s *Service) RunScheduledPublisher(ctx context.Context) {
 	if s == nil {
 		return
 	}
-	ticker := time.NewTicker(time.Minute)
+	ticker := time.NewTicker(15 * time.Second)
+	expireTicker := time.NewTicker(5 * time.Minute)
 	defer ticker.Stop()
+	defer expireTicker.Stop()
 	for {
 		if err := s.PublishDue(ctx, time.Now()); err != nil {
 			log.Printf("[notification] publish due: %v", err)
@@ -247,7 +352,53 @@ func (s *Service) RunScheduledPublisher(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+		case <-s.scheduleWake:
+		case <-expireTicker.C:
+			if err := s.CheckExpired(ctx); err != nil {
+				log.Printf("[notification] check expired: %v", err)
+			}
 		}
+	}
+}
+
+// slimPushNotification builds a compact copy for WebSocket delivery: it omits
+// bulky AudienceIDs lists (>8 recipients) and internal timestamps while keeping
+// small targeted audience metadata and attaching default declarative actions.
+func slimPushNotification(n *Notification) *Notification {
+	if n == nil {
+		return nil
+	}
+	actions := cloneNotificationActions(n.Actions)
+	if len(actions) == 0 {
+		actions = DefaultActionsForSource(n.Source, n.SourceID)
+	}
+	var audienceIDs []string
+	if len(n.AudienceIDs) > 0 && len(n.AudienceIDs) <= 8 {
+		audienceIDs = append([]string(nil), n.AudienceIDs...)
+	}
+	return &Notification{
+		ID:            n.ID,
+		Title:         n.Title,
+		Content:       n.Content,
+		Category:      n.Category,
+		Priority:      n.Priority,
+		AudienceType:  n.AudienceType,
+		AudienceIDs:   audienceIDs,
+		Status:        n.Status,
+		Pinned:        n.Pinned,
+		PinnedForever: n.PinnedForever,
+		LinkURL:       n.LinkURL,
+		ButtonText:    n.ButtonText,
+		DisplayRepeat: n.DisplayRepeat,
+		DisplayCycle:  n.DisplayCycle,
+		DisplayLimit:  n.DisplayLimit,
+		SourceLang:    n.SourceLang,
+		Locales:       n.Locales,
+		Source:        n.Source,
+		SourceID:      n.SourceID,
+		Actions:       actions,
+		ActionState:   cloneActionState(n.ActionState),
+		CreatedAt:     n.CreatedAt,
 	}
 }
 
@@ -273,16 +424,21 @@ func (s *Service) PublishNotification(ctx context.Context, id string) error {
 	n.Status = StatusPublished
 	n.UpdatedAt = time.Now().UTC()
 
-	// Resolve audience machine IDs
-	machineIDs, err := s.resolveAudienceMachines(ctx, n)
-	if err != nil {
-		return fmt.Errorf("resolve audience: %w", err)
+	// Only resolve DB machine IDs when actually needed (targeted audience or IM push).
+	// BroadcastToAll reads directly from the in-memory online connections map.
+	needMachineIDs := n.AudienceType != AudienceAll || (n.IMPush && n.Priority == PriorityUrgent && s.imPush != nil)
+	var machineIDs []string
+	if needMachineIDs {
+		machineIDs, err = s.resolveAudienceMachines(ctx, n)
+		if err != nil {
+			return fmt.Errorf("resolve audience: %w", err)
+		}
 	}
 
-	// Build push envelope
+	// Build slim push envelope (no audience_ids over the wire).
 	payload := NotificationPushPayload{
 		Action:       "new",
-		Notification: n,
+		Notification: slimPushNotification(n),
 	}
 	envelope, err := BuildNotificationEnvelope(payload)
 	if err != nil {
@@ -317,8 +473,40 @@ func (s *Service) PublishNotification(ctx context.Context, id string) error {
 // RevokeNotification
 // ---------------------------------------------------------------------------
 
-// RevokeNotification sets the notification status to revoked and broadcasts
-// a revoke message to all connected clients.
+// broadcastScoped sends envelope only to the target audience's machines when
+// audienceType != AudienceAll, falling back to BroadcastToAll on DB error.
+func (s *Service) broadcastScoped(ctx context.Context, audienceType AudienceType, audienceIDs []string, envelope []byte, label string) {
+	if s.wsHub == nil {
+		return
+	}
+	if audienceType == AudienceAll || audienceType == "" {
+		if err := s.wsHub.BroadcastToAll(envelope); err != nil {
+			log.Printf("[notification] BroadcastToAll %s failed: %v", label, err)
+		}
+		return
+	}
+	machineIDs, err := s.resolveAudienceMachines(ctx, &Notification{
+		AudienceType: audienceType,
+		AudienceIDs:  audienceIDs,
+	})
+	if err != nil {
+		// Partial test DB without machines table: fall back to BroadcastToAll.
+		if err := s.wsHub.BroadcastToAll(envelope); err != nil {
+			log.Printf("[notification] fallback BroadcastToAll %s failed: %v", label, err)
+		}
+		return
+	}
+	if len(machineIDs) == 0 {
+		return
+	}
+	if err := s.wsHub.BroadcastToMachines(machineIDs, envelope); err != nil {
+		log.Printf("[notification] BroadcastToMachines %s (%d targets) failed: %v", label, len(machineIDs), err)
+	}
+}
+
+// RevokeNotification sets the notification status to revoked and pushes a
+// targeted revoke message (including the Pinned hint so clients avoid unnecessary
+// pinned-banner HTTP re-pulls).
 func (s *Service) RevokeNotification(ctx context.Context, id string) error {
 	n, err := s.store.GetByID(ctx, id)
 	if err != nil {
@@ -332,52 +520,44 @@ func (s *Service) RevokeNotification(ctx context.Context, id string) error {
 		return fmt.Errorf("update status: %w", err)
 	}
 
-	// Broadcast revoke to all clients
 	payload := NotificationPushPayload{
 		Action:  "revoke",
 		NotifID: id,
+		Pinned:  n.Pinned,
 	}
 	envelope, err := BuildNotificationEnvelope(payload)
 	if err != nil {
 		return fmt.Errorf("build envelope: %w", err)
 	}
 
-	if s.wsHub != nil {
-		if err := s.wsHub.BroadcastToAll(envelope); err != nil {
-			log.Printf("[notification] BroadcastToAll revoke failed for %s: %v", id, err)
-		}
-	}
-
+	s.broadcastScoped(ctx, n.AudienceType, n.AudienceIDs, envelope, "revoke "+id)
 	return nil
 }
 
 // RevokePublishedBySource revokes every still-published notification under
-// source whose source_id is in sourceIDs and broadcasts one revoke per row.
+// source whose source_id is in sourceIDs and pushes audience-scoped revokes.
 // Notifications that are already settled (revoked or expired) are left alone,
 // so a repeated settle cannot re-announce an old message.
 func (s *Service) RevokePublishedBySource(ctx context.Context, source string, sourceIDs []string) error {
 	if s == nil || s.store == nil {
 		return nil
 	}
-	ids, err := s.store.RevokePublishedBySource(ctx, source, sourceIDs)
+	infos, err := s.store.RevokePublishedBySourceDetailed(ctx, source, sourceIDs)
 	if err != nil {
 		return fmt.Errorf("revoke notifications by source: %w", err)
 	}
-	for _, id := range ids {
+	for _, info := range infos {
 		payload := NotificationPushPayload{
 			Action:  "revoke",
-			NotifID: id,
+			NotifID: info.ID,
+			Pinned:  info.Pinned,
 		}
 		envelope, err := BuildNotificationEnvelope(payload)
 		if err != nil {
-			log.Printf("[notification] build revoke envelope failed for %s: %v", id, err)
+			log.Printf("[notification] build revoke envelope failed for %s: %v", info.ID, err)
 			continue
 		}
-		if s.wsHub != nil {
-			if err := s.wsHub.BroadcastToAll(envelope); err != nil {
-				log.Printf("[notification] BroadcastToAll revoke failed for %s: %v", id, err)
-			}
-		}
+		s.broadcastScoped(ctx, info.AudienceType, info.AudienceIDs, envelope, "revoke "+info.ID)
 	}
 	return nil
 }
@@ -414,6 +594,10 @@ func (s *Service) DeleteNotification(ctx context.Context, id string) error {
 
 // clientNotificationFrom builds the GUI view of a stored notification.
 func clientNotificationFrom(n *Notification, isRead bool) ClientNotification {
+	actions := cloneNotificationActions(n.Actions)
+	if len(actions) == 0 {
+		actions = DefaultActionsForSource(n.Source, n.SourceID)
+	}
 	return ClientNotification{
 		ID:            n.ID,
 		Title:         n.Title,
@@ -433,19 +617,19 @@ func clientNotificationFrom(n *Notification, isRead bool) ClientNotification {
 		Locales:       n.Locales,
 		Source:        n.Source,
 		SourceID:      n.SourceID,
+		Actions:       actions,
+		ActionState:   cloneActionState(n.ActionState),
 	}
 }
 
 // GetUnreadForMachine returns unread notifications for a machine as client views.
 func (s *Service) GetUnreadForMachine(ctx context.Context, machineID string, limit int) ([]ClientNotification, error) {
-	notifications, err := s.store.GetUnreadForMachine(ctx, machineID)
+	if limit <= 0 {
+		limit = 10
+	}
+	notifications, err := s.store.GetUnreadForMachineLimit(ctx, machineID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("get unread: %w", err)
-	}
-
-	// Apply limit
-	if limit > 0 && len(notifications) > limit {
-		notifications = notifications[:limit]
 	}
 
 	result := make([]ClientNotification, 0, len(notifications))
@@ -561,18 +745,218 @@ func (s *Service) GetReadStats(ctx context.Context, notificationID string) (*Rea
 	return s.store.GetReadStats(ctx, notificationID)
 }
 
-// ---------------------------------------------------------------------------
-// MarkRead / MarkAllRead
-// ---------------------------------------------------------------------------
-
-// MarkRead marks a single notification as read for a machine.
-func (s *Service) MarkRead(ctx context.Context, machineID, notificationID string) error {
-	return s.store.MarkRead(ctx, machineID, notificationID)
+// GetReadStatsBatch returns delivery/read statistics for a batch of notifications
+// in a single aggregated read-count query.
+func (s *Service) GetReadStatsBatch(ctx context.Context, notifications []*Notification) (map[string]*ReadStats, error) {
+	return s.store.GetReadStatsBatch(ctx, notifications)
 }
 
-// MarkAllRead marks all published, non-expired notifications as read for a machine.
+// ---------------------------------------------------------------------------
+// MarkRead / MarkAllRead / ExecuteAction (multi-client sync)
+// ---------------------------------------------------------------------------
+
+// broadcastToUserPeers pushes a lightweight sync payload to other machines owned
+// by the same user (excluding originMachineID when excludeOrigin is true).
+func (s *Service) broadcastToUserPeers(ctx context.Context, userID, originMachineID string, excludeOrigin bool, payload NotificationPushPayload) {
+	if s == nil || s.wsHub == nil || strings.TrimSpace(userID) == "" {
+		return
+	}
+	machineIDs, err := s.store.MachineIDsByUserIDs(ctx, []string{userID})
+	if err != nil || len(machineIDs) == 0 {
+		return
+	}
+	targets := make([]string, 0, len(machineIDs))
+	for _, mid := range machineIDs {
+		if excludeOrigin && mid == originMachineID {
+			continue
+		}
+		targets = append(targets, mid)
+	}
+	if len(targets) == 0 {
+		return
+	}
+	envelope, err := BuildNotificationEnvelope(payload)
+	if err != nil {
+		return
+	}
+	_ = s.wsHub.BroadcastToMachines(targets, envelope)
+}
+
+// MarkRead marks a single notification as read for a machine and syncs the
+// read state to the same user's other connected clients.
+func (s *Service) MarkRead(ctx context.Context, machineID, notificationID string) error {
+	if err := s.store.MarkRead(ctx, machineID, notificationID); err != nil {
+		return err
+	}
+	if userID := s.store.MachineUserID(ctx, machineID); userID != "" {
+		s.broadcastToUserPeers(ctx, userID, machineID, true, NotificationPushPayload{
+			Action:  "read",
+			NotifID: notificationID,
+			IsRead:  true,
+		})
+	}
+	return nil
+}
+
+// MarkAllRead marks all published, non-expired notifications as read for a machine
+// and syncs the clear event to the user's other connected clients.
 func (s *Service) MarkAllRead(ctx context.Context, machineID string) error {
-	return s.store.MarkAllRead(ctx, machineID)
+	if err := s.store.MarkAllRead(ctx, machineID); err != nil {
+		return err
+	}
+	if userID := s.store.MachineUserID(ctx, machineID); userID != "" {
+		s.broadcastToUserPeers(ctx, userID, machineID, true, NotificationPushPayload{
+			Action: "read_all",
+		})
+	}
+	return nil
+}
+
+// ActionExecutionResult is returned by Service.ExecuteAction to the invoking client.
+type ActionExecutionResult struct {
+	NotificationID string                  `json:"notification_id"`
+	ActionState    NotificationActionState `json:"action_state"`
+	Revoked        bool                    `json:"revoked,omitempty"`
+	FollowupTarget string                  `json:"followup_target,omitempty"`
+}
+
+// ExecuteAction runs a unified declarative notification action on behalf of a client
+// machine, persists its outcome idempotently, and broadcasts the settled state to
+// every connected client belonging to the user so all clients stay in sync.
+func (s *Service) ExecuteAction(ctx context.Context, machineID, notificationID, actionID string, params map[string]any) (*ActionExecutionResult, error) {
+	notificationID = strings.TrimSpace(notificationID)
+	actionID = strings.TrimSpace(actionID)
+	if notificationID == "" {
+		return nil, fmt.Errorf("notification id is required")
+	}
+	if actionID == "" {
+		return nil, fmt.Errorf("action id is required")
+	}
+
+	n, err := s.store.GetByID(ctx, notificationID)
+	if err != nil {
+		return nil, fmt.Errorf("get notification: %w", err)
+	}
+	if n == nil {
+		return nil, fmt.Errorf("notification not found: %s", notificationID)
+	}
+	if n.Status != StatusPublished {
+		return nil, fmt.Errorf("notification is no longer active (%s)", n.Status)
+	}
+	if n.ExpireAt != nil && !n.ExpireAt.After(time.Now().UTC()) {
+		return nil, fmt.Errorf("notification has expired")
+	}
+
+	allowed, err := s.store.CanMachineAccessNotification(ctx, machineID, n)
+	if err != nil {
+		return nil, fmt.Errorf("check notification access: %w", err)
+	}
+	if !allowed {
+		return nil, ErrNotificationForbidden
+	}
+
+	actions := n.Actions
+	if len(actions) == 0 {
+		actions = DefaultActionsForSource(n.Source, n.SourceID)
+	}
+	var matched *NotificationAction
+	for i := range actions {
+		if actions[i].ID == actionID {
+			matched = &actions[i]
+			break
+		}
+	}
+	if matched == nil {
+		return nil, fmt.Errorf("unknown action %q for notification %s", actionID, notificationID)
+	}
+
+	userID := s.store.MachineUserID(ctx, machineID)
+	actorKey := actionActorKey(userID, machineID)
+	unlock := s.acquireActionLock(notificationID + "|" + actorKey)
+	defer unlock()
+
+	// Idempotency guard: if this actor already completed an action on this notice,
+	// return the recorded outcome without re-running side effects.
+	if existing, err := s.store.GetActionState(ctx, notificationID, actorKey); err == nil && existing != nil && existing.Status == "completed" {
+		return &ActionExecutionResult{
+			NotificationID: notificationID,
+			ActionState:    *existing,
+		}, nil
+	}
+
+	outcome := ActionOutcome{
+		Status:        "completed",
+		ResultMessage: matched.Label,
+	}
+	if handler := s.lookupActionHandler(n.Source); handler != nil {
+		var execErr error
+		outcome, execErr = handler(ctx, ActionExecutionRequest{
+			Notification: n,
+			Action:       *matched,
+			MachineID:    machineID,
+			UserID:       userID,
+			Params:       params,
+		})
+		if execErr != nil {
+			return nil, execErr
+		}
+		if strings.TrimSpace(outcome.Status) == "" {
+			outcome.Status = "completed"
+		}
+	}
+
+	state := NotificationActionState{
+		ActionID:      matched.ID,
+		Status:        outcome.Status,
+		ResultMessage: strings.TrimSpace(outcome.ResultMessage),
+		ActedBy:       machineID,
+		ActedAt:       time.Now().UTC().Format(time.RFC3339),
+	}
+
+	// Some subsystem handlers (e.g., remote control, agent share) already revoke
+	// or delete the notification while settling the underlying request. Detect
+	// that so we do not insert orphaned action_state/read rows or send a stale
+	// "update" push after a "revoke".
+	alreadySettled := false
+	if latest, lerr := s.store.GetByID(ctx, notificationID); lerr == nil && (latest == nil || latest.Status != StatusPublished) {
+		alreadySettled = true
+	}
+
+	if !alreadySettled {
+		if err := s.store.RecordActionState(ctx, notificationID, actorKey, state); err != nil {
+			return nil, fmt.Errorf("record action state: %w", err)
+		}
+		if !outcome.KeepUnread && machineID != "" {
+			_ = s.store.MarkRead(ctx, machineID, notificationID)
+		}
+	}
+
+	revoked := outcome.Revoke || alreadySettled
+	if outcome.Revoke && !alreadySettled {
+		_ = s.RevokeNotification(ctx, notificationID)
+	} else if !alreadySettled {
+		// Sync the settled action state to all of the user's connected clients.
+		updatePayload := NotificationPushPayload{
+			Action:      "update",
+			NotifID:     notificationID,
+			ActionState: &state,
+			IsRead:      !outcome.KeepUnread,
+		}
+		if userID != "" {
+			s.broadcastToUserPeers(ctx, userID, machineID, false, updatePayload)
+		} else if s.wsHub != nil && machineID != "" {
+			if env, berr := BuildNotificationEnvelope(updatePayload); berr == nil {
+				_ = s.wsHub.BroadcastToMachines([]string{machineID}, env)
+			}
+		}
+	}
+
+	return &ActionExecutionResult{
+		NotificationID: notificationID,
+		ActionState:    state,
+		Revoked:        revoked,
+		FollowupTarget: outcome.FollowupTarget,
+	}, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -602,6 +986,11 @@ func (s *Service) CreateFromCascade(ctx context.Context, req CascadeRequest) err
 	if incoming.PinnedForever {
 		incoming.Pinned = true
 	}
+	normalizedActions, err := NormalizeActions(incoming.Actions)
+	if err != nil {
+		return fmt.Errorf("invalid cascade actions: %w", err)
+	}
+	incoming.Actions = normalizedActions
 	// A sender that predates the schedule fields leaves them empty. The
 	// first insert of that payload stays many, so an already-published
 	// banner is not retired by the first click after the upgrade. A repeat
@@ -654,6 +1043,7 @@ func (s *Service) CreateFromCascade(ctx context.Context, req CascadeRequest) err
 		Locales:       cloneLocales(incoming.Locales),
 		Source:        "hubcenter",
 		SourceID:      incoming.ID,
+		Actions:       normalizedActions,
 		CreatedBy:     incoming.CreatedBy,
 		PublishAt:     incoming.PublishAt,
 		ExpireAt:      incoming.ExpireAt,
@@ -665,14 +1055,18 @@ func (s *Service) CreateFromCascade(ctx context.Context, req CascadeRequest) err
 		n.AudienceIDs = []string{}
 	}
 
-	// Resolve before persisting so failed attempts remain retryable.
-	machineIDs, err := s.resolveAudienceMachines(ctx, n)
-	if err != nil {
-		return fmt.Errorf("resolve audience for cascade: %w", err)
+	// Resolve audience before persisting only when targeted or IM push needs it.
+	needMachineIDs := n.AudienceType != AudienceAll || (n.IMPush && n.Priority == PriorityUrgent && s.imPush != nil)
+	var machineIDs []string
+	if needMachineIDs {
+		machineIDs, err = s.resolveAudienceMachines(ctx, n)
+		if err != nil {
+			return fmt.Errorf("resolve audience for cascade: %w", err)
+		}
 	}
 	payload := NotificationPushPayload{
 		Action:       "new",
-		Notification: n,
+		Notification: slimPushNotification(n),
 	}
 	envelope, err := BuildNotificationEnvelope(payload)
 	if err != nil {
