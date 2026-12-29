@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -174,30 +175,55 @@ func writeCloudAgentErr(w http.ResponseWriter, err error) {
 	writeError(w, http.StatusInternalServerError, "CLOUD_AGENT", "云端管理暂时不可用")
 }
 
-// cloudAgentStream publishes one viewer event for a cloud grant.
-// It does not call StreamGrant or Service.call. The envelope is the same
-// remote_control.stream shape the desktop path uses.
+// cloudAgentStreamBatchPayloadLimit bounds one batched stream HTTP POST.
+// Each individual frame inside the batch still enforces remoteControlStreamPayloadLimit.
+const (
+	cloudAgentStreamBatchPayloadLimit = 1 << 20
+	cloudAgentStreamBatchMaxFrames    = 64
+)
+
+// cloudAgentStream publishes one viewer event (or an ordered batch of viewer
+// events) for a cloud grant. It does not call StreamGrant or Service.call.
+// The envelope is the same remote_control.stream shape the desktop path uses.
 func cloudAgentStream(rc *remotecontrol.Service, svc *cloudagent.Service) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if rc == nil || svc == nil {
 			writeError(w, http.StatusServiceUnavailable, "OFFLINE", "云端运行时不可用")
 			return
 		}
-		payload, err := io.ReadAll(io.LimitReader(r.Body, remoteControlStreamPayloadLimit+1))
+		payload, err := io.ReadAll(io.LimitReader(r.Body, cloudAgentStreamBatchPayloadLimit+1))
 		if err != nil {
 			writeError(w, http.StatusBadRequest, "INVALID", "云端事件无效")
 			return
 		}
-		if len(payload) == 0 || len(payload) > remoteControlStreamPayloadLimit {
+		if len(payload) == 0 || len(payload) > cloudAgentStreamBatchPayloadLimit {
 			writeError(w, http.StatusRequestEntityTooLarge, "INVALID", "云端事件过大")
 			return
 		}
 		var head struct {
-			GrantID string `json:"grant_id"`
+			GrantID string            `json:"grant_id"`
+			Frames  []json.RawMessage `json:"frames"`
 		}
 		if err := json.Unmarshal(payload, &head); err != nil || strings.TrimSpace(head.GrantID) == "" {
 			writeError(w, http.StatusBadRequest, "INVALID", "云端事件无效")
 			return
+		}
+		isBatch := len(head.Frames) > 0
+		if !isBatch && len(payload) > remoteControlStreamPayloadLimit {
+			writeError(w, http.StatusRequestEntityTooLarge, "INVALID", "云端事件过大")
+			return
+		}
+		if isBatch {
+			if len(head.Frames) > cloudAgentStreamBatchMaxFrames {
+				writeError(w, http.StatusRequestEntityTooLarge, "INVALID", "云端事件批次过多")
+				return
+			}
+			for _, frame := range head.Frames {
+				if len(frame) == 0 || len(frame) > remoteControlStreamPayloadLimit {
+					writeError(w, http.StatusRequestEntityTooLarge, "INVALID", "云端事件过大")
+					return
+				}
+			}
 		}
 		grant, err := rc.ActiveCloudGrant(r.Context(), head.GrantID)
 		if err != nil {
@@ -224,12 +250,43 @@ func cloudAgentStream(rc *remotecontrol.Service, svc *cloudagent.Service) http.H
 			writeError(w, http.StatusTooManyRequests, "RATE", "云端事件过于频繁")
 			return
 		}
-		if err := rc.SendController(grant.ControllerMachineID, remoteControlStreamEnvelope(grant.TargetMachineID, payload)); err != nil {
-			writeRemoteControlError(w, err)
-			return
+		if isBatch {
+			for _, frame := range head.Frames {
+				stamped := ensureCloudFrameGrantID(frame, grant.ID)
+				if err := rc.SendController(grant.ControllerMachineID, remoteControlStreamEnvelope(grant.TargetMachineID, stamped)); err != nil {
+					writeRemoteControlError(w, err)
+					return
+				}
+			}
+		} else {
+			if err := rc.SendController(grant.ControllerMachineID, remoteControlStreamEnvelope(grant.TargetMachineID, payload)); err != nil {
+				writeRemoteControlError(w, err)
+				return
+			}
 		}
+		w.Header().Set("X-MaClaw-Stream-Batch", "1")
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	}
+}
+
+func ensureCloudFrameGrantID(frame json.RawMessage, grantID string) []byte {
+	trimmed := bytes.TrimSpace(frame)
+	if len(trimmed) < 2 || trimmed[0] != '{' {
+		return frame
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(trimmed, &obj); err != nil {
+		return frame
+	}
+	if existing, _ := obj["grant_id"].(string); strings.TrimSpace(existing) == grantID {
+		return trimmed
+	}
+	obj["grant_id"] = grantID
+	out, err := json.Marshal(obj)
+	if err != nil {
+		return frame
+	}
+	return out
 }
 
 type cloudAgentOwnerKey struct{}

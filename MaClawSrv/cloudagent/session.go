@@ -29,9 +29,8 @@ const cloudHistoryWindowMax = 400
 
 // cloudTurnEventsMax bounds the process rows replayed for one turn — the
 // same cap the live lane keeps, so restore and live look identical and a
-// chatty coding turn cannot blow the relay on its own. A page shot that
-// fell out of this tail is still replayed: its id is the address of the
-// PNG that stays on disk.
+// chatty coding turn cannot blow the relay on its own. Live delta catch-up
+// uses the 256-frame ring buffer (delta_frames) on top of this tail cap.
 const cloudTurnEventsMax = 40
 
 type turnBody struct {
@@ -58,6 +57,9 @@ type turnBody struct {
 	// HistoryLimit windows cloud_get_task: the phone page size for the
 	// transcript tail. 0 keeps the historical full-history behavior.
 	HistoryLimit int `json:"history_limit"`
+	// SinceCursor requests incremental delta_frames from cloud_watch_task
+	// when the watcher fell behind by only a few frames.
+	SinceCursor uint64 `json:"since_cursor"`
 	// Task persona + workflow setup shipped by the desktop at create time.
 	ExpertName   string         `json:"expert_name"`
 	ExpertPrompt string         `json:"expert_prompt"`
@@ -229,6 +231,17 @@ func (rt *Runtime) Control(ctx context.Context, id, owner, op string, body json.
 				}
 			}
 		}
+		// Emit a clean terminal stream frame for any cancelled active turn so
+		// watchers settle immediately without jumping on a local synthetic stop.
+		if len(ids) > 0 && strings.TrimSpace(payload.TaskID) != "" {
+			rt.publish(inst, payload.TaskID, ids[len(ids)-1], "response", "", map[string]any{
+				"cancelled": true,
+				"terminal": map[string]any{
+					"text":      "",
+					"cancelled": true,
+				},
+			})
+		}
 		return json.Marshal(map[string]any{"ok": true, "cancelled": ids})
 	case "cloud_delete_task":
 		if strings.TrimSpace(payload.TaskID) == "" {
@@ -275,7 +288,7 @@ func (rt *Runtime) Control(ctx context.Context, id, owner, op string, body json.
 			"request_id": requestID,
 		})
 	case "cloud_watch_task":
-		return rt.watchSnapshot(inst, payload.TaskID)
+		return rt.watchSnapshotSince(inst, payload.TaskID, payload.SinceCursor)
 	case "cloud_unwatch_task":
 		return json.Marshal(map[string]any{"ok": true})
 	case "cloud_fetch_file":
@@ -521,14 +534,15 @@ func (rt *Runtime) sessionResult(ctx context.Context, inst *instance, taskID, re
 		return fail(err.Error())
 	}
 	host := &agentHost{
-		rt:      rt,
-		inst:    inst,
-		task:    taskID,
-		request: requestID,
-		root:    root,
-		turn:    ctx,
-		cfg:     cfg,
-		started: time.Now(),
+		rt:              rt,
+		inst:            inst,
+		task:            taskID,
+		request:         requestID,
+		root:            root,
+		turn:            ctx,
+		cfg:             cfg,
+		userRequirement: text,
+		started:         time.Now(),
 	}
 	defer host.CloseVisualPreview()
 	host.phasePrompt = phasePrompt
@@ -541,6 +555,7 @@ func (rt *Runtime) sessionResult(ctx context.Context, inst *instance, taskID, re
 	// Stage the same keys so a fetch still works when that seal did not store.
 	inst.stageProduced(files)
 	rt.publishTurnReasoning(host, result)
+	rt.publishTurnContextUsage(host, result)
 	if len(files) > 0 {
 		slog.Info("cloudagent turn produced files",
 			slog.String("instance", inst.meta.ID), slog.String("task", taskID),
@@ -552,19 +567,19 @@ func (rt *Runtime) sessionResult(ctx context.Context, inst *instance, taskID, re
 			question = strings.TrimSpace(result.Text) + "\n" + question
 		}
 		rt.publishTerminal(inst, taskID, requestID, question, false, files, map[string]any{
-			"terminal": attachFiles(map[string]any{"text": question}, files),
+			"terminal": attachInlineThumbnail(attachFiles(askUserTerminal(result.AskUser, question, taskID), files), root, files),
 		})
 		return question, false, files
 	}
 	if strings.TrimSpace(result.Error) != "" {
 		errText := cloudTerminalErrorText(inst, result.Error)
 		rt.publishTerminal(inst, taskID, requestID, errText, true, files, map[string]any{
-			"terminal": attachFiles(map[string]any{"text": errText}, files),
+			"terminal": attachInlineThumbnail(attachFiles(map[string]any{"text": errText}, files), root, files),
 		})
 		return errText, true, files
 	}
 	rt.publishTerminal(inst, taskID, requestID, result.Text, false, files, map[string]any{
-		"terminal": attachFiles(map[string]any{"text": result.Text}, files),
+		"terminal": attachInlineThumbnail(attachFiles(map[string]any{"text": result.Text}, files), root, files),
 	})
 	return result.Text, false, files
 }

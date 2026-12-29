@@ -329,10 +329,11 @@ func (rt *Runtime) codingResult(ctx context.Context, inst *instance, taskID, req
 		// The planner above decided with the review model; the execution
 		// turn edits files with the implement model when the desktop pushed
 		// one, falling back to the review model otherwise.
-		cfg:     rt.implementCfg(inst),
-		coding:  true,
-		plan:    plan,
-		started: time.Now(),
+		cfg:             rt.implementCfg(inst),
+		coding:          true,
+		plan:            plan,
+		userRequirement: input,
+		started:         time.Now(),
 	}
 	// Children that finished since the last turn hand their conclusions to
 	// this turn before it starts working.
@@ -352,6 +353,7 @@ func (rt *Runtime) codingResult(ctx context.Context, inst *instance, taskID, req
 	// ending (answer, ask, failure) carries what the turn wrote.
 	rt.emitCodingDiffSummary(inst, taskID, requestID, host.fileChangeFacts())
 	rt.publishTurnReasoning(host, result)
+	rt.publishTurnContextUsage(host, result)
 	if len(files) > 0 {
 		slog.Info("cloudagent turn produced files",
 			slog.String("instance", inst.meta.ID), slog.String("task", taskID),
@@ -362,8 +364,14 @@ func (rt *Runtime) codingResult(ctx context.Context, inst *instance, taskID, req
 		if strings.TrimSpace(result.Text) != "" {
 			question = strings.TrimSpace(result.Text) + "\n" + question
 		}
+		var term map[string]any
+		if inst != nil && inst.book != nil && inst.book.pending(taskID) != "" {
+			term = askTerminal(question, taskID)
+		} else {
+			term = askUserTerminal(result.AskUser, question, taskID)
+		}
 		rt.publishTerminal(inst, taskID, requestID, question, false, files, map[string]any{
-			"terminal": attachFiles(askTerminal(question, taskID), files),
+			"terminal": attachInlineThumbnail(attachFiles(term, files), root, files),
 		})
 		return question, false, files
 	}
@@ -372,7 +380,7 @@ func (rt *Runtime) codingResult(ctx context.Context, inst *instance, taskID, req
 		rt.settlePlan(inst, taskID, requestID, true)
 		errText := cloudTerminalErrorText(inst, result.Error)
 		rt.publishTerminal(inst, taskID, requestID, errText, true, files, map[string]any{
-			"terminal": attachFiles(map[string]any{"text": errText}, files),
+			"terminal": attachInlineThumbnail(attachFiles(map[string]any{"text": errText}, files), root, files),
 		})
 		return errText, true, files
 	}
@@ -380,7 +388,7 @@ func (rt *Runtime) codingResult(ctx context.Context, inst *instance, taskID, req
 	rt.settlePlan(inst, taskID, requestID, false)
 	finalText := cloudFinalAnswerText(result.Text, filesCreated, filesModified, host.fileChangeFacts(), host.verificationFacts())
 	rt.publishTerminal(inst, taskID, requestID, finalText, false, files, map[string]any{
-		"terminal": attachFiles(map[string]any{"text": finalText}, files),
+		"terminal": attachInlineThumbnail(attachFiles(map[string]any{"text": finalText}, files), root, files),
 	})
 	if phaseRan {
 		rt.workflowRecordOutput(inst, taskID, finalText)
@@ -654,6 +662,13 @@ type agentHost struct {
 	visualBrowser cloudPreviewBrowser
 	visualCapture func(pageURL string) (string, error)
 	lastHTML      string
+	// userRequirement records the turn's prompt for consult_advisor.
+	userRequirement string
+	advisorCalls    int
+	advisorHistory  []string
+	// pendingModelImages holds vision images produced by render_visual or
+	// newly generated bash plots during one ExecuteToolStructured call.
+	pendingModelImages []agent.ToolModelImage
 }
 
 // hostWriteEvent is one write_file call's canonical path and exact line
@@ -806,6 +821,14 @@ func (h *agentHost) BuildSystemPrompt(userText string, _ bool) string {
 	if h.coding && !h.routed.active {
 		base += "\n\n## Final answer — coding-agent summary contract\n" + codingagent.FinalAnswerPresentationContract()
 		base += "\n" + cloudVisualPreviewPromptSentence
+		if h.policy.Role == "" {
+			base += "\n\n" + codingagent.AdvisorToolPromptSection()
+		}
+	}
+	if !h.routed.active && strings.TrimSpace(h.phasePrompt) == "" {
+		if viz := cloudVisualizationPrompt(h.coding, userText); viz != "" {
+			base += "\n" + viz
+		}
 	}
 	if note := h.recoveryNote(); note != "" {
 		base += "\n\n## 上一轮中断的检查点\n" + note
@@ -864,10 +887,13 @@ func (h *agentHost) workspaceTools() []map[string]interface{} {
 			},
 			"required": []string{"argv"},
 		}),
-		fnTool("read_file", "读取工作区里的文件。", map[string]interface{}{
+		fnTool("read_file", "读取工作区里的文件。支持按 start_line 和 lines 分段读取大文件并显示行号。", map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
-				"path": map[string]interface{}{"type": "string"},
+				"path":         map[string]interface{}{"type": "string", "description": "相对工作区根目录的文件路径"},
+				"start_line":   map[string]interface{}{"type": "integer", "description": "起始行号（1-indexed），可选"},
+				"lines":        map[string]interface{}{"type": "integer", "description": "本次读取行数（默认 200），可选"},
+				"line_numbers": map[string]interface{}{"type": "boolean", "description": "是否附带行号，可选"},
 			},
 			"required": []string{"path"},
 		}),
@@ -880,6 +906,7 @@ func (h *agentHost) workspaceTools() []map[string]interface{} {
 			"required": []string{"path", "content"},
 		}),
 	}
+	tools = append(tools, alignedWorkspaceToolDefs()...)
 	// The local bridge reaches the person's own computer and their
 	// network. A child agent does not get it: the bridge asks the person
 	// for every new target, and that belongs to the agent the person is
@@ -903,41 +930,7 @@ func (h *agentHost) workspaceTools() []map[string]interface{} {
 			"type":       "object",
 			"properties": map[string]interface{}{},
 		}),
-	)
-	tools = append(tools,
-		fnTool("list_directory", "列出工作区里一个目录的内容。目录路径相对工作区根目录；省略或填 . 表示根目录。", map[string]interface{}{
-			"type": "object",
-			"properties": map[string]interface{}{
-				"path": map[string]interface{}{"type": "string", "description": "相对工作区根目录的目录路径"},
-			},
-		}),
-	)
-	tools = append(tools,
-		fnTool("grep_search", "在工作区里按正则表达式搜索文件内容（只读）。返回 路径:行号: 行文本。pattern 默认按正则解析，literal=true 时按字面量匹配；path 是相对工作区根目录的文件或目录，省略或填 . 表示根目录；glob 可按文件名过滤（如 *.go）。", map[string]interface{}{
-			"type": "object",
-			"properties": map[string]interface{}{
-				"pattern":     map[string]interface{}{"type": "string", "description": "要搜索的正则表达式或字面量"},
-				"path":        map[string]interface{}{"type": "string", "description": "相对工作区根目录的文件或目录路径，省略表示根目录"},
-				"glob":        map[string]interface{}{"type": "string", "description": "文件名通配符，如 *.go，可选"},
-				"literal":     map[string]interface{}{"type": "boolean", "description": "true 表示按字面量匹配，可选"},
-				"ignore_case": map[string]interface{}{"type": "boolean", "description": "是否忽略大小写，可选"},
-				"max_results": map[string]interface{}{"type": "integer", "description": "最多返回多少条匹配，默认 50，上限 200"},
-			},
-			"required": []string{"pattern"},
-		}),
-	)
-	tools = append(tools,
-		fnTool("search_files", "按文件名通配符查找工作区里的文件（只读），返回相对工作区根目录的文件路径。pattern 如 *.go；path 是相对工作区根目录的文件或目录，省略或填 . 表示根目录。", map[string]interface{}{
-			"type": "object",
-			"properties": map[string]interface{}{
-				"pattern":     map[string]interface{}{"type": "string", "description": "文件名或相对路径通配符，如 *.go"},
-				"path":        map[string]interface{}{"type": "string", "description": "相对工作区根目录的目录路径，省略表示根目录"},
-				"max_results": map[string]interface{}{"type": "integer", "description": "最多返回多少个文件，默认 100，上限 500"},
-			},
-			"required": []string{"pattern"},
-		}),
-	)
-	tools = append(tools,
+		gitStatusToolDef(),
 		fnTool("git_diff", "查看当前 Git 工作区 diff，用于完成前自检改动范围。只读，不会修改文件。path 是相对工作区根目录的目录路径，省略或填 . 表示根目录；只能是目录，指向文件会被拒绝。", map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
@@ -945,8 +938,6 @@ func (h *agentHost) workspaceTools() []map[string]interface{} {
 				"staged": map[string]interface{}{"type": "boolean", "description": "是否只看已暂存的改动"},
 			},
 		}),
-	)
-	tools = append(tools,
 		fnTool("spawn_coding_agent", "派一个后台只读子代理去查证或复核一件具体的事。explorer 只读文件、定位调用关系；reviewer 还能跑只读校验命令。子代理在审查模型上跑，结论会在下一轮回给你。", map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
@@ -966,6 +957,9 @@ func (h *agentHost) workspaceTools() []map[string]interface{} {
 			"required": []string{"agents"},
 		}),
 	)
+	if h.policy.Role == "" {
+		tools = append(tools, consultAdvisorToolDef())
+	}
 	if h.plan != nil {
 		tools = append(tools, fnTool("update_plan_step", "汇报已确认计划的步骤进度：index 是计划里的数字步骤号（T1 对应 1），开始一步 status=running，完成 passed，失败 failed，跳过 skipped。", map[string]interface{}{
 			"type": "object",
@@ -987,32 +981,37 @@ func (h *agentHost) ExecuteToolStructured(name, argsJSON string) agent.ToolExecu
 	// The model call that emitted the tool is over. Release a held tag suffix
 	// before the progress line, so the next call does not stay inside it.
 	h.flushVisibleTokens()
+	h.pendingModelImages = nil
 	name = strings.TrimSpace(name)
 	if !h.coding {
 		// Session instances keep the styled activity line the desktop tray
 		// emits; coding turns report Coding Agent Event lines instead so the
 		// viewer paints the same feed the local coding agent does. A session
-		// turn never captures a page.
+		// turn never auto-captures an HTML page on write_file.
 		if line := cloudToolStatusLine(name, argsJSON); line != "" {
 			h.rt.publish(h.inst, h.task, h.request, "progress", line, nil)
 		}
 		result, _ := h.runTool(name, argsJSON)
-		return agent.ToolExecutionResult{Result: result}
+		images := h.pendingModelImages
+		h.pendingModelImages = nil
+		h.lastWrite = hostWriteEvent{}
+		return agent.ToolExecutionResult{Result: result, ModelImages: images}
 	}
 	if !h.silent {
 		h.rt.emitToolStarted(h.inst, h.task, h.request, name, argsJSON)
 	}
 	started := time.Now()
 	result, failed := h.runTool(name, argsJSON)
-	var images []agent.ToolModelImage
-	if name == "write_file" && h.lastWrite.path != "" {
+	images := h.pendingModelImages
+	h.pendingModelImages = nil
+	if (name == "write_file" || name == "edit_file" || name == "edit_lines") && h.lastWrite.path != "" {
 		note, shots, id, page := h.renderPagePreview(h.lastWrite.abs)
 		if note != "" {
 			result = appendCloudPreviewNote(result, note)
 		}
 		h.lastWrite.visualID = id
 		h.lastWrite.visualPage = page
-		images = shots
+		images = append(images, shots...)
 	}
 	if !h.silent {
 		h.rt.emitToolFinished(h.inst, h.task, h.request, name, argsJSON, result, failed, time.Since(started), h.lastWrite)
@@ -1203,16 +1202,28 @@ func (h *agentHost) runTool(name, argsJSON string) (string, bool) {
 		out, failed := h.execSSH(argsJSON)
 		return out, failed
 	case "bash":
-		out, failed := h.rt.execBash(h.turn, h.inst, h.root, argsJSON)
+		mediaBefore := snapshotWorkspaceMedia(h.root)
+		var onChunk func(string)
+		if h.coding && !h.silent {
+			onChunk = func(line string) {
+				h.rt.emitToolProgress(h.inst, h.task, h.request, "bash", line)
+			}
+		}
+		out, failed := h.rt.execBashStreaming(h.turn, h.inst, h.root, argsJSON, onChunk)
 		var body struct {
 			Argv []string `json:"argv"`
 		}
 		if err := json.Unmarshal([]byte(argsJSON), &body); err == nil && len(body.Argv) > 0 {
 			h.recordBashCommand(body.Argv, failed)
 		}
+		if addedFiles, imgs := h.collectNewBashArtifacts(mediaBefore); len(addedFiles) > 0 || len(imgs) > 0 {
+			if len(imgs) > 0 {
+				h.pendingModelImages = append(h.pendingModelImages, imgs...)
+			}
+		}
 		return out, failed
 	case "read_file":
-		return h.rt.execReadFile(h.inst, h.root, argsJSON)
+		return h.rt.execReadFileWindowed(h.inst, h.root, argsJSON)
 	case "write_file":
 		out, path, created, added, removed, hasCounts, baseline, baselineOK := h.rt.execWriteFile(h.inst, h.root, argsJSON)
 		if path != "" {
@@ -1232,6 +1243,54 @@ func (h *agentHost) runTool(name, argsJSON string) (string, bool) {
 			}
 		}
 		return out, path == ""
+	case "edit_file":
+		out, path, added, removed, hasCounts, baseline, baselineOK := h.rt.execEditFile(h.inst, h.root, argsJSON)
+		if path != "" {
+			h.writeCount++
+			h.noteFile(path, false)
+			h.noteFileChange(path, false, added, removed, hasCounts)
+			h.noteFileBaseline(path, baseline, baselineOK)
+			shown := path
+			if rel := canonicalArtifactRel(h.root, path); rel != "" {
+				shown = rel
+			}
+			h.lastWrite = hostWriteEvent{
+				path: shown, abs: path, created: false, added: added, removed: removed, hasCounts: hasCounts,
+				revision: cloudWriteByteRevision(path, hasCounts),
+			}
+		}
+		return out, path == ""
+	case "edit_lines":
+		out, path, added, removed, hasCounts, baseline, baselineOK := h.rt.execEditLines(h.inst, h.root, argsJSON)
+		if path != "" {
+			h.writeCount++
+			h.noteFile(path, false)
+			h.noteFileChange(path, false, added, removed, hasCounts)
+			h.noteFileBaseline(path, baseline, baselineOK)
+			shown := path
+			if rel := canonicalArtifactRel(h.root, path); rel != "" {
+				shown = rel
+			}
+			h.lastWrite = hostWriteEvent{
+				path: shown, abs: path, created: false, added: added, removed: removed, hasCounts: hasCounts,
+				revision: cloudWriteByteRevision(path, hasCounts),
+			}
+		}
+		return out, path == ""
+	case "office":
+		return h.execOffice(argsJSON)
+	case "render_visual":
+		out, imgs, failed := h.execRenderVisual(argsJSON)
+		if len(imgs) > 0 {
+			h.pendingModelImages = append(h.pendingModelImages, imgs...)
+		}
+		return out, failed
+	case "current_datetime":
+		return execCurrentDatetime()
+	case "ask_user":
+		return execAskUser(argsJSON)
+	case "read_tool_result":
+		return h.execReadToolResult(argsJSON)
 	case "git_commit":
 		var body struct {
 			Message string `json:"message"`
@@ -1252,6 +1311,8 @@ func (h *agentHost) runTool(name, argsJSON string) (string, bool) {
 			return err.Error(), true
 		}
 		return text, false
+	case "git_status":
+		return h.rt.execGitStatus(h.turn, h.root)
 	case "update_plan_step":
 		return h.rt.execUpdatePlanStep(h.inst, h.task, h.request, argsJSON)
 	case "list_directory":
@@ -1264,12 +1325,32 @@ func (h *agentHost) runTool(name, argsJSON string) (string, bool) {
 		return h.rt.execGitDiff(h.turn, h.root, argsJSON)
 	case "spawn_coding_agent":
 		return h.rt.execSpawnCodingAgent(h.inst, h.task, h.request, argsJSON)
+	case codingagent.AdvisorToolName:
+		return h.execConsultAdvisor(argsJSON)
 	default:
 		return "不支持这个工具", true
 	}
 }
+
+// OnLLMNewRound implements agent.LLMRoundNotifier so multi-iteration tool
+// turns emit clean new_round boundaries on the stream, preventing round-1 and
+// round-2 prose from gluing together and jumping on final response.
+func (h *agentHost) OnLLMNewRound() {
+	if h == nil || h.rt == nil || h.silent {
+		return
+	}
+	h.flushVisibleTokens()
+	h.rt.publish(h.inst, h.task, h.request, "new_round", "", nil)
+}
+
 func (h *agentHost) OnToken(delta string) {
 	if h == nil || delta == "" || h.silent {
+		return
+	}
+	if strings.HasPrefix(delta, "\x02") {
+		// Rejected-round reset sentinel: drop draft content cleanly like local GUI.
+		h.flushVisibleTokens()
+		h.rt.publish(h.inst, h.task, h.request, "token", "", map[string]any{"replace": true})
 		return
 	}
 	if strings.HasPrefix(delta, "\x01") {
@@ -1287,6 +1368,25 @@ func (h *agentHost) OnToken(delta string) {
 	}
 	h.ensureThinkSplit()
 	h.thinkWrite(delta)
+}
+
+func (rt *Runtime) publishTurnContextUsage(host *agentHost, result agent.LoopResult) {
+	if rt == nil || host == nil || host.silent {
+		return
+	}
+	used := result.Usage.InputTokens + result.Usage.OutputTokens
+	maxTokens := host.cfg.EffectiveContextTokens()
+	if used <= 0 || maxTokens <= 0 {
+		return
+	}
+	extra := map[string]any{
+		"context_used_tokens": used,
+		"context_max_tokens":  maxTokens,
+	}
+	if result.Usage.InputTokens > 0 && result.Usage.CachedTokens > 0 {
+		extra["context_cache_hit_rate"] = float64(result.Usage.CachedTokens) / float64(result.Usage.InputTokens)
+	}
+	rt.publish(host.inst, host.task, host.request, "context_usage", "", extra)
 }
 
 // ensureThinkSplit publishes visible deltas as tokens and inline think blocks
@@ -1493,6 +1593,12 @@ func (h *agentHost) noteFileBaseline(abs, baseline string, ok bool) {
 func (h *agentHost) fileChangeFacts() []codingagent.FinalAnswerFileChangeFact {
 	end := h.beginTurnJail()
 	defer end()
+	return h.fileChangeFactsLocked()
+}
+
+// fileChangeFactsLocked computes net file change facts when the caller already
+// holds a turn jail reference (for example, inside runTool/execConsultAdvisor).
+func (h *agentHost) fileChangeFactsLocked() []codingagent.FinalAnswerFileChangeFact {
 	if len(h.fileChanges) == 0 {
 		return nil
 	}
@@ -1628,13 +1734,17 @@ func attachFiles(terminal map[string]any, files []string) map[string]any {
 // implementations — session and coding hosts route to the same bodies, so
 // the tool surface is maintained in exactly one place.
 func (rt *Runtime) execBash(ctx context.Context, inst *instance, root, argsJSON string) (string, bool) {
+	return rt.execBashStreaming(ctx, inst, root, argsJSON, nil)
+}
+
+func (rt *Runtime) execBashStreaming(ctx context.Context, inst *instance, root, argsJSON string, onChunk func(string)) (string, bool) {
 	var body struct {
 		Argv []string `json:"argv"`
 	}
 	if err := json.Unmarshal([]byte(argsJSON), &body); err != nil || len(body.Argv) == 0 {
 		return "请用 argv 调用", true
 	}
-	out, err := RunBash(ctx, root, body.Argv, secretValues(inst.dir)...)
+	out, err := RunBashStreaming(ctx, root, body.Argv, onChunk, secretValues(inst.dir)...)
 	if err != nil {
 		return strings.TrimSpace(string(out) + "\n" + err.Error()), true
 	}
@@ -1782,11 +1892,48 @@ func cloudToolStatusLine(name, argsJSON string) string {
 	case "write_file":
 		action = "写入文件"
 		detail = stringArg(args, "path")
+	case "edit_file":
+		action = "编辑文件"
+		detail = stringArg(args, "path")
+	case "edit_lines":
+		action = "按行编辑"
+		detail = stringArg(args, "path")
+	case "list_directory":
+		action = "列出目录"
+		detail = stringArg(args, "path")
+	case "grep_search":
+		action = "搜索内容"
+		detail = stringArg(args, "pattern")
+	case "search_files":
+		action = "查找文件"
+		detail = stringArg(args, "pattern")
+	case "office":
+		action = "处理文档"
+		detail = strings.TrimSpace(stringArg(args, "action") + " " + stringArg(args, "file_path", "path"))
+	case "render_visual":
+		action = "绘制图表"
+		detail = stringArg(args, "title", "path", "kind")
+	case "git_status":
+		action = "检查仓库状态"
+	case "git_diff":
+		action = "查看差异"
+		detail = stringArg(args, "path")
 	case "git_commit":
 		action = "提交改动"
 		detail = stringArg(args, "message")
 	case "git_push":
 		action = "推送代码"
+	case "consult_advisor":
+		action = "咨询顾问"
+		detail = stringArg(args, "question")
+	case "ask_user":
+		action = "向用户提问"
+		detail = stringArg(args, "question")
+	case "current_datetime":
+		action = "获取时间"
+	case "read_tool_result":
+		action = "读取完整输出"
+		detail = stringArg(args, "id", "handle")
 	case "web_search":
 		action = "检索网页"
 		detail = stringArg(args, "query")

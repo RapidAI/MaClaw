@@ -84,7 +84,7 @@ function trailOf(key: string): CloudAgentTrail {
 function feedTrailFrame(key: string, event: CloudFrame): void {
     const name = String(event.event || '');
     const requestId = String(event.request_id || '');
-    if (!name || name === 'heartbeat' || name === 'workbench_steps' || name === 'workflow_state' || name === 'snapshot') return;
+    if (!name || name === 'heartbeat' || name === 'workbench_steps' || name === 'workflow_state' || name === 'context_usage' || name === 'snapshot') return;
     const trail = trailOf(key);
     if (name === 'round_started') {
         if (requestId && trail.requestId && trail.requestId !== requestId) {
@@ -399,13 +399,49 @@ export function applyCloudAgentWatch(grantID: string, sessionKey: string, snapsh
         console.debug('[cloud-agent] watch snapshot dropped: staler than live frames', { sessionKey, cursor, storedLast, floor });
         return key;
     }
+    const snapshotRequestId = String(live.request_id || '');
+    // Fast path: when the server returned contiguous delta_frames for a
+    // since_cursor resync and this controller still holds the matching live
+    // round, replay ONLY the missed frames in order — zero flicker, zero
+    // trail rebuild, and exact chronological interleaving preserved.
+    const rawDeltas = Array.isArray((live as { delta_frames?: unknown }).delta_frames)
+        ? (live as { delta_frames: unknown[] }).delta_frames
+        : null;
+    if (rawDeltas && stored && stored.last > 0 && (!snapshotRequestId || !stored.requestId || stored.requestId === snapshotRequestId)) {
+        let replayed: ViewerReduceState = { ...stored, gap: false };
+        let contiguous = true;
+        const acceptedFrames: CloudFrame[] = [];
+        for (const item of rawDeltas) {
+            const deltaFrame = frameOf(item);
+            const stamped: CloudFrame = { ...deltaFrame, grant_id: grantID, session_key: sessionKey, project_path: '' };
+            const prevLast = replayed.last;
+            const nextState = reduceCloudAgentEvent(replayed, stamped);
+            if (nextState.gap) {
+                contiguous = false;
+                break;
+            }
+            if (nextState.last > prevLast || Number(stamped.cursor) === 0 || !Number.isFinite(Number(stamped.cursor))) {
+                acceptedFrames.push(stamped);
+            }
+            replayed = nextState;
+        }
+        if (contiguous && (!Number.isFinite(cursor) || replayed.last >= cursor)) {
+            for (const stamped of acceptedFrames) {
+                feedTrailFrame(key, stamped);
+            }
+            noteCloudAgentWorkbench(key, live.workbench);
+            noteCloudAgentWorkflow(key, live.workflow);
+            rememberCloudAgentState(rounds, key, replayed);
+            notifyRounds();
+            return key;
+        }
+    }
     // The frame-built trail is a superset of the snapshot's (the snapshot
     // keeps only the last 40 progress rows and splits thinking from
     // progress), so an existing trail for the same request stays. Rebuild
     // only joins a round this controller has no trail for (mid-turn watch)
     // or one whose request moved on.
     const storedTrailRequestId = cloudAgentTrailRequestId(key);
-    const snapshotRequestId = String(live.request_id || '');
     const hasStoredTrail = cloudAgentTrail(key) !== null;
     const sameRequest = !snapshotRequestId || !storedTrailRequestId || storedTrailRequestId === snapshotRequestId;
     const snapshotShots = cloudAgentPreviewNormalizeShots(
@@ -508,19 +544,28 @@ export function applyCloudAgentStream(payload: unknown): string {
         });
         return '';
     }
-    feedTrailFrame(key, event);
-    if (String(event.event || '') === 'workbench_steps') {
+    const eventName = String(event.event || '');
+    if (eventName === 'workbench_steps') {
         // The reducer ignores this event by design; the task-level payload
         // lives beside the round instead of inside it.
         noteCloudAgentWorkbench(key, event.workbench);
     }
-    if (String(event.event || '') === 'workflow_state') {
+    if (eventName === 'workflow_state') {
         // Same deal as workbench_steps — the workflow snapshot is task
         // state, published with an empty request id, never part of a round.
         noteCloudAgentWorkflow(key, event.workflow);
     }
-    const previousId = cloudAgentRound(key).requestId;
-    const next = reduceCloudAgentEvent(cloudAgentRound(key), event);
+    const previous = cloudAgentRound(key);
+    const previousId = previous.requestId;
+    const next = reduceCloudAgentEvent(previous, event);
+    // Validate cursor before feeding the coding trail: gapped or exact-repeat
+    // frames must not corrupt or double-append the live timeline.
+    const eventCursor = Number(event.cursor);
+    const hasCursor = Number.isFinite(eventCursor) && eventCursor > 0;
+    const isExactRepeat = hasCursor && previous.last > 0 && eventCursor === previous.last;
+    if (!next.gap && !isExactRepeat) {
+        feedTrailFrame(key, event);
+    }
     if (next.requestId && previousId && next.requestId !== previousId) {
         for (const card of next.cards) {
             if (card.requestId !== next.requestId) card.expired = true;

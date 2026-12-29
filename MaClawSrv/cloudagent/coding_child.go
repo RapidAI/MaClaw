@@ -65,8 +65,8 @@ func (rt *Runtime) cloudChildCfg(inst *instance) corelib.MaclawLLMConfig {
 // read-only workspace search tool; a reviewer child may run the read-only
 // validation vocabulary.
 var cloudChildToolCategories = map[codingagent.ToolCategory][]string{
-	codingagent.CategoryRead:   {"read_file", "list_directory"},
-	codingagent.CategorySearch: {"git_diff", "grep_search", "search_files"},
+	codingagent.CategoryRead:   {"read_file", "list_directory", "read_tool_result"},
+	codingagent.CategorySearch: {"git_diff", "git_status", "grep_search", "search_files"},
 	codingagent.CategoryShell:  {"bash"},
 }
 

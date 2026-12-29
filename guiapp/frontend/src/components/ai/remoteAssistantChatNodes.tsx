@@ -162,6 +162,11 @@ export function useRemoteAssistantChatNodes({ remoteChat, lang, theme: t }: {
                 kind: message.kind as ChatMessage["kind"],
                 toolCalls: message.toolCalls,
                 codingTimeline: message.codingTimeline,
+                thumbnailBase64: message.thumbnailBase64
+                    ? (message.thumbnailMimeType && message.thumbnailMimeType !== 'image/png' && !message.thumbnailBase64.startsWith('data:image/')
+                        ? `data:${message.thumbnailMimeType};base64,${message.thumbnailBase64}`
+                        : message.thumbnailBase64)
+                    : undefined,
                 confirmation: message.confirmation ? { id: message.confirmation.id, summary: message.confirmation.summary || message.content || '' } : undefined,
                 actions: message.actions?.map(action => ({ label: action.label, command: action.command, style: 'primary' as const })),
                 timestamp: index + 1,
@@ -198,12 +203,16 @@ export function useRemoteAssistantChatNodes({ remoteChat, lang, theme: t }: {
         const renderCache = remoteRenderCacheRef.current;
         const last = remoteTranscript.length - 1;
         const live = remoteChat?.live;
+        const rawMessages = remoteChat?.messages || [];
         return remoteTranscript.map((message, index) => {
+            const rawMsg = rawMessages[index];
             const isLastAssistant = index === last && message.role === "assistant";
-            // The mirrored round streams like a local one: tokens land live
-            // and the thinking panel shows a live box until the block closes.
-            const streaming = isLastAssistant && !!live && !live.responded;
-            const liveThinking = streaming && live.parts.some(part => part.kind === "thinking" && !part.done);
+            // A queued user send or notice card can sit after the live assistant
+            // row; key streaming off remoteLive so incremental markdown and the
+            // live thinking panel stay smooth even while follow-ups are parked.
+            const isLiveRow = rawMsg?.remoteLive === true || isLastAssistant;
+            const streaming = isLiveRow && message.role === "assistant" && !!live && !live.responded;
+            const liveThinking = streaming && (rawMsg?.liveThinking === true || live.parts.some(part => part.kind === "thinking" && !part.done));
             // Incremental markdown on the live row: completed paragraphs
             // freeze and only the tail re-parses, matching the local panel.
             const longStreamingContent = !!(streaming && message.content && streamingMarkdownUsesIncremental(message.content.length));
@@ -214,7 +223,7 @@ export function useRemoteAssistantChatNodes({ remoteChat, lang, theme: t }: {
             const reasoningRenderer = longStreamingReasoning
                 ? bindStreamingMarkdown(remoteReasoningIncrementalStateRef.current, message.id, t, reasoningTrailMarkdownOptions)
                 : undefined;
-            if (isLastAssistant && !streaming) {
+            if (isLiveRow && !streaming) {
                 // Reset incremental state when streaming ends so the final
                 // render is a clean full parse (100% correct).
                 if (remoteIncrementalStateRef.current.messageId === message.id) {
@@ -233,7 +242,7 @@ export function useRemoteAssistantChatNodes({ remoteChat, lang, theme: t }: {
                     ? localizeText(lang, "Thinking in the cloud…", "云端正在思考…", "雲端正在思考…")
                     : localizeText(lang, "Thinking on the other computer…", "对方正在思考…", "對方正在思考…"))
                 : undefined;
-            const rowKey = `${message.role}|${message.content.length}|${(message.reasoning || '').length}|${isLastAssistant ? 1 : 0}|${streaming ? 1 : 0}|${liveThinking ? 1 : 0}|${codingTimeline?.length ? 1 : 0}|${goalText || ''}|${goalAllowed ? 1 : 0}|${cloudThinkingLabel || ''}|${remoteChat?.cloud ? 1 : 0}`;
+            const rowKey = `${message.role}|${message.content.length}|${(message.reasoning || '').length}|${(message.thumbnailBase64 || '').length}|${isLastAssistant ? 1 : 0}|${streaming ? 1 : 0}|${liveThinking ? 1 : 0}|${codingTimeline?.length ? 1 : 0}|${goalText || ''}|${goalAllowed ? 1 : 0}|${cloudThinkingLabel || ''}|${remoteChat?.cloud ? 1 : 0}`;
             if (!streaming) {
                 const cached = renderCache.get(message);
                 if (cached && cached.key === rowKey) return cached.node;
@@ -245,7 +254,10 @@ export function useRemoteAssistantChatNodes({ remoteChat, lang, theme: t }: {
                 // bubble — live rows open, settled rows fold.
                 const liveLabel = liveThinking
                     ? localizeText(lang, "Thinking", "正在思考", "正在思考")
-                    : undefined;
+                    : (streaming ? localizeText(lang, "Working", "处理中", "處理中") : undefined);
+                const liveStatusPrefixKind: "think" | "agent" | null = liveThinking
+                    ? "think"
+                    : (streaming ? "agent" : null);
                 const lastThinkingIndex = codingTimelineLiveThoughtIndex(codingTimeline, !!liveLabel, liveThinking ? "thinking" : null);
                 const reply = renderMessage(
                     message,
@@ -271,6 +283,8 @@ export function useRemoteAssistantChatNodes({ remoteChat, lang, theme: t }: {
                             lang={lang}
                             lastThinkingIndex={lastThinkingIndex}
                             liveLabel={liveLabel}
+                            liveStatusPrefix={liveLabel}
+                            liveStatusPrefixKind={liveStatusPrefixKind}
                             live={streaming}
                             goalText={goalText}
                             thoughtGoalAllowed={goalAllowed}

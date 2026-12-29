@@ -50,6 +50,9 @@ export interface ViewerReduceState {
     displayText: string;
     /** Files the turn produced on the remote machine — fetch paths, not local. */
     artifacts: string[];
+    /** Optional inline raster thumbnail attached on response terminal frames. */
+    thumbnailBase64?: string;
+    thumbnailMimeType?: string;
 }
 
 /** Progress rows kept in the reduced state — the remote mirror caps rendered
@@ -72,6 +75,8 @@ export function emptyViewerState(): ViewerReduceState {
         responded: false,
         displayText: '',
         artifacts: [],
+        thumbnailBase64: '',
+        thumbnailMimeType: '',
     };
 }
 
@@ -235,6 +240,8 @@ function applyPayload(state: ViewerReduceState, event: ViewerEvent): void {
         // Produced files belong to the turn: a new request must not inherit
         // the previous round's artifact list onto its live row.
         state.artifacts = [];
+        state.thumbnailBase64 = '';
+        state.thumbnailMimeType = '';
     } else if (requestId && !state.requestId) {
         state.requestId = requestId;
     }
@@ -297,6 +304,8 @@ function applyPayload(state: ViewerReduceState, event: ViewerEvent): void {
             if (name === 'stream_done') state.responded = false;
             return;
         case 'workbench_steps':
+        case 'workflow_state':
+        case 'context_usage':
             return;
         case 'card': {
             const kind = text(event.kind) || 'notice';
@@ -345,6 +354,11 @@ function applyPayload(state: ViewerReduceState, event: ViewerEvent): void {
             for (const item of produced) {
                 const path = text(item).trim();
                 if (path && !state.artifacts.includes(path)) state.artifacts.push(path);
+            }
+            const thumb = text(terminal.thumbnail_base64).trim();
+            if (thumb) {
+                state.thumbnailBase64 = thumb;
+                state.thumbnailMimeType = text(terminal.thumbnail_mime_type).trim() || 'image/png';
             }
             const confirmation = terminal.confirmation && typeof terminal.confirmation === 'object'
                 ? terminal.confirmation as Record<string, unknown>
@@ -449,8 +463,8 @@ function replaceFromLive(state: ViewerReduceState, event: ViewerEvent, cursor: n
 /** Pure fold of one viewer-contract event. Same rules on the desktop and in the golden vectors. */
 export function reduceViewerEvent(state: ViewerReduceState, event: ViewerEvent): ViewerReduceState {
     const name = text(event.event);
-    if (!name || name === 'mystery' || (name !== 'snapshot' && name !== 'round_started' && name !== 'token' && name !== 'thinking' && name !== 'progress' && name !== 'heartbeat' && name !== 'workbench_steps' && name !== 'new_round' && name !== 'stream_done' && name !== 'card' && name !== 'response' && !known(name))) {
-        if (!known(name)) return state;
+    if (!name || name === 'mystery' || !known(name)) {
+        return state;
     }
     const cursor = num(event.cursor);
     const hasFrom = Object.prototype.hasOwnProperty.call(event, 'cursor_from');
@@ -490,7 +504,7 @@ export function reduceViewerEvent(state: ViewerReduceState, event: ViewerEvent):
 }
 
 function known(name: string): boolean {
-    return name === 'snapshot' || name === 'round_started' || name === 'token' || name === 'thinking' || name === 'progress' || name === 'heartbeat' || name === 'workbench_steps' || name === 'new_round' || name === 'stream_done' || name === 'card' || name === 'response';
+    return name === 'snapshot' || name === 'round_started' || name === 'token' || name === 'thinking' || name === 'progress' || name === 'heartbeat' || name === 'workbench_steps' || name === 'workflow_state' || name === 'context_usage' || name === 'new_round' || name === 'stream_done' || name === 'card' || name === 'response';
 }
 
 function cloneState(state: ViewerReduceState): ViewerReduceState {

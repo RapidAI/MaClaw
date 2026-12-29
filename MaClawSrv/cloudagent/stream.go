@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 type livePart struct {
@@ -24,6 +25,7 @@ type liveSnapshot struct {
 	ProjectPath    string                  `json:"project_path"`
 	DisplayText    string                  `json:"display_text,omitempty"`
 	Parts          []livePart              `json:"parts"`
+	DeltaFrames    []json.RawMessage       `json:"delta_frames,omitempty"`
 	StreamDone     bool                    `json:"stream_done"`
 	Responded      bool                    `json:"responded"`
 	StartedAt      int64                   `json:"started_at,omitempty"`
@@ -35,35 +37,285 @@ type liveSnapshot struct {
 	Workflow       map[string]any          `json:"workflow,omitempty"`
 }
 
-// streamCoalesce batches token deltas before a viewer frame is posted.
-// Tests set it to zero so a token is posted in the same call.
-var streamCoalesce = 80 * time.Millisecond
+// streamCoalesce batches consecutive token/thinking deltas before a viewer
+// frame is posted. 25ms matches local GUI (20ms) and platform SSE (25ms)
+// fluidity; the very first delta of a round flushes immediately for zero TTFT
+// overhead. Tests set it to zero for synchronous per-call delivery.
+var streamCoalesce = 25 * time.Millisecond
 
-var streamHTTP = &http.Client{Timeout: 5 * time.Second}
+const (
+	// streamCoalesceMaxBytes flushes buffered deltas early so long code blocks
+	// stream smoothly without waiting for the coalesce timer.
+	streamCoalesceMaxBytes = 2048
+	// streamFramePayloadCap keeps every serialized viewer frame strictly under
+	// Hub's 256 KiB single-frame limit so Hub 413 never drops a cursor.
+	streamFramePayloadCap = 220 << 10
+	// streamRingCap bounds the per-lane frame ring buffer used for since_cursor
+	// incremental delta replay on cloud_watch_task.
+	streamRingCap = 256
+	// streamBatchMaxFrames / streamBatchMaxBytes bound one batched HTTP POST to Hub.
+	streamBatchMaxFrames = 32
+	streamBatchMaxBytes  = 768 << 10
+	// streamQueueCap bounds in-memory queued outbound deliveries under severe
+	// Hub outage while preserving strict FIFO cursor ordering.
+	streamQueueCap = 2048
+)
+
+var streamHTTP = &http.Client{
+	Timeout: 5 * time.Second,
+	Transport: &http.Transport{
+		MaxIdleConns:        64,
+		MaxIdleConnsPerHost: 16,
+		IdleConnTimeout:     90 * time.Second,
+	},
+}
+
+type streamRingEntry struct {
+	cursor int
+	frame  []byte
+}
+
+type streamOutbound struct {
+	inst   *instance
+	grants []string
+	frames [][]byte
+	done   chan struct{}
+}
 
 type streamLane struct {
-	cursor       int
-	lastProgress string
-	token        bytes.Buffer
-	tokenReq     string
-	think        bytes.Buffer
-	thinkReq     string
-	timer        *time.Timer
-	requestID    string
-	display      string
-	body         strings.Builder
-	thinking     strings.Builder
-	thinkOpen    bool
-	responded    bool
-	done         bool
-	streamDone   bool
-	started      int64
-	progress     []livePart
+	cursor           int
+	lastProgress     string
+	token            bytes.Buffer
+	tokenReq         string
+	tokenReplace     bool
+	think            bytes.Buffer
+	thinkReq         string
+	firstTokenSent   bool
+	firstThinkSent   bool
+	replaceNextToken bool
+	timer            *time.Timer
+	requestID        string
+	display          string
+	body             strings.Builder
+	thinking         strings.Builder
+	thinkOpen        bool
+	responded        bool
+	done             bool
+	streamDone       bool
+	started          int64
+	// orderedParts preserves the true chronological interleaving of thinking,
+	// progress, and text blocks so mid-turn watch snapshots match live streams.
+	orderedParts  []livePart
+	progress      []livePart
+	progressCount int
+	// ring holds the latest serialized frames in monotonic cursor order so
+	// cloud_watch_task(since_cursor) can replay only missed frames without
+	// resetting the viewer timeline.
+	ring []streamRingEntry
 	// shots is the latest page picture for this round. Progress is capped;
 	// the picture id stays here so a join can still open it.
 	shots    []cloudVisualPreviewRef
 	terminal map[string]any
 	files    []string
+}
+
+func (rt *Runtime) ensureStreamWriterLocked() {
+	if rt == nil || rt.streamClosed {
+		return
+	}
+	rt.streamOnce.Do(func() {
+		rt.streamWake = make(chan struct{}, 1)
+		rt.streamStop = make(chan struct{})
+		rt.streamStopped = make(chan struct{})
+		if rt.streamBatchOK == nil {
+			rt.streamBatchOK = map[string]bool{}
+		}
+		go rt.streamWriterLoop()
+	})
+}
+
+func (rt *Runtime) closeStreamWriter() {
+	if rt == nil {
+		return
+	}
+	rt.streamMu.Lock()
+	if rt.streamClosed {
+		rt.streamMu.Unlock()
+		return
+	}
+	rt.streamClosed = true
+	for _, lane := range rt.stream {
+		if lane != nil && lane.timer != nil {
+			lane.timer.Stop()
+			lane.timer = nil
+		}
+	}
+	stop := rt.streamStop
+	stopped := rt.streamStopped
+	rt.streamMu.Unlock()
+	if stop != nil {
+		close(stop)
+	}
+	if stopped != nil {
+		select {
+		case <-stopped:
+		case <-time.After(2 * time.Second):
+		}
+	}
+}
+
+func (rt *Runtime) enqueueStreamLocked(inst *instance, grants []string, frames [][]byte, syncWait bool) chan struct{} {
+	if rt == nil || inst == nil || len(frames) == 0 || len(grants) == 0 || !hubCallable(inst.meta) || rt.adminSecret == "" || rt.streamClosed {
+		return nil
+	}
+	rt.ensureStreamWriterLocked()
+	var done chan struct{}
+	if syncWait {
+		done = make(chan struct{})
+	}
+	// Copy grants slice so caller mutation cannot race with the writer.
+	grantsCopy := append([]string(nil), grants...)
+	if len(rt.streamQueue) >= streamQueueCap {
+		// Drop oldest async item if Hub has been unreachable for an extended
+		// period; ring-buffer delta replay / watchSnapshot recovers any gap.
+		dropped := rt.streamQueue[0]
+		rt.streamQueue = rt.streamQueue[1:]
+		if dropped.done != nil {
+			close(dropped.done)
+		}
+	}
+	rt.streamQueue = append(rt.streamQueue, streamOutbound{
+		inst:   inst,
+		grants: grantsCopy,
+		frames: frames,
+		done:   done,
+	})
+	select {
+	case rt.streamWake <- struct{}{}:
+	default:
+	}
+	return done
+}
+
+func (rt *Runtime) streamWriterLoop() {
+	defer close(rt.streamStopped)
+	for {
+		batch := rt.takeStreamQueue()
+		if len(batch) > 0 {
+			rt.deliverStreamBatch(batch)
+			continue
+		}
+		select {
+		case <-rt.streamWake:
+		case <-rt.streamStop:
+			// Final drain on shutdown so terminal frames flush cleanly.
+			if final := rt.takeStreamQueue(); len(final) > 0 {
+				rt.deliverStreamBatch(final)
+			}
+			return
+		}
+	}
+}
+
+func (rt *Runtime) takeStreamQueue() []streamOutbound {
+	rt.streamMu.Lock()
+	defer rt.streamMu.Unlock()
+	if len(rt.streamQueue) == 0 {
+		return nil
+	}
+	out := rt.streamQueue
+	rt.streamQueue = nil
+	return out
+}
+
+func (rt *Runtime) deliverStreamBatch(items []streamOutbound) {
+	// Deliver in strict FIFO order. When consecutive items target the same
+	// Hub loopback and single grant (the common case) AND Hub supports batch
+	// frames (X-MaClaw-Stream-Batch: 1) AND callers are async, coalesce them
+	// into one ordered batch POST to cut HTTP round-trips and Hub auth load.
+	i := 0
+	for i < len(items) {
+		item := items[i]
+		if item.done != nil || len(item.grants) != 1 || !rt.hubSupportsBatch(item.inst) {
+			for _, frame := range item.frames {
+				rt.postStream(item.inst, item.grants, frame)
+			}
+			if item.done != nil {
+				close(item.done)
+			}
+			i++
+			continue
+		}
+		endpoint := strings.TrimRight(item.inst.meta.HubLoopback, "/") + "/api/internal/cloud-agents/stream"
+		grantID := item.grants[0]
+		grouped := make([][]byte, 0, len(item.frames))
+		groupedBytes := 0
+		grouped = append(grouped, item.frames...)
+		for _, f := range item.frames {
+			groupedBytes += len(f)
+		}
+		j := i + 1
+		for j < len(items) && len(grouped) < streamBatchMaxFrames && groupedBytes < streamBatchMaxBytes {
+			next := items[j]
+			if next.done != nil || len(next.grants) != 1 || next.grants[0] != grantID {
+				break
+			}
+			nextEndpoint := strings.TrimRight(next.inst.meta.HubLoopback, "/") + "/api/internal/cloud-agents/stream"
+			if nextEndpoint != endpoint {
+				break
+			}
+			nextBytes := 0
+			for _, f := range next.frames {
+				nextBytes += len(f)
+			}
+			if len(grouped)+len(next.frames) > streamBatchMaxFrames || groupedBytes+nextBytes > streamBatchMaxBytes {
+				break
+			}
+			grouped = append(grouped, next.frames...)
+			groupedBytes += nextBytes
+			j++
+		}
+		if len(grouped) == 1 {
+			rt.postStream(item.inst, item.grants, grouped[0])
+		} else {
+			rt.postStreamBatch(item.inst, grantID, grouped)
+		}
+		i = j
+	}
+}
+
+func (rt *Runtime) hubSupportsBatch(inst *instance) bool {
+	if rt == nil || inst == nil {
+		return false
+	}
+	endpoint := strings.TrimRight(inst.meta.HubLoopback, "/")
+	if endpoint == "" {
+		return false
+	}
+	rt.streamMu.Lock()
+	ok := rt.streamBatchOK[endpoint]
+	rt.streamMu.Unlock()
+	return ok
+}
+
+func (rt *Runtime) noteHubBatchSupport(inst *instance, supported bool) {
+	if rt == nil || inst == nil {
+		return
+	}
+	endpoint := strings.TrimRight(inst.meta.HubLoopback, "/")
+	if endpoint == "" {
+		return
+	}
+	rt.streamMu.Lock()
+	if rt.streamBatchOK == nil {
+		rt.streamBatchOK = map[string]bool{}
+	}
+	if supported {
+		rt.streamBatchOK[endpoint] = true
+	} else {
+		delete(rt.streamBatchOK, endpoint)
+	}
+	rt.streamMu.Unlock()
 }
 
 func (rt *Runtime) noteGrant(instanceID, grantID string) {
@@ -119,15 +371,22 @@ func (rt *Runtime) dropInstance(instanceID string) {
 	}
 }
 
-func (rt *Runtime) grantIDs(instanceID string) []string {
-	rt.streamMu.Lock()
-	defer rt.streamMu.Unlock()
+func (rt *Runtime) grantIDsLocked(instanceID string) []string {
 	set := rt.grants[instanceID]
+	if len(set) == 0 {
+		return nil
+	}
 	out := make([]string, 0, len(set))
 	for id := range set {
 		out = append(out, id)
 	}
 	return out
+}
+
+func (rt *Runtime) grantIDs(instanceID string) []string {
+	rt.streamMu.Lock()
+	defer rt.streamMu.Unlock()
+	return rt.grantIDsLocked(instanceID)
 }
 
 // publishTerminal stores the assistant reply, then posts the response frame.
@@ -199,9 +458,9 @@ func (rt *Runtime) publish(inst *instance, taskID, requestID, event, text string
 	if taskID == "" || event == "" {
 		return
 	}
-	grants := rt.grantIDs(inst.meta.ID)
 	extra = withRoundClientMessage(inst, requestID, event, extra)
 	rt.streamMu.Lock()
+	grants := rt.grantIDsLocked(inst.meta.ID)
 	key := inst.meta.ID + "\n" + taskID
 	lane := rt.lane(key)
 	if event == "progress" && text == lane.lastProgress {
@@ -233,28 +492,49 @@ func (rt *Runtime) publish(inst *instance, taskID, requestID, event, text string
 			}
 		}
 	}
+	// Explicit replace token (e.g. rejected round reset \x02) bypasses buffering
+	// and resets the draft body cleanly.
+	explicitReplace := event == "token" && extra != nil && extra["replace"] == true
+	if event == "token" && !explicitReplace && lane.replaceNextToken && text != "" {
+		lane.replaceNextToken = false
+		lane.tokenReplace = true
+	}
 	rt.noteLive(lane, requestID, event, text, extra)
 	// Process rows ride along as they stream — progress is persisted
 	// regardless of watchers, so a page reload restores the how, not just
 	// the what. Failures log and never break the round.
 	persistProgress := event == "progress" && requestID != "" && strings.TrimSpace(text) != ""
-	if event == "token" || event == "thinking" {
+	if (event == "token" && !explicitReplace) || event == "thinking" {
 		if text == "" {
 			rt.streamMu.Unlock()
 			return
 		}
+		flushNow := streamCoalesce <= 0
 		if event == "token" {
 			lane.token.WriteString(text)
 			lane.tokenReq = requestID
+			if !lane.firstTokenSent || lane.token.Len() >= streamCoalesceMaxBytes {
+				lane.firstTokenSent = true
+				flushNow = true
+			}
 		} else {
 			lane.think.WriteString(text)
 			lane.thinkReq = requestID
+			if !lane.firstThinkSent || lane.think.Len() >= streamCoalesceMaxBytes {
+				lane.firstThinkSent = true
+				flushNow = true
+			}
 		}
-		if streamCoalesce <= 0 {
+		if flushNow {
+			if lane.timer != nil {
+				lane.timer.Stop()
+				lane.timer = nil
+			}
 			pending := rt.takePending(lane, inst.meta.ID, taskID)
+			done := rt.enqueueStreamLocked(inst, grants, pending, streamCoalesce <= 0)
 			rt.streamMu.Unlock()
-			for _, frame := range pending {
-				rt.postStream(inst, grants, frame)
+			if done != nil {
+				<-done
 			}
 			return
 		}
@@ -270,6 +550,10 @@ func (rt *Runtime) publish(inst *instance, taskID, requestID, event, text string
 		lane.timer.Stop()
 		lane.timer = nil
 	}
+	if explicitReplace {
+		lane.token.Reset()
+		lane.tokenReplace = false
+	}
 	pending := rt.takePending(lane, inst.meta.ID, taskID)
 	if sealThink {
 		pending = append(pending, rt.nextFrame(lane, inst.meta.ID, taskID, requestID, "thinking", thinkClose, map[string]any{"state": "done"}))
@@ -279,7 +563,12 @@ func (rt *Runtime) publish(inst *instance, taskID, requestID, event, text string
 		pending = append(pending, rt.nextFrame(lane, inst.meta.ID, taskID, requestID, "stream_done", "", nil))
 	}
 	body := rt.nextFrame(lane, inst.meta.ID, taskID, requestID, event, text, extra)
+	if len(body) > 0 {
+		pending = append(pending, body)
+	}
 	files := lane.files
+	syncWait := streamCoalesce <= 0 || event == "response"
+	done := rt.enqueueStreamLocked(inst, grants, pending, syncWait)
 	rt.streamMu.Unlock()
 	if persistProgress && inst.book != nil {
 		if err := inst.book.AppendTurnEvent(requestID, taskID, "progress", text, time.Now()); err != nil {
@@ -293,25 +582,24 @@ func (rt *Runtime) publish(inst *instance, taskID, requestID, event, text string
 	attrs := []any{
 		slog.String("instance", inst.meta.ID), slog.String("task", taskID), slog.String("request", requestID),
 		slog.String("event", event), slog.String("lane", eventLane(event)),
-		slog.Int("frames", len(pending)+1), slog.Int("watchers", len(grants)),
+		slog.Int("frames", len(pending)), slog.Int("watchers", len(grants)),
 		slog.Bool("sealed_thinking", sealThink), slog.Bool("stream_done", emitDone), slog.Int("text_len", len(text)),
 	}
 	if event == "response" && len(files) > 0 {
 		attrs = append(attrs, slog.Any("artifacts", files))
 	}
 	slog.Debug("cloudagent publish", attrs...)
-	for _, frame := range pending {
-		rt.postStream(inst, grants, frame)
+	if done != nil {
+		<-done
 	}
-	rt.postStream(inst, grants, body)
 }
 
 func (rt *Runtime) flushPending(inst *instance, taskID string) {
 	if rt == nil || inst == nil {
 		return
 	}
-	grants := rt.grantIDs(inst.meta.ID)
 	rt.streamMu.Lock()
+	grants := rt.grantIDsLocked(inst.meta.ID)
 	lane := rt.stream[inst.meta.ID+"\n"+taskID]
 	if lane != nil && lane.timer != nil {
 		lane.timer.Stop()
@@ -321,11 +609,10 @@ func (rt *Runtime) flushPending(inst *instance, taskID string) {
 	if lane != nil {
 		pending = rt.takePending(lane, inst.meta.ID, taskID)
 	}
+	done := rt.enqueueStreamLocked(inst, grants, pending, streamCoalesce <= 0)
 	rt.streamMu.Unlock()
-	if len(grants) > 0 {
-		for _, frame := range pending {
-			rt.postStream(inst, grants, frame)
-		}
+	if done != nil {
+		<-done
 	}
 }
 
@@ -354,7 +641,12 @@ func (rt *Runtime) takePending(lane *streamLane, instanceID, taskID string) [][]
 		lane.think.Reset()
 	}
 	if lane.token.Len() > 0 {
-		frames = append(frames, rt.nextFrame(lane, instanceID, taskID, lane.tokenReq, "token", lane.token.String(), nil))
+		var extra map[string]any
+		if lane.tokenReplace {
+			extra = map[string]any{"replace": true}
+			lane.tokenReplace = false
+		}
+		frames = append(frames, rt.nextFrame(lane, instanceID, taskID, lane.tokenReq, "token", lane.token.String(), extra))
 		lane.token.Reset()
 	}
 	return frames
@@ -409,11 +701,94 @@ func (rt *Runtime) nextFrame(lane *streamLane, instanceID, taskID, requestID, ev
 		}
 		frame[key] = value
 	}
-	raw, err := json.Marshal(frame)
+	raw, err := marshalCappedFrame(frame)
 	if err != nil {
 		return nil
 	}
+	lane.ring = append(lane.ring, streamRingEntry{cursor: cursor, frame: raw})
+	if len(lane.ring) > streamRingCap {
+		lane.ring = lane.ring[len(lane.ring)-streamRingCap:]
+	}
 	return raw
+}
+
+// marshalCappedFrame serializes a stream frame and guarantees it stays below
+// streamFramePayloadCap (220 KiB, safely under Hub's 256 KiB ceiling) by
+// trimming oversized text fields on UTF-8 boundaries instead of letting Hub
+// reject the frame with HTTP 413 and punch a hole in the cursor sequence.
+func marshalCappedFrame(frame map[string]any) ([]byte, error) {
+	raw, err := json.Marshal(frame)
+	if err != nil || len(raw) <= streamFramePayloadCap {
+		return raw, err
+	}
+	// Reserve overhead for envelope fields, JSON escaping, and grant_id stamp.
+	budget := streamFramePayloadCap - (16 << 10)
+	if text, ok := frame["text"].(string); ok && len(text) > budget/2 {
+		frame["text"] = trimUTF8Bytes(text, budget/2)
+		frame["truncated"] = true
+	}
+	if term, ok := frame["terminal"].(map[string]any); ok && term != nil {
+		if ttext, ok := term["text"].(string); ok && len(ttext) > budget/2 {
+			cloned := make(map[string]any, len(term))
+			for k, v := range term {
+				cloned[k] = v
+			}
+			cloned["text"] = trimUTF8Bytes(ttext, budget/2)
+			frame["terminal"] = cloned
+			frame["truncated"] = true
+		}
+	}
+	raw, err = json.Marshal(frame)
+	if err != nil || len(raw) <= streamFramePayloadCap {
+		return raw, err
+	}
+	// Final hard clamp on text if JSON escaping doubled byte length.
+	if text, ok := frame["text"].(string); ok && len(text) > 32<<10 {
+		frame["text"] = trimUTF8Bytes(text, 32<<10)
+		frame["truncated"] = true
+	}
+	if term, ok := frame["terminal"].(map[string]any); ok && term != nil {
+		if ttext, ok := term["text"].(string); ok && len(ttext) > 32<<10 {
+			cloned := make(map[string]any, len(term))
+			for k, v := range term {
+				cloned[k] = v
+			}
+			cloned["text"] = trimUTF8Bytes(ttext, 32<<10)
+			frame["terminal"] = cloned
+			frame["truncated"] = true
+		}
+	}
+	raw, err = json.Marshal(frame)
+	if err != nil || len(raw) <= streamFramePayloadCap {
+		return raw, err
+	}
+	// If an inline thumbnail still pushes the frame over the cap, omit it
+	// (the full image file remains fetchable via cloud_fetch_file).
+	if term, ok := frame["terminal"].(map[string]any); ok && term != nil {
+		if _, hasThumb := term["thumbnail_base64"]; hasThumb {
+			cloned := make(map[string]any, len(term))
+			for k, v := range term {
+				if k == "thumbnail_base64" || k == "thumbnail_mime_type" {
+					continue
+				}
+				cloned[k] = v
+			}
+			frame["terminal"] = cloned
+			return json.Marshal(frame)
+		}
+	}
+	return raw, nil
+}
+
+func trimUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
 }
 
 // withRoundClientMessage stamps the desktop's client message id onto
@@ -453,7 +828,7 @@ func asString(value any) string {
 }
 
 func (rt *Runtime) noteLive(lane *streamLane, requestID, event, text string, extra map[string]any) {
-	if lane == nil || ((event == "token" || event == "thinking") && text == "") {
+	if lane == nil || ((event == "token" && (extra == nil || extra["replace"] != true)) || event == "thinking") && text == "" {
 		return
 	}
 	if requestID != "" {
@@ -467,7 +842,14 @@ func (rt *Runtime) noteLive(lane *streamLane, requestID, event, text string, ext
 		lane.responded = false
 		lane.done = false
 		lane.streamDone = false
+		lane.firstTokenSent = false
+		lane.firstThinkSent = false
+		lane.replaceNextToken = false
+		lane.tokenReplace = false
+		lane.lastProgress = ""
+		lane.orderedParts = nil
 		lane.progress = nil
+		lane.progressCount = 0
 		lane.shots = nil
 		lane.terminal = nil
 		lane.files = nil
@@ -479,17 +861,35 @@ func (rt *Runtime) noteLive(lane *streamLane, requestID, event, text string, ext
 			}
 		}
 		lane.display = cloudDisplay(display)
-	case "token":
+	case "new_round":
+		lane.sealOrderedThinking()
 		lane.thinkOpen = false
-		lane.body.WriteString(text)
+		lane.firstTokenSent = false
+		lane.firstThinkSent = false
+		lane.replaceNextToken = true
+		lane.lastProgress = ""
+	case "token":
+		lane.sealOrderedThinking()
+		lane.thinkOpen = false
+		if lane.tokenReplace || (extra != nil && extra["replace"] == true) {
+			lane.body.Reset()
+			lane.dropOrderedTextParts()
+		}
+		if text != "" {
+			lane.body.WriteString(text)
+			lane.appendOrderedText(text)
+		}
 	case "thinking":
 		lane.thinking.WriteString(text)
 		lane.thinkOpen = true
+		lane.appendOrderedThinking(text)
 	case "stream_done":
+		lane.sealOrderedThinking()
 		lane.thinkOpen = false
 		lane.done = true
 		lane.streamDone = true
 	case "response":
+		lane.sealOrderedThinking()
 		lane.thinkOpen = false
 		lane.responded = true
 		lane.done = true
@@ -498,12 +898,74 @@ func (rt *Runtime) noteLive(lane *streamLane, requestID, event, text string, ext
 		if strings.TrimSpace(text) != "" {
 			lane.body.Reset()
 			lane.body.WriteString(text)
+			lane.dropOrderedTextParts()
+			lane.appendOrderedText(text)
 		}
 	case "progress":
+		lane.sealOrderedThinking()
+		lane.orderedParts = append(lane.orderedParts, livePart{Kind: "progress", Text: text})
 		lane.progress = append(lane.progress, livePart{Kind: "progress", Seq: uint64(len(lane.progress) + 1), Text: text})
+		lane.progressCount++
 		lane.shots = noteCloudVisualPreview(lane.shots, text)
 		if len(lane.progress) > cloudTurnEventsMax {
 			lane.progress = lane.progress[len(lane.progress)-cloudTurnEventsMax:]
+		}
+		if lane.progressCount > cloudTurnEventsMax {
+			lane.trimOldestProgress()
+		}
+	}
+}
+
+func (lane *streamLane) sealOrderedThinking() {
+	for i := len(lane.orderedParts) - 1; i >= 0; i-- {
+		if lane.orderedParts[i].Kind == "thinking" {
+			lane.orderedParts[i].Done = true
+			break
+		}
+	}
+}
+
+func (lane *streamLane) appendOrderedThinking(text string) {
+	if text == "" {
+		return
+	}
+	if n := len(lane.orderedParts); n > 0 && lane.orderedParts[n-1].Kind == "thinking" && !lane.orderedParts[n-1].Done {
+		lane.orderedParts[n-1].Text += text
+		return
+	}
+	lane.orderedParts = append(lane.orderedParts, livePart{Kind: "thinking", Text: text, Done: false})
+}
+
+func (lane *streamLane) appendOrderedText(text string) {
+	if text == "" {
+		return
+	}
+	if n := len(lane.orderedParts); n > 0 && lane.orderedParts[n-1].Kind == "text" {
+		lane.orderedParts[n-1].Text += text
+		return
+	}
+	lane.orderedParts = append(lane.orderedParts, livePart{Kind: "text", Text: text})
+}
+
+func (lane *streamLane) dropOrderedTextParts() {
+	if len(lane.orderedParts) == 0 {
+		return
+	}
+	kept := lane.orderedParts[:0]
+	for _, p := range lane.orderedParts {
+		if p.Kind != "text" {
+			kept = append(kept, p)
+		}
+	}
+	lane.orderedParts = kept
+}
+
+func (lane *streamLane) trimOldestProgress() {
+	for i, p := range lane.orderedParts {
+		if p.Kind == "progress" {
+			lane.orderedParts = append(lane.orderedParts[:i], lane.orderedParts[i+1:]...)
+			lane.progressCount--
+			return
 		}
 	}
 }
@@ -555,6 +1017,14 @@ func confirmationTerminal(extra map[string]any) map[string]any {
 
 // watchSnapshot is the cloud_watch_task body. An empty project path stays empty.
 func (rt *Runtime) watchSnapshot(inst *instance, taskID string) (json.RawMessage, error) {
+	return rt.watchSnapshotSince(inst, taskID, 0)
+}
+
+// watchSnapshotSince serves cloud_watch_task with optional cursor-based delta
+// replay. When sinceCursor > 0 and every frame from sinceCursor+1..lane.cursor
+// is still inside the lane's ring buffer, delta_frames carries only those
+// missed frames so the GUI catches up seamlessly with zero timeline flicker.
+func (rt *Runtime) watchSnapshotSince(inst *instance, taskID string, sinceCursor uint64) (json.RawMessage, error) {
 	taskID = strings.TrimSpace(taskID)
 	snap := liveSnapshot{ProjectPath: ""}
 	if inst != nil {
@@ -570,13 +1040,20 @@ func (rt *Runtime) watchSnapshot(inst *instance, taskID string) (json.RawMessage
 			snap.StreamDone = lane.done
 			snap.StartedAt = lane.started
 			snap.Cursor = uint64(lane.cursor)
-			if lane.thinking.Len() > 0 {
-				snap.Parts = append(snap.Parts, livePart{Kind: "thinking", Seq: 1, Text: lane.thinking.String(), Done: !lane.thinkOpen})
+			if sinceCursor > 0 && sinceCursor <= uint64(lane.cursor) {
+				if deltas, ok := lane.deltaFramesSince(int(sinceCursor)); ok {
+					snap.DeltaFrames = deltas
+				}
 			}
-			if lane.body.Len() > 0 {
-				snap.Parts = append(snap.Parts, livePart{Kind: "text", Seq: uint64(len(snap.Parts) + 1), Text: lane.body.String()})
+			// Always populate ordered parts so older viewers that ignore
+			// delta_frames still decode a faithful interleaved snapshot.
+			if len(lane.orderedParts) > 0 {
+				snap.Parts = make([]livePart, len(lane.orderedParts))
+				for i, part := range lane.orderedParts {
+					part.Seq = uint64(i + 1)
+					snap.Parts[i] = part
+				}
 			}
-			snap.Parts = append(snap.Parts, lane.progress...)
 			if len(lane.shots) > 0 {
 				snap.VisualPreviews = append([]cloudVisualPreviewRef(nil), lane.shots...)
 			}
@@ -610,44 +1087,149 @@ func (rt *Runtime) watchSnapshot(inst *instance, taskID string) (json.RawMessage
 		slog.String("instance", instID), slog.String("task", taskID),
 		slog.String("request", snap.RequestID), slog.Bool("responded", snap.Responded),
 		slog.Bool("stream_done", snap.StreamDone), slog.Int("parts", len(snap.Parts)),
+		slog.Int("deltas", len(snap.DeltaFrames)),
 		slog.Int("artifacts", len(snap.LocalFilePaths)), slog.Int("cursor", int(snap.Cursor)))
 	return json.Marshal(snap)
+}
+
+func (lane *streamLane) deltaFramesSince(since int) ([]json.RawMessage, bool) {
+	if lane == nil || since <= 0 {
+		return nil, false
+	}
+	if since == lane.cursor {
+		return []json.RawMessage{}, true
+	}
+	if len(lane.ring) == 0 || lane.ring[0].cursor > since+1 {
+		return nil, false
+	}
+	out := make([]json.RawMessage, 0, lane.cursor-since)
+	expected := since + 1
+	for _, entry := range lane.ring {
+		if entry.cursor < expected {
+			continue
+		}
+		if entry.cursor != expected {
+			return nil, false
+		}
+		out = append(out, json.RawMessage(entry.frame))
+		expected++
+	}
+	if expected != lane.cursor+1 {
+		return nil, false
+	}
+	return out, true
+}
+
+func stampGrantOnFrame(frame []byte, grantID string) []byte {
+	// Fast path: splice "grant_id":"..." right after the opening '{' without
+	// unmarshaling and re-marshaling every token frame.
+	trimmed := bytes.TrimSpace(frame)
+	if len(trimmed) < 2 || trimmed[0] != '{' {
+		return frame
+	}
+	encodedGrant, err := json.Marshal(grantID)
+	if err != nil {
+		return frame
+	}
+	var buf bytes.Buffer
+	buf.Grow(len(trimmed) + len(encodedGrant) + 16)
+	buf.WriteByte('{')
+	buf.WriteString(`"grant_id":`)
+	buf.Write(encodedGrant)
+	if len(trimmed) > 2 {
+		buf.WriteByte(',')
+	}
+	buf.Write(trimmed[1:])
+	return buf.Bytes()
 }
 
 func (rt *Runtime) postStream(inst *instance, grants []string, frame []byte) {
 	if inst == nil || len(frame) == 0 || !hubCallable(inst.meta) || rt.adminSecret == "" {
 		return
 	}
-	var body map[string]any
-	if err := json.Unmarshal(frame, &body); err != nil {
+	endpoint := strings.TrimRight(inst.meta.HubLoopback, "/") + "/api/internal/cloud-agents/stream"
+	for _, grantID := range grants {
+		payload := stampGrantOnFrame(frame, grantID)
+		rt.postStreamPayload(inst, endpoint, payload)
+	}
+}
+
+func (rt *Runtime) postStreamBatch(inst *instance, grantID string, frames [][]byte) {
+	if inst == nil || len(frames) == 0 || grantID == "" || !hubCallable(inst.meta) || rt.adminSecret == "" {
+		return
+	}
+	rawFrames := make([]json.RawMessage, len(frames))
+	for i, f := range frames {
+		rawFrames[i] = json.RawMessage(f)
+	}
+	payload, err := json.Marshal(map[string]any{
+		"grant_id": grantID,
+		"frames":   rawFrames,
+	})
+	if err != nil {
 		return
 	}
 	endpoint := strings.TrimRight(inst.meta.HubLoopback, "/") + "/api/internal/cloud-agents/stream"
-	for _, grantID := range grants {
-		body["grant_id"] = grantID
-		payload, err := json.Marshal(body)
-		if err != nil {
-			continue
+	status := rt.postStreamPayload(inst, endpoint, payload)
+	// Fallback cleanly to single frames if an older Hub rejects batch payloads.
+	if status == http.StatusBadRequest {
+		rt.noteHubBatchSupport(inst, false)
+		for _, f := range frames {
+			rt.postStream(inst, []string{grantID}, f)
 		}
+	}
+}
+
+func (rt *Runtime) postStreamPayload(inst *instance, endpoint string, payload []byte) int {
+	backoffs := []time.Duration{40 * time.Millisecond, 100 * time.Millisecond}
+	var lastStatus int
+	for attempt := 0; attempt <= len(backoffs); attempt++ {
 		req, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(payload))
 		if err != nil {
-			continue
+			return 0
 		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-MaClaw-Admin-Secret", rt.adminSecret)
 		resp, err := streamHTTP.Do(req)
 		if err != nil {
+			if attempt < len(backoffs) && !rt.isStreamClosed() {
+				time.Sleep(backoffs[attempt])
+				continue
+			}
 			rt.noteHubPostFailure(inst.meta.ID, "stream", err.Error())
-			continue
+			return 0
 		}
-		if resp.StatusCode != http.StatusOK {
-			rt.noteHubPostFailure(inst.meta.ID, "stream", resp.Status)
-		}
+		lastStatus = resp.StatusCode
+		batchHeader := resp.Header.Get("X-MaClaw-Stream-Batch") == "1"
 		// Drain the small JSON response body so net/http can reuse the
-		// keep-alive TCP connection instead of tearing down a socket every 80ms.
+		// keep-alive TCP connection instead of tearing down a socket every 25ms.
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		_ = resp.Body.Close()
+		if lastStatus == http.StatusOK {
+			if batchHeader {
+				rt.noteHubBatchSupport(inst, true)
+			}
+			return lastStatus
+		}
+		retryable := lastStatus == http.StatusTooManyRequests || lastStatus >= 500
+		if retryable && attempt < len(backoffs) && !rt.isStreamClosed() {
+			time.Sleep(backoffs[attempt])
+			continue
+		}
+		rt.noteHubPostFailure(inst.meta.ID, "stream", http.StatusText(lastStatus))
+		return lastStatus
 	}
+	return lastStatus
+}
+
+func (rt *Runtime) isStreamClosed() bool {
+	if rt == nil {
+		return true
+	}
+	rt.streamMu.Lock()
+	closed := rt.streamClosed
+	rt.streamMu.Unlock()
+	return closed
 }
 
 // noteHubPostFailure logs a hub-post failure at most once a minute. Stream

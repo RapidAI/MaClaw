@@ -611,12 +611,17 @@ func assertPulse(t *testing.T, disabled bool) {
 	// The old order deadlocked Close whenever an assertion fired early.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/internal/cloud-agents/heartbeat" {
-			beats.Add(1)
 			if disabled {
 				w.Header().Set("Content-Type", "application/json")
+				if g.hits.Load() == 0 {
+					_, _ = w.Write([]byte(`{"ok":true,"enabled":true}`))
+					return
+				}
+				beats.Add(1)
 				_, _ = w.Write([]byte(`{"ok":true,"enabled":false}`))
 				return
 			}
+			beats.Add(1)
 			http.Error(w, "down", http.StatusInternalServerError)
 			return
 		}

@@ -56,9 +56,37 @@ func cloudToolEventArgs(event map[string]any, name, argsJSON string) {
 		if cmd := joinArgs(args, "argv"); cmd != "" {
 			event["command"] = collapseToolDetail(cmd)
 		}
-	case "read_file", "write_file":
+	case "read_file", "write_file", "edit_file", "edit_lines":
 		if path := stringArg(args, "path"); path != "" {
 			event["files"] = []string{path}
+		}
+	case "office":
+		action := stringArg(args, "action")
+		path := stringArg(args, "file_path", "path")
+		if path != "" {
+			event["files"] = []string{path}
+		}
+		if action != "" {
+			event["target"] = collapseToolDetail(action)
+		}
+	case "render_visual":
+		if path := stringArg(args, "path"); path != "" {
+			event["files"] = []string{path}
+		}
+		if label := stringArg(args, "title", "kind"); label != "" {
+			event["target"] = collapseToolDetail(label)
+		}
+	case "consult_advisor":
+		if q := stringArg(args, "question"); q != "" {
+			event["target"] = collapseToolDetail(q)
+		}
+	case "ask_user":
+		if q := stringArg(args, "question"); q != "" {
+			event["target"] = collapseToolDetail(q)
+		}
+	case "read_tool_result":
+		if handle := stringArg(args, "id", "handle_id", "handle"); handle != "" {
+			event["target"] = collapseToolDetail(handle)
 		}
 	case "search_files", "grep_search":
 		if pattern := stringArg(args, "pattern"); pattern != "" {
@@ -93,6 +121,20 @@ func (rt *Runtime) emitToolStarted(inst *instance, taskID, requestID, name, args
 	event := cloudCodingEvent("tool_started", "running")
 	event["detail"] = strings.TrimSpace(name)
 	cloudToolEventArgs(event, name, argsJSON)
+	rt.emitCodingEvent(inst, taskID, requestID, event)
+}
+
+// emitToolProgress streams live stdout/stderr updates from long-running tools
+// (such as bash tests/builds) into the same Coding Agent Event stream the
+// desktop coding panel consumes.
+func (rt *Runtime) emitToolProgress(inst *instance, taskID, requestID, name, line string) {
+	line = collapseToolDetail(line)
+	if line == "" {
+		return
+	}
+	event := cloudCodingEvent("tool_progress", "running")
+	event["detail"] = strings.TrimSpace(name)
+	event["summary"] = line
 	rt.emitCodingEvent(inst, taskID, requestID, event)
 }
 

@@ -243,22 +243,29 @@ type trackedCancel struct {
 
 // Runtime is the in-process cloud-agent host. Open does not start tickers.
 type Runtime struct {
-	root         string
-	adminSecret  string
-	mu           sync.Mutex
-	instances    map[string]*instance
-	cancels      map[string]trackedCancel
-	stop         context.CancelFunc
-	httpClient   *http.Client
-	exec         executor
-	inFlight     int
-	lastUsed     time.Time
-	streamMu     sync.Mutex
-	archiveMu    sync.Mutex
-	grants       map[string]map[string]struct{}
-	stream       map[string]*streamLane
-	streamLogAt  time.Time
-	sessionNeeds sessionNeedResolver
+	root          string
+	adminSecret   string
+	mu            sync.Mutex
+	instances     map[string]*instance
+	cancels       map[string]trackedCancel
+	stop          context.CancelFunc
+	httpClient    *http.Client
+	exec          executor
+	inFlight      int
+	lastUsed      time.Time
+	streamMu      sync.Mutex
+	archiveMu     sync.Mutex
+	grants        map[string]map[string]struct{}
+	stream        map[string]*streamLane
+	streamLogAt   time.Time
+	streamQueue   []streamOutbound
+	streamWake    chan struct{}
+	streamStop    chan struct{}
+	streamStopped chan struct{}
+	streamOnce    sync.Once
+	streamClosed  bool
+	streamBatchOK map[string]bool
+	sessionNeeds  sessionNeedResolver
 }
 
 // Open prepares cloud-agents under dataRoot and marks leftover running turns
@@ -687,6 +694,7 @@ func (rt *Runtime) Close() error {
 		tracked.cancel()
 		close(tracked.done)
 	}
+	rt.closeStreamWriter()
 	if exec != nil {
 		_ = exec.Close()
 	}

@@ -53,8 +53,10 @@ const settledTrailCap = 32;
 function rememberSettledTrail(current: Owner, requestId: string, trail: CodingAgentTimelineItem[]): void {
     const id = requestId.trim();
     if (!id || trail.length === 0) return;
+    if (current.settledTrails[id] === trail) return;
     if (current.settledTrails[id]) delete current.settledTrails[id];
     current.settledTrails[id] = trail;
+    current.settledTrailsVersion = (current.settledTrailsVersion || 0) + 1;
     const ids = Object.keys(current.settledTrails);
     while (ids.length > settledTrailCap) {
         const drop = ids.shift();
@@ -96,7 +98,10 @@ function retargetBookedPageShots(current: Owner, requestIDs: string[], events: C
         const cached = current.settledTrails[id];
         if (cached) {
             const next = cloudAgentPreviewRetargetTrailToBook(cached, rowEvents, shots);
-            if (next !== cached) current.settledTrails[id] = next;
+            if (next !== cached) {
+                current.settledTrails[id] = next;
+                current.settledTrailsVersion = (current.settledTrailsVersion || 0) + 1;
+            }
         }
         if (storeKey && id === liveId) retargetCloudAgentLiveTrail(storeKey, id, rowEvents, shots);
     }
@@ -148,7 +153,7 @@ type Owner = {
      * Each stays until cloud_get_task returns an assistant row with that id.
      * A later round does not drop an earlier one.
      */
-    retired: { requestId: string; text: string; files: string[] }[];
+    retired: { requestId: string; text: string; files: string[]; thumbnailBase64?: string; thumbnailMimeType?: string }[];
     /** Bumped when a send appends a line. A fetch from before that send is stale. */
     historyEpoch: number;
     /** Bumped when a history fetch starts. Only the latest fetch may write. */
@@ -187,6 +192,27 @@ type Owner = {
         expertName: string;
         expertPrompt: string;
     } | null;
+    /** Monotonic counter bumped whenever settledTrails changes. */
+    settledTrailsVersion?: number;
+    /** Cached historyMessages/shownRequestIDs projection so streaming frames
+     * keep stable object identities on every settled row (100% WeakMap cache hit). */
+    historyCache?: {
+        history: string[];
+        historyFiles: string[][];
+        historyEvents: CloudHistoryEvent[][];
+        historyRequestIDs: string[];
+        pageShots: Record<string, CloudAgentPreviewShot[]>;
+        historyEpoch: number;
+        historyLength: number;
+        settledTrailsVersion: number;
+        liveTrailRequest: string;
+        retiredKey: string;
+        messages: RemoteAssistantTranscriptMessage[];
+        shownIDs: string[];
+    };
+    /** Timestamps for live activity elapsed/heartbeat display. */
+    busySince?: number;
+    lastActivityAt?: string;
 };
 
 let generation = 0;
@@ -423,7 +449,10 @@ function admitClientRound(current: Owner, clientID: string, requestID: string): 
         return;
     }
     delete current.pendingClientBinds[id];
-    if (!current.historyRequestIDs[index]) current.historyRequestIDs[index] = request;
+    if (!current.historyRequestIDs[index]) {
+        current.historyRequestIDs[index] = request;
+        current.historyCache = undefined;
+    }
     releaseQueuedClient(current, id);
 }
 
@@ -455,7 +484,10 @@ function admitDisplayRound(current: Owner, display: string, requestID: string): 
         const row = historyClientIndex(current, current.queued[at]);
         if (row < 0 || current.historyRequestIDs[row]) continue;
         if ((current.history[row] || '') !== line) continue;
-        if (request) current.historyRequestIDs[row] = request;
+        if (request) {
+            current.historyRequestIDs[row] = request;
+            current.historyCache = undefined;
+        }
         current.queued = current.queued.slice(at + 1);
         return;
     }
@@ -533,7 +565,7 @@ const awaitingBaseline = new Map<string, string>();
 /** Last resync attempt per store key — a dropped frame gaps the reducer and
  * every later frame keeps gapping, so retries ride a short throttle, not a latch. */
 const gapRecoveryAt = new Map<string, number>();
-const GAP_RECOVERY_MIN_MS = 2000;
+const GAP_RECOVERY_MIN_MS = 600;
 
 /** publishOwner re-runs per frame; log a live row's artifacts once, not per paint. */
 let artifactLogKey = '';
@@ -556,7 +588,9 @@ function recoverCloudStream(key: string) {
     }
     const baseline = cloudAgentRound(key).last;
     console.debug('[cloud-agent] stream gap: issuing resync watch', { instanceId, taskId, baseline });
-    void op(grant, 'cloud_watch_task', JSON.stringify({ task_id: taskId, session_key: session }))
+    const reqBody: Record<string, unknown> = { task_id: taskId, session_key: session };
+    if (baseline > 0) reqBody.since_cursor = baseline;
+    void op(grant, 'cloud_watch_task', JSON.stringify(reqBody))
         .then(raw => {
             applyWatchedTurn(instanceId, grant, session, parseJSON(raw, {}), baseline);
             console.debug('[cloud-agent] resync watch applied', { instanceId, taskId, gap: cloudAgentRound(key).gap });
@@ -787,7 +821,67 @@ function cloudServerLabel(current: Owner, text: (en: string, zh: string, hant?: 
     return `${text('Private maclawsrv', '私有 maclawsrv')} · ${detail}${offline}`;
 }
 
+function cachedHistoryProjection(
+    current: Owner,
+    liveTrailRequest: string,
+    retiredIDs: ReadonlySet<string>,
+): { messages: RemoteAssistantTranscriptMessage[]; shownIDs: string[] } {
+    const retiredKey = retiredIDs.size > 0 ? Array.from(retiredIDs).join('\n') : '';
+    const settledVersion = current.settledTrailsVersion || 0;
+    const hit = current.historyCache;
+    if (
+        hit
+        && hit.history === current.history
+        && hit.historyFiles === current.historyFiles
+        && hit.historyEvents === current.historyEvents
+        && hit.historyRequestIDs === current.historyRequestIDs
+        && hit.pageShots === current.pageShots
+        && hit.historyEpoch === current.historyEpoch
+        && hit.historyLength === current.history.length
+        && hit.settledTrailsVersion === settledVersion
+        && hit.liveTrailRequest === liveTrailRequest
+        && hit.retiredKey === retiredKey
+    ) {
+        // Shallow-copy the arrays so publishOwner can splice the live/retired
+        // rows without mutating cached arrays, while keeping 100% identical
+        // object references for every settled historical message.
+        return { messages: hit.messages.slice(), shownIDs: hit.shownIDs.slice() };
+    }
+    const messages = historyMessages(
+        current.history,
+        current.historyFiles,
+        current.historyEvents,
+        current.historyRequestIDs,
+        current.settledTrails,
+        liveTrailRequest,
+        retiredIDs,
+        current.pageShots,
+    );
+    const shownIDs = shownRequestIDs(
+        current.history,
+        current.historyFiles,
+        current.historyRequestIDs,
+        current.historyEvents,
+    );
+    current.historyCache = {
+        history: current.history,
+        historyFiles: current.historyFiles,
+        historyEvents: current.historyEvents,
+        historyRequestIDs: current.historyRequestIDs,
+        pageShots: current.pageShots,
+        historyEpoch: current.historyEpoch,
+        historyLength: current.history.length,
+        settledTrailsVersion: settledVersion,
+        liveTrailRequest,
+        retiredKey,
+        messages,
+        shownIDs,
+    };
+    return { messages: messages.slice(), shownIDs: shownIDs.slice() };
+}
+
 function publishOwner() {
+    cancelScheduledCloudPublish();
     const current = owner;
     if (!current) return;
     const text = (en: string, zh: string, hant?: string) => localizeText(current.lang, en, zh, hant);
@@ -797,22 +891,32 @@ function publishOwner() {
     const trail = storeKey ? cloudAgentTrail(storeKey) : null;
     const liveTrailRequest = trail ? cloudAgentTrailRequestId(storeKey) : '';
     const retiredIDs = new Set(current.retired.map(item => item.requestId));
-    const messages = historyMessages(current.history, current.historyFiles, current.historyEvents, current.historyRequestIDs, current.settledTrails, liveTrailRequest, retiredIDs, current.pageShots);
-    const shownIDs = shownRequestIDs(current.history, current.historyFiles, current.historyRequestIDs, current.historyEvents);
-    markQueuedBadges(current, messages);
+    const { messages, shownIDs } = cachedHistoryProjection(current, liveTrailRequest, retiredIDs);
+    if (current.queued.length > 0) {
+        // Clone only rows that markQueuedBadges would mutate so cached settled
+        // objects remain immutable and preserve WeakMap identity.
+        for (let i = 0; i < messages.length; i += 1) {
+            if (messages[i]?.role === 'user') {
+                messages[i] = { ...messages[i] };
+            }
+        }
+        markQueuedBadges(current, messages);
+    }
     // The book has not reported these request ids. Keep each terminal between
     // the book prefix and local sends, in the order the rounds closed.
     let retiredAt = bookMessageCount(current.history, current.historyFiles, current.historyEvents, current.bookLines);
     for (const item of current.retired) {
         if (assistantMessageIndex(current.history, current.historyRequestIDs, current.historyFiles, current.historyEvents, item.requestId) >= 0) continue;
         const files = item.files.length ? item.files : undefined;
-        if (!item.text && !files) continue;
+        if (!item.text && !files && !item.thumbnailBase64) continue;
         const cachedTrail = current.settledTrails[item.requestId];
         messages.splice(retiredAt, 0, {
             role: 'assistant',
             content: item.text,
             localFilePaths: files,
             codingTimeline: cachedTrail?.length ? cachedTrail : undefined,
+            thumbnailBase64: item.thumbnailBase64,
+            thumbnailMimeType: item.thumbnailMimeType,
         });
         shownIDs.splice(retiredAt, 0, '');
         retiredAt += 1;
@@ -858,6 +962,8 @@ function publishOwner() {
     // Files the turn produced on the instance ride the round's artifacts list.
     const produced = (round?.artifacts || []).map(path => String(path || '').trim()).filter(Boolean);
     const producedFiles = produced.length ? produced : undefined;
+    const thumbnailBase64 = (round?.thumbnailBase64 || '').trim() || undefined;
+    const thumbnailMimeType = (round?.thumbnailMimeType || '').trim() || undefined;
     if (producedFiles) {
         const logKey = `${current.taskId}|${round?.requestId}|${produced.join(',')}`;
         if (logKey !== artifactLogKey) {
@@ -868,16 +974,31 @@ function publishOwner() {
     // The book already stored this turn. The live slot must not paint it again.
     const bookedAt = assistantMessageIndex(current.history, current.historyRequestIDs, current.historyFiles, current.historyEvents, round?.requestId || '');
     const booked = bookedAt >= 0 ? messages[bookedAt] : undefined;
-    const liveRow = liveText || reasoning || folded.toolCalls || trail || producedFiles;
+    const liveRow = liveText || reasoning || folded.toolCalls || trail || producedFiles || thumbnailBase64;
     // The card and notices belong to this row. Parked sends can be the tail
     // after it; they are not the round those controls came from.
     let openHost: RemoteAssistantTranscriptMessage | undefined;
     if (booked) {
-        if (reasoning && !booked.reasoning) booked.reasoning = reasoning;
-        if (folded.toolCalls && !booked.toolCalls) booked.toolCalls = folded.toolCalls;
-        if (trail) booked.codingTimeline = trail;
-        if (producedFiles && !booked.localFilePaths) booked.localFilePaths = producedFiles;
-        openHost = booked;
+        const needsPatch = (reasoning && !booked.reasoning)
+            || (folded.toolCalls && !booked.toolCalls)
+            || (trail && booked.codingTimeline !== trail)
+            || (producedFiles && !booked.localFilePaths)
+            || (thumbnailBase64 && !booked.thumbnailBase64);
+        if (needsPatch) {
+            const patched: RemoteAssistantTranscriptMessage = { ...booked };
+            if (reasoning && !patched.reasoning) patched.reasoning = reasoning;
+            if (folded.toolCalls && !patched.toolCalls) patched.toolCalls = folded.toolCalls;
+            if (trail) patched.codingTimeline = trail;
+            if (producedFiles && !patched.localFilePaths) patched.localFilePaths = producedFiles;
+            if (thumbnailBase64 && !patched.thumbnailBase64) {
+                patched.thumbnailBase64 = thumbnailBase64;
+                patched.thumbnailMimeType = thumbnailMimeType;
+            }
+            messages[bookedAt] = patched;
+            openHost = patched;
+        } else {
+            openHost = booked;
+        }
     } else if (liveRow) {
         const liveMessage: RemoteAssistantTranscriptMessage = {
             role: 'assistant',
@@ -888,6 +1009,8 @@ function publishOwner() {
             toolCalls: folded.toolCalls,
             codingTimeline: trail || undefined,
             localFilePaths: producedFiles,
+            thumbnailBase64,
+            thumbnailMimeType,
         };
         if (cut >= 0) messages.splice(cut, 0, liveMessage);
         else messages.push(liveMessage);
@@ -901,14 +1024,18 @@ function publishOwner() {
     if (card) {
         const actions = (card.actions || []).filter(action => action.command);
         const confirmation = card.confirmationId ? { id: card.confirmationId, summary: card.text } : undefined;
-        const tail = messages[messages.length - 1];
-        const host = openHost && openHost.role !== 'user'
-            ? openHost
-            : (tail && tail.role !== 'user' ? tail : undefined);
-        if (host) {
-            host.actions = actions;
-            host.confirmation = confirmation;
-            if (!host.content.trim() && card.text) host.content = card.text;
+        const tailIndex = messages.length - 1;
+        const tail = messages[tailIndex];
+        let targetIndex = -1;
+        if (openHost && openHost.role !== 'user' && hostAt >= 0) {
+            targetIndex = hostAt;
+        } else if (tail && tail.role !== 'user') {
+            targetIndex = tailIndex;
+        }
+        if (targetIndex >= 0) {
+            const hostClone: RemoteAssistantTranscriptMessage = { ...messages[targetIndex], actions, confirmation };
+            if (!hostClone.content.trim() && card.text) hostClone.content = card.text;
+            messages[targetIndex] = hostClone;
         } else {
             messages.splice(tailAt, 0, {
                 role: card.asError ? 'error' : 'assistant',
@@ -925,10 +1052,24 @@ function publishOwner() {
         tailAt += 1;
     }
     const busy = observeTurn(current, round);
+    if (busy) {
+        if (!current.busySince) current.busySince = Date.now();
+    } else {
+        current.busySince = undefined;
+    }
     noteWitnessedTurnEnd(current.item.id, busy, round?.requestId || '');
+    const activity = current.stopping || busy
+        ? {
+            stopping: current.stopping || undefined,
+            busySince: busy ? current.busySince : undefined,
+            lastActivityAt: current.lastActivityAt,
+            awaitingReply: current.pending && !liveRow ? true : undefined,
+        }
+        : undefined;
     publishRemoteAssistantSession({
         grantId: current.grant || current.item.id,
         machineName: text('Cloud', '云端', '雲端'),
+        sessionKey,
         serverLabel: cloudServerLabel(current, text),
         projectPath: `cloud-agent:${current.item.id}`,
         taskName: current.item.name || current.item.id,
@@ -937,6 +1078,7 @@ function publishOwner() {
         cloudStatusKind: cloudHeaderStatusKind(current, round, busy),
         canSend: !!current.grant,
         offline: false,
+        syncing: !!round?.gap,
         error: current.error,
         cloudGit: current.item.kind === 'coding' && current.git.checked
             ? {
@@ -948,7 +1090,7 @@ function publishOwner() {
             : undefined,
         loading: !current.grant && !current.error,
         busy,
-        activity: current.stopping ? { stopping: true } : undefined,
+        activity,
         live,
         workbench: storeKey ? cloudAgentWorkbench(storeKey) : null,
         cloudWorkflow: storeKey ? cloudAgentWorkflow(storeKey) : null,
@@ -959,6 +1101,62 @@ function publishOwner() {
         stop: () => stopCloud(current.generation),
         close: closeCloudAssistant,
     });
+}
+
+// Leading-edge + adaptive trailing coalescer for cloud streaming deltas —
+// mirrors local useAIAssistant.ts so the first delta of every round paints
+// immediately (0ms TTFT delay even right after round_started), continuous
+// token/thinking bursts batch at 40ms/120ms/240ms/500ms (hidden tab), and
+// control frames flush synchronously with zero lag.
+let cloudPublishTimer: ReturnType<typeof setTimeout> | null = null;
+let lastDeltaPublishAt = 0;
+
+function cancelScheduledCloudPublish() {
+    if (cloudPublishTimer !== null) {
+        clearTimeout(cloudPublishTimer);
+        cloudPublishTimer = null;
+    }
+}
+
+function cloudPublishWindowMs(contentBytes: number): number {
+    if (typeof document !== 'undefined' && document.hidden) return 500;
+    if (contentBytes > 256 * 1024) return 240;
+    if (contentBytes > 64 * 1024) return 120;
+    return 40;
+}
+
+function scheduleCloudPublish(immediate: boolean, contentBytes = 0) {
+    const now = Date.now();
+    if (immediate) {
+        // Control frames (round_started, new_round, progress, response, etc.)
+        // publish immediately and reset the delta throttle so the next delta
+        // (e.g., first token of a new round) also paints with 0ms delay.
+        lastDeltaPublishAt = 0;
+        publishOwner();
+        return;
+    }
+    const windowMs = cloudPublishWindowMs(contentBytes);
+    if (cloudPublishTimer === null && (lastDeltaPublishAt === 0 || now - lastDeltaPublishAt >= windowMs)) {
+        lastDeltaPublishAt = now;
+        publishOwner();
+        return;
+    }
+    if (cloudPublishTimer !== null) return;
+    const delay = Math.max(8, windowMs - (now - lastDeltaPublishAt));
+    cloudPublishTimer = setTimeout(() => {
+        cloudPublishTimer = null;
+        lastDeltaPublishAt = Date.now();
+        publishOwner();
+    }, delay);
+}
+
+/** Flush any coalesced cloud stream publish immediately (used by tests/lifecycle). */
+export function flushCloudPublishForTests() {
+    if (cloudPublishTimer !== null) {
+        cancelScheduledCloudPublish();
+        lastDeltaPublishAt = Date.now();
+        publishOwner();
+    }
 }
 
 function streamFrame(payload: unknown): { event: string; requestId: string; grant: string; session: string; clientMessageID: string } {
@@ -988,8 +1186,10 @@ function retireOpenRound(current: Owner): void {
     }
     const text = (round.visible || round.body || '').trim();
     const files = (round.artifacts || []).map(path => String(path || '').trim()).filter(Boolean);
-    if (!text && files.length === 0) return;
-    current.retired.push({ requestId, text, files });
+    const thumbnailBase64 = (round.thumbnailBase64 || '').trim() || undefined;
+    const thumbnailMimeType = (round.thumbnailMimeType || '').trim() || undefined;
+    if (!text && files.length === 0 && !thumbnailBase64) return;
+    current.retired.push({ requestId, text, files, thumbnailBase64, thumbnailMimeType });
 }
 
 /** The stream payload's event name and display text, or ''s when absent. */
@@ -1046,9 +1246,12 @@ function ensureStream() {
             const started = streamStarted(payload);
             if (started) admitDisplayRound(current, started, frame.requestId);
         }
+        current.lastActivityAt = new Date().toISOString();
         if (current.error) current.error = '';
-        publishOwner();
         const round = cloudAgentRound(key);
+        const isDeltaFrame = frame.event === 'token' || frame.event === 'thinking';
+        const contentBytes = (round.body?.length || 0) + (round.thinking || []).reduce((sum, b) => sum + b.text.length, 0);
+        scheduleCloudPublish(!isDeltaFrame, contentBytes);
         if (round.responded && round.requestId && current.historyRequest !== round.requestId) {
             current.historyRequest = round.requestId;
             const ticket = takeHistoryTicket(current);
@@ -1179,6 +1382,8 @@ export function releaseCloudAssistant() {
 
 /** Test isolation. Production close goes through closeCloudAssistant. */
 export function resetCloudAssistantForTests() {
+    cancelScheduledCloudPublish();
+    lastDeltaPublishAt = 0;
     generation += 1;
     owner = null;
     awaitingBaseline.clear();
@@ -1197,6 +1402,7 @@ export function resetCloudAssistantForTests() {
 
 /** Leave the cloud task and return the main panel to the local conversation. */
 export function closeCloudAssistant() {
+    cancelScheduledCloudPublish();
     if (!owner) return;
     generation += 1;
     forgetWitnessedTurnRuns(owner.item.id);

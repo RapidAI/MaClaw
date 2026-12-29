@@ -6562,17 +6562,24 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
     // status is displayed by the processing indicator instead of a chat row;
     // scrolling for it would create a needless jump without new visible text.
     const lastRenderedProgressMessage = compactProgressMessages.at(-1);
-    const progressActivityKey = lastRenderedProgressMessage?.id || "";
+    const localProgressActivityKey = lastRenderedProgressMessage?.id || "";
+    const remoteLiveParts = remoteChat?.live?.parts;
+    const remoteLastPart = remoteLiveParts && remoteLiveParts.length > 0 ? remoteLiveParts[remoteLiveParts.length - 1] : undefined;
+    const remoteTailMsg = remoteTranscript.length > 0 ? remoteTranscript[remoteTranscript.length - 1] : undefined;
+    const progressActivityKey = remoteChat
+        ? `${remoteChat.live?.requestId || ""}|${remoteLiveParts?.length || 0}|${remoteLastPart?.kind || ""}:${remoteLastPart?.text?.length || 0}|${remoteTailMsg?.codingTimeline?.length || 0}`
+        : localProgressActivityKey;
     const wizardScrollSuspendRef = useRef(false);
     const { clearScrolledUp, handleScroll, handleUserScrollIntent, jumpToUserTurn, outputContainerRef, outputEndRef, scrolledUp, scrollToBottom, unreadTail } = useAssistantOutputScroll({ activityKey: progressActivityKey, conversationKey: remoteChat ? `remote:${remoteChat.grantId}:${remoteChat.projectPath}` : activeTab.id, hasConversation: remoteChat ? remoteTranscript.length > 0 : hasConversation, messages: remoteChat ? remoteTranscript : displayMessages, ready: remoteChat ? true : ready, scrollToTopSeq, suspendedRef: wizardScrollSuspendRef });
     // Screen-based DOM window over the live transcript: pinned at the bottom
-    // only the viewport plus two read screens stay mounted.
+    // only the viewport plus two read screens stay mounted (enabled for both
+    // local and cloud/remote chats so long cloud sessions stay 60fps).
     const conversationRenderWindow = useConversationRenderWindow({
         containerRef: outputContainerRef,
-        messages: transcriptMessages,
+        messages: remoteChat ? remoteTranscript : transcriptMessages,
         conversationKey: remoteChat ? `remote-render:${remoteChat.grantId}:${remoteChat.projectPath}` : `render:${activeTab.id}`,
         suspendedRef: wizardScrollSuspendRef,
-        enabled: !remoteChat && ready,
+        enabled: remoteChat ? true : ready,
     });
     const renderWindowStart = conversationRenderWindow.windowStart;
     const pendingLocatorJumpRef = useRef("");
@@ -8179,7 +8186,8 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
         && (separateGuide || (ready && !cancelPending && !recordingActive && !cloudShareReadOnly && !isACPMirrorTabActive && (!remoteChat || wizardScreen)));
     useNativeFileDropTarget(panelBodyRef, separateGuide ? guideDraft.handleGuideNativeDrop : handleNativeDrop, { enabled: panelCanAcceptFileDrop, targetId: "ai-panel-body" });
     const conversationChrome = useMemo(() => ({ inline: !!inline, maximized: !!maximized, onHideWindow, onToggleMaximize, onActivateTab: activateSwitchingTab, onCloseTab: closeTabWithProjectCleanup }), [inline, maximized, onHideWindow, onToggleMaximize, activateSwitchingTab, closeTabWithProjectCleanup]);
-    const liveContextUsage = contextUsageBySession[normalizeAssistantSessionKey(activeSessionKey)];
+    const statsSessionKey = normalizeAssistantSessionKey(remoteChat?.sessionKey || activeSessionKey);
+    const liveContextUsage = contextUsageBySession[statsSessionKey];
     const contextUsedTokens = liveContextUsage?.used ?? (isPureCodingEnvironment ? codingContextUsedTokens : 0);
     const contextMaxTokens = liveContextUsage?.max ?? (isPureCodingEnvironment ? codingContextMaxTokens : 0);
     const contextUsageEstimated = liveContextUsage?.estimated ?? false;
@@ -8188,7 +8196,7 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
     const activeLastTurnUsage = lastTurnUsageBySession[normalizeAssistantSessionKey(activeSessionKey)];
     // The speed tracker maps an unkeyed local event to desktop-user, mirroring
     // the session owner the backend stamps onto the stream.
-    const activeTokenSpeed = tokenSpeedBySession[normalizeAssistantSessionKey(activeSessionKey) || "desktop-user"];
+    const activeTokenSpeed = tokenSpeedBySession[statsSessionKey || "desktop-user"];
     return (
         <MarkdownImagePreviewProvider onPreviewImage={previewChatImage}>
         <div data-testid="ai-panel-root" data-ai-view={newTaskHome ? "welcome" : "execution"} data-ai-maximized={maximized ? "true" : undefined} style={containerStyle}>
@@ -8826,17 +8834,15 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
                     {/* Stand-in for the unmounted head of the transcript. Its
                         height is the exact height the removed rows had, so the
                         scrollbar and the reader's position survive trimming. */}
-                    {remoteChat ? null : (
-                        <div
-                            ref={conversationRenderWindow.spacerRef}
-                            data-testid="ai-transcript-window-spacer"
-                            aria-hidden="true"
-                            style={{ height: conversationRenderWindow.spacerPx, flexShrink: 0, pointerEvents: "none" }}
-                        />
-                    )}
+                    <div
+                        ref={conversationRenderWindow.spacerRef}
+                        data-testid="ai-transcript-window-spacer"
+                        aria-hidden="true"
+                        style={{ height: conversationRenderWindow.spacerPx, flexShrink: 0, pointerEvents: "none" }}
+                    />
                     <ChatBubblesProvider enabled={chatBubblesEnabled !== false}>
                     <CodingAgentPreviewFocusContext.Provider value={cloudAgentCover ? cloudAgentPreview.focusPath : focusCodeFile}>
-                    <AssistantConversationBody emptyContent={remoteChat ? remoteEmptyContent : (isPureCodingEnvironment ? null : undefined)} initLabel={initLabel} initStatus={initStatus} lang={lang} messages={remoteChat ? remoteTranscript : (displayMessages.length > 0 || conversationArchive.earlierCount === 0 ? displayMessages : ARCHIVED_VIEW_MESSAGES)} onOpenOnboarding={onOpenOnboarding} onboardingIncomplete={onboardingIncomplete} pinnedNews={remoteChat ? EMPTY_CHAT_MESSAGES : pinnedNews} ready={remoteChat ? true : ready} renderedOtherMessages={remoteChat ? remoteRenderedMessages : renderedOtherMessages} renderedProgressMessages={remoteChat ? remoteRenderedProgress : renderedProgressMessages} liveActivityLabel={remoteChat ? undefined : standaloneLiveActivityLabel} liveActivityObject={remoteChat ? undefined : (standaloneLiveActivityLabel ? liveReasoningObject : undefined)} busyAccessory={remoteChat ? <RemoteAssistantActivity session={remoteChat} lang={lang} theme={t} /> : (hideWorkingTrail ? null : codingWorkingTrail)} theme={t} brandId={brandId} brandDisplayName={brandDisplayName} brandDisplayNameCN={brandDisplayNameCN} />
+                    <AssistantConversationBody emptyContent={remoteChat ? remoteEmptyContent : (isPureCodingEnvironment ? null : undefined)} initLabel={initLabel} initStatus={initStatus} lang={lang} messages={remoteChat ? remoteTranscript : (displayMessages.length > 0 || conversationArchive.earlierCount === 0 ? displayMessages : ARCHIVED_VIEW_MESSAGES)} onOpenOnboarding={onOpenOnboarding} onboardingIncomplete={onboardingIncomplete} pinnedNews={remoteChat ? EMPTY_CHAT_MESSAGES : pinnedNews} ready={remoteChat ? true : ready} renderedOtherMessages={remoteChat ? (renderWindowStart > 0 && remoteRenderedMessages ? remoteRenderedMessages.slice(renderWindowStart) : remoteRenderedMessages) : renderedOtherMessages} renderedProgressMessages={remoteChat ? remoteRenderedProgress : renderedProgressMessages} liveActivityLabel={remoteChat ? undefined : standaloneLiveActivityLabel} liveActivityObject={remoteChat ? undefined : (standaloneLiveActivityLabel ? liveReasoningObject : undefined)} busyAccessory={remoteChat ? <RemoteAssistantActivity session={remoteChat} lang={lang} theme={t} /> : (hideWorkingTrail ? null : codingWorkingTrail)} theme={t} brandId={brandId} brandDisplayName={brandDisplayName} brandDisplayNameCN={brandDisplayNameCN} />
                     </CodingAgentPreviewFocusContext.Provider>
                     </ChatBubblesProvider>
                     <div ref={outputEndRef} />

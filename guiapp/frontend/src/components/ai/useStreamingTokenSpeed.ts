@@ -230,8 +230,23 @@ export function useStreamingTokenSpeed(): { speedBySession: Record<string, Strea
             recordTokenDelta(trackers, sessionKey, text, requestId, sequence, Date.now());
             if (trackers.size > 0) ensureTimer();
         });
+        const offRemote = EventsOn("remote-control:stream", (payload: unknown) => {
+            const event = parseWailsEventObject(payload);
+            const kind = typeof event.event === "string" ? event.event : "";
+            if (kind !== "token" && !(kind === "thinking" && event.state !== "done")) return;
+            const pieces = Array.isArray(event.pieces) ? event.pieces.filter((d): d is string => typeof d === "string") : [];
+            const text = pieces.length > 0 ? pieces.join("") : typeof event.text === "string" ? event.text : "";
+            if (!text) return;
+            const sessionKey = normalizeAssistantSessionKey(typeof event.session_key === "string" ? event.session_key : "");
+            if (!sessionKey) return;
+            const requestId = typeof event.request_id === "string" ? event.request_id : "";
+            const seq = typeof event.cursor === "number" && Number.isFinite(event.cursor) ? event.cursor : 0;
+            recordTokenDelta(trackers, sessionKey, text, requestId, seq, Date.now());
+            if (trackers.size > 0) ensureTimer();
+        });
         return () => {
             if (typeof off === "function") off();
+            if (typeof offRemote === "function") offRemote();
             stopTimer();
         };
     }, []);

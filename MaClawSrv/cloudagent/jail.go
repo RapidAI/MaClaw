@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf16"
 
@@ -155,7 +156,6 @@ func strandedRegular(instDir, jail, rel string) (string, os.FileInfo, bool) {
 	}
 	return path, info, true
 }
-
 
 func secretBase(path string) bool {
 	base := strings.ToLower(filepath.Base(path))
@@ -416,6 +416,13 @@ func commandFieldsBlocked(root, text string) bool {
 }
 
 func RunBash(ctx context.Context, root string, argv []string, secrets ...string) ([]byte, error) {
+	return RunBashStreaming(ctx, root, argv, nil, secrets...)
+}
+
+// RunBashStreaming executes argv inside the workspace jail and optionally
+// streams throttled stdout/stderr progress lines to onChunk while the command
+// runs, so long builds/tests/scripts paint live progress in MaClaw GUI.
+func RunBashStreaming(ctx context.Context, root string, argv []string, onChunk func(line string), secrets ...string) ([]byte, error) {
 	if len(argv) == 0 {
 		return nil, errors.New("缺少命令")
 	}
@@ -440,9 +447,20 @@ func RunBash(ctx context.Context, root string, argv []string, secrets ...string)
 	cmd.Dir = root
 	cmd.Env = bashEnv(secrets...)
 	tool.PrepareCommandForTreeKill(cmd)
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &out
+	out := &cappedBashBuffer{limit: bashOutputCap + 1}
+	if onChunk != nil {
+		sw := &bashStreamWriter{
+			buf:     out,
+			onChunk: onChunk,
+			minGap:  200 * time.Millisecond,
+			secrets: secrets,
+		}
+		cmd.Stdout = sw
+		cmd.Stderr = sw
+	} else {
+		cmd.Stdout = out
+		cmd.Stderr = out
+	}
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
@@ -451,6 +469,78 @@ func RunBash(ctx context.Context, root string, argv []string, secrets ...string)
 		err = errors.New("命令超过 5 分钟，已终止")
 	}
 	return capBashOutput(out.Bytes()), err
+}
+
+// cappedBashBuffer bounds retained stdout/stderr bytes in memory during command
+// execution while still accepting writes (no spurious SIGPIPE on child stdout).
+type cappedBashBuffer struct {
+	mu    sync.Mutex
+	buf   bytes.Buffer
+	limit int
+}
+
+func (b *cappedBashBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if rem := b.limit - b.buf.Len(); rem > 0 {
+		if len(p) <= rem {
+			_, _ = b.buf.Write(p)
+		} else {
+			_, _ = b.buf.Write(p[:rem])
+		}
+	}
+	return len(p), nil
+}
+
+func (b *cappedBashBuffer) Bytes() []byte {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]byte(nil), b.buf.Bytes()...)
+}
+
+type bashStreamWriter struct {
+	mu       sync.Mutex
+	buf      *cappedBashBuffer
+	onChunk  func(line string)
+	minGap   time.Duration
+	lastEmit time.Time
+	secrets  []string
+}
+
+func (w *bashStreamWriter) Write(p []byte) (int, error) {
+	n, err := w.buf.Write(p)
+	w.mu.Lock()
+	if w.onChunk == nil || len(p) == 0 {
+		w.mu.Unlock()
+		return n, err
+	}
+	now := time.Now()
+	if !w.lastEmit.IsZero() && now.Sub(w.lastEmit) < w.minGap {
+		w.mu.Unlock()
+		return n, err
+	}
+	line := lastNonEmptyBashLine(string(p))
+	if line == "" || valueHasSecret(line, w.secrets) {
+		w.mu.Unlock()
+		return n, err
+	}
+	w.lastEmit = now
+	cb := w.onChunk
+	w.mu.Unlock()
+	cb(line)
+	return n, err
+}
+
+func lastNonEmptyBashLine(s string) string {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = strings.ReplaceAll(s, "\r", "\n")
+	lines := strings.Split(s, "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		if trimmed := strings.TrimSpace(lines[i]); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
 }
 
 const bashOutputCap = 32 << 10

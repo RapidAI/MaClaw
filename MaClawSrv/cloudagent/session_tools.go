@@ -522,6 +522,9 @@ func defaultCloudRenderPDF(title, content string) ([]byte, error) {
 	if g == nil || !g.HasFont() {
 		return nil, errors.New("这台云端主机没有可用的中文字体，不能生成 PDF")
 	}
+	// Install headless Chrome Mermaid rasterizer once so ```mermaid blocks in
+	// cloud PDFs render as crisp diagrams just like local guiapp/mermaid_pdf.go.
+	ensureCloudPDFMermaidRasterizer()
 	// Bare hosts render with the embedded subset face; kick off the
 	// background font download so later renders use a full font.
 	maybeProvisionCJKFont()

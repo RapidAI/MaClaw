@@ -18,12 +18,15 @@ export function renderScreenshotPreview(
 ): React.ReactNode {
     const isZh = lang.startsWith("zh");
     const fileName = localFilePath ? baseName(localFilePath) : (tailText(lang, "screenshot", "截图"));
+    const imgSrc = screenshotBase64.startsWith("data:image/")
+        ? screenshotBase64
+        : `data:image/png;base64,${screenshotBase64}`;
     return (
         <div data-testid="screenshot-preview-block" className="aamm-shot-wrap">
             {/* The tool reports a downscaled screenshot; the overlay re-reads the
                 saved file so the full-resolution capture is what gets zoomed. */}
             <AttachmentImageThumbnail
-                src={`data:image/png;base64,${screenshotBase64}`}
+                src={imgSrc}
                 filePath={localFilePath || ""}
                 fileName={fileName}
                 lang={lang}

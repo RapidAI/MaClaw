@@ -47,6 +47,9 @@ export type RemoteAssistantTranscriptMessage = {
     codingTimeline?: CodingAgentTimelineItem[];
     /** Page pictures whose progress row aged out of the replay tail. */
     visualPreviews?: Array<{ id: string; page: string }>;
+    /** Inline raster thumbnail emitted on terminal responses (e.g. cloud drawings). */
+    thumbnailBase64?: string;
+    thumbnailMimeType?: string;
     fields?: Array<{ label: string; value: string }>;
     confirmation?: { id: string; summary?: string };
     actions?: Array<{ label: string; command: string }>;
@@ -254,6 +257,8 @@ export function remoteTranscriptMessagesFromWire(
 export type RemoteAssistantSession = {
     grantId: string;
     machineName: string;
+    /** Exact stream session_key (e.g. cloud-agent:<id>:<task>) for speed & context usage telemetry. */
+    sessionKey?: string;
     projectPath: string;
     taskName: string;
     /** Cloud agent task projected through this channel — the UI says 云端, not 对方电脑. */

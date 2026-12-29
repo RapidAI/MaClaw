@@ -82,9 +82,8 @@ export function useContextWindowUsage(): {
 } {
     const [usageBySession, setUsageBySession] = useState<Record<string, ContextWindowUsage>>(EMPTY_USAGE_BY_SESSION);
     useEffect(() => {
-        const off = EventsOn("ai-assistant-context-usage", (payload: unknown) => {
-            const event = parseWailsEventObject(payload);
-            const sessionKey = normalizeAssistantSessionKey(String(event.session_key || ""));
+        const applyEvent = (event: Record<string, unknown>, rawKey: string) => {
+            const sessionKey = rawKey.startsWith("cloud-agent:") ? rawKey.trim() : normalizeAssistantSessionKey(rawKey);
             const max = Number(event.context_max_tokens) || 0;
             if (!sessionKey || max <= 0) return;
             const used = Math.max(0, Number(event.context_used_tokens) || 0);
@@ -95,8 +94,20 @@ export function useContextWindowUsage(): {
             if (breakdown) next.breakdown = breakdown;
             if (Number.isFinite(rate) && rate > 0) next.cacheHitRate = Math.min(1, rate);
             setUsageBySession(prev => (contextWindowUsageEqual(prev[sessionKey], next) ? prev : { ...prev, [sessionKey]: next }));
+        };
+        const off = EventsOn("ai-assistant-context-usage", (payload: unknown) => {
+            const event = parseWailsEventObject(payload);
+            applyEvent(event, String(event.session_key || ""));
         });
-        return () => { if (typeof off === "function") off(); };
+        const offRemote = EventsOn("remote-control:stream", (payload: unknown) => {
+            const event = parseWailsEventObject(payload);
+            if (String(event.event || "") !== "context_usage") return;
+            applyEvent(event, String(event.session_key || ""));
+        });
+        return () => {
+            if (typeof off === "function") off();
+            if (typeof offRemote === "function") offRemote();
+        };
     }, []);
     const resetSession = useCallback((sessionKey: string) => {
         setUsageBySession(prev => removeContextWindowUsageForSession(prev, sessionKey));

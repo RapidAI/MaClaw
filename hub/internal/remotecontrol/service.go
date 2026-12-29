@@ -883,8 +883,8 @@ func (s *Service) AllowStream(grantID string) bool {
 	if grantID == "" {
 		return false
 	}
-	const ratePerSec = 30.0
-	const burst = 60.0
+	const ratePerSec = 100.0
+	const burst = 200.0
 	now := time.Now()
 	s.streamMu.Lock()
 	defer s.streamMu.Unlock()
