@@ -62,9 +62,9 @@
     boxes.forEach(function(input) {
       const label = input.closest('label');
       if (!label) return;
-      label.style.borderColor = input.checked ? 'rgba(239,106,124,.42)' : 'rgba(31,34,48,.08)';
-      label.style.background = input.checked ? '#fff0f2' : '#fff';
-      label.style.boxShadow = input.checked ? '0 8px 18px rgba(239,106,124,.08)' : 'none';
+      label.style.borderColor = input.checked ? 'rgba(37,99,235,.42)' : '#d9e2ec';
+      label.style.background = input.checked ? '#eff6ff' : '#fff';
+      label.style.boxShadow = input.checked ? '0 8px 18px rgba(37,99,235,.08)' : 'none';
     });
     if (hint) hint.textContent = boxes.length ? t('serviceGroupsHint', { count: count, total: boxes.length }) : t('noServiceGroups');
   }

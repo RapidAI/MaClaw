@@ -16,6 +16,8 @@ import (
 
 func TestDesktopModuleHiddenWithoutEndpoint(t *testing.T) {
 	t.Setenv(desktopCDPEnv, "")
+	t.Setenv(desktopHubURLEnv, "")
+	t.Setenv(desktopHubTokenEnv, "")
 	tools, err := desktopRuntimeModule{}.Tools(context.Background(), agentruntime.TurnRequest{})
 	if err != nil {
 		t.Fatal(err)
@@ -23,8 +25,62 @@ func TestDesktopModuleHiddenWithoutEndpoint(t *testing.T) {
 	if len(tools) != 0 {
 		t.Fatalf("tools=%v, want none", tools)
 	}
-	if got := srvDesktopRuntimeModules(); len(got) != 1 || got[0].Descriptor().ModuleID != "maclawsrv.botpdf" {
-		t.Fatalf("modules=%v, want only PDF without a desktop", got)
+	// The composition root registers every module even when the desktop is not
+	// configured: the Hub identity can arrive after startup and each module
+	// gates its own tools per turn. Dropping the modules here hid the desktop
+	// tool for the whole process on a node whose pairing was delivered later.
+	got := srvDesktopRuntimeModules()
+	if len(got) != 3 {
+		t.Fatalf("modules=%v, want all three modules registered", got)
+	}
+	if _, ok := got[0].(desktopRuntimeModule); !ok {
+		t.Fatalf("modules[0]=%T, want desktopRuntimeModule", got[0])
+	}
+	if _, ok := got[1].(localRelayModule); !ok {
+		t.Fatalf("modules[1]=%T, want localRelayModule", got[1])
+	}
+	if _, ok := got[2].(botPDFModule); !ok {
+		t.Fatalf("modules[2]=%T, want botPDFModule", got[2])
+	}
+	relayTools, err := (localRelayModule{}).Tools(context.Background(), agentruntime.TurnRequest{})
+	if err != nil || len(relayTools) != 0 {
+		t.Fatalf("relay tools=%v err=%v, want none without a Hub identity", relayTools, err)
+	}
+}
+
+// A node's srv is started before Hub delivers its identity, and that delivery
+// only sets the process environment on the running process. The module set
+// captured at startup must expose the desktop tool once the pairing arrives,
+// without a restart.
+func TestDesktopModuleExposesToolsWhenHubIdentityArrivesAfterStartup(t *testing.T) {
+	t.Setenv(desktopCDPEnv, "")
+	t.Setenv(desktopHubURLEnv, "")
+	t.Setenv(desktopHubTokenEnv, "")
+	t.Setenv("MACLAW_LOCAL_RELAY", "")
+	modules := srvDesktopRuntimeModules()
+	desktop, ok := modules[0].(desktopRuntimeModule)
+	if !ok {
+		t.Fatalf("modules[0]=%T, want desktopRuntimeModule", modules[0])
+	}
+	turn := agentruntime.TurnRequest{Input: agentservice.ExecuteRequest{
+		Instance: agentservice.Instance{Metadata: map[string]string{"hub_bot": "1"}},
+	}}
+	before, err := desktop.Tools(context.Background(), turn)
+	if err != nil || len(before) != 0 {
+		t.Fatalf("tools before identity=%v err=%v, want none", before, err)
+	}
+	// Hub delivered the pairing to this process after startup.
+	t.Setenv(desktopHubURLEnv, "https://hub.example")
+	t.Setenv(desktopHubTokenEnv, "delivered-token")
+	if !desktopHubConfigured() {
+		t.Fatal("desktopHubConfigured() = false with both values set")
+	}
+	after, err := desktop.Tools(context.Background(), turn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(after) != 1 || after[0].Name != desktopToolName {
+		t.Fatalf("tools after identity=%v, want the desktop tool", after)
 	}
 }
 

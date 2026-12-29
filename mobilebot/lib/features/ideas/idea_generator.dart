@@ -200,7 +200,7 @@ ProfileIdeasBundle generateIdeasFromProfile(
             ? '请联网检索「$domainSummary」领域的最新动态、关键技术/行业进展与值得关注的案例，帮我整理一份结构化简报。$styleSuffix'
             : 'Research the latest developments and practical insights in $domainSummary and compile a structured brief.$styleSuffix',
         icon: Icons.auto_awesome_rounded,
-        accentColor: const Color(0xFF8B5CF6),
+        accentColor: const Color(0xFF0284C7),
         category: IdeaCategory.personalized,
         sourceDimensionLabel: isZh ? '领域与专长' : 'Domain Expertise',
       ),

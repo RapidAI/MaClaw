@@ -227,8 +227,9 @@ func (c *loopCycleCallbacks) BuildTools(userText string) []map[string]interface{
 		tooldef.BuildToolDef("bash", "Run read-only diagnostics and exploration commands. Do not use bash to edit files, create/delete/move files, rewrite Git state, stage/commit/apply patches, or run the verify command yourself.", map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
-				"command":  map[string]interface{}{"type": "string", "description": "Shell command to execute"},
-				"work_dir": map[string]interface{}{"type": "string", "description": "Working directory"},
+				"command":        map[string]interface{}{"type": "string", "description": "Shell command to execute"},
+				"work_dir":       map[string]interface{}{"type": "string", "description": "Working directory"},
+				"expect_nonzero": map[string]interface{}{"type": "boolean", "description": "Set true for intentional negative/error-path tests where a non-zero exit code means pass"},
 			},
 			"required": []string{"command"},
 		}),

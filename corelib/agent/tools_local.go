@@ -211,14 +211,22 @@ func ToolBashWithContext(parent context.Context, args map[string]interface{}, on
 		b.WriteString(errOut)
 	}
 
+	expectNonZero := boolArg(args, "expect_nonzero", false)
 	if err != nil {
 		if ctx.Err() == context.Canceled {
 			b.WriteString("\n[error] command cancelled")
 		} else if ctx.Err() == context.DeadlineExceeded {
 			b.WriteString(fmt.Sprintf("\n[错误] 命令超时（%d 秒）", timeout))
+		} else if expectNonZero {
+			b.WriteString(fmt.Sprintf("\n[预期非零退出] 退出码: %v", err))
 		} else {
 			b.WriteString(fmt.Sprintf("\n[错误] 退出码: %v", err))
 		}
+	} else if expectNonZero {
+		if b.Len() > 0 {
+			b.WriteString("\n")
+		}
+		b.WriteString("[错误] expect_nonzero=true was set, but command exited with code 0")
 	}
 
 	if b.Len() == 0 {

@@ -150,6 +150,7 @@ import { SubagentPreviewNavBridge } from "./SubagentPreviewNavBridge";
 import { notifyCodingWorkbenchSteps } from "./codingWorkbenchStepsBus";
 import { ContextWindowMeter } from "./ContextWindowMeter";
 import { useContextWindowUsage } from "./useContextWindowUsage";
+import { useLastTurnUsage } from "./useLastTurnUsage";
 import { useStreamingTokenSpeed } from "./useStreamingTokenSpeed";
 import { buildCodingBannerChrome, CodingStepMark, codingStepDisplayStatus, codingStepIsActive, codingStepIsFailed, codingStepPresentedLabel, codingChecklistAllDone, codingPlanAwaitingStart, codingStepsClockFrom, codingStepsClockIsCurrent, codingStepsSnapshotRegresses, codingSharedExecutionStatus, codingWorkbenchStepsFromPayload, CodingWorkbenchControlPanel, CodingControlSection, presentCodingAgentChecklist } from "./CodingWorkbenchControlPanel";
 import { CodingConflictSidePanel } from "./CodingConflictSidePanel";
@@ -341,6 +342,7 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
     const [codingContextUsedTokens, setCodingContextUsedTokens] = useState(0);
     const [codingContextMaxTokens, setCodingContextMaxTokens] = useState(0);
     const { usageBySession: contextUsageBySession, resetSession: resetContextWindowUsage } = useContextWindowUsage();
+    const { usageBySession: lastTurnUsageBySession, resetSession: resetLastTurnUsage } = useLastTurnUsage();
     const { speedBySession: tokenSpeedBySession } = useStreamingTokenSpeed();
     const [codingWorktreeMode, setCodingWorktreeMode] = useState<"auto" | "always" | "off">("auto");
     const [codingRouteInfo, setCodingRouteInfo] = useState("");
@@ -2686,7 +2688,8 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
         setCodingContextUsedTokens(0);
         setCodingContextMaxTokens(0);
         resetContextWindowUsage(projectSessionKey(projectPath));
-    }, [resetContextWindowUsage]);
+        resetLastTurnUsage(projectSessionKey(projectPath));
+    }, [resetContextWindowUsage, resetLastTurnUsage]);
     const projectStreamHistoryRef = useRef<{ tabId: string; messages: ChatMessage[] } | null>(null);
     // Per-tab merge memo for the live-history sync effect. Streaming token
     // deltas usually replace only the last live row, so the effect can patch
@@ -2716,8 +2719,10 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
             const clearedSessionKey = activeTab.sessionKey || expertSessionForProjectTask(taskListProp, activeTab.projectPath) || projectSessionKey(activeTab.projectPath || "");
             const projectContextKey = projectSessionKey(activeTab.projectPath || "");
             resetContextWindowUsage(clearedSessionKey);
+            resetLastTurnUsage(clearedSessionKey);
             if (projectContextKey && projectContextKey !== clearedSessionKey) {
                 resetContextWindowUsage(projectContextKey);
+                resetLastTurnUsage(projectContextKey);
             }
             if (activeTab.agentMode === "coding_dev" || activeTab.agentMode === "remote_coding_dev") {
                 resetCodingWorkbenchTurnUI(activeTab.projectPath || "");
@@ -2809,6 +2814,7 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
             if (sessionKey) {
                 forgetAIAssistantSessionRounds(sessionKey);
                 resetContextWindowUsage(sessionKey);
+                resetLastTurnUsage(sessionKey);
                 ClearAIAssistantHistoryForSession(sessionKey).catch(() => {});
             }
             return;
@@ -2818,8 +2824,9 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
         setQueueEditDraftActive(false);
         setEditingEntryId(null);
         resetContextWindowUsage("desktop-user");
+        resetLastTurnUsage("desktop-user");
         await clearHistory();
-    }, [activeTab.agentMode, activeTab.id, activeTab.type, activeTab.projectPath, activeTab.expertId, clearHistory, clearTabConversation, ensureProjectSessionHistoryCleared, resetCodingWorkbenchTurnUI, resetContextWindowUsage, taskListProp]);
+    }, [activeTab.agentMode, activeTab.id, activeTab.type, activeTab.projectPath, activeTab.expertId, clearHistory, clearTabConversation, ensureProjectSessionHistoryCleared, resetCodingWorkbenchTurnUI, resetContextWindowUsage, resetLastTurnUsage, taskListProp]);
     const isLocalTabActive = activeTab.id === "local";
     const isProjectTabActive = activeTab.type === "project";
     const isExpertTabActive = activeTab.type === "expert";
@@ -4163,6 +4170,13 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
                     }
                     if (sessionKey) {
                         forgetAIAssistantSessionRounds(sessionKey);
+                        resetContextWindowUsage(sessionKey);
+                        resetLastTurnUsage(sessionKey);
+                        const projectContextKey = projectSessionKey(resolvedProjectPath);
+                        if (projectContextKey && projectContextKey !== sessionKey) {
+                            resetContextWindowUsage(projectContextKey);
+                            resetLastTurnUsage(projectContextKey);
+                        }
                         await ensureProjectSessionHistoryCleared(sessionKey);
                     }
                     return true;
@@ -4182,6 +4196,8 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
                 const sessionKey = expertTaskSessionKey(resolvedExpertId, expertTab?.projectPath || (liveActiveTab.type === "expert" ? liveActiveTab.projectPath : ""));
                 if (sessionKey) {
                     forgetAIAssistantSessionRounds(sessionKey);
+                    resetContextWindowUsage(sessionKey);
+                    resetLastTurnUsage(sessionKey);
                     ClearAIAssistantHistoryForSession(sessionKey).catch(() => {});
                 }
                 return true;
@@ -4432,7 +4448,7 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
             : sendOptions;
         const localSend = sendMessage(text, localOptions as any);
         return localSend.finally(() => markPanelSendInFlight(localSessionKey, false));
-    }, [clearActiveHistory, clearHistory, clearTabConversation, ensureProjectSessionHistoryCleared, getTabState, getTabs, markPanelSendInFlight, messages, persistProjectTabMsgIds, projectTabMessages, saveTabState, sendMessage, taskListProp, taskModelWhenSaved]);
+    }, [clearActiveHistory, clearHistory, clearTabConversation, ensureProjectSessionHistoryCleared, getTabState, getTabs, markPanelSendInFlight, messages, persistProjectTabMsgIds, projectTabMessages, resetContextWindowUsage, resetLastTurnUsage, saveTabState, sendMessage, taskListProp, taskModelWhenSaved]);
     sendMessageForTabRef.current = sendMessageForTab;
     const sendProjectMessageAfterPrepare = useCallback((text: string, options?: Record<string, unknown>): Promise<boolean> => {
         const tabId = typeof options?.tabId === "string" ? options.tabId : "";
@@ -8148,6 +8164,9 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
     const contextUsedTokens = liveContextUsage?.used ?? (isPureCodingEnvironment ? codingContextUsedTokens : 0);
     const contextMaxTokens = liveContextUsage?.max ?? (isPureCodingEnvironment ? codingContextMaxTokens : 0);
     const contextUsageEstimated = liveContextUsage?.estimated ?? false;
+    // Same session key the meter reads: the figures of the just-completed
+    // turn for this tab, absent until a turn completes in this app run.
+    const activeLastTurnUsage = lastTurnUsageBySession[normalizeAssistantSessionKey(activeSessionKey)];
     // The speed tracker maps an unkeyed local event to desktop-user, mirroring
     // the session owner the backend stamps onto the stream.
     const activeTokenSpeed = tokenSpeedBySession[normalizeAssistantSessionKey(activeSessionKey) || "desktop-user"];
@@ -8944,6 +8963,7 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
                         cacheHitRate={liveContextUsage?.cacheHitRate}
                         tokensPerSecond={activeTokenSpeed?.tps || 0}
                         tpsLive={activeTokenSpeed?.live ?? true}
+                        lastTurnUsage={activeLastTurnUsage}
                     />
                 )}
                 {goalChecklistFloatActive ? (

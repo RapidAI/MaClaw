@@ -61,6 +61,24 @@ root.render(
                     cacheHitRate={0.934}
                     tokensPerSecond={42.4}
                 />
+                <span className="cmp-label">刚完成的命令：耗时 + 输入 / 输出 / 总 token（在上下文读数左侧）</span>
+                <ContextWindowMeter
+                    lang="zh-Hans"
+                    usedTokens={33200}
+                    maxTokens={102400}
+                    mutedColor={mutedColor}
+                    breakdown={breakdown}
+                    cacheHitRate={0.934}
+                    lastTurnUsage={{ durationMs: 12400, inputTokens: 33200, outputTokens: 1800, totalTokens: 35000, completedAt: 0 }}
+                />
+                <span className="cmp-label">较长的命令耗时（分钟级）与无实时速度</span>
+                <ContextWindowMeter
+                    lang="zh-Hans"
+                    usedTokens={33200}
+                    maxTokens={102400}
+                    mutedColor={mutedColor}
+                    lastTurnUsage={{ durationMs: 83000, inputTokens: 120400, outputTokens: 3500, totalTokens: 123900, completedAt: 0 }}
+                />
             </div>
         </div>
     </div>,

@@ -195,7 +195,7 @@ class AccountScreen extends ConsumerWidget {
                 ListTile(
                   leading: _SettingsIcon(
                     icon: Icons.contrast_rounded,
-                    color: const Color(0xFF8B5CF6),
+                    color: theme.colorScheme.secondary,
                   ),
                   title: Text(
                     Localizations.localeOf(context).languageCode.startsWith('zh')

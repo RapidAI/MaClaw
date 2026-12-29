@@ -477,6 +477,37 @@ describe('AIAssistantPanel property tests', () => {
         });
     });
 
+    it('shows the just-completed turn duration and tokens from the response event', async () => {
+        renderPanel({
+            lang: 'zh-Hans',
+            state: {
+                ...defaultPanelProps().state,
+                messages: [makeMsg({ id: 'last-turn-user', role: 'user', content: '北京天气' })],
+            },
+        });
+        const responseHandlers = runtimeEventsOnMock.mock.calls
+            .filter(([eventName]) => eventName === 'ai-assistant-response')
+            .map(([, handler]) => handler as ((payload: string) => void));
+        expect(responseHandlers.length).toBeGreaterThan(0);
+        act(() => {
+            const payload = JSON.stringify({
+                session_key: 'desktop-user',
+                request_id: 'r-last-turn',
+                input_tokens: 33200,
+                output_tokens: 1800,
+                total_tokens: 35000,
+                elapsed_ms: 12400,
+            });
+            for (const handler of responseHandlers) handler(payload);
+        });
+        await waitFor(() => {
+            expect(screen.getByTestId('last-turn-duration').textContent).toBe('耗时 12.4s');
+            expect(screen.getByTestId('last-turn-input').textContent).toBe('输入 33.2k');
+            expect(screen.getByTestId('last-turn-output').textContent).toBe('输出 1.8k');
+            expect(screen.getByTestId('last-turn-total').textContent).toBe('总 token 35.0k');
+        });
+    });
+
     it('shows the live TPS readout while a round streams tokens', async () => {
         renderPanel({
             lang: 'zh-Hans',

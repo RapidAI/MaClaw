@@ -13398,6 +13398,7 @@ export namespace main {
 	    total_tokens?: number;
 	    cache_read_tokens?: number;
 	    cache_write_tokens?: number;
+	    elapsed_ms?: number;
 	    est_cost_rmb?: number;
 	    prompt_profile?: string;
 	    prompt_full_tokens?: number;
@@ -13459,6 +13460,7 @@ export namespace main {
 	        this.total_tokens = source["total_tokens"];
 	        this.cache_read_tokens = source["cache_read_tokens"];
 	        this.cache_write_tokens = source["cache_write_tokens"];
+	        this.elapsed_ms = source["elapsed_ms"];
 	        this.est_cost_rmb = source["est_cost_rmb"];
 	        this.prompt_profile = source["prompt_profile"];
 	        this.prompt_full_tokens = source["prompt_full_tokens"];

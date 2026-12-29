@@ -1353,6 +1353,38 @@
   for the dark scheme), same shim-and-real-components pattern as the other
   previews.
 
+## 刚完成的命令读数：耗时 + 输入/输出/总计 token (guiapp)
+
+- 上下文状态行最左侧（「上下文」簇之前，细竖线分隔）显示**刚完成的命令**：
+  `耗时 12.4s · 输入 33.2k · 输出 1.8k · 总 token 35.0k`（title 给精确数字）。
+  分段顺序固定为 上一轮指标 → 上下文簇 → TPS；它同样是分支共享的 local
+  （`lastTurnSegment` / `meterCore`），plain 与 details 两条分支不可各写一份。
+  即使模型窗口未解析（`maxTokens<=0`）也照样只渲染这段指标；行加
+  `flexWrap: wrap`，窄面板换行而不被 nowrap 截断。
+- 数据源是终态响应 `ai-assistant-response` 的 **whole-turn** 字段：
+  `input_tokens / output_tokens / total_tokens`（共享循环 `loopResult.Usage`
+  跨全部 LLM 轮求和，`TurnUsage.TotalTokens()` = in + out）与新字段
+  `elapsed_ms`。`elapsed_ms` 在 Go 侧盖章：`runAIAssistantMessageAsyncForUser`
+  的 `emitFinalResponse` 用 `sendStartedAt`（正常/错误/panic 都盖一次）；
+  后端发起的回合（goal/session continuation、MCP task、ACP 等）没走这个
+  函数，`emitAIAssistantStreamEvent` 在 `ai-assistant-foreground-round-started`
+  时把 `now` 记进 `App.turnStartedAt`（`rememberTurnStartedAt`：
+  `LoadOrStore`，`replayPendingForegroundRounds` 重放同一回合不重置起点；
+  超过 `turnStartedAtTTL` 24h 没有终态的残留条目在下一轮开始时清掉），
+  `emitAIAssistantResponse` 一次性消费。
+  `viewerTerminal` 同步带 `elapsed_ms`。
+- 前端 `useLastTurnUsage` 按 `normalizeAssistantSessionKey(session_key)` 存
+  每会话一份（与上下文用量同键）；**报错 / 被取消（`cancel_source` 非空，此时
+  `error` 为空）/ 无任何 token 的响应被忽略**（只报 `total_tokens` 的响应保留，
+  total 取 `max(上报值, 输入+输出)`），不会
+  覆盖上一个完成的命令。清空会话时与 `resetContextWindowUsage` 并列调用
+  `resetLastTurnUsage`（包括 `/clear` 指向非当前 project/expert 标签的分支）。只活在本次运行内（重启后无记录，直到下一轮完成），
+  不落盘。
+- 测试：`useLastTurnUsage.test.ts`、`ContextWindowMeter.test.tsx`（「last-turn
+  stats」）、`AIAssistantPanel.test.tsx`（response 事件 → 面板读数）、
+  `guiapp/turn_elapsed_test.go`（`stampTurnElapsed` / `consumeTurnStartedAt` /
+  `terminalFromResponse`）。
+
 ## 布宝的云端/远控/MBot 路由 (guiapp)
 
 - 目标只由操作者自己的话决定。`bubaoFinalizeCloud` 只在用户文本里出现了
@@ -10769,6 +10801,37 @@ PPT 与 PDF 的模板此前把一切画成直角矩形和方头色条，这是�
   desktopd**，且 `owner_user_id` 非空（`hub/internal/httpapi/edge_handler.go`
   的 enroll handler：`in.HasDesktopd && node.OwnerUserID != ""`）——srv-only
   的「私有云端服务」不 pin，它的新 bot 仍然落公网 srv。
+- **装上 desktopd 之后 Hub 会自动把 srv-only 节点升成「srv + desktopd」**：
+  私有云端服务节点（`has_srv=true, has_desktopd=false`）后来装了 desktopd，
+  不需要重新发码、换密钥或删 `botnode.json`。**唯一证据是隧道里的 desktopd
+  探活**：`Broker.probe`（`hub/internal/edgenode/node.go`）对
+  `HasDesktopd=false` 但 `DesktopdKey` 非空的节点也调 `desktopdHealth`，
+  `/v1/health` 返回 ok 才置 `adoptDesktopd` 并
+  `go b.OnDesktopdLive(tenantID, nodeID)`；**link hello 的
+  `X-Desktopd-Key` 不能当证据**（srv-only 的 botnode 在
+  `BOTNODE_DESKTOPD_ADDR=off` 时照样发这把 key）。探活只在连接建立时跑；
+  若 srv-only 且带 key 的节点首次探活时 desktopd 还不健康（开机时 botnode
+  可能先于 desktopd 监听就绪），`Broker.retryDesktopdAdoption` 按
+  `adoptRetryDelays`（默认 3s/8s/15s/30s）做有界重探，每个节点只保留一条
+  循环、随会话关闭或认领成功即停。回调在 `router.go` 接到
+  `adoptLiveDesktopd`（`hub/internal/httpapi/edge_handler.go`，整条路径受
+  `edgeNodeSettingsMu` 串行保护）：先 `ensureEdgeDesktopRecorded` 写/修桌面
+  服务记录，成功后再 `Registry.AdoptDesktopd` 在写锁下重读当前记录、置
+  `HasDesktopd=true` 并记下 key（幂等；节点没有 srv、key 为空或超长直接拒）；
+  池记录或注册表写入失败时节点保持 srv-only，只回滚本次新建的行（`hadRow`
+  判定），已有记录不删，下次探测可重试。`GetEdgeLinkHandler` 在 `broker.Attach` 前
+  重读节点记录，让探活用上刚刷新过的 desktopd key。**自动认领不替管理员改
+  「使用范围」、不 pin 账号**：默认 srv 仍由「服务节点」开关或用户选择决定；
+  升级完成后节点不再是 `no_desktop`：个人节点出现在该账号建 bot 弹窗的
+  「本机运行」选项里；共享节点仍要管理员在管理台分配「使用范围」后才可用。
+  日志关键字 `[edge] adopted desktopd node=`。测试：
+  `hub/internal/edgenode/adopt_desktop_test.go`（`TestAdoptDesktopd*`、
+  `TestProbe*`、`TestProbeRetriesDesktopdAdoptionAfterAStartupRace`、
+  `TestProbeRetriesAreBoundedWhenDesktopdStaysUnhealthy`）与
+  `hub/internal/httpapi/edge_adopt_desktop_test.go`（含
+  `TestLiveDesktopdProbeAdoptsASrvOnlyNodeThroughTheTunnel`、
+  `TestAdoptLiveDesktopdRollsBackTheNewServiceRowWhenTheRegistryWriteFails`、
+  `TestAdoptLiveDesktopdLeavesASharedNodeWithoutAnAssignment`）。
 - **节点归属 = 管理台的「使用范围」**：`POST /api/admin/bots/nodes/{id}/settings`
   带 `owner_user_id`（`hub/internal/httpapi/edge_handler.go:184`）一次做完
   `UpdateNode` + `SetNodeServersOwner` + `PinOwnerNode` + `UnpinNodeExcept`。

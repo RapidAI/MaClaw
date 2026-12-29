@@ -3471,6 +3471,59 @@ func (a *App) desktopTurnExpertID(req AIAssistantSendRequest) string {
 	return strings.TrimSpace(a.expertIDForTaskPath(req.ProjectPath))
 }
 
+// turnStartedAtTTL bounds how long a start stamp may outlive a round that
+// never reached emitAIAssistantResponse; a later round's start prunes it.
+const turnStartedAtTTL = 24 * time.Hour
+
+// rememberTurnStartedAt records when a backend-initiated round began. A
+// repeated announcement of the same round (replayPendingForegroundRounds)
+// keeps the original start instead of restarting the clock, and entries left
+// by abandoned rounds are dropped so the map cannot grow without bound.
+func (a *App) rememberTurnStartedAt(requestID string) {
+	id := strings.TrimSpace(requestID)
+	if a == nil || id == "" {
+		return
+	}
+	now := time.Now()
+	if _, loaded := a.turnStartedAt.LoadOrStore(id, now); loaded {
+		return
+	}
+	cutoff := now.Add(-turnStartedAtTTL)
+	a.turnStartedAt.Range(func(key, value any) bool {
+		if started, ok := value.(time.Time); ok && started.Before(cutoff) {
+			a.turnStartedAt.Delete(key)
+		}
+		return true
+	})
+}
+
+// consumeTurnStartedAt returns (once) when a backend-initiated round was
+// announced, so its terminal response can carry elapsed_ms even when the
+// turn did not start in runAIAssistantMessageAsyncForUser.
+func (a *App) consumeTurnStartedAt(requestID string) time.Time {
+	if a == nil || strings.TrimSpace(requestID) == "" {
+		return time.Time{}
+	}
+	if started, ok := a.turnStartedAt.LoadAndDelete(requestID); ok {
+		if t, ok := started.(time.Time); ok {
+			return t
+		}
+	}
+	return time.Time{}
+}
+
+// stampTurnElapsed records the turn's wall-clock duration on its terminal
+// response once: from the host accepting the request to settling it. A value
+// already present (replay/fixture) is kept.
+func stampTurnElapsed(resp *IMAgentResponse, startedAt, now time.Time) {
+	if resp == nil || resp.ElapsedMS > 0 || startedAt.IsZero() {
+		return
+	}
+	if elapsed := now.Sub(startedAt).Milliseconds(); elapsed > 0 {
+		resp.ElapsedMS = elapsed
+	}
+}
+
 func (a *App) runAIAssistantMessageAsyncForUser(req AIAssistantSendRequest, hubClient *RemoteHubClient, requestID string, text string, userID string) {
 	sendStartedAt := time.Now()
 	readyAt, firstChatLogPending := a.beginFirstAIAssistantChatTelemetry()
@@ -3488,6 +3541,9 @@ func (a *App) runAIAssistantMessageAsyncForUser(req AIAssistantSendRequest, hubC
 		if resp == nil {
 			resp = &IMAgentResponse{}
 		}
+		// Stamp the turn's wall clock once, on every terminal exit (normal,
+		// error, panic) so the composer's last-turn readout has a duration.
+		stampTurnElapsed(resp, sendStartedAt, time.Now())
 		resp.SessionKey = userID
 		responseEmitted = a.emitAIAssistantResponse(requestID, resp)
 		if req.OnDone != nil {
@@ -3959,6 +4015,7 @@ func (a *App) emitAIAssistantStreamEvent(name string, event AIAssistantStreamEve
 	// round before main.tsx subscribes; without a replay the panel never opens
 	// the round and drops every later stream event as unmatched.
 	if name == "ai-assistant-foreground-round-started" {
+		a.rememberTurnStartedAt(event.RequestID)
 		if a.frontendReactReady.Load() {
 			a.forgetPendingForegroundRound(event.RequestID)
 		} else {
@@ -4047,6 +4104,12 @@ func (a *App) emitAIAssistantResponse(requestID string, resp *IMAgentResponse) (
 	// round-started event would open a round that never ends.
 	a.forgetPendingForegroundRound(requestID)
 	resp.RequestID = requestID
+	// Turn wall clock: a path that stamped its own send start keeps it;
+	// otherwise the round-started announcement (goal/session continuations,
+	// MCP tasks, ACP, …) supplies it. The entry is consumed either way.
+	if startedAt := a.consumeTurnStartedAt(requestID); !startedAt.IsZero() && resp.ElapsedMS <= 0 {
+		stampTurnElapsed(resp, startedAt, time.Now())
+	}
 	normalizeArtifactResponseSource(resp)
 	if canonicalIMResponseSourceKind(resp.ResponseSource).IsArtifactDelivery() || strings.TrimSpace(resp.LocalFilePath) != "" || hasNonEmptyString(resp.LocalFilePaths) {
 		paths := resp.LocalFilePaths

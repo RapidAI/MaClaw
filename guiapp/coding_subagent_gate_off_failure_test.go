@@ -159,7 +159,7 @@ func TestApplyUnresolvedCommandFailureWhenGateOff(t *testing.T) {
 		}
 	})
 
-	t.Run("does not resolve CLI usage error when only a different subcommand succeeds", func(t *testing.T) {
+	t.Run("strict unresolved tracking does not resolve CLI usage error when only a different subcommand succeeds", func(t *testing.T) {
 		cmds := []CodingSubAgentCommandResult{
 			{
 				Command:    `.\target\release\maclaw-llm-service.exe bench --prefill 32`,
@@ -174,13 +174,13 @@ func TestApplyUnresolvedCommandFailureWhenGateOff(t *testing.T) {
 				Summary:    "hello",
 			},
 		}
-		status, errMsg := applyUnresolvedCommandFailureWhenGateOff(TaskExecPassed, "", cmds)
-		if status != TaskExecFailed || !strings.Contains(errMsg, "bench") {
-			t.Fatalf("got status=%q errMsg=%q, want failed for bench", status, errMsg)
+		unresolved := unresolvedFailedSubAgentCommands(cmds)
+		if len(unresolved) != 1 || !strings.Contains(unresolved[0].Command, "bench") {
+			t.Fatalf("got unresolved=%+v, want bench", unresolved)
 		}
 	})
 
-	t.Run("does not resolve real runtime failure when same subcommand succeeds with different flags", func(t *testing.T) {
+	t.Run("strict unresolved tracking does not resolve real runtime failure when same subcommand succeeds with different flags", func(t *testing.T) {
 		cmds := []CodingSubAgentCommandResult{
 			{
 				Command:    `.\target\release\maclaw-llm-service.exe bench --backend vulkan --n-tokens 64`,
@@ -195,9 +195,9 @@ func TestApplyUnresolvedCommandFailureWhenGateOff(t *testing.T) {
 				Summary:    "prefill tokens=4 throughput=34.61 tok/s",
 			},
 		}
-		status, errMsg := applyUnresolvedCommandFailureWhenGateOff(TaskExecPassed, "", cmds)
-		if status != TaskExecFailed || !strings.Contains(errMsg, "vulkan") {
-			t.Fatalf("got status=%q errMsg=%q, want failed for vulkan runtime error", status, errMsg)
+		unresolved := unresolvedFailedSubAgentCommands(cmds)
+		if len(unresolved) != 1 || !strings.Contains(unresolved[0].Command, "vulkan") {
+			t.Fatalf("got unresolved=%+v, want vulkan", unresolved)
 		}
 	})
 
@@ -268,7 +268,7 @@ func TestApplyUnresolvedCommandFailureWhenGateOff(t *testing.T) {
 		}
 	})
 
-	t.Run("does not treat OS EINVAL invalid argument as CLI usage error", func(t *testing.T) {
+	t.Run("strict unresolved tracking does not treat OS EINVAL invalid argument as CLI usage error", func(t *testing.T) {
 		cmds := []CodingSubAgentCommandResult{
 			{
 				Command:   `.\app.exe bench --backend vulkan`,
@@ -281,9 +281,9 @@ func TestApplyUnresolvedCommandFailureWhenGateOff(t *testing.T) {
 				Summary:   "ok",
 			},
 		}
-		status, errMsg := applyUnresolvedCommandFailureWhenGateOff(TaskExecPassed, "", cmds)
-		if status != TaskExecFailed {
-			t.Fatalf("got status=%q errMsg=%q, want failed for OS EINVAL runtime error", status, errMsg)
+		unresolved := unresolvedFailedSubAgentCommands(cmds)
+		if len(unresolved) != 1 || !strings.Contains(unresolved[0].Command, "vulkan") {
+			t.Fatalf("got unresolved=%+v, want vulkan OS EINVAL error", unresolved)
 		}
 	})
 
@@ -411,6 +411,260 @@ func TestApplyUnresolvedCommandFailureWhenGateOff(t *testing.T) {
 			t.Fatalf("compactCommandResult dropped local exit code tail: %q", got)
 		}
 	})
+
+	t.Run("ignores intentional PowerShell negative/guard tests, read-only python -c inspection, and resolved PowerShell parse exceptions", func(t *testing.T) {
+		cmds := []CodingSubAgentCommandResult{
+			{
+				Command:   `cd E:\repo; & build\Release\qmstamp_e2e_recognize.exe --expect 专业印章设计系统软件公司 --quiet 2>&1 | Select-Object -First 12; "exit=$LASTEXITCODE"`,
+				Succeeded: true,
+				Summary:   "e2e_recognize: PASSED\nexit=0\ncommand exited with code 0",
+			},
+			{
+				Command:   `cd E:\repo; "=== explicit args still work:"; & build\Release\qmstamp_e2e_recognize.exe --expect 专业印章设计系统软件公司 --quiet 2>&1 | Select-Object -Last 3; "explicit_exit=$LASTEXITCODE"; "=== wrong expect -> non-zero:"; & build\Release\qmstamp_e2e_recognize.exe --expect 不存在的印章文字 --quiet 2>&1 | Select-Object -Last 2; "mismatch_exit=$LASTEXITCODE"`,
+				Succeeded: false,
+				Summary:   "explicit_exit=0\nmismatch_exit=1\n[stderr] Last error: error: --expect '不存在的印章文字' was not recognised in any of the 1 seal(s)\ncommand exited with code 1",
+			},
+			{
+				Command:   `cd E:\repo; "=== no-default-resource case: copy exe alone to empty dir:"; New-Item -ItemType Directory -Force -Path _t1chk_isolated | Out-Null; Copy-Item build\Release\qmstamp_e2e_recognize.exe _t1chk_isolated -Force; & _t1chk_isolated\qmstamp_e2e_recognize.exe 2>&1 | Select-Object -First 3; "isolated_exit=$LASTEXITCODE"`,
+				Succeeded: false,
+				Summary:   "isolated_exit=2\n[stderr] qmstamp_e2e_recognize.exe : error: could not resolve a default --image next to the executable\ncommand exited with code 2",
+			},
+			{
+				Command:   `cd E:\repo; python -c "import yaml,sys; d=yaml.safe_load(open('.github/workflows/ci.yml',encoding='utf-8')); steps=d['jobs']['build']['steps']; print('steps:',len(steps))"`,
+				Succeeded: false,
+				Summary:   "[stderr] Traceback (most recent call last):\n  File \"<string>\", line 1, in <module>\nKeyError: 'build'\ncommand exited with code 1",
+			},
+			{
+				Command:   "cd E:\\repo; python -c \"\nimport yaml\nd=yaml.safe_load(open('.github/workflows/ci.yml',encoding='utf-8'))\ns=d['jobs']['build-and-test']['steps'][12]['run']\ns=s.replace('\\${{ runner.os }}','Windows')\nopen('_t13chk_step12.sh','w',encoding='utf-8').write(s)\n\" ; \"=== syntax check:\"; bash -n _t13chk_step12.sh; \"bash_n_exit=$LASTEXITCODE\"",
+				Succeeded: false,
+				Summary:   "[stderr] PowerShell exception: 使用“1”个参数调用“Create”时发生异常:“所在位置 行:5 字符: 18\n请在变量名称中使用 `{ 而不是 {。”\ncommand exited with code 1",
+			},
+			{
+				Command:   `cd E:\repo; python _t13chk_dump.py; "=== bash -n:"; bash -n _t13chk_step12.sh; "bash_n_exit=$LASTEXITCODE"`,
+				Succeeded: true,
+				Summary:   "=== bash -n:\nbash_n_exit=0\ncommand exited with code 0",
+			},
+			{
+				Command:   `cd E:\repo; (Get-Content _t13chk_step12.sh -Raw -Encoding UTF8).Replace('build-ci','_t13chk_nonexistent') | Set-Content _t13chk_step12_missing.sh -Encoding UTF8 -NoNewline; bash _t13chk_step12_missing.sh 2>&1 | Select-Object -Last 3; "missing_guard_exit=$LASTEXITCODE"`,
+				Succeeded: false,
+				Summary:   "missing _t13chk_nonexistent/Release/qmstamp_e2e_recognize.exe: the examples target did not build\nmissing_guard_exit=1\ncommand exited with code 1",
+			},
+			{
+				Command:   `cd E:\repo; $s=(Get-Content _t13chk_step12.sh -Raw -Encoding UTF8).Replace('build-ci','_t13chk_nonexistent'); [System.IO.File]::WriteAllText("$PWD\_t13chk_step12_missing.sh", $s, (New-Object System.Text.UTF8Encoding $false)); bash _t13chk_step12_missing.sh 2>&1 | Select-Object -Last 3; "missing_guard_exit=$LASTEXITCODE"`,
+				Succeeded: false,
+				Summary:   "missing _t13chk_nonexistent/Release/qmstamp_e2e_recognize.exe: the examples target did not build\nmissing_guard_exit=1\ncommand exited with code 1",
+			},
+		}
+		status, errMsg := applyUnresolvedCommandFailureWhenGateOff(TaskExecPassed, "", cmds)
+		if status != TaskExecPassed || errMsg != "" {
+			t.Fatalf("got status=%q errMsg=%q, want passed with empty err", status, errMsg)
+		}
+	})
+
+	t.Run("terminal convergence passes when a later substantive command succeeds after arbitrary intermediate failure", func(t *testing.T) {
+		cmds := []CodingSubAgentCommandResult{
+			{Command: `python -c "import foo; foo.probe()"`, Succeeded: false, Summary: "KeyError: 'x'\ncommand exited with code 1", seq: 1},
+			{Command: `ctest --test-dir build -C Release --output-on-failure`, Succeeded: true, Summary: "100% tests passed\ncommand exited with code 0", seq: 2},
+		}
+		status, errMsg := applyUnresolvedCommandFailureWhenGateOff(TaskExecPassed, "", cmds)
+		if status != TaskExecPassed || errMsg != "" {
+			t.Fatalf("got status=%q errMsg=%q, want passed after terminal convergence", status, errMsg)
+		}
+	})
+
+	t.Run("housekeeping commands and expect_nonzero probes after terminal failure do not count as convergence", func(t *testing.T) {
+		for _, tailCmd := range []string{
+			`git status --short`,
+			`git -C E:\repo status --short`,
+			`git --no-pager diff --stat`,
+			`Remove-Item _tmp.sh -Force`,
+			`Get-ChildItem docs`,
+			`echo done`,
+			`"all done"`,
+		} {
+			cmds := []CodingSubAgentCommandResult{
+				{Command: `cargo test`, Succeeded: false, Summary: "test failed\ncommand exited with code 1", seq: 1},
+				{Command: tailCmd, Succeeded: true, Summary: "ok\ncommand exited with code 0", seq: 2},
+			}
+			status, errMsg := applyUnresolvedCommandFailureWhenGateOff(TaskExecPassed, "", cmds)
+			if status != TaskExecFailed {
+				t.Fatalf("tail=%q got status=%q errMsg=%q, want failed", tailCmd, status, errMsg)
+			}
+		}
+
+		// A passing expect_nonzero negative test after a failed build/test must not converge it.
+		negTail := []CodingSubAgentCommandResult{
+			{Command: `cargo test`, Succeeded: false, Summary: "test failed\ncommand exited with code 1", seq: 1},
+			{Command: `bash guard_missing.sh`, Succeeded: true, ExpectNonZero: true, Summary: "missing binary\ncommand exited with code 1", seq: 2},
+		}
+		if status, errMsg := applyUnresolvedCommandFailureWhenGateOff(TaskExecPassed, "", negTail); status != TaskExecFailed {
+			t.Fatalf("expect_nonzero tail must not converge prior failure: got status=%q errMsg=%q", status, errMsg)
+		}
+	})
+
+	t.Run("applyGateOffTerminalCommandOutcome ignores pre-edit failures and catches claimed verification lies", func(t *testing.T) {
+		preEditOnly := []CodingSubAgentCommandResult{
+			{Command: `cargo test`, Succeeded: false, Summary: "compile error", seq: 1},
+			{Command: `cargo test`, Succeeded: true, Summary: "10 passed", seq: 5},
+		}
+		if status, errMsg := applyGateOffTerminalCommandOutcome(TaskExecPassed, "", "cargo test passed", preEditOnly, 3); status != TaskExecPassed || errMsg != "" {
+			t.Fatalf("post-edit pass should succeed: got status=%q errMsg=%q", status, errMsg)
+		}
+
+		preEditUnresolvedNoPostEdit := []CodingSubAgentCommandResult{
+			{Command: `python -c "broken"`, Succeeded: false, Summary: "SyntaxError", seq: 1},
+		}
+		if status, errMsg := applyGateOffTerminalCommandOutcome(TaskExecPassed, "", "updated docs", preEditUnresolvedNoPostEdit, 3); status != TaskExecPassed || errMsg != "" {
+			t.Fatalf("pre-edit failure before final edit should not fail gate-off: got status=%q errMsg=%q", status, errMsg)
+		}
+
+		claimedLie := []CodingSubAgentCommandResult{
+			{Command: `cargo test`, Succeeded: false, Summary: "test failed", seq: 1},
+			{Command: `python scripts/report.py`, Succeeded: true, Summary: "report written", seq: 2},
+		}
+		if status, errMsg := applyGateOffTerminalCommandOutcome(TaskExecPassed, "", "cargo test passed (10/10)", claimedLie, 0); status != TaskExecFailed || !strings.Contains(errMsg, "claimed verification") {
+			t.Fatalf("claimed verification lie must fail: got status=%q errMsg=%q", status, errMsg)
+		}
+	})
+
+	t.Run("keeps terminal failures, crashes, lone negative tests, and build failures hard", func(t *testing.T) {
+		cases := []struct {
+			name string
+			cmds []CodingSubAgentCommandResult
+		}{
+			{
+				name: "terminal python assertion stays hard",
+				cmds: []CodingSubAgentCommandResult{
+					{Command: `python -c "import json; d=json.load(open('out.json')); assert d['ok']"`, Succeeded: false, Summary: "AssertionError\ncommand exited with code 1"},
+				},
+			},
+			{
+				name: "unretried PowerShell parse exception stays hard",
+				cmds: []CodingSubAgentCommandResult{
+					{Command: `cd E:\repo; python -c "s='\${{ runner.os }}'"`, Succeeded: false, Summary: "[stderr] PowerShell exception: 使用“1”个参数调用“Create”时发生异常\ncommand exited with code 1"},
+				},
+			},
+			{
+				name: "lone negative test without any succeeding command stays hard",
+				cmds: []CodingSubAgentCommandResult{
+					{Command: `cd E:\repo; & build\app.exe --expect nonexistent; "mismatch_exit=$LASTEXITCODE"`, Succeeded: false, Summary: "mismatch_exit=1\ncommand exited with code 1"},
+				},
+			},
+			{
+				name: "crash with negative exit label stays hard",
+				cmds: []CodingSubAgentCommandResult{
+					{Command: `cd E:\repo; & build\app.exe --ok; "exit=$LASTEXITCODE"`, Succeeded: true, Summary: "ok\nexit=0"},
+					{Command: `cd E:\repo; & build\app.exe --bad; "error_exit=$LASTEXITCODE"`, Succeeded: false, Summary: "panic: nil pointer dereference\nerror_exit=2"},
+				},
+			},
+			{
+				name: "build command with negative exit label stays hard",
+				cmds: []CodingSubAgentCommandResult{
+					{Command: `cd E:\repo; echo ok`, Succeeded: true, Summary: "ok"},
+					{Command: `cd E:\repo; cmake --build build --config Release; "fail_exit=$LASTEXITCODE"`, Succeeded: false, Summary: "fail_exit=1\ncommand exited with code 1"},
+				},
+			},
+			{
+				name: "positive command with generic exit label stays hard",
+				cmds: []CodingSubAgentCommandResult{
+					{Command: `cd E:\repo; echo ok`, Succeeded: true, Summary: "ok"},
+					{Command: `cd E:\repo; & build\app.exe --model foo.gguf; "ci_args_exit=$LASTEXITCODE"`, Succeeded: false, Summary: "ci_args_exit=1\nerror: model load failed\ncommand exited with code 1"},
+				},
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				status, errMsg := applyUnresolvedCommandFailureWhenGateOff(TaskExecPassed, "", tc.cmds)
+				if status != TaskExecFailed {
+					t.Fatalf("got status=%q errMsg=%q, want failed", status, errMsg)
+				}
+			})
+		}
+	})
+}
+
+func TestCodingCommandExpectNonZeroContract(t *testing.T) {
+	exitErr := codingCommandExecutionResult{Kind: codingCommandResultExitError, ExitCode: 1, Text: "missing binary\ncommand exited with code 1"}
+	if !exitErr.succeededForArgs("bash guard.sh", true) {
+		t.Fatalf("expect_nonzero=true should treat non-zero exit as success")
+	}
+	okRes := codingCommandExecutionResult{Kind: codingCommandResultOK, ExitCode: 0, Text: "ok\ncommand exited with code 0"}
+	if okRes.succeededForArgs("bash guard.sh", true) {
+		t.Fatalf("expect_nonzero=true should treat exit 0 as failure")
+	}
+	if tr := okRes.toolResultForArgs("bash guard.sh", true); tr.Outcome != codingToolOutcomeFailed || !strings.Contains(tr.Text, "expect_nonzero=true") {
+		t.Fatalf("unexpected toolResult for expect_nonzero=true exit 0: %+v", tr)
+	}
+	timeoutRes := codingCommandExecutionResult{Kind: codingCommandResultTimeout, ExitCode: -1, Text: "timed out"}
+	if timeoutRes.toolOutcomeForArgs("bash guard.sh", true) != codingToolOutcomeTimeout {
+		t.Fatalf("expect_nonzero=true must keep timeout as timeout")
+	}
+
+	// expect_nonzero commands must never satisfy positive verification gates,
+	// resolve prior normal failures, or satisfy claimed verification evidence.
+	negVerify := []CodingSubAgentCommandResult{
+		{Command: `go test ./...`, Succeeded: true, ExpectNonZero: true, Summary: "FAIL\ncommand exited with code 1", seq: 5},
+	}
+	if st, _ := summarizeSubAgentVerification([]string{"main.go"}, negVerify, 1); st != codingSubAgentQualityMissing {
+		t.Fatalf("expect_nonzero command must not pass verification gate: got %q", st)
+	}
+	priorFailThenNeg := []CodingSubAgentCommandResult{
+		{Command: `go test ./...`, Succeeded: false, Summary: "FAIL\ncommand exited with code 1", seq: 2},
+		{Command: `go test ./...`, Succeeded: true, ExpectNonZero: true, Summary: "FAIL\ncommand exited with code 1", seq: 3},
+	}
+	if unresolved := unresolvedFailedSubAgentCommands(priorFailThenNeg); len(unresolved) != 1 {
+		t.Fatalf("expect_nonzero must not resolve prior normal failure: got %d unresolved", len(unresolved))
+	}
+	if lie := summarizeSubAgentClaimedVerificationFailureEvidence("go test ./... passed", priorFailThenNeg); lie == "" {
+		t.Fatalf("expect_nonzero must not hide claimed verification failure")
+	}
+	compoundNegOnly := []CodingSubAgentCommandResult{
+		{Command: `cd repo && go test ./...`, Succeeded: true, ExpectNonZero: true, Summary: "FAIL\ncommand exited with code 1", seq: 4},
+	}
+	if covered := subAgentClaimedVerificationCoveredByAuditedCompound("go test ./...", compoundNegOnly); len(covered) != 0 {
+		t.Fatalf("expect_nonzero compound command must not satisfy claimed verification evidence: %+v", covered)
+	}
+
+	cb := &codingSubAgentCallbacks{}
+	cb.trackCommandResult(map[string]interface{}{
+		"command":        "bash guard.sh",
+		"expect_nonzero": "true",
+	}, "missing\ncommand exited with code 1", true)
+	if len(cb.commandsRun) != 1 || !cb.commandsRun[0].ExpectNonZero {
+		t.Fatalf("trackCommandResult must parse stringified expect_nonzero=true: %+v", cb.commandsRun)
+	}
+
+	if !keepCodingSubAgentToolPropertyDescription("bash", "expect_nonzero") {
+		t.Fatalf("compacted coding subagent bash schema must preserve expect_nonzero description")
+	}
+	foundBashSchemaDesc := false
+	for _, def := range buildCodingToolDefinitionsFallback() {
+		fn, _ := def["function"].(map[string]interface{})
+		if fn["name"] != "bash" {
+			continue
+		}
+		params, _ := fn["parameters"].(map[string]interface{})
+		props, _ := params["properties"].(map[string]interface{})
+		prop, _ := props["expect_nonzero"].(map[string]interface{})
+		if desc, _ := prop["description"].(string); strings.TrimSpace(desc) != "" {
+			foundBashSchemaDesc = true
+		}
+	}
+	if !foundBashSchemaDesc {
+		t.Fatalf("fallback coding subagent bash tool definition must expose expect_nonzero with description")
+	}
+	if _, rejected := rejectInvalidCodingSubAgentToolArgumentTypes("bash", map[string]interface{}{
+		"command":        "echo hi",
+		"expect_nonzero": []string{"bad"},
+	}); !rejected {
+		t.Fatalf("non-boolean expect_nonzero argument must be rejected by tool argument validator")
+	}
+	if _, rejected := rejectInvalidCodingSubAgentToolArgumentTypes("bash", map[string]interface{}{
+		"command":        "echo hi",
+		"expect_nonzero": true,
+	}); rejected {
+		t.Fatalf("boolean expect_nonzero=true must be accepted by tool argument validator")
+	}
 }
 
 func TestCodingFailedStepSummaryUsesErrorOverSuccessChecklistNote(t *testing.T) {

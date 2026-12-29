@@ -1160,7 +1160,7 @@
       var bg = done ? 'rgba(2,122,72,.12)' : (active ? 'rgba(47,128,237,.12)' : 'rgba(20,24,36,.04)');
       var color = done ? '#027a48' : (active ? '#175cd3' : '#667085');
       return '<span style="display:inline-flex;align-items:center;padding:3px 8px;border-radius:999px;background:'
-        + bg + ';color:' + color + ';font-size:11px;font-weight:650">'
+        + bg + ';color:' + color + ';font-size:11px;font-weight:600">'
         + esc(label) + (done ? ' \u2713' : '') + '</span>';
     }
     var html = '<div class="item-meta" style="margin-top:10px;display:flex;flex-wrap:wrap;gap:6px;align-items:center">'
@@ -2732,7 +2732,7 @@
     var html = '';
     if (favoriteCommands.length) {
       html += '<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">'
-        + '<span class="item-meta" style="font-weight:650">' + esc(cat('favorites')) + ':</span>'
+        + '<span class="item-meta" style="font-weight:600">' + esc(cat('favorites')) + ':</span>'
         + renderCommandChipRow(favoriteCommands, {
           runAttr: 'data-ca-fav-run',
           delAttr: 'data-ca-fav-del',
@@ -2744,7 +2744,7 @@
     }
     if (recentCommands.length) {
       html += '<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">'
-        + '<span class="item-meta" style="font-weight:650">' + esc(cat('recentCmds')) + ':</span>'
+        + '<span class="item-meta" style="font-weight:600">' + esc(cat('recentCmds')) + ':</span>'
         + renderCommandChipRow(recentCommands, {
           runAttr: 'data-ca-recent-run',
           delAttr: 'data-ca-recent-del',
@@ -2909,7 +2909,7 @@
           return historyItemRowHtml(h, g.indices[j]);
         }).join('');
         return '<div style="margin-top:8px;padding:8px;border-radius:8px;border:1px solid rgba(20,24,36,.08);background:rgba(20,24,36,.02)">'
-          + '<div class="item-meta" style="font-weight:650">' + esc(title)
+          + '<div class="item-meta" style="font-weight:600">' + esc(title)
           + ' <span style="opacity:.65;font-weight:500">(' + g.items.length + ')</span></div>'
           + rows + '</div>';
       }).join('');
@@ -3249,7 +3249,7 @@
       var open = (forceOpen || !catalogCollapsedDomains[domain]) ? ' open' : '';
       return '<details class="ca-catalog-domain" data-ca-domain="' + esc(domain) + '"' + open
         + ' style="margin-top:8px;border:1px solid rgba(20,24,36,.08);border-radius:8px;padding:6px 10px;background:#fff">'
-        + '<summary class="item-meta" style="cursor:pointer;font-weight:650">'
+        + '<summary class="item-meta" style="cursor:pointer;font-weight:600">'
         + esc(cat('domain')) + ': <span class="mono">' + esc(domain) + '</span>'
         + ' <span style="opacity:.65;font-weight:500">(' + list.length + ')</span>'
         + '</summary>'
@@ -3472,7 +3472,7 @@
       '<table style="width:100%;border-collapse:collapse;font-size:13px">'
       + rows.map(function(r) {
         return '<tr>'
-          + '<td class="mono" style="padding:6px 8px;border-bottom:1px solid rgba(20,24,36,.06);white-space:nowrap;font-weight:650">'
+          + '<td class="mono" style="padding:6px 8px;border-bottom:1px solid rgba(20,24,36,.06);white-space:nowrap;font-weight:600">'
           + esc(r[0]) + '</td>'
           + '<td style="padding:6px 8px;border-bottom:1px solid rgba(20,24,36,.06)">' + esc(r[1]) + '</td>'
           + '</tr>';

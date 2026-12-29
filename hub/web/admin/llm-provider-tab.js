@@ -242,8 +242,8 @@ function llmProviderPriceChipHTML(provider) {
   var input = llmProviderNormalizePricePerM(provider && provider.input_price_per_m_tokens_rmb, 1);
   var output = llmProviderNormalizePricePerM(provider && provider.output_price_per_m_tokens_rmb, 2);
   return '<span data-role="llm-provider-price-chip" style="display:inline-flex;flex-direction:column;justify-content:center;gap:2px;min-width:136px;max-width:164px;height:38px;padding:4px 10px;border:1px solid var(--line);border-radius:12px;background:rgba(255,255,255,.78);box-shadow:0 1px 0 rgba(16,24,40,.04);white-space:nowrap">'
-    + '<span style="font-size:9px;line-height:1;color:var(--muted);font-weight:800;text-transform:uppercase;letter-spacing:0">' + escapeHtml(lp('pricePerMShort')) + '</span>'
-    + '<span class="mono" style="font-size:10px;line-height:1.1;color:var(--ink);font-weight:800">' + escapeHtml(lp('inputPriceShort')) + ' \u00a5' + escapeHtml(llmProviderFormatMoney(input)) + ' / ' + escapeHtml(lp('outputPriceShort')) + ' \u00a5' + escapeHtml(llmProviderFormatMoney(output)) + '</span>'
+    + '<span style="font-size:9px;line-height:1;color:var(--muted);font-weight:700;text-transform:uppercase;letter-spacing:0">' + escapeHtml(lp('pricePerMShort')) + '</span>'
+    + '<span class="mono" style="font-size:10px;line-height:1.1;color:var(--ink);font-weight:700">' + escapeHtml(lp('inputPriceShort')) + ' \u00a5' + escapeHtml(llmProviderFormatMoney(input)) + ' / ' + escapeHtml(lp('outputPriceShort')) + ' \u00a5' + escapeHtml(llmProviderFormatMoney(output)) + '</span>'
     + '</span>';
 }
 function llmProviderInstallPriceChip(card, provider) {

@@ -61,7 +61,16 @@ func (r codingCommandExecutionResult) toolResult() codingToolExecutionResult {
 }
 
 func (r codingCommandExecutionResult) toolResultForCommand(command string) codingToolExecutionResult {
-	return codingToolExecutionResult{Text: r.Text, Outcome: r.toolOutcomeForCommand(command), Stdout: r.Stdout, Stderr: r.Stderr}
+	return r.toolResultForArgs(command, false)
+}
+
+func (r codingCommandExecutionResult) toolResultForArgs(command string, expectNonZero bool) codingToolExecutionResult {
+	outcome := r.toolOutcomeForArgs(command, expectNonZero)
+	text := r.Text
+	if expectNonZero && r.Kind == codingCommandResultOK {
+		text = strings.TrimSpace(text + "\nexpect_nonzero=true was set, but command exited with code 0")
+	}
+	return codingToolExecutionResult{Text: text, Outcome: outcome, Stdout: r.Stdout, Stderr: r.Stderr}
 }
 
 func (r codingCommandExecutionResult) succeeded() bool {
@@ -72,7 +81,25 @@ func (r codingCommandExecutionResult) succeededForCommand(command string) bool {
 	return r.toolOutcomeForCommand(command) == codingToolOutcomeSuccess
 }
 
+func (r codingCommandExecutionResult) succeededForArgs(command string, expectNonZero bool) bool {
+	return r.toolOutcomeForArgs(command, expectNonZero) == codingToolOutcomeSuccess
+}
+
 func (r codingCommandExecutionResult) toolOutcomeForCommand(command string) codingToolOutcome {
+	return r.toolOutcomeForArgs(command, false)
+}
+
+func (r codingCommandExecutionResult) toolOutcomeForArgs(command string, expectNonZero bool) codingToolOutcome {
+	if expectNonZero {
+		switch r.Kind {
+		case codingCommandResultExitError:
+			return codingToolOutcomeSuccess
+		case codingCommandResultOK:
+			return codingToolOutcomeFailed
+		default:
+			return r.toolOutcome()
+		}
+	}
 	switch r.Kind {
 	case codingCommandResultExitError:
 		if commandAllowsInformationalExitOne(command) && commandResultExitOneHasNoErrorOutput(r) {
@@ -167,15 +194,13 @@ func commandSegmentAllowsInformationalExitOne(segment []string) bool {
 
 func gitCommandSubcommand(args []string) string {
 	for i := 0; i < len(args); i++ {
-		arg := args[i]
+		arg := strings.ToLower(strings.TrimSpace(normalizeShellCommandToken(args[i])))
 		if arg == "" {
 			continue
 		}
-		if arg == "-c" || arg == "-C" || arg == "--git-dir" || arg == "--work-tree" || arg == "--namespace" {
+		switch arg {
+		case "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env":
 			i++
-			continue
-		}
-		if strings.HasPrefix(arg, "--git-dir=") || strings.HasPrefix(arg, "--work-tree=") || strings.HasPrefix(arg, "--namespace=") || strings.HasPrefix(arg, "-c=") || strings.HasPrefix(arg, "-C=") {
 			continue
 		}
 		if strings.HasPrefix(arg, "-") {

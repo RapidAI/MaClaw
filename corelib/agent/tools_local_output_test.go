@@ -22,6 +22,38 @@ func TestToolBashOutputTruncation(t *testing.T) {
 	}
 }
 
+func TestToolBashExpectNonZero(t *testing.T) {
+	failCmd := "exit 2"
+	okCmd := "true"
+	if runtime.GOOS == "windows" {
+		okCmd = "exit 0"
+	}
+
+	gotFail := ToolBash(map[string]interface{}{
+		"command":        failCmd,
+		"expect_nonzero": true,
+	}, nil)
+	if !strings.Contains(gotFail, "[预期非零退出]") || strings.Contains(gotFail, "[错误]") {
+		t.Fatalf("expect_nonzero=true with non-zero exit = %q, want expected-nonzero marker without error", gotFail)
+	}
+
+	gotFailStr := ToolBash(map[string]interface{}{
+		"command":        failCmd,
+		"expect_nonzero": "true",
+	}, nil)
+	if !strings.Contains(gotFailStr, "[预期非零退出]") || strings.Contains(gotFailStr, "[错误]") {
+		t.Fatalf("expect_nonzero=\"true\" with non-zero exit = %q, want expected-nonzero marker without error", gotFailStr)
+	}
+
+	gotOK := ToolBash(map[string]interface{}{
+		"command":        okCmd,
+		"expect_nonzero": true,
+	}, nil)
+	if !strings.Contains(gotOK, "[错误]") || !strings.Contains(gotOK, "expect_nonzero=true") {
+		t.Fatalf("expect_nonzero=true with exit 0 = %q, want error diagnostic", gotOK)
+	}
+}
+
 func TestToolReadFileOffsetReadsTailLines(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "tail.txt")
 	content := "one\ntwo\nthree\nfour\n"

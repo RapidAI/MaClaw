@@ -2440,15 +2440,6 @@ func (s *Service) queueCommitmentRunNotification(db *SQLiteStore, lease WorkerLe
 	if !notify {
 		return
 	}
-	// A scheduled polling run that was silenced to an empty message (nothing
-	// changed) and has no explicit OpenQuestion must stay completely silent —
-	// never fall back to generic filler like "任务还需要你的输入才能继续。" or
-	// "任务已完成。".
-	if strings.TrimSpace(c.OpenQuestion) == "" && strings.TrimSpace(run.AssistantMessageID) != "" {
-		if msg, msgErr := s.store.GetMessage(run.SessionID, run.AssistantMessageID); msgErr == nil && commitmentRunSilencedSchedule(run, &msg) {
-			return
-		}
-	}
 	// A worker bot handling an internal cross-bot delegation (xdel-) reports
 	// back to its router bot via action=report, and a group-chat room wake
 	// (xroom-) speaks directly in the room via action=say; terminal completions
@@ -2457,6 +2448,18 @@ func (s *Service) queueCommitmentRunNotification(db *SQLiteStore, lease WorkerLe
 	if hasSess && (hubDelegateSessionKey(sessionClientKey(sess)) || hubRoomSessionKey(sessionClientKey(sess))) {
 		if kind == "final" || sessionIsUnaskedHubDispatch(sess) {
 			return
+		}
+	}
+	// A scheduled polling run or internal Hub mailbox wake (xwake-) whose
+	// assistant message was silenced to empty (e.g. NO_UPDATE stripped) and
+	// has no explicit OpenQuestion must stay completely silent — never fall
+	// back to generic filler like "任务还需要你的输入才能继续。" or "任务已完成。".
+	if strings.TrimSpace(c.OpenQuestion) == "" && strings.TrimSpace(run.AssistantMessageID) != "" {
+		if msg, msgErr := s.store.GetMessage(run.SessionID, run.AssistantMessageID); msgErr == nil {
+			if commitmentRunSilencedSchedule(run, &msg) ||
+				(hasSess && hubInternalWakeSessionKey(sessionClientKey(sess)) && strings.TrimSpace(msg.Content) == "" && strings.TrimSpace(msg.Metadata["send_to_user"]) == "") {
+				return
+			}
 		}
 	}
 	body, keep := commitmentNotificationBody(commitmentNotificationText(s.store, c, run))

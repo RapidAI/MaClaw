@@ -29,7 +29,7 @@
     .ha-node-plan-field label{margin-bottom:5px;font-size:11px;letter-spacing:.11em}
     .ha-node-plan-field .mono{font-size:12px;line-height:1.7}
     .ha-node-plan-peers{display:grid;gap:8px}
-    .ha-node-plan-peer{padding:10px 12px;border-radius:14px;background:rgba(239,106,124,.06);border:1px solid rgba(239,106,124,.12)}
+    .ha-node-plan-peer{padding:10px 12px;border-radius:14px;background:rgba(37,99,235,.06);border:1px solid rgba(37,99,235,.16)}
     .ha-node-plan-actions{display:flex;gap:10px;flex-wrap:wrap}
     .ha-peer-config-top{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
     .ha-peer-config-top .actions{margin-left:auto}
@@ -37,7 +37,7 @@
     @media (max-width:760px){.ha-summary-grid,.ha-overview-grid,.ha-node-plan-grid,.ha-sync-list{grid-template-columns:1fr}#tab-ha .grid3{grid-template-columns:1fr}.ha-peer-config-top{align-items:flex-start}.ha-node-plan-actions button{flex:1}}
   
     /* Professional density polish */
-    h1,h2,h3,.item-title,.metric strong,.status-card strong,.sm-stat strong,.hub-runtime-summary strong,.ha-overview-card strong,.ha-node-plan-card strong{font-weight:650;letter-spacing:0}.top h2,.head h3,.brand h1,.hero h1{letter-spacing:0}.head h3{line-height:1.25}.metric strong{line-height:1.08}.panel,.metric,.item,.card,.status-card,.sm-section,.sm-config-card{box-shadow:0 6px 18px rgba(35,41,55,.028)}.panel{border-color:#e8ebf1}.head{border-bottom-color:#edf0f4}.page-tab-icon,.head h3::before{background-color:#fafbfc;border-color:#e8ebf1}.head h3::after,.page-tab-icon{opacity:.92}.btn-primary{box-shadow:0 8px 18px rgba(239,106,124,.14)}button{font-weight:650}.nav button>span:not(.nav-icon){font-weight:650;letter-spacing:0}.nav small{font-weight:500}.metric label,label{font-weight:650;letter-spacing:.03em}.item-title:not([data-icon])::before{opacity:.72}.row{border-color:#e8ebf1}.hint{border-style:solid;background:#fbfcfd}.console{box-shadow:inset 0 1px 0 rgba(255,255,255,.72)}
+    h1,h2,h3,.item-title,.metric strong,.status-card strong,.sm-stat strong,.hub-runtime-summary strong,.ha-overview-card strong,.ha-node-plan-card strong{font-weight:600;letter-spacing:0}.top h2,.head h3,.brand h1,.hero h1{letter-spacing:0}.head h3{line-height:1.25}.metric strong{line-height:1.08}.panel,.metric,.item,.card,.status-card,.sm-section,.sm-config-card{box-shadow:0 6px 18px rgba(35,41,55,.028)}.panel{border-color:#e8ebf1}.head{border-bottom-color:#edf0f4}.page-tab-icon,.head h3::before{background-color:#fafbfc;border-color:#e8ebf1}.head h3::after,.page-tab-icon{opacity:.92}.btn-primary{box-shadow:0 8px 18px rgba(37,99,235,.14)}button{font-weight:600}.nav button>span:not(.nav-icon){font-weight:600;letter-spacing:0}.nav small{font-weight:500}.metric label,label{font-weight:600;letter-spacing:.03em}.item-title:not([data-icon])::before{opacity:.72}.row{border-color:#e8ebf1}.hint{border-style:solid;background:#fbfcfd}.console{box-shadow:inset 0 1px 0 rgba(255,255,255,.72)}
     /* Softer text hierarchy */
     body{color:#4b5563}.brand h1,.top h2,.head h3,.item-title,.metric strong,.status-card strong,.sm-stat strong,.route-query-summary .item strong,.hub-runtime-summary strong,.ha-overview-card strong,.ha-node-plan-card strong,.form h2,.stage-card h3,.session-modal h3{color:#374151}.hero h1{color:#3f4854}.brand p,.nav small,.metric span,.item-meta,.desc,.hint,.subtle,.side-note,.pager-meta,.admin-chip span,.status-card p,.sm-stat label,.hub-route-meta,.data-row-meta,.muted-result,.ha-sync-meta,.ha-peer-meta{color:#667085}.hero p,.hero li{color:rgba(63,72,84,.74)}.metric label,label{color:#667085}.nav button{color:#4b5563}.nav button.active{color:#374151}.btn-secondary,.btn-ghost{color:#4b5563}.console{color:#5f6b7a}.page-kicker,.mini{color:#667085}.page-tab-icon{color:#667085}
 
@@ -224,7 +224,7 @@
 #tab-tokenbank .list>.item+.item{margin-top:0}
 #tab-tokenbank .list>.item .item-title{margin:0;font-size:13px;line-height:1.3}
 #tab-tokenbank .list>.item .item-meta{margin:0;font-size:11px;line-height:1.35}
-#tab-tokenbank .list>.item strong{display:block;margin:0;font-size:13px;line-height:1.35;font-weight:650}
+#tab-tokenbank .list>.item strong{display:block;margin:0;font-size:13px;line-height:1.35;font-weight:600}
 #tab-tokenbank .list .list{margin-top:4px}
 #tab-tokenbank .list .list.section-bottom{margin-bottom:0}
 #tab-tokenbank .tbk-price-fields{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
@@ -244,7 +244,7 @@
 #tab-tokenbank .tbk-gift-card.item+.item{margin-top:0}
 #tab-tokenbank .tbk-gift-card.item .item-title{margin:0;min-width:0;font-size:13px;line-height:1.3}
 #tab-tokenbank .tbk-gift-card.item .item-meta{margin:0;font-size:11px;line-height:1.35;overflow-wrap:anywhere}
-#tab-tokenbank .tbk-gift-card.item .tbk-gift-reason{font-size:12px;line-height:1.4;font-weight:650}
+#tab-tokenbank .tbk-gift-card.item .tbk-gift-reason{font-size:12px;line-height:1.4;font-weight:600}
 #tab-tokenbank .tbk-gift-card.item .inline-actions{gap:4px;margin-top:auto}
 #tab-tokenbank .tbk-gift-card.item .inline-actions button{height:26px;min-height:26px!important;min-width:0!important;padding:0 8px;font-size:12px;border-radius:7px}
 #tab-tokenbank .tbk-margin-card.item{margin:0;min-width:0;min-height:0;padding:10px 12px;gap:4px;border-radius:12px;background:#fff!important;border:1px solid #e6e8ef;box-shadow:none!important}
@@ -253,10 +253,10 @@
 #tab-tokenbank .tbk-margin-card.item .item-title{margin:0;min-width:0;font-size:13px;line-height:1.3;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden;white-space:normal;overflow-wrap:anywhere}
 #tab-tokenbank .tbk-margin-card.item .item-title::before{display:none}
 #tab-tokenbank .tbk-margin-card.item .item-meta{margin:0;font-size:11px;line-height:1.35;overflow-wrap:anywhere}
-#tab-tokenbank .tbk-margin-hot{color:var(--danger);font-weight:650}
+#tab-tokenbank .tbk-margin-hot{color:var(--danger);font-weight:600}
 #tab-tokenbank .tbk-margin-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;min-width:0}
 #tab-tokenbank .tbk-margin-stats span{display:block;min-width:0;font-size:10px;line-height:1.2;color:var(--muted)}
-#tab-tokenbank .tbk-margin-stats strong{display:block;min-width:0;margin:0;font-size:12px;line-height:1.3;font-weight:650;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#tab-tokenbank .tbk-margin-stats strong{display:block;min-width:0;margin:0;font-size:12px;line-height:1.3;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #tab-tokenbank #tbkCreditSharesBody>.inline-actions{gap:6px;margin-top:8px}
 #tab-tokenbank .tbk-model-card.item{margin:0;min-width:0;padding:6px 8px;gap:3px;border-radius:8px;background:#f7f8fb!important;border:1px solid #e6e8ef;box-shadow:none!important}
 #tab-tokenbank .tbk-model-card.item+.item{margin-top:0}
@@ -363,7 +363,7 @@ body::before{display:none!important}
   padding:3px 7px!important;
   margin:0 0 6px!important;
   font-size:9.5px!important;
-  font-weight:750!important;
+  font-weight:700!important;
   letter-spacing:.04em!important;
   line-height:1.25!important;
   white-space:nowrap!important;
@@ -675,7 +675,7 @@ body.hc-sidebar-collapsed .hc-side-expand-btn{display:inline-flex!important}
   transition:border-color .15s ease,background .15s ease;
 }
 .metric:hover{border-color:#cbd5e1!important;background:#fcfdff!important}
-.metric label{font-size:11px!important;font-weight:650!important;letter-spacing:.02em;color:#64748b!important;margin-bottom:4px!important}
+.metric label{font-size:11px!important;font-weight:600!important;letter-spacing:.02em;color:#64748b!important;margin-bottom:4px!important}
 .metric strong{font-size:21px!important;font-weight:700!important;line-height:1.15!important;color:#0f172a!important;font-variant-numeric:tabular-nums}
 .metric span{font-size:11px!important;color:#94a3b8!important;line-height:1.35!important;margin-top:3px!important}
 
@@ -692,7 +692,7 @@ body.hc-sidebar-collapsed .hc-side-expand-btn{display:inline-flex!important}
   margin-bottom:14px!important;
   border-bottom:1px solid #eef2f7!important;
 }
-.panel .head h3{font-size:15.5px!important;font-weight:680!important;color:#0f172a!important;letter-spacing:-.01em}
+.panel .head h3{font-size:15.5px!important;font-weight:600!important;color:#0f172a!important;letter-spacing:-.01em}
 .panel .head .desc{font-size:12.5px!important;color:#64748b!important;margin-top:3px!important}
 
 .panel .item,.panel .stage-card,.panel .hint,.panel .console{
@@ -765,7 +765,7 @@ body.hc-sidebar-collapsed .hc-side-expand-btn{display:inline-flex!important}
 .badge{
   border-radius:999px!important;
   font-size:11px!important;
-  font-weight:650!important;
+  font-weight:600!important;
   padding:2px 9px!important;
 }
 .badge.ok{background:#ecfdf5!important;color:#047857!important;border:1px solid #a7f3d0!important}
@@ -1343,7 +1343,7 @@ body.hc-sidebar-collapsed .hc-side-expand-btn{display:inline-flex!important}
 #tab-latextemplates .latex-fold summary{
   padding:12px 16px;
   background:#f8fafc;
-  font-weight:650;
+  font-weight:600;
   color:#0f172a;
   cursor:pointer;
 }
@@ -1513,7 +1513,7 @@ body.hc-sidebar-collapsed .hc-side-expand-btn{display:inline-flex!important}
   min-height:40px!important;
   justify-content:center;
   font-size:13.5px!important;
-  font-weight:650!important;
+  font-weight:600!important;
 }
 
 /* 18. Universal Password Visibility Toggle */
@@ -1726,7 +1726,7 @@ summary:focus-visible,
 }
 .hc-top-crumb .crumb-leaf{
   color:#0f172a;
-  font-weight:650;
+  font-weight:600;
 }
 @media (max-width:720px){
   .hc-top-crumb{display:none}

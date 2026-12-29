@@ -4,7 +4,7 @@
     --as-accent-strong: var(--theme-primary-strong);
     --as-accent-soft: var(--theme-primary-soft);
     --as-accent-border: color-mix(in srgb, var(--theme-primary) 28%, var(--theme-border));
-    --as-accent-ink: var(--mc-btn-primary-ink);
+    --as-accent-ink: var(--theme-primary-strong);
     --as-success: var(--theme-success);
     --as-success-soft: var(--theme-success-bg);
     --as-success-border: color-mix(in srgb, var(--theme-success) 26%, var(--theme-border));

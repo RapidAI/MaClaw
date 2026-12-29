@@ -158,6 +158,7 @@ type viewerTerminal struct {
 	TotalTokens           int                           `json:"total_tokens,omitempty"`
 	CacheReadTokens       int                           `json:"cache_read_tokens,omitempty"`
 	CacheWriteTokens      int                           `json:"cache_write_tokens,omitempty"`
+	ElapsedMS             int64                         `json:"elapsed_ms,omitempty"`
 	EstCostRMB            float64                       `json:"est_cost_rmb,omitempty"`
 	CreditsDeducted       *float64                      `json:"credits_deducted,omitempty"`
 	RouteTask             string                        `json:"route_task,omitempty"`
@@ -571,6 +572,7 @@ func terminalFromResponse(resp IMAgentResponse) viewerTerminal {
 		EvidenceCount: resp.EvidenceCount, JobID: resp.JobID, RunID: resp.RunID,
 		InputTokens: resp.InputTokens, OutputTokens: resp.OutputTokens, TotalTokens: resp.TotalTokens,
 		CacheReadTokens: resp.CacheReadTokens, CacheWriteTokens: resp.CacheWriteTokens,
+		ElapsedMS:  resp.ElapsedMS,
 		EstCostRMB: resp.EstCostRMB, CreditsDeducted: resp.CreditsDeducted,
 		RouteTask: resp.RouteTask, RouteSource: resp.RouteSource, RouteModel: resp.RouteModel,
 		RouteReason: resp.RouteReason, RouteEscalated: resp.RouteEscalated, PromptProfile: resp.PromptProfile,

@@ -78,7 +78,7 @@
 
 .ppt-style-chip em {
     font-style: normal;
-    color: var(--mc-btn-primary-ink);
+    color: var(--theme-primary-strong);
     font-size: var(--font-size-2xs);
 }
 
@@ -87,6 +87,11 @@
     background: var(--mc-btn-primary-bg);
     color: var(--mc-btn-primary-ink);
     font-weight: 600;
+}
+
+.ppt-style-chip.is-active em {
+    color: var(--mc-btn-primary-ink);
+    opacity: 0.9;
 }
 
 @media (max-width: 720px) {

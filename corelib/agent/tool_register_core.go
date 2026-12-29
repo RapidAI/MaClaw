@@ -156,9 +156,10 @@ func RegisterCoreTools(r *CoreToolRegistry, deps CoreToolDeps) {
 		Name:        "bash",
 		Description: "Run a shell command. Use the built-in ssh tool instead of invoking ssh/scp/rsync through bash.",
 		Properties: map[string]interface{}{
-			"command":     map[string]interface{}{"type": "string", "description": "Shell command to execute"},
-			"working_dir": map[string]string{"type": "string", "description": "Working directory (optional)"},
-			"timeout":     map[string]interface{}{"type": "integer", "description": "Timeout seconds, default 600, range 240-600", "minimum": 240, "maximum": 600},
+			"command":        map[string]interface{}{"type": "string", "description": "Shell command to execute"},
+			"working_dir":    map[string]string{"type": "string", "description": "Working directory (optional)"},
+			"timeout":        map[string]interface{}{"type": "integer", "description": "Timeout seconds, default 600, range 240-600", "minimum": 240, "maximum": 600},
+			"expect_nonzero": map[string]interface{}{"type": "boolean", "description": "Set true for intentional negative/error-path tests where a non-zero exit code means pass"},
 		},
 		Required: []string{"command"},
 		HandlerCtx: guardedHandlerCtx(deps, "bash", func(ctx context.Context, args map[string]interface{}) string {

@@ -786,6 +786,12 @@ func NewRouterWithReadDB(
 			// is up now, so the push can go through.
 			botSvc.PushPendingHubIdentity(context.Background(), tenantID, nodeID)
 		}
+		// A node that enrolled as srv-only (私有云端服务) and got desktopd
+		// installed later becomes a computer on reconnect: the tunnel probe
+		// verified desktopd, so upgrade the record and add the service row.
+		edgeBroker.OnDesktopdLive = func(tenantID, nodeID string) {
+			adoptLiveDesktopd(context.Background(), edgeRegistry, desktopPool, tenantID, nodeID)
+		}
 		mux.HandleFunc("GET /api/v1/edge/link", GetEdgeLinkHandler(edgeRegistry, edgeBroker, botSvc, desktopPool))
 		mux.HandleFunc(edgeDesktopRelayPrefix+"{node}/{rest...}", EdgeDesktopRelayHandler(edgeRegistry, edgeBroker))
 		mux.HandleFunc(edgeCDPPrefix+"{ticket}/{rest...}", EdgeCDPRelayHandler(edgeRegistry, edgeBroker))

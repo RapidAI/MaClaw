@@ -618,6 +618,59 @@ func (r *Registry) SetDesktopdKey(ctx context.Context, nodeID, key string) error
 	return r.commit(ctx, node)
 }
 
+// AdoptDesktopd records a desktopd service on a node that enrolled without
+// one (私有云端服务 plus a desktopd installed later). The caller has verified
+// desktopd through the tunnel with this key. The node keeps its identity,
+// secrets, owner and srv link; the stored record is re-read under the write
+// lock so an admin edit racing the probe is not overwritten.
+func (r *Registry) AdoptDesktopd(ctx context.Context, nodeID, desktopdKey string) (Node, error) {
+	nodeID = strings.TrimSpace(nodeID)
+	desktopdKey = strings.TrimSpace(desktopdKey)
+	if r == nil || r.System == nil || nodeID == "" {
+		return Node{}, ErrNotFound
+	}
+	if desktopdKey == "" || len(desktopdKey) > 4096 {
+		return Node{}, errors.New("desktopd key is invalid")
+	}
+	located, err := r.find(ctx, nodeID)
+	if err != nil {
+		return Node{}, err
+	}
+	tenantID := located.TenantID
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	f, err := r.load(ctx, tenantID)
+	if err != nil {
+		return Node{}, err
+	}
+	index := -1
+	for i := range f.Nodes {
+		if f.Nodes[i].ID == nodeID {
+			index = i
+			break
+		}
+	}
+	if index < 0 {
+		return Node{}, ErrNotFound
+	}
+	current := f.Nodes[index]
+	if current.HasDesktopd && current.DesktopdKey == desktopdKey {
+		return current, nil
+	}
+	if !current.HasSrv {
+		return Node{}, errors.New("the node has neither srv nor desktopd")
+	}
+	current.HasDesktopd = true
+	current.DesktopdKey = desktopdKey
+	f.Nodes[index] = current
+	r.epoch++
+	if err := r.save(ctx, tenantID, f); err != nil {
+		return Node{}, err
+	}
+	r.rememberLocked(current)
+	return current, nil
+}
+
 // commit writes the tenant file and the global index together. The caller
 // restores the enrollment code when this returns an error.
 func (r *Registry) commit(ctx context.Context, node Node) error {
@@ -948,15 +1001,32 @@ type Broker struct {
 	// OnAttach runs after the tunnel is ready to dial. It must not block
 	// the session: the broker starts it in its own goroutine.
 	OnAttach func(tenantID, nodeID string)
+	// OnDesktopdLive runs in its own goroutine after a tunnel health probe
+	// finds a healthy desktopd behind a node that enrolled without one (a
+	// 私有云端服务 that got desktopd installed later). The probe is the
+	// proof: the key the link hello carries is not, because a srv-only
+	// botnode still sends it while BOTNODE_DESKTOPD_ADDR=off routes nothing
+	// to desktopd. The callback upgrades the node record.
+	OnDesktopdLive func(tenantID, nodeID string)
+
+	// adoptRetries tracks the session that owns the bounded desktopd
+	// re-probe loop of a srv-only node. Guarded by mu.
+	adoptRetries map[string]*yamux.Session
+	// adoptRetryDelays is the wait schedule between desktopd re-probes when
+	// the first probe after attach found desktopd unhealthy (botnode and
+	// desktopd start together at boot). Tests shorten it.
+	adoptRetryDelays []time.Duration
 }
 
 func NewBroker(reg *Registry) *Broker {
 	return &Broker{
-		Registry: reg,
-		sessions: map[string]*yamux.Session{},
-		nodes:    map[string]Node{},
-		clients:  map[string]*http.Client{},
-		streams:  map[string]int{},
+		Registry:         reg,
+		sessions:         map[string]*yamux.Session{},
+		nodes:            map[string]Node{},
+		clients:          map[string]*http.Client{},
+		streams:          map[string]int{},
+		adoptRetries:     map[string]*yamux.Session{},
+		adoptRetryDelays: []time.Duration{3 * time.Second, 8 * time.Second, 15 * time.Second, 30 * time.Second},
 	}
 }
 
@@ -994,7 +1064,11 @@ func (b *Broker) Attach(ctx context.Context, node Node, conn net.Conn) error {
 	if b.Registry != nil {
 		b.Registry.remember(node)
 	}
-	go b.probe(node)
+	go func() {
+		if b.probe(node) {
+			b.retryDesktopdAdoption(node, sess)
+		}
+	}()
 	if b.OnAttach != nil {
 		tenantID, nodeID := node.TenantID, node.ID
 		go b.OnAttach(tenantID, nodeID)
@@ -1206,14 +1280,18 @@ func (b *Broker) closeIdle(nodeID string) {
 // probe asks the node, through the tunnel, whether desktopd is healthy and
 // which srv version is running. The result is what the node list shows as
 // 在线 / 能力 / 版本. The desktopd key is sent as a bearer and is not logged.
-func (b *Broker) probe(node Node) {
+// probe returns true when the node is a srv-only adoption candidate whose
+// desktopd was not healthy this time; the caller then re-probes on a bounded
+// schedule (it starts healthy, or it is not a candidate, returns false).
+func (b *Broker) probe(node Node) (awaitDesktopd bool) {
 	if b == nil {
-		return
+		return false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	var parts []string
 	var desktopdVer, srvVer string
+	adoptDesktopd := false
 	if node.HasDesktopd {
 		if ok, ver := b.desktopdHealth(ctx, node); ok {
 			desktopdVer = ver
@@ -1222,6 +1300,28 @@ func (b *Broker) probe(node Node) {
 			} else {
 				parts = append(parts, "desktopd")
 			}
+		}
+	} else if strings.TrimSpace(node.DesktopdKey) != "" {
+		// A node enrolled without a desktop (私有云端服务) can get desktopd
+		// installed later. The key header is not proof — a srv-only botnode
+		// still sends it when DESKTOPD_TOKEN sits in its env while
+		// BOTNODE_DESKTOPD_ADDR=off routes nothing — so only a healthy
+		// /v1/health through the tunnel counts. Bound this extra probe so a
+		// stale route that hangs cannot eat the budget of the srv version
+		// probe that follows.
+		healthCtx, cancelHealth := context.WithTimeout(ctx, 3*time.Second)
+		ok, ver := b.desktopdHealth(healthCtx, node)
+		cancelHealth()
+		if ok {
+			desktopdVer = ver
+			adoptDesktopd = true
+			if ver != "" {
+				parts = append(parts, "desktopd "+ver)
+			} else {
+				parts = append(parts, "desktopd")
+			}
+		} else if node.HasSrv {
+			awaitDesktopd = true
 		}
 	}
 	if node.HasSrv {
@@ -1232,7 +1332,7 @@ func (b *Broker) probe(node Node) {
 	}
 	if len(parts) == 0 {
 		log.Printf("[edge] probe empty node=%s desktopd=%v srv=%v", node.ID, node.HasDesktopd, node.HasSrv)
-		return
+		return awaitDesktopd
 	}
 	shown := strings.Join(parts, " / ")
 	log.Printf("[edge] probe node=%s result=%s", node.ID, shown)
@@ -1253,6 +1353,69 @@ func (b *Broker) probe(node Node) {
 		b.nodes[node.ID] = current
 	}
 	b.mu.Unlock()
+	if adoptDesktopd && b.OnDesktopdLive != nil {
+		tenantID, nodeID := node.TenantID, node.ID
+		go b.OnDesktopdLive(tenantID, nodeID)
+	}
+	return awaitDesktopd && !adoptDesktopd
+}
+
+// retryDesktopdAdoption re-probes a srv-only node for a desktopd that was
+// not healthy yet when the link attached. At boot botnode can connect before
+// desktopd finishes listening; without this the node would stay srv-only
+// until the next reconnect. Only one loop runs per node; a new attach takes
+// the loop over from the old session, and a closed session ends it.
+func (b *Broker) retryDesktopdAdoption(node Node, sess *yamux.Session) {
+	if b == nil || sess == nil || b.OnDesktopdLive == nil {
+		return
+	}
+	b.mu.Lock()
+	if b.adoptRetries == nil {
+		b.adoptRetries = map[string]*yamux.Session{}
+	}
+	if b.adoptRetries[node.ID] == sess {
+		b.mu.Unlock()
+		return
+	}
+	b.adoptRetries[node.ID] = sess
+	delays := append([]time.Duration(nil), b.adoptRetryDelays...)
+	b.mu.Unlock()
+	if len(delays) == 0 {
+		b.mu.Lock()
+		if b.adoptRetries[node.ID] == sess {
+			delete(b.adoptRetries, node.ID)
+		}
+		b.mu.Unlock()
+		return
+	}
+	go func() {
+		defer func() {
+			b.mu.Lock()
+			if b.adoptRetries[node.ID] == sess {
+				delete(b.adoptRetries, node.ID)
+			}
+			b.mu.Unlock()
+		}()
+		for _, wait := range delays {
+			timer := time.NewTimer(wait)
+			select {
+			case <-sess.CloseChan():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+			b.mu.Lock()
+			current, ok := b.nodes[node.ID]
+			live := ok && b.sessions[node.ID] == sess
+			b.mu.Unlock()
+			if !live {
+				return
+			}
+			if !b.probe(current) {
+				return
+			}
+		}
+	}()
 }
 
 func (b *Broker) desktopdHealth(ctx context.Context, node Node) (bool, string) {

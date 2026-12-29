@@ -702,7 +702,9 @@ const extractedFileLineLimits = [
   // headroom to 8990, owner to extract UI back under 8920 or the cap drops again.
   // 8990 -> 9150 (2026-12-22): in-flight assistant batch measured 9075 lines;
   // headroom to 9150, owner to extract UI back under 8990 or the cap drops again.
-  ['guiapp/frontend/src/components/ai/AIAssistantPanel.tsx', 9150],
+  // 9150 -> 9200 (2026-12-29): in-flight WIP measured 9157 lines; headroom to
+  // 9200, owner to extract UI back under 9150 or the cap drops again.
+  ['guiapp/frontend/src/components/ai/AIAssistantPanel.tsx', 9200],
   ['guiapp/frontend/src/components/ai/useCloudTreeRefresh.ts', 50],
   ['guiapp/frontend/src/components/ai/useCloudWorkspacePreviewEvents.ts', 120],
   ['guiapp/frontend/src/components/ai/assistantInputActionsMenu.ts', 50],

@@ -556,9 +556,28 @@ func DoAnthropicRequestStreamWithReasoning(
 	onToken TokenCallback,
 	onReasoning TokenCallback,
 ) (*Response, error) {
-	endpoint, data, err := BuildAnthropicMessagesRequestData(cfg, messages, AnthropicMessagesRequestOptions{
+	return DoAnthropicRequestStreamWithOptions(ctx, cfg, messages, tools, client, onToken, onReasoning, AnthropicMessagesRequestOptions{
 		Stream: true, Tools: tools, ExplicitToolReplacement: true,
 	})
+}
+
+// DoAnthropicRequestStreamWithOptions sends a streaming Anthropic request using
+// explicit caller-supplied options (such as MaxTokens without empty tools).
+func DoAnthropicRequestStreamWithOptions(
+	ctx context.Context,
+	cfg corelib.MaclawLLMConfig,
+	messages []interface{},
+	tools []map[string]interface{},
+	client *http.Client,
+	onToken TokenCallback,
+	onReasoning TokenCallback,
+	opts AnthropicMessagesRequestOptions,
+) (*Response, error) {
+	opts.Stream = true
+	if len(opts.Tools) == 0 && len(tools) > 0 {
+		opts.Tools = tools
+	}
+	endpoint, data, err := BuildAnthropicMessagesRequestData(cfg, messages, opts)
 	if err != nil {
 		return nil, err
 	}

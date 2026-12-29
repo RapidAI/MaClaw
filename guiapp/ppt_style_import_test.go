@@ -2,11 +2,17 @@ package guiapp
 
 import (
 	"archive/zip"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/pptx"
 )
 
@@ -229,6 +235,12 @@ func TestBuildPPTImportModelDigestTrimsAndKeepsIndices(t *testing.T) {
 				{Index: 0, StockPlaceholder: true, Paragraphs: []string{"单击此处编辑"}},
 				{Index: 1, Paragraphs: []string{long}, FontPt: 24, X: 10, Y: 20, W: 80, H: 15},
 			},
+			Pictures: []pptx.ImportDigestPicture{
+				{Index: 0, Media: "logo.png", Class: "logo"},
+				{Index: 1, Media: "icon.png", Class: "icon"},
+				{Index: 2, Media: "hero.jpg", Class: "hero", AreaPct: 45},
+				{Index: 3, Media: "qr.png", Class: "qr"},
+			},
 		}},
 	}
 	model := buildPPTImportModelDigest(digest)
@@ -241,6 +253,172 @@ func TestBuildPPTImportModelDigestTrimsAndKeepsIndices(t *testing.T) {
 	}
 	if len([]rune(got.Paragraphs[0])) != pptImportPromptTextRunes {
 		t.Fatalf("paragraph runes = %d, want %d", len([]rune(got.Paragraphs[0])), pptImportPromptTextRunes)
+	}
+	if len(model.Slides[0].Pictures) != 1 || model.Slides[0].Pictures[0].Index != 2 {
+		t.Fatalf("model pictures = %+v, want only hero index=2", model.Slides[0].Pictures)
+	}
+}
+
+func TestPreparePPTImportModelGivesAlwaysOnReasoningRoom(t *testing.T) {
+	glmCfg, glmTokens := preparePPTImportModel(corelib.MaclawLLMConfig{
+		URL:      "https://example.invalid/v1",
+		Model:    "vendor/GLM-5.3-Flash",
+		Protocol: "openai",
+	})
+	if glmTokens < 8192 {
+		t.Fatalf("glm maxTokens = %d, want >= 8192", glmTokens)
+	}
+	if glmCfg.ReasoningEffort != "low" {
+		t.Fatalf("glm reasoning effort = %q, want low", glmCfg.ReasoningEffort)
+	}
+	_, stdTokens := preparePPTImportModel(corelib.MaclawLLMConfig{
+		URL:      "https://example.invalid/v1",
+		Model:    "gpt-4o-mini",
+		Protocol: "openai",
+	})
+	if stdTokens != 4096 {
+		t.Fatalf("standard maxTokens = %d, want 4096", stdTokens)
+	}
+	if pptStyleImportTimeout < 3*time.Minute {
+		t.Fatalf("pptStyleImportTimeout = %v, want >= 3m", pptStyleImportTimeout)
+	}
+	if pptStyleImportHTTPClient.Timeout != 0 {
+		t.Fatalf("pptStyleImportHTTPClient.Timeout = %v, want 0 (context-bounded)", pptStyleImportHTTPClient.Timeout)
+	}
+}
+
+func TestCompletePPTImportStreamModelStreamsOpenAIAndMapsTimeout(t *testing.T) {
+	var sawStream bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]interface{}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode request: %v", err)
+			http.Error(w, "bad json", http.StatusBadRequest)
+			return
+		}
+		sawStream, _ = body["stream"].(bool)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"id\":\"c1\",\"choices\":[{\"delta\":{\"reasoning_content\":\"thinking...\"}}]}\n\n"))
+		_, _ = w.Write([]byte("data: {\"id\":\"c1\",\"choices\":[{\"delta\":{\"content\":\"{\\\"label\\\":\\\"演示模板\\\"}\"}}]}\n\n"))
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer srv.Close()
+
+	cfg := corelib.MaclawLLMConfig{URL: srv.URL, Key: "test-key", Model: "vendor/GLM-5.3-Flash", Protocol: "openai"}
+	msgs := []interface{}{map[string]interface{}{"role": "user", "content": "{}"}}
+	text, err := completePPTImportStreamModel(context.Background(), cfg, srv.Client(), msgs, 8192)
+	if err != nil {
+		t.Fatalf("completePPTImportStreamModel: %v", err)
+	}
+	if !sawStream {
+		t.Fatal("expected stream=true in request body")
+	}
+	if !strings.Contains(text, "演示模板") {
+		t.Fatalf("text = %q, want 演示模板", text)
+	}
+
+	timeoutErr := pptImportCallError(context.DeadlineExceeded)
+	if timeoutErr == nil || !strings.Contains(timeoutErr.Error(), "识别 PPT 模板超时") {
+		t.Fatalf("timeoutErr = %v", timeoutErr)
+	}
+	cancelErr := pptImportCallError(context.Canceled)
+	if cancelErr == nil || !strings.Contains(cancelErr.Error(), "已取消导入") {
+		t.Fatalf("cancelErr = %v", cancelErr)
+	}
+	tr, ok := pptStyleImportHTTPClient.Transport.(*http.Transport)
+	if !ok || tr == nil || tr.ResponseHeaderTimeout != 2*time.Minute {
+		t.Fatalf("transport = %#v, want ResponseHeaderTimeout=2m", pptStyleImportHTTPClient.Transport)
+	}
+}
+
+func TestParsePPTImportReplyPrefersVisibleContentOverReasoningDraft(t *testing.T) {
+	visible := `{"label":"最终模板","summary":"来自可见回复","keywords":["最终"],"slots":{"slides":[{"index":0,"role":"content","clone":"per_content","texts":[{"shape":0,"paragraph":0,"fill":true,"slot":"title"}]}]}}`
+	reasoningDraft := `先试试 {"label":"草稿模板","summary":"来自思考链","keywords":["草稿"],"slots":{"slides":[{"index":99,"role":"content","clone":"per_content","texts":[{"shape":0,"paragraph":0,"fill":true,"slot":"title"}]}]}}`
+	label, _, _, slots, err := parsePPTImportReply(visible + styleChannelSplit + reasoningDraft)
+	if err != nil {
+		t.Fatalf("parsePPTImportReply: %v", err)
+	}
+	if label != "最终模板" || len(slots.Slides) != 1 || slots.Slides[0].Index != 0 {
+		t.Fatalf("got label=%q slides=%+v, want visible channel result", label, slots.Slides)
+	}
+
+	// Falls back to reasoning channel only when visible content has no valid JSON.
+	fallbackLabel, _, _, fallbackSlots, err := parsePPTImportReply("思考完成" + styleChannelSplit + visible)
+	if err != nil {
+		t.Fatalf("parsePPTImportReply fallback: %v", err)
+	}
+	if fallbackLabel != "最终模板" || len(fallbackSlots.Slides) != 1 {
+		t.Fatalf("fallback label=%q slides=%+v", fallbackLabel, fallbackSlots.Slides)
+	}
+
+	// Trailing commas inside multi-slide JSON are tolerated.
+	withTrailingComma := `{"label":"尾逗号模板","summary":"摘要","keywords":["商务",],"slots":{"slides":[{"index":0,"role":"content","clone":"per_content","texts":[{"shape":0,"paragraph":0,"fill":true,"slot":"title",},],},],}}`
+	tcLabel, _, _, tcSlots, err := parsePPTImportReply(withTrailingComma)
+	if err != nil || tcLabel != "尾逗号模板" || len(tcSlots.Slides) != 1 {
+		t.Fatalf("trailing comma parse = %q %+v %v", tcLabel, tcSlots.Slides, err)
+	}
+
+	// Truncated JSON reports an incomplete-reply error rather than generic layout failure.
+	if _, _, _, _, err := parsePPTImportReply(`{"label":"截断","slots":{"slides":[{"index":0`); err == nil || !strings.Contains(err.Error(), "模型返回不完整") {
+		t.Fatalf("cutoff err = %v, want 模型返回不完整", err)
+	}
+}
+
+func TestNormalizePPTImportSlotsDeduplicatesSingletonsAndUnknownSlots(t *testing.T) {
+	digest := pptx.ImportDigest{
+		Slides: []pptx.ImportDigestSlide{
+			{Index: 0, Shapes: []pptx.ImportDigestShape{{Index: 0, Paragraphs: []string{"封面1"}}}},
+			{Index: 1, Shapes: []pptx.ImportDigestShape{{Index: 0, Paragraphs: []string{"封面2"}}}},
+		},
+	}
+	raw := pptx.ImportedSlotMap{
+		Slides: []pptx.ImportedSlideSlot{
+			{Index: 0, Role: "cover", Clone: "once", Texts: []pptx.ImportedTextSlot{{Shape: 0, Paragraph: 0, Fill: true, Slot: "slide_title"}}},
+			{Index: 1, Role: "cover", Clone: "once", Texts: []pptx.ImportedTextSlot{{Shape: 0, Paragraph: 0, Fill: true, Slot: "custom_note"}}},
+		},
+	}
+	got := normalizePPTImportSlots(raw, digest)
+	if err := pptx.ValidateImportedSlotMap(got, digest); err != nil {
+		t.Fatalf("normalized slots failed validation: %v", err)
+	}
+	if got.Slides[0].Role != "cover" || got.Slides[0].Texts[0].Slot != "title" {
+		t.Fatalf("slide 0 = %+v", got.Slides[0])
+	}
+	if got.Slides[1].Role != "content" || got.Slides[1].Clone != "per_content" || got.Slides[1].Texts[0].Slot != "body" {
+		t.Fatalf("slide 1 = %+v, want demoted content + body slot", got.Slides[1])
+	}
+
+	// Single-slide deck tagged as cover is promoted to content so validation succeeds.
+	singleDigest := pptx.ImportDigest{
+		Slides: []pptx.ImportDigestSlide{{Index: 0, Shapes: []pptx.ImportDigestShape{{Index: 0, Paragraphs: []string{"单页模板"}}}}},
+	}
+	singleGot := normalizePPTImportSlots(pptx.ImportedSlotMap{
+		Slides: []pptx.ImportedSlideSlot{{
+			Index: 0, Role: "title", Clone: "once",
+			Texts: []pptx.ImportedTextSlot{{Shape: 0, Paragraph: 0, Fill: true, Slot: "title"}},
+		}},
+	}, singleDigest)
+	if err := pptx.ValidateImportedSlotMap(singleGot, singleDigest); err != nil {
+		t.Fatalf("single-slide deck failed validation: %v", err)
+	}
+	if singleGot.Slides[0].Role != "content" || singleGot.Slides[0].Clone != "per_content" {
+		t.Fatalf("single slide = %+v, want content/per_content", singleGot.Slides[0])
+	}
+}
+
+func TestBuildPPTImportModelDigestCollapsesWhitespace(t *testing.T) {
+	digest := pptx.ImportDigest{
+		Slides: []pptx.ImportDigestSlide{{
+			Index: 0,
+			Shapes: []pptx.ImportDigestShape{{
+				Index:      0,
+				Paragraphs: []string{"  第一行\n\t  第二行   第三行  "},
+			}},
+		}},
+	}
+	model := buildPPTImportModelDigest(digest)
+	if got := model.Slides[0].Shapes[0].Paragraphs[0]; got != "第一行 第二行 第三行" {
+		t.Fatalf("paragraph = %q, want collapsed single spaces", got)
 	}
 }
 

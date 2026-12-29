@@ -670,7 +670,7 @@
       var end = shiftLocalDay(0);
       var active = registeredFrom === start && registeredTo === end;
       var style = toolbarButtonStyle;
-      if (active) style += ';background:#fff0f2;color:#c24155;border-color:rgba(239,106,124,.45)';
+      if (active) style += ';background:#eff6ff;color:#1d4ed8;border-color:rgba(37,99,235,.45)';
       return '<button type="button" class="' + (active ? 'btn-secondary' : 'btn-ghost') + '" data-registered-preset="' + days + '"' + (active ? ' data-active="1"' : '') + ' style="' + style + '" onclick="window._applyBoundUsersRegisteredPreset(' + days + ')">' + escapeHtml(label) + '</button>';
     }
     // Date inputs sit outside a <label>: the page label rule is display:block,

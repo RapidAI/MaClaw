@@ -703,6 +703,62 @@ func PostEdgeEnrollHandler(reg *edgenode.Registry, pool *desktoppool.Pool, bots 
 	}
 }
 
+// adoptLiveDesktopd upgrades a node that enrolled as srv-only once its live
+// tunnel probe found a healthy desktopd. The desktop service record is
+// written before the node is flipped in the registry: if the desktop service
+// store refuses it (for example the store is unavailable) the node stays
+// srv-only instead of advertising a computer that has no service record. It
+// runs under the same lock as the admin settings and enrollment repair.
+func adoptLiveDesktopd(ctx context.Context, reg *edgenode.Registry, pool *desktoppool.Pool, tenantID, nodeID string) bool {
+	if reg == nil || pool == nil {
+		return false
+	}
+	edgeNodeSettingsMu.Lock()
+	defer edgeNodeSettingsMu.Unlock()
+	node, err := reg.Lookup(ctx, nodeID)
+	if err != nil || node.HasDesktopd || !node.HasSrv || edgeTenantMismatch(node.TenantID, tenantID) {
+		return false
+	}
+	node.DesktopdKey = strings.TrimSpace(node.DesktopdKey)
+	if node.DesktopdKey == "" {
+		return false
+	}
+	// If the view cannot be read, assume a row may already exist: a failed
+	// registry write must never delete a desktop service record it did not
+	// create.
+	hadRow := true
+	if view, viewErr := pool.View(ctx, node.TenantID); viewErr == nil {
+		hadRow = false
+		for _, server := range view.Servers {
+			if server.NodeID == node.ID {
+				hadRow = true
+				break
+			}
+		}
+	}
+	candidate := node
+	candidate.HasDesktopd = true
+	// Only a row this attempt created is rolled back; a record the node
+	// already had is left alone so a transient failure never deletes it.
+	rollback := func() {
+		if !hadRow {
+			removeEdgeDesktopRecords(ctx, pool, node.TenantID, nodeID)
+		}
+	}
+	if err := ensureEdgeDesktopRecorded(ctx, pool, candidate); err != nil {
+		rollback()
+		log.Printf("[edge] adopt desktopd node=%s: %v", nodeID, err)
+		return false
+	}
+	if _, err := reg.AdoptDesktopd(ctx, nodeID, node.DesktopdKey); err != nil {
+		rollback()
+		log.Printf("[edge] adopt desktopd node=%s: %v", nodeID, err)
+		return false
+	}
+	log.Printf("[edge] adopted desktopd node=%s", nodeID)
+	return true
+}
+
 // GetEdgeLinkHandler GET /api/v1/edge/link
 // The node authenticates with its node secret, not the desktop API token.
 func GetEdgeLinkHandler(reg *edgenode.Registry, broker *edgenode.Broker, bots *botmgmt.Service, pool *desktoppool.Pool) http.HandlerFunc {
@@ -742,6 +798,12 @@ func GetEdgeLinkHandler(reg *edgenode.Registry, broker *edgenode.Broker, bots *b
 		}()
 		if err != nil {
 			log.Printf("[edge] restore desktop record node=%s: %v", node.ID, err)
+		}
+		// The closure may have stored a refreshed desktopd key; hand the
+		// tunnel the current record so its probe sends the key the node
+		// actually reported.
+		if fresh, lookupErr := reg.Lookup(r.Context(), node.ID); lookupErr == nil {
+			node = fresh
 		}
 		ws, err := edgeUpgrader.Upgrade(w, r, nil)
 		if err != nil {

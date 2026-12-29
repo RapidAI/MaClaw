@@ -207,6 +207,7 @@ var BuiltinBodies = map[string]string{
 	"bash": `Parameters:
 - command (string, required): Shell command to execute
 - timeout (int, optional): Timeout seconds, default 600, range 240-600
+- expect_nonzero (bool, optional): Set true for intentional negative/error-path tests where a non-zero exit code means pass
 Typical usage: Run shell commands, check system status, install packages`,
 
 	"read_file": `Parameters:

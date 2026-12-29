@@ -38,6 +38,7 @@ export function PPTStylesSettingsPanel({ lang }: { lang: string }) {
     const [loading, setLoading] = useState(true);
     const [busy, setBusy] = useState<'generate' | 'import' | ''>('');
     const [importStage, setImportStage] = useState<string>('');
+    const [importElapsedSec, setImportElapsedSec] = useState<number>(0);
     const [error, setError] = useState('');
     const refreshTicket = useRef(0);
     const loadedOnce = useRef(false);
@@ -58,17 +59,34 @@ export function PPTStylesSettingsPanel({ lang }: { lang: string }) {
         };
     }, []);
 
-    const importStageText = (stage: string) => {
-        switch (stage) {
-            case 'parsing':
-                return t('Parsing slides…', '正在解析 PPT 结构…', '正在解析 PPT 結構…');
-            case 'analyzing':
-                return t('Analyzing layout slots…', '正在识别版式槽位…', '正在識別版式槽位…');
-            case 'saving':
-                return t('Saving template…', '正在保存模板…', '正在儲存模板…');
-            default:
-                return t('Importing…', '正在导入…', '正在匯入…');
+    useEffect(() => {
+        if (busy !== 'import') {
+            setImportElapsedSec(0);
+            return;
         }
+        const startedAt = Date.now();
+        const timer = window.setInterval(() => {
+            if (mountedRef.current) {
+                setImportElapsedSec(Math.floor((Date.now() - startedAt) / 1000));
+            }
+        }, 1000);
+        return () => window.clearInterval(timer);
+    }, [busy]);
+
+    const importStageText = (stage: string) => {
+        const base = (() => {
+            switch (stage) {
+                case 'parsing':
+                    return t('Parsing slides…', '正在解析 PPT 结构…', '正在解析 PPT 結構…');
+                case 'analyzing':
+                    return t('Analyzing layout slots…', '正在识别版式槽位…', '正在識別版式槽位…');
+                case 'saving':
+                    return t('Saving template…', '正在保存模板…', '正在儲存模板…');
+                default:
+                    return t('Importing…', '正在导入…', '正在匯入…');
+            }
+        })();
+        return importElapsedSec >= 3 ? `${base} (${importElapsedSec}s)` : base;
     };
 
     const loadSinglePreview = (id: string, targetLang: string) => {

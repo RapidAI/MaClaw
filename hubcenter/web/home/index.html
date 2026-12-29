@@ -60,12 +60,12 @@
   /* Nav */
   .nav{position:sticky;top:0;z-index:50;background:rgba(255,255,255,.82);backdrop-filter:saturate(160%) blur(12px);-webkit-backdrop-filter:saturate(160%) blur(12px);border-bottom:1px solid rgba(15,23,42,.07)}
   .nav .wrap{display:flex;align-items:center;justify-content:space-between;height:62px}
-  .nav .brand{display:flex;align-items:center;gap:10px;color:var(--ink);font-weight:800;font-size:17px;letter-spacing:.2px}
+  .nav .brand{display:flex;align-items:center;gap:10px;color:var(--ink);font-weight:700;font-size:17px;letter-spacing:.2px}
   .nav .brand svg{width:28px;height:28px;display:block}
   .nav .links{display:flex;gap:2px;align-items:center}
-  .nav .links a{color:#475569;font-size:14px;padding:8px 13px;border-radius:9px;transition:.15s}
+  .nav .links a{color:#475569;font-size:14px;padding:8px 13px;border-radius:9px;transition:color .15s ease,background-color .15s ease}
   .nav .links a:hover{color:var(--ink);background:#eff6ff}
-  .nav .links a.nav-cta{background:var(--brand2);color:#fff;padding:9px 17px;border-radius:8px;font-weight:700;font-size:14px;letter-spacing:.2px;transition:.16s;box-shadow:0 6px 16px rgba(30,64,175,.28)}
+  .nav .links a.nav-cta{background:var(--brand2);color:#fff;padding:9px 17px;border-radius:8px;font-weight:700;font-size:14px;letter-spacing:.2px;transition:background-color .16s ease,transform .16s ease,box-shadow .16s ease;box-shadow:0 6px 16px rgba(30,64,175,.28)}
   .nav .links a.nav-cta:hover{color:#fff;background:#1e3a8a;transform:translateY(-1px);box-shadow:0 10px 22px rgba(30,64,175,.34)}
   @media(max-width:780px){.nav .links a:not(.nav-cta){display:none}}
 
@@ -86,11 +86,11 @@
   .badge .dot{width:8px;height:8px;border-radius:50%;background:#34d399;box-shadow:0 0 0 4px rgba(52,211,153,.25);animation:pulse 2.4s infinite}
   @keyframes pulse{0%,100%{box-shadow:0 0 0 4px rgba(52,211,153,.25)}50%{box-shadow:0 0 0 7px rgba(52,211,153,.10)}}
   .os-tag{display:inline-block;margin:16px 0 6px;font-size:15px;font-weight:700;letter-spacing:.4px;color:#1e40af;background:var(--brand-soft);border:1px solid #bfdbfe;padding:7px 16px;border-radius:6px}
-  h1{font-size:46px;line-height:1.15;margin:8px 0 12px;font-weight:800;letter-spacing:-.5px}
+  h1{font-size:46px;line-height:1.15;margin:8px 0 12px;font-weight:700;letter-spacing:-.5px}
   h1 .grad{color:var(--brand2)}
   .lede{font-size:18px;color:#4b5563;max-width:620px;margin:0 0 26px}
   .cta{display:flex;gap:14px;flex-wrap:wrap}
-  .btn{display:inline-flex;align-items:center;gap:8px;font-weight:600;font-size:15px;padding:13px 22px;border-radius:8px;transition:.18s;cursor:pointer}
+  .btn{display:inline-flex;align-items:center;gap:8px;font-weight:600;font-size:15px;padding:13px 22px;border-radius:8px;transition:background-color .18s ease,border-color .18s ease,transform .18s ease,box-shadow .18s ease;cursor:pointer}
   .btn-primary{background:var(--brand);color:#fff;box-shadow:0 8px 20px rgba(29,78,216,.25)}
   .btn-primary:hover{transform:translateY(-2px);box-shadow:0 14px 28px rgba(29,78,216,.32)}
   .btn-ghost{background:#fff;color:#334155;border:1px solid var(--line)}
@@ -110,7 +110,7 @@
   section{padding:74px 0}
   .sec-head{text-align:center;max-width:780px;margin:0 auto 44px}
   .sec-head .kicker{display:inline-block;color:var(--brand);font-weight:700;letter-spacing:1.6px;font-size:12.5px;text-transform:uppercase;padding:5px 12px;border-radius:999px;background:var(--brand-soft);margin-bottom:6px}
-  .sec-head h2{font-size:31px;margin:12px 0 12px;font-weight:800;letter-spacing:-.4px}
+  .sec-head h2{font-size:31px;margin:12px 0 12px;font-weight:700;letter-spacing:-.4px}
   .sec-head p{color:var(--muted);font-size:16px;margin:0}
 
   .grid{display:grid;gap:20px}
@@ -152,7 +152,7 @@
   footer a{color:#475569}
   footer a:hover{color:var(--brand)}
   footer .links{display:flex;gap:18px;flex-wrap:wrap}
-  footer .fbrand{display:flex;align-items:center;gap:10px;color:var(--ink);font-weight:800;font-size:16px;margin-bottom:6px}
+  footer .fbrand{display:flex;align-items:center;gap:10px;color:var(--ink);font-weight:700;font-size:16px;margin-bottom:6px}
   footer .fbrand svg{width:24px;height:24px;display:block}
   footer .fmeta{font-size:12.5px;color:#8a91a8}
 

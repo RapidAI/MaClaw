@@ -126,13 +126,14 @@
     transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
 }
 
-.latex-template-page__btn:hover:not(:disabled):not(.latex-template-page__btn--danger) {
+.latex-template-page__btn:hover:not(:disabled):not(.latex-template-page__btn--danger):not(.latex-template-page__btn--primary) {
     border-color: color-mix(in srgb, var(--theme-primary) 35%, var(--theme-border));
     background: color-mix(in srgb, var(--theme-primary) 6%, var(--theme-surface));
 }
 
 .latex-template-page__btn.latex-template-page__btn--primary:hover:not(:disabled) {
     background: var(--mc-btn-primary-bg-hover);
+    border-color: var(--mc-btn-primary-border);
 }
 
 .latex-template-page__btn:disabled {

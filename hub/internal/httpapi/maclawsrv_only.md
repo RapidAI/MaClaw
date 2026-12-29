@@ -350,3 +350,23 @@ systemctl start maclaw-botnode || exit 1
 轮换会换掉 `hub_token`，旧令牌马上失效。Hub 会把新令牌自动写回 srv 的环境；没写进去时再执行第 7 节的写入，然后 `systemctl restart maclaw-srv`。
 
 轮换失败并出现 `issue a new code` 时，再点一次这台节点的「轮换密钥」。不要改去点「生成内网注册码」。
+
+## 后来补装了 desktopd
+
+这台机器已经按上面的步骤只装了 srv。后来想让它也提供桌面时，不用重新注册、不要删 `/var/lib/maclaw/botnode.json`、不要换注册码：装好 desktopd 并完成健康检查后，在 `/etc/maclaw/botnode.env` 里补上（或改成）：
+
+```sh
+BOTNODE_DESKTOPD_ADDR=127.0.0.1:18081
+BOTNODE_DESKTOPD_ENV=/etc/maclaw/desktopd.env
+```
+
+确认 `maclaw-desktopd` 在运行、本机 `/v1/health` 已通过，然后重启 botnode：
+
+```sh
+systemctl reset-failed maclaw-botnode || true
+systemctl restart maclaw-botnode || exit 1
+```
+
+botnode 用 `botnode.json` 里已有的密钥重连，把 `desktopd` 目标接进隧道。Hub 的隧道探活确认 desktopd 健康后会自动把这台节点升级成「srv + desktopd」，并补建桌面服务记录（Hub 日志 `[edge] adopted desktopd node=<节点 id>`）。个人节点会直接出现在该账号桌面端的「运行电脑」里，作为可选的「本机运行」；没有出现时依次确认：本机 `/v1/health` 通过、`BOTNODE_DESKTOPD_ADDR` 不是 `off`、Hub 已是带自动认领的版本。开机或重启时如果 botnode 先连上而 desktopd 还没就绪，Hub 会在约一分钟内自动重探，不需要再次重启 botnode。
+
+自动认领不会替管理员改「使用范围」，也不会把账号 pin 到这台 srv：共享节点补建的桌面服务记录还没有归属，需要管理员在管理台把「使用范围」指给账号后才能被那个账号选作电脑；账号的默认 srv 仍由「用节点的 maclawsrv 作服务节点」开关决定。

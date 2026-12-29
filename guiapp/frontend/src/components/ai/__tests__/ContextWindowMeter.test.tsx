@@ -1,7 +1,7 @@
 import React from "react";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { ContextWindowMeter, formatCapacityBucketPercent, formatContextWindowTokens, formatTokensPerSecond } from "../ContextWindowMeter";
+import { ContextWindowMeter, formatCapacityBucketPercent, formatContextWindowTokens, formatTokensPerSecond, formatTurnDuration } from "../ContextWindowMeter";
 import type { ContextWindowBreakdown } from "../useContextWindowUsage";
 
 const capacityBreakdown: ContextWindowBreakdown = {
@@ -240,5 +240,103 @@ describe("ContextWindowMeter capacity card", () => {
         expect(formatCapacityBucketPercent(960, 10000)).toBe("9.6");
         expect(formatCapacityBucketPercent(4, 10000)).toBe("<0.1");
         expect(formatCapacityBucketPercent(0, 10000)).toBe("0");
+    });
+});
+
+describe("ContextWindowMeter last-turn stats", () => {
+    const lastTurn = { durationMs: 8420, inputTokens: 12345, outputTokens: 678, totalTokens: 13023, completedAt: 1 };
+
+    it("reads the just-completed turn's duration and tokens before the context cluster", () => {
+        render(<ContextWindowMeter lang="zh-Hans" usedTokens={24000} maxTokens={204800} mutedColor="#667085" lastTurnUsage={lastTurn} />);
+        expect(screen.getByTestId("last-turn-duration").textContent).toBe("耗时 8.4s");
+        expect(screen.getByTestId("last-turn-input").textContent).toBe("输入 12.3k");
+        expect(screen.getByTestId("last-turn-output").textContent).toBe("输出 678");
+        expect(screen.getByTestId("last-turn-total").textContent).toBe("总 token 13.0k");
+        const row = screen.getByTestId("context-window-meter");
+        expect((row.firstElementChild as HTMLElement).getAttribute("data-testid")).toBe("last-turn-stats");
+        // The live-region name names both the figures and the context cluster.
+        const label = row.getAttribute("aria-label") || "";
+        expect(label).toContain("刚完成的命令");
+        expect(label).toContain("总计 13,023 tokens");
+        expect(label).toContain("上下文 24000 / 204800");
+    });
+
+    it("shows the same segment first on the details branch and keeps the hover card working", () => {
+        render(
+            <ContextWindowMeter
+                lang="en"
+                usedTokens={24000}
+                maxTokens={204800}
+                mutedColor="#667085"
+                breakdown={capacityBreakdown}
+                lastTurnUsage={lastTurn}
+            />,
+        );
+        expect(screen.getByTestId("last-turn-duration").textContent).toBe("Duration 8.4s");
+        expect(screen.getByTestId("last-turn-input").textContent).toBe("Input 12.3k");
+        expect(screen.getByTestId("last-turn-total").textContent).toBe("Total tokens 13.0k");
+        const row = screen.getByTestId("context-window-meter");
+        expect((row.firstElementChild as HTMLElement).getAttribute("data-testid")).toBe("last-turn-stats");
+        fireEvent.mouseEnter(screen.getByTestId("context-window-meter-hotzone"));
+        expect(screen.getByTestId("context-capacity-card")).not.toBeNull();
+    });
+
+    it("keeps the stats when no model window is resolved", () => {
+        render(<ContextWindowMeter lang="zh-Hans" usedTokens={0} maxTokens={0} mutedColor="#667085" lastTurnUsage={lastTurn} />);
+        expect(screen.getByTestId("last-turn-stats")).toBeTruthy();
+        expect(screen.queryByTestId("context-window-meter-value")).toBeNull();
+        expect(screen.getByTestId("last-turn-total").textContent).toBe("总 token 13.0k");
+    });
+
+    it("hides the segment without last-turn figures and omits duration when unreported", () => {
+        const first = render(<ContextWindowMeter lang="zh-Hans" usedTokens={24000} maxTokens={204800} mutedColor="#667085" />);
+        expect(screen.queryByTestId("last-turn-stats")).toBeNull();
+        first.unmount();
+        render(<ContextWindowMeter lang="zh-Hans" usedTokens={24000} maxTokens={204800} mutedColor="#667085" lastTurnUsage={{ ...lastTurn, durationMs: 0 }} />);
+        expect(screen.queryByTestId("last-turn-duration")).toBeNull();
+        expect(screen.getByTestId("last-turn-input").textContent).toBe("输入 12.3k");
+    });
+
+    it("puts exact counts in the tooltip", () => {
+        render(<ContextWindowMeter lang="zh-Hans" usedTokens={24000} maxTokens={204800} mutedColor="#667085" lastTurnUsage={lastTurn} />);
+        const title = screen.getByTestId("last-turn-stats").getAttribute("title") || "";
+        expect(title).toContain("刚完成的命令");
+        expect(title).toContain("耗时 8.4s");
+        expect(title).toContain("输入 12,345 tokens");
+        expect(title).toContain("输出 678 tokens");
+        expect(title).toContain("总计 13,023 tokens");
+    });
+
+    it("omits zero input/output rows when the reply only reported a total", () => {
+        render(
+            <ContextWindowMeter
+                lang="zh-Hans"
+                usedTokens={24000}
+                maxTokens={204800}
+                mutedColor="#667085"
+                lastTurnUsage={{ durationMs: 800, inputTokens: 0, outputTokens: 0, totalTokens: 420, completedAt: 1 }}
+            />,
+        );
+        expect(screen.queryByTestId("last-turn-input")).toBeNull();
+        expect(screen.queryByTestId("last-turn-output")).toBeNull();
+        expect(screen.getByTestId("last-turn-total").textContent).toBe("总 token 420");
+        const title = screen.getByTestId("last-turn-stats").getAttribute("title") || "";
+        expect(title).toBe("刚完成的命令 · 耗时 800ms · 总计 420 tokens");
+    });
+
+    it("formats durations compactly across units", () => {
+        expect(formatTurnDuration(850)).toBe("850ms");
+        expect(formatTurnDuration(8000)).toBe("8.0s");
+        expect(formatTurnDuration(8420)).toBe("8.4s");
+        expect(formatTurnDuration(59_949)).toBe("59.9s");
+        expect(formatTurnDuration(59_950)).toBe("1m");
+        expect(formatTurnDuration(59_999)).toBe("1m");
+        expect(formatTurnDuration(83_000)).toBe("1m 23s");
+        expect(formatTurnDuration(3_599_400)).toBe("59m 59s");
+        expect(formatTurnDuration(3_599_600)).toBe("1h");
+        expect(formatTurnDuration(3_600_000)).toBe("1h");
+        expect(formatTurnDuration(3_720_000)).toBe("1h 2m");
+        expect(formatTurnDuration(0)).toBe("0ms");
+        expect(formatTurnDuration(Number.NaN)).toBe("0ms");
     });
 });

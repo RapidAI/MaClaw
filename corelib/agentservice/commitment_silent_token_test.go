@@ -94,6 +94,29 @@ func TestSilencedScheduleRunDoesNotQueueGenericWaitingNotice(t *testing.T) {
 	}
 }
 
+func TestSilencedHubWakeRunDoesNotQueueGenericDoneNotice(t *testing.T) {
+	ctx, store, svc, p, inst, _ := notificationDelivererTestService(t)
+	wakeSess, err := svc.CreateSession(ctx, p, inst.ID, CreateSessionInput{
+		Title:    "wake",
+		Metadata: map[string]string{"client_session_key": "bot_1#xwake-note_123"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	silent := newSilentCommitment(t, ctx, store, p, inst, wakeSess, "run-wake-silent", "msg-wake-silent", "")
+	if _, err := store.db.Exec(`UPDATE commitments SET status=?,wait_reason=? WHERE id=?`, CommitmentStatusCompleted, CommitmentWaitNone, silent.lease.CommitmentID); err != nil {
+		t.Fatal(err)
+	}
+	svc.queueCommitmentRunNotification(store, silent.lease, silent.run)
+	var rows int
+	if err := store.db.QueryRow(`SELECT count(1) FROM notification_outbox`).Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 0 {
+		t.Fatalf("silenced hub wake run must not queue generic 任务已完成。 notice, got %d row(s)", rows)
+	}
+}
+
 func TestVerificationNoticeStripsContradictoryDoneStamp(t *testing.T) {
 	// Prepending an unverified notice must strip a contradictory leading "做成了。".
 	got := prependCommitmentVerificationNotice("做成了。\nRelease 已发布。", "这件还不能确认已经完成：系统没有拿到可核验的结果证据。")

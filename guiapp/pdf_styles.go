@@ -880,6 +880,67 @@ func completeDocumentStyleModel(ctx context.Context, cfg corelib.MaclawLLMConfig
 	return pdfStyleModelText(text, err)
 }
 
+func preparePPTImportModel(cfg corelib.MaclawLLMConfig) (corelib.MaclawLLMConfig, int) {
+	cfg, maxTokens := prepareDocumentStyleModel(cfg)
+	minTokens := 4096
+	if corelib.ProbeNeedsReasoningRoom(cfg) {
+		minTokens = 8192
+	}
+	if maxTokens < minTokens {
+		maxTokens = minTokens
+	}
+	return cfg, maxTokens
+}
+
+// completePPTImportStreamModel sends the PPT import slot-mapping request over
+// streaming so gateways and reverse proxies receive headers and incremental
+// tokens immediately instead of timing out while buffering a multi-slide JSON
+// response or an always-on reasoning trace.
+func completePPTImportStreamModel(ctx context.Context, cfg corelib.MaclawLLMConfig, client *http.Client, messages []interface{}, maxTokens int) (string, error) {
+	call := func(c corelib.MaclawLLMConfig) (*llm.Response, error) {
+		extra := map[string]interface{}{"max_tokens": maxTokens}
+		if captionUsesAnthropic(c) {
+			return llm.DoAnthropicRequestStreamWithOptions(ctx, c, messages, nil, client, nil, nil, llm.AnthropicMessagesRequestOptions{Stream: true, MaxTokens: maxTokens})
+		}
+		if c.IsResponsesAPI() {
+			return llm.DoResponsesAPIRequestStreamWithOptions(ctx, c, messages, nil, client, nil, nil, llm.ResponsesAPIRequestOptions{Stream: true, ExtraBody: extra})
+		}
+		return llm.DoOpenAIRequestStreamWithOptions(ctx, c, messages, nil, client, nil, nil, llm.OpenAIChatRequestOptions{Stream: true, ExtraBody: extra})
+	}
+	resp, err := call(cfg)
+	if next, ok := llm.ConfigAfterThinkingRejection(cfg, err); ok {
+		resp, err = call(next)
+	}
+	text, err := documentStyleResponseText(resp, err)
+	if err != nil {
+		return "", pptImportCallError(err)
+	}
+	if strings.TrimSpace(text) == "" {
+		return "", fmt.Errorf("模型没有返回内容")
+	}
+	return text, nil
+}
+
+func pptImportCallError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, context.Canceled) {
+		log.Printf("[ppt-import] model call canceled: %v", err)
+		return fmt.Errorf("已取消导入")
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		log.Printf("[ppt-import] model call failed: %v", err)
+		return fmt.Errorf("识别 PPT 模板超时，请再试一次")
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		log.Printf("[ppt-import] model call failed: %v", err)
+		return fmt.Errorf("识别 PPT 模板超时，请再试一次")
+	}
+	return pdfStyleCallError(err)
+}
+
 // pdfStyleModelText is the text handed back to the settings panel.
 // Transport failures stay out of that sentence: url.Error includes the endpoint.
 func pdfStyleModelText(text string, err error) (string, error) {

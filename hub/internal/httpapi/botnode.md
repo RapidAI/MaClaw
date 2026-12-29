@@ -867,6 +867,8 @@ done
 
 成功之后状态文件里有 `node_id`、`node_secret`、`hub_token`，以及 `hub_url`。之后重启 botnode 会直接用已保存的密钥连隧道，不再读取注册码。`BOTNODE_HUB_URL` 必须指向状态文件里的那台 Hub。默认端口写不写、主机名大小写，都还是这一台。主机、协议、非默认端口或路径不同就不要改这份状态文件，也不要为此重新注册。
 
+已经按只装 srv 的步骤注册过的机器后来补装了 desktopd，不用重新发码，也不要删 `botnode.json`：把 `BOTNODE_DESKTOPD_ADDR=127.0.0.1:18081` 和 `BOTNODE_DESKTOPD_ENV=/etc/maclaw/desktopd.env` 写进 `/etc/maclaw/botnode.env`，等 desktopd 健康检查通过后重启 botnode。Hub 的隧道探活确认 desktopd 健康后会自动把节点升级成「srv + desktopd」并补建桌面服务记录（Hub 日志 `[edge] adopted desktopd node=`）。
+
 ## 9. 启动 MaClawSrv，让 Hub 把地址和令牌写进来
 
 只安装 desktopd 时跳过这一节。`WITH_SRV=existing` 时**不要重写 `/etc/maclaw/maclawsrv.env`**（第 7 节的密钥必须原样留着），只确认 `maclaw-srv` 的单元在、已 enable，必要时重启它。

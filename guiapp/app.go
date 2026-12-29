@@ -395,8 +395,14 @@ type App struct {
 	// ping); replayed in markFrontendReactReady, same pattern as the toast.
 	pendingForegroundRoundsMu sync.Mutex
 	pendingForegroundRounds   map[string]AIAssistantStreamEvent
-	frontendEnvCheckDone      atomic.Bool // set when env-check-done has been emitted
-	frontendEnvCheckPromoted  atomic.Bool // set when compact splash has been dismissed from Go
+	// turnStartedAt remembers when each backend-initiated round was announced
+	// (request_id -> time.Time) so its terminal response can carry elapsed_ms
+	// even on paths that never pass through runAIAssistantMessageAsyncForUser
+	// (goal/session continuations, MCP tasks, ACP). emitAIAssistantResponse
+	// consumes the entry.
+	turnStartedAt            sync.Map
+	frontendEnvCheckDone     atomic.Bool // set when env-check-done has been emitted
+	frontendEnvCheckPromoted atomic.Bool // set when compact splash has been dismissed from Go
 	// splashPaintsDuringStartup is set for the normal click launch, where the
 	// WebView is created on the UI thread while startup runs. Callers that
 	// show the window only after startup returns leave it false: nothing can

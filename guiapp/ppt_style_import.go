@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,7 +17,23 @@ import (
 )
 
 const pptStyleImportCap = 24
-const pptImportPromptTextRunes = 120
+const pptImportPromptTextRunes = 80
+const pptStyleImportTimeout = 3 * time.Minute
+
+// pptStyleImportHTTPClient keeps Timeout=0 so streaming responses are bounded
+// by the per-request context deadline rather than a short buffered client cap.
+var pptStyleImportHTTPClient = newPPTStyleImportHTTPClient()
+
+func newPPTStyleImportHTTPClient() *http.Client {
+	var transport *http.Transport
+	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
+		transport = base.Clone()
+	} else {
+		transport = &http.Transport{Proxy: http.ProxyFromEnvironment}
+	}
+	transport.ResponseHeaderTimeout = 2 * time.Minute
+	return &http.Client{Transport: transport}
+}
 
 // completePPTImportModel is the model call ImportPPTStyle uses. Tests replace it.
 var completePPTImportModel = func(a *App, digest string) (string, error) {
@@ -108,20 +125,23 @@ func (a *App) ImportPPTStyle(path, lang string) (PPTStyleCard, error) {
 	a.emitPPTImportProgress("analyzing")
 	llmStart := time.Now()
 	raw, err := completePPTImportModel(a, string(rawDigest))
+	llmMS := time.Since(llmStart).Milliseconds()
 	if err != nil {
-		logPPTImportFail("model")
+		log.Printf("[ppt-import] fail category=model pages=%d bytes=%d digest_bytes=%d parse_ms=%d llm_ms=%d err=%v",
+			len(digest.Slides), info.Size(), len(rawDigest), parseMS, llmMS, err)
 		return PPTStyleCard{}, err
 	}
-	llmMS := time.Since(llmStart).Milliseconds()
 
 	label, summary, keywords, slots, err := parsePPTImportReply(raw)
 	if err != nil {
-		logPPTImportFail("model")
+		log.Printf("[ppt-import] fail category=model pages=%d bytes=%d digest_bytes=%d reply_chars=%d parse_ms=%d llm_ms=%d err=%v",
+			len(digest.Slides), info.Size(), len(rawDigest), len([]rune(raw)), parseMS, llmMS, err)
 		return PPTStyleCard{}, err
 	}
 	slots = normalizePPTImportSlots(slots, digest)
 	if err := pptx.ValidateImportedSlotMap(slots, digest); err != nil {
-		logPPTImportFail("slots")
+		log.Printf("[ppt-import] fail category=slots pages=%d bytes=%d digest_bytes=%d parse_ms=%d llm_ms=%d err=%v",
+			len(digest.Slides), info.Size(), len(rawDigest), parseMS, llmMS, err)
 		return PPTStyleCard{}, err
 	}
 	label = strings.TrimSpace(label)
@@ -197,9 +217,10 @@ func clipPPTImportRunes(s string, max int) string {
 }
 
 // buildPPTImportModelDigest produces a leaner copy of the digest for the LLM:
-// stock placeholder shapes (which the model may not reference) are omitted
-// while keeping each remaining shape's original Index intact, and long sample
-// paragraphs are clipped to pptImportPromptTextRunes to cut latency and tokens.
+// stock placeholder shapes and non-replaceable decorative pictures (logo/qr/icon)
+// are omitted while keeping each remaining item's original Index intact, and
+// long sample paragraphs are clipped to pptImportPromptTextRunes to cut latency
+// and tokens.
 func buildPPTImportModelDigest(digest pptx.ImportDigest) pptx.ImportDigest {
 	out := pptx.ImportDigest{
 		SlideWidthEMU:  digest.SlideWidthEMU,
@@ -210,10 +231,15 @@ func buildPPTImportModelDigest(digest pptx.ImportDigest) pptx.ImportDigest {
 		view := pptx.ImportDigestSlide{
 			Index:      slide.Index,
 			Background: slide.Background,
-			Pictures:   slide.Pictures,
 			Tables:     slide.Tables,
 			Charts:     slide.Charts,
 			Shapes:     make([]pptx.ImportDigestShape, 0, len(slide.Shapes)),
+		}
+		for _, pic := range slide.Pictures {
+			if pic.Class == "logo" || pic.Class == "qr" || pic.Class == "icon" {
+				continue
+			}
+			view.Pictures = append(view.Pictures, pic)
 		}
 		for _, shape := range slide.Shapes {
 			if shape.StockPlaceholder {
@@ -222,11 +248,11 @@ func buildPPTImportModelDigest(digest pptx.ImportDigest) pptx.ImportDigest {
 			clipped := make([]string, len(shape.Paragraphs))
 			hasText := false
 			for i, p := range shape.Paragraphs {
-				trimmed := strings.TrimSpace(p)
-				if trimmed != "" {
+				compact := strings.Join(strings.Fields(p), " ")
+				if compact != "" {
 					hasText = true
 				}
-				clipped[i] = clipPPTImportRunes(p, pptImportPromptTextRunes)
+				clipped[i] = clipPPTImportRunes(compact, pptImportPromptTextRunes)
 			}
 			if !hasText {
 				continue
@@ -246,6 +272,7 @@ func normalizePPTImportSlots(slots pptx.ImportedSlotMap, digest pptx.ImportDiges
 		return slots
 	}
 	seenSlide := make(map[int]bool, len(slots.Slides))
+	seenSingletonRole := map[string]bool{}
 	out := pptx.ImportedSlotMap{Slides: make([]pptx.ImportedSlideSlot, 0, len(slots.Slides))}
 	for _, slide := range slots.Slides {
 		if slide.Index < 0 || slide.Index >= len(digest.Slides) || seenSlide[slide.Index] {
@@ -253,7 +280,14 @@ func normalizePPTImportSlots(slots pptx.ImportedSlotMap, digest pptx.ImportDiges
 			continue
 		}
 		seenSlide[slide.Index] = true
-		slide.Role = strings.ToLower(strings.TrimSpace(slide.Role))
+		slide.Role = canonicalImportSlideRole(slide.Role)
+		if slide.Role == "cover" || slide.Role == "toc" || slide.Role == "closing" {
+			if seenSingletonRole[slide.Role] {
+				slide.Role = "content"
+			} else {
+				seenSingletonRole[slide.Role] = true
+			}
+		}
 		if clone := canonicalImportClone(slide.Role); clone != "" {
 			slide.Clone = clone
 		}
@@ -281,6 +315,9 @@ func normalizePPTImportSlots(slots pptx.ImportedSlotMap, digest pptx.ImportDiges
 			seenText[key] = true
 			t.Slot = canonicalImportTextSlot(t.Slot)
 			t.Template = strings.TrimSpace(t.Template)
+			if t.Template == "" && !isKnownImportTextSlot(t.Slot) {
+				t.Slot = "body"
+			}
 			t.Sample = ""
 			texts = append(texts, t)
 		}
@@ -329,7 +366,30 @@ func normalizePPTImportSlots(slots pptx.ImportedSlotMap, digest pptx.ImportDiges
 		slide.Pictures = pics
 		out.Slides = append(out.Slides, slide)
 	}
+	if len(digest.Slides) == 1 && len(out.Slides) == 1 && out.Slides[0].Index == 0 && out.Slides[0].Role != "content" {
+		out.Slides[0].Role = "content"
+		out.Slides[0].Clone = "per_content"
+	}
 	return out
+}
+
+func canonicalImportSlideRole(role string) string {
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case "cover", "title", "cover_slide", "front":
+		return "cover"
+	case "toc", "agenda", "outline", "contents", "table_of_contents":
+		return "toc"
+	case "section", "divider", "chapter", "part", "transition":
+		return "section"
+	case "content", "body", "detail", "slide", "main":
+		return "content"
+	case "closing", "ending", "end", "thanks", "thank_you", "outro", "back":
+		return "closing"
+	case "fixed", "static":
+		return "fixed"
+	default:
+		return strings.ToLower(strings.TrimSpace(role))
+	}
 }
 
 func canonicalImportClone(role string) string {
@@ -347,7 +407,7 @@ func canonicalImportClone(role string) string {
 
 func canonicalImportTextSlot(slot string) string {
 	switch strings.ToLower(strings.TrimSpace(slot)) {
-	case "heading", "main_title":
+	case "heading", "main_title", "slide_title", "page_title":
 		return "title"
 	case "subheading", "sub_title":
 		return "subtitle"
@@ -359,14 +419,25 @@ func canonicalImportTextSlot(slot string) string {
 		return "section_title"
 	case "chapter_index", "part_index", "section_num":
 		return "section_index"
-	case "content", "bullet", "bullets", "text":
+	case "content", "bullet", "bullets", "text", "description", "summary", "caption", "item", "list_item", "paragraph":
 		return "body"
-	case "tag", "label", "eyebrow":
+	case "tag", "label", "eyebrow", "badge", "category":
 		return "kicker"
-	case "agenda_item", "toc":
+	case "agenda_item", "agenda", "toc":
 		return "toc_item"
+	case "time", "year":
+		return "date"
 	default:
 		return strings.ToLower(strings.TrimSpace(slot))
+	}
+}
+
+func isKnownImportTextSlot(slot string) bool {
+	switch slot {
+	case "title", "subtitle", "date", "toc_item", "section_title", "section_index", "body", "kicker", "speaker", "dept":
+		return true
+	default:
+		return false
 	}
 }
 
@@ -574,20 +645,33 @@ func importedPlaceholderStyle(id, label, summary string, keywords []string) pptx
 	}
 }
 
+// parsePPTImportReply inspects the visible content channel before falling back
+// to the reasoning channel (separated by styleChannelSplit), so draft JSON
+// inside chain-of-thought never overrides the model's final answer.
 func parsePPTImportReply(raw string) (string, string, []string, pptx.ImportedSlotMap, error) {
 	var none pptx.ImportedSlotMap
-	for i := len(extractJSONObjects(raw)) - 1; i >= 0; i-- {
-		body := styleJSONWithKeywordList(extractJSONObjects(raw)[i])
-		var reply struct {
-			Label    string               `json:"label"`
-			Summary  string               `json:"summary"`
-			Keywords []string             `json:"keywords"`
-			Slots    pptx.ImportedSlotMap `json:"slots"`
+	anyCutoff := false
+	for _, channel := range strings.Split(raw, styleChannelSplit) {
+		if styleJSONLooksCutOff(channel) {
+			anyCutoff = true
 		}
-		if err := json.Unmarshal([]byte(body), &reply); err != nil || len(reply.Slots.Slides) == 0 {
-			continue
+		objs := extractJSONObjects(channel)
+		for i := len(objs) - 1; i >= 0; i-- {
+			body := relaxTrailingCommas(styleJSONWithKeywordList(objs[i]))
+			var reply struct {
+				Label    string               `json:"label"`
+				Summary  string               `json:"summary"`
+				Keywords []string             `json:"keywords"`
+				Slots    pptx.ImportedSlotMap `json:"slots"`
+			}
+			if err := json.Unmarshal([]byte(body), &reply); err != nil || len(reply.Slots.Slides) == 0 {
+				continue
+			}
+			return reply.Label, reply.Summary, reply.Keywords, reply.Slots, nil
 		}
-		return reply.Label, reply.Summary, reply.Keywords, reply.Slots, nil
+	}
+	if anyCutoff {
+		return "", "", nil, none, fmt.Errorf("模型返回不完整，请再试一次")
 	}
 	return "", "", nil, none, fmt.Errorf("没能读出这份 PPT 的版式")
 }
@@ -647,20 +731,21 @@ func jsonObjectEnd(raw string, start int) (int, bool) {
 }
 
 func (a *App) completePPTImportJSON(digest string) (string, error) {
-	cfg, maxTokens := prepareDocumentStyleModel(a.withGlobalThinkingMode(a.GetMaclawLLMConfig()))
+	cfg, maxTokens := preparePPTImportModel(a.withGlobalThinkingMode(a.GetMaclawLLMConfig()))
 	if strings.TrimSpace(cfg.URL) == "" || strings.TrimSpace(cfg.Model) == "" {
 		return "", fmt.Errorf("请先在「大模型配置」里保存一个可用模型")
 	}
-	if maxTokens < 4096 {
-		maxTokens = 4096
+	parent := context.Background()
+	if a != nil && a.ctx != nil {
+		parent = a.ctx
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), pptStyleGenerateTimeout)
+	ctx, cancel := context.WithTimeout(parent, pptStyleImportTimeout)
 	defer cancel()
 	messages := []interface{}{
 		map[string]interface{}{"role": "system", "content": pptImportSystemPrompt},
 		map[string]interface{}{"role": "user", "content": digest},
 	}
-	return completeDocumentStyleModel(ctx, cfg, pptStyleHTTPClient, messages, maxTokens)
+	return completePPTImportStreamModel(ctx, cfg, pptStyleImportHTTPClient, messages, maxTokens)
 }
 
 func logPPTImportFail(category string) {

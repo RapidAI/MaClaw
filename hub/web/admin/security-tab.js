@@ -2295,7 +2295,7 @@
         st('capabilitySpecificity') + ': ' + String(row.specificity || 0),
         st('capabilityPolicyId') + ': ' + (row.item.id || '-')
       ].join(' | ');
-      return '<div class="row" style="grid-template-columns:minmax(0,1fr) auto auto;gap:10px"><div style="min-width:0"><div style="font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + escapeHtml(title) + '</div><div class="item-meta mono">' + escapeHtml(meta) + '</div></div><span class="badge info">' + escapeHtml(badge) + '</span><button class="btn-ghost" style="height:28px;font-size:11px;padding:0 10px;color:var(--danger)" onclick="removeSecCapabilityPolicy(\'' + escapeJsString(row.kind) + '\',\'' + escapeJsString(row.item.id || '') + '\')">' + escapeHtml(st('removeCapabilityPolicy')) + '</button></div>';
+      return '<div class="row" style="grid-template-columns:minmax(0,1fr) auto auto;gap:10px"><div style="min-width:0"><div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + escapeHtml(title) + '</div><div class="item-meta mono">' + escapeHtml(meta) + '</div></div><span class="badge info">' + escapeHtml(badge) + '</span><button class="btn-ghost" style="height:28px;font-size:11px;padding:0 10px;color:var(--danger)" onclick="removeSecCapabilityPolicy(\'' + escapeJsString(row.kind) + '\',\'' + escapeJsString(row.item.id || '') + '\')">' + escapeHtml(st('removeCapabilityPolicy')) + '</button></div>';
     }).join('') : '<div class="hint" style="margin-top:8px">' + escapeHtml(st('noCapabilityPackages')) + '</div>';
     var summary = renderCapabilityPolicySummary(rows);
     var compliance = objectType === 'user' ? renderCapabilityCompliance(rows, cache.inventory || []) : '';
@@ -2382,11 +2382,11 @@
         st('capabilityInstallStatus') + ': ' + clientStatus,
         st('capabilityLastSeen') + ': ' + lastSeen
       ].join(' | ');
-      return '<div class="row" style="grid-template-columns:minmax(0,1fr) auto;gap:10px"><div style="min-width:0"><div style="font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + escapeHtml(title) + '</div><div class="item-meta mono">' + escapeHtml(row.item.capability_ref || '-') + '</div><div class="item-meta">' + escapeHtml(detail) + '</div></div>' + complianceBadge(status) + '</div>';
+      return '<div class="row" style="grid-template-columns:minmax(0,1fr) auto;gap:10px"><div style="min-width:0"><div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + escapeHtml(title) + '</div><div class="item-meta mono">' + escapeHtml(row.item.capability_ref || '-') + '</div><div class="item-meta">' + escapeHtml(detail) + '</div></div>' + complianceBadge(status) + '</div>';
     }).join('') + '</div>' : '';
     var hintHtml = (inventoryItems || []).length ? '' : '<div class="hint" style="margin-top:8px">' + escapeHtml(st('capabilityTelemetryHint')) + '</div>';
     var unmanaged = renderUnmanagedInventory(rows, inventoryItems || []);
-    return '<div style="margin-top:10px"><div class="item-meta" style="font-weight:650">' + escapeHtml(st('capabilityCompliance')) + '</div>' + metrics + hintHtml + list + unmanaged + '</div>';
+    return '<div style="margin-top:10px"><div class="item-meta" style="font-weight:600">' + escapeHtml(st('capabilityCompliance')) + '</div>' + metrics + hintHtml + list + unmanaged + '</div>';
   }
 
   function renderServerCapabilityCompliance(rows, inventoryItems, compliance) {

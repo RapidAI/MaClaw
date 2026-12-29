@@ -1022,10 +1022,22 @@ const desktopDocumentPrompt = "Office documents (Word, report, illustrated docum
 	"Then action=deliver with that path. Chinese text goes into the file content or through clipboard_set, never through typed keystrokes. " +
 	"For a dialog or button in a non-browser window, use app_probe and its element ids before pixel clicks; keyboard shortcuts (ctrl+s, ctrl+o, alt+f4 only on windows you opened) beat menus. "
 
+// srvDesktopRuntimeModules is the module set of the srv composition root.
+//
+// Every module is registered for the whole process, regardless of whether the
+// desktop is configured at startup. The registry is built once (main.go) while
+// the Hub identity — MACLAW_HUB_URL and MACLAW_DESKTOP_API_TOKEN — can arrive
+// later: a node's srv starts before Hub pushes the pairing through
+// PUT /api/v1/admin/service-config/hub-identity, which only sets the running
+// process environment (os.Setenv) and does not restart the process or rebuild
+// the registry. Returning only botPDFModule when desktopAvailable() was false
+// at startup therefore hid desktopRuntimeModule and localRelayModule for the
+// life of the process on every node that enrolled before the push landed: the
+// bot turns ran without the desktop tool and never woke or drove the isolated
+// screen. Each module gates its own Tools/ContributePrompt per turn
+// (desktopAvailable, localTaskAvailable, localRelayAvailable), so an
+// unconfigured srv still exposes only the PDF tool.
 func srvDesktopRuntimeModules() []agentruntime.Module {
-	if !desktopAvailable() {
-		return []agentruntime.Module{botPDFModule{}}
-	}
 	return []agentruntime.Module{desktopRuntimeModule{}, localRelayModule{}, botPDFModule{}}
 }
 

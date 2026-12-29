@@ -2,6 +2,7 @@ import React, { memo, useCallback, useEffect, useRef, useState } from "react";
 import { localizeText } from "../../i18n";
 import { Z } from "../ui/zIndex";
 import type { ContextWindowBreakdown } from "./useContextWindowUsage";
+import type { LastTurnUsage } from "./useLastTurnUsage";
 
 export function formatContextWindowTokens(value: number): string {
     const n = Math.max(0, Number.isFinite(value) ? value : 0);
@@ -38,6 +39,28 @@ export function formatTokensPerSecond(value: number): string {
     return rounded === 0 ? "0" : String(rounded);
 }
 
+// formatTurnDuration keeps the finished-turn readout compact: sub-second
+// turns read in ms, minute-scale turns round to whole seconds, longer runs
+// roll up to minutes/hours. Values that would round up to 60.0s promote to
+// the next unit instead of printing "60.0s".
+export function formatTurnDuration(value: number): string {
+    const n = Math.max(0, Number.isFinite(value) ? value : 0);
+    if (n < 995) return `${Math.round(n)}ms`;
+    if (n < 59_950) return `${(n / 1000).toFixed(1)}s`;
+    const totalSeconds = Math.round(n / 1000);
+    const minutes = Math.floor(totalSeconds / 60);
+    const seconds = totalSeconds % 60;
+    if (minutes < 60) return seconds === 0 ? `${minutes}m` : `${minutes}m ${seconds}s`;
+    const hours = Math.floor(minutes / 60);
+    const restMinutes = minutes % 60;
+    return restMinutes === 0 ? `${hours}h` : `${hours}h ${restMinutes}m`;
+}
+
+function exactTokenCount(value: number): string {
+    const n = Math.max(0, Math.round(Number.isFinite(value) ? value : 0));
+    return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+}
+
 type CapacityBucket = {
     key: string;
     label: string;
@@ -70,9 +93,13 @@ const CAPACITY_CARD_WIDTH = 344;
 const meterRowBase: React.CSSProperties = {
     position: "relative",
     display: "flex",
+    flexWrap: "wrap",
     alignItems: "center",
     justifyContent: "flex-end",
-    gap: 8,
+    columnGap: 8,
+    // A narrow panel wraps the last-turn figures onto their own line instead
+    // of clipping them past the left edge of the nowrap row.
+    rowGap: 2,
     margin: "0 16px 5px",
     fontSize: 11,
     lineHeight: 1.4,
@@ -107,6 +134,26 @@ const meterPercentBadgeHighStyle: React.CSSProperties = {
     color: "var(--theme-warning, #b7791f)",
     borderColor: "color-mix(in srgb, var(--theme-warning, #b7791f) 35%, transparent)",
     background: "color-mix(in srgb, var(--theme-warning, #b7791f) 12%, transparent)",
+};
+
+/** Figures of the just-completed turn, read before the context cluster. */
+const meterLastTurnStyle: React.CSSProperties = {
+    display: "inline-flex",
+    alignItems: "center",
+    flexWrap: "wrap",
+    columnGap: 5,
+    rowGap: 2,
+    maxWidth: "100%",
+    fontWeight: 500,
+    color: "color-mix(in srgb, currentColor 82%, transparent)",
+};
+
+const meterLastTurnValueStyle: React.CSSProperties = {
+    fontWeight: 600,
+};
+
+const meterLastTurnDotStyle: React.CSSProperties = {
+    opacity: 0.55,
 };
 
 /** Hairline between the context cluster and the live TPS readout. */
@@ -172,6 +219,7 @@ function ContextWindowMeterImpl({
     cacheHitRate = 0,
     tokensPerSecond = 0,
     tpsLive = true,
+    lastTurnUsage,
 }: {
     lang: string;
     usedTokens: number;
@@ -184,6 +232,8 @@ function ContextWindowMeterImpl({
     tokensPerSecond?: number;
     /** False while the rate is held between model rounds — the chip dims and the dot stops pulsing. */
     tpsLive?: boolean;
+    /** Figures of the session's just-completed turn; absent renders no segment. */
+    lastTurnUsage?: LastTurnUsage;
 }): React.ReactElement | null {
     // Hooks first: the meter flips between maxTokens>0 and 0 across session
     // switches, and a conditional early return above these would change the
@@ -215,9 +265,12 @@ function ContextWindowMeterImpl({
         if (closeTimerRef.current !== null) window.clearTimeout(closeTimerRef.current);
     }, []);
 
-    if (!(maxTokens > 0)) return null;
-    const used = Math.max(0, usedTokens || 0);
-    const pct = Math.max(0, Math.round((used / maxTokens) * 100));
+    const showMeter = maxTokens > 0;
+    // A session without a resolved model window keeps only the last-turn
+    // figures; with neither there is no row to paint.
+    if (!showMeter && !lastTurnUsage) return null;
+    const used = showMeter ? Math.max(0, usedTokens || 0) : 0;
+    const pct = showMeter ? Math.max(0, Math.round((used / maxTokens) * 100)) : 0;
     const high = pct >= 85;
     const pctLabel = formatContextWindowPercent(used, maxTokens);
     const fillPct = used > 0 ? Math.max(1, Math.min(100, pct)) : 0;
@@ -234,15 +287,70 @@ function ContextWindowMeterImpl({
     // The capacity card needs at least one detail source. Without either the
     // meter keeps its plain title tooltip — inventing all-zero rows would be
     // noise, and the cache line alone still deserves the card.
-    const hasDetails = !!breakdown || cacheHitRate > 0;
+    const hasDetails = showMeter && (!!breakdown || cacheHitRate > 0);
+
+    // Last completed turn: duration + whole-turn input/output/total tokens.
+    // It reads FIRST in the row, left of the context cluster. Both branches
+    // share this local so the segment order cannot drift.
+    const lastTurnParts: Array<{ key: string; label: string; value: string }> = [];
+    const lastTurnTitleParts: string[] = [];
+    let lastTurnTitle = "";
+    if (lastTurnUsage) {
+        const addPart = (key: string, label: string, value: string, titleText: string) => {
+            lastTurnParts.push({ key, label, value });
+            lastTurnTitleParts.push(titleText);
+        };
+        if (lastTurnUsage.durationMs > 0) {
+            const durationText = formatTurnDuration(lastTurnUsage.durationMs);
+            addPart("duration", localizeText(lang, "Duration", "耗时", "耗時"), durationText, `${localizeText(lang, "Duration", "耗时", "耗時")} ${durationText}`);
+        }
+        // A total-only reply (no split reported) gets no zero input/output
+        // segments: they would read as measured zeros instead of "unreported".
+        if (lastTurnUsage.inputTokens > 0 || lastTurnUsage.outputTokens > 0) {
+            const inputLabel = localizeText(lang, "Input", "输入", "輸入");
+            const outputLabel = localizeText(lang, "Output", "输出", "輸出");
+            const inputCount = exactTokenCount(lastTurnUsage.inputTokens);
+            const outputCount = exactTokenCount(lastTurnUsage.outputTokens);
+            addPart("input", inputLabel, formatContextWindowTokens(lastTurnUsage.inputTokens), `${inputLabel} ${inputCount} tokens`);
+            addPart("output", outputLabel, formatContextWindowTokens(lastTurnUsage.outputTokens), `${outputLabel} ${outputCount} tokens`);
+        }
+        const totalLabel = localizeText(lang, "Total", "总计", "總計");
+        addPart(
+            "total",
+            localizeText(lang, "Total tokens", "总 token", "總 token"),
+            formatContextWindowTokens(lastTurnUsage.totalTokens),
+            `${totalLabel} ${exactTokenCount(lastTurnUsage.totalTokens)} tokens`,
+        );
+        lastTurnTitle = `${localizeText(lang, "Last completed turn", "刚完成的命令", "剛完成的命令")} · ${lastTurnTitleParts.join(" · ")}`;
+    }
+    // The row is a live status region: aria-label replaces the visible text
+    // for assistive tech, so it must name both the last-turn figures and the
+    // context cluster.
+    const contextAria = showMeter ? `${label} ${used} / ${maxTokens}` : "";
+    const rowAriaLabel = [lastTurnTitle, contextAria].filter(Boolean).join(" · ");
+    const lastTurnSegment = lastTurnUsage ? (
+        <>
+            <span data-testid="last-turn-stats" title={lastTurnTitle} style={meterLastTurnStyle}>
+                {lastTurnParts.map((part, index) => (
+                    <React.Fragment key={part.key}>
+                        {index > 0 ? <span aria-hidden="true" style={meterLastTurnDotStyle}>·</span> : null}
+                        <span data-testid={`last-turn-${part.key}`}>
+                            {part.label} <span style={meterLastTurnValueStyle}>{part.value}</span>
+                        </span>
+                    </React.Fragment>
+                ))}
+            </span>
+            {showMeter ? <span aria-hidden="true" style={meterClusterDividerStyle} /> : null}
+        </>
+    ) : null;
 
     // Live generation speed: a pulse dot carries the "currently streaming"
     // state; the hairline divider separates it from the static context
     // figures so the eye reads capacity first, speed second. A held rate
     // (model inside a tool call) dims and keeps the last figure on screen —
     // hiding it outright made the readout invisible on tool-heavy turns.
-    const tpsUnit = tokensPerSecond > 0 ? localizeText(lang, "token/s", "token/秒", "token/秒") : "";
-    const tpsSegment = tokensPerSecond > 0 ? (
+    const tpsUnit = showMeter && tokensPerSecond > 0 ? localizeText(lang, "token/s", "token/秒", "token/秒") : "";
+    const tpsSegment = showMeter && tokensPerSecond > 0 ? (
         <>
             <span aria-hidden="true" style={meterClusterDividerStyle} />
             <span
@@ -285,19 +393,28 @@ function ContextWindowMeterImpl({
         </span>
     );
 
+    // One shared meter core so the plain and details branches cannot drift
+    // apart: label → value → percent badge → bar.
+    const meterCore = showMeter ? (
+        <>
+            {labelSegment}
+            {valueSegment}
+            {percentSegment}
+            <MeterBar fillPct={fillPct} high={high} />
+        </>
+    ) : null;
+
     if (!hasDetails) {
         return (
             <div
                 data-testid="context-window-meter"
                 role="status"
-                aria-label={`${label} ${used} / ${maxTokens}`}
-                title={title}
+                aria-label={rowAriaLabel}
+                title={showMeter ? title : undefined}
                 style={{ ...meterRowBase, color: mutedColor }}
             >
-                {labelSegment}
-                {valueSegment}
-                {percentSegment}
-                <MeterBar fillPct={fillPct} high={high} />
+                {lastTurnSegment}
+                {meterCore}
                 {tpsSegment}
             </div>
         );
@@ -346,9 +463,10 @@ function ContextWindowMeterImpl({
         <div
             data-testid="context-window-meter"
             role="status"
-            aria-label={`${label} ${used} / ${maxTokens}`}
+            aria-label={rowAriaLabel}
             style={{ ...meterRowBase, color: mutedColor }}
         >
+            {lastTurnSegment}
             {/* The hover hotzone is the visible meter content, not the whole
                 row: the card replaces the native tooltip here, and hovering
                 the row's empty left span must not open it. The 150ms leave
@@ -359,10 +477,7 @@ function ContextWindowMeterImpl({
                 onMouseLeave={scheduleClose}
                 style={meterHotzoneStyle}
             >
-                {labelSegment}
-                {valueSegment}
-                {percentSegment}
-                <MeterBar fillPct={fillPct} high={high} />
+                {meterCore}
             </span>
             {tpsSegment}
             {cardOpen && (

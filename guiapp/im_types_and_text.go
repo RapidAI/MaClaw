@@ -181,6 +181,10 @@ type IMAgentResponse struct {
 	TotalTokens            int    `json:"total_tokens,omitempty"`
 	CacheReadTokens        int    `json:"cache_read_tokens,omitempty"`
 	CacheWriteTokens       int    `json:"cache_write_tokens,omitempty"`
+	// ElapsedMS is the wall-clock duration of this turn in milliseconds:
+	// from the host accepting the request to this terminal response settling.
+	// The composer's last-turn readout shows it beside the turn's tokens.
+	ElapsedMS int64 `json:"elapsed_ms,omitempty"`
 	// EstCostRMB is a local default-price estimate for this turn (optional).
 	EstCostRMB float64 `json:"est_cost_rmb,omitempty"`
 	// CreditsDeducted is the Maclaw official grant debit for this turn.

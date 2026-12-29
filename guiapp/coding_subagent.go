@@ -460,11 +460,12 @@ type CodingSubAgentResult struct {
 
 // CodingSubAgentCommandResult is a compact audit record for a bash command.
 type CodingSubAgentCommandResult struct {
-	Command    string
-	WorkingDir string
-	Succeeded  bool
-	Summary    string
-	seq        uint64
+	Command       string
+	WorkingDir    string
+	Succeeded     bool
+	ExpectNonZero bool
+	Summary       string
+	seq           uint64
 }
 
 // CodingSubAgentSearchResult is a compact audit record for code exploration.
@@ -1075,7 +1076,7 @@ func (s *CodingSubAgent) ExecuteTask(task *TaskItem, reqCtx, designCtx string, p
 			status, errMsg = applySubAgentQualityOutcome(status, errMsg, qualityStatus, qualitySummary, qualityIssueCount)
 		} else {
 			qualityStatus, qualitySummary, qualityIssueCount = codingSubAgentQualityNotNeeded, "", 0
-			status, errMsg = applyUnresolvedCommandFailureWhenGateOff(status, errMsg, allCommandsRun)
+			status, errMsg = applyGateOffTerminalCommandOutcome(status, errMsg, modelSummary, allCommandsRun, audit.LastEditSeq)
 		}
 	} else {
 		existingFilesModified := existingSubAgentModifiedFiles(allFilesModified, allFilesCreated)
@@ -1128,7 +1129,7 @@ func (s *CodingSubAgent) ExecuteTask(task *TaskItem, reqCtx, designCtx string, p
 			status, errMsg = applySubAgentQualityOutcome(status, errMsg, qualityStatus, qualitySummary, qualityIssueCount)
 		} else {
 			qualityStatus, qualitySummary, qualityIssueCount = codingSubAgentQualityNotNeeded, "", 0
-			status, errMsg = applyUnresolvedCommandFailureWhenGateOff(status, errMsg, allCommandsRun)
+			status, errMsg = applyGateOffTerminalCommandOutcome(status, errMsg, modelSummary, allCommandsRun, audit.LastEditSeq)
 		}
 	}
 	// A request on the S0.5 uncorrelated compatibility surface carries no write
@@ -4544,9 +4545,11 @@ func (c *codingSubAgentCallbacks) executeToolWithOutcome(name, argsJSON string) 
 		defer cancel()
 		commandResult := executeCodingBashWithContext(ctx, bashArgs, nil)
 		command, _ := bashArgs["command"].(string)
-		c.trackCommandResult(bashArgs, commandResult.Text, commandResult.succeededForCommand(command))
-		toolResult := commandResult.toolResultForCommand(command)
-		if commandResult.succeededForCommand(command) && codingCommandLooksLikeTextSearch(command) {
+		expectNonZero := boolVal(bashArgs, "expect_nonzero")
+		toolResult := commandResult.toolResultForArgs(command, expectNonZero)
+		succeeded := toolResult.Outcome == codingToolOutcomeSuccess
+		c.trackCommandResult(bashArgs, toolResult.Text, succeeded)
+		if succeeded && !expectNonZero && codingCommandLooksLikeTextSearch(command) {
 			toolResult.Text = c.appendCodegraphSearchHint(toolResult.Text)
 		}
 		return toolResult
@@ -5107,6 +5110,8 @@ func codingSubAgentNumberArgumentMin(name, field string) (int64, bool) {
 }
 func codingSubAgentBoolArgumentFields(name string) []string {
 	switch canonicalCodingSubAgentToolName(name) {
+	case "bash":
+		return []string{"expect_nonzero"}
 	case "edit_file":
 		return []string{"replace_all"}
 	case "git_diff":
@@ -7685,15 +7690,17 @@ func (c *codingSubAgentCallbacks) trackCommandResult(args map[string]interface{}
 		return
 	}
 	workDir, _ := args["working_dir"].(string)
+	expectNonZero := boolVal(args, "expect_nonzero")
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	seq := c.nextEventSeqLocked()
 	c.commandsRun = append(c.commandsRun, CodingSubAgentCommandResult{
-		Command:    command,
-		WorkingDir: workDir,
-		Succeeded:  succeeded,
-		Summary:    compactCommandResult(result),
-		seq:        seq,
+		Command:       command,
+		WorkingDir:    workDir,
+		Succeeded:     succeeded,
+		ExpectNonZero: expectNonZero,
+		Summary:       compactCommandResult(result),
+		seq:           seq,
 	})
 	if succeeded && isCodeGraphExplorationCommand(command) {
 		search := CodingSubAgentSearchResult{
@@ -11790,7 +11797,7 @@ func collectSubAgentClaimedVerificationEvidence(modelSummary string, commands []
 	}
 	ran := make(map[string][]CodingSubAgentCommandResult, len(commands))
 	for _, cmd := range commands {
-		if !isSubAgentVerificationCommand(cmd.Command) {
+		if cmd.ExpectNonZero || !isSubAgentVerificationCommand(cmd.Command) {
 			continue
 		}
 		key := normalizeSubAgentCommandForEvidence(cmd.Command)
@@ -11824,7 +11831,7 @@ func subAgentClaimedVerificationCoveredByAuditedCompound(claimed string, audited
 	}
 	var covered []CodingSubAgentCommandResult
 	for _, cmd := range audited {
-		if !subAgentCommandContainsReliableVerificationChainBoundary(cmd.Command) {
+		if cmd.ExpectNonZero || !subAgentCommandContainsReliableVerificationChainBoundary(cmd.Command) {
 			continue
 		}
 		segments := shellCommandSegments(cmd.Command)
@@ -12918,9 +12925,36 @@ func subAgentWindowsMSVCQuotingSoftFailure(cmd CodingSubAgentCommandResult) bool
 	return subAgentSummaryLooksLikeCommandNotFound(cmd.Summary)
 }
 
+// applyGateOffTerminalCommandOutcome enforces two mechanism-level invariants
+// when the strict coding quality gate is disabled:
+//  1. Never allow the final summary to claim a verification command passed when
+//     the audit log recorded an unresolved failure for it.
+//  2. Scope command failure checks to post-edit commands (when edits occurred)
+//     and require terminal convergence rather than whitelisting every historical
+//     intermediate shell command.
+func applyGateOffTerminalCommandOutcome(status TaskExecStatus, errMsg, modelSummary string, commands []CodingSubAgentCommandResult, lastEditSeq uint64) (TaskExecStatus, string) {
+	if status != TaskExecPassed {
+		return status, errMsg
+	}
+	if lie := summarizeSubAgentClaimedVerificationFailureEvidence(modelSummary, commands); lie != "" {
+		if strings.TrimSpace(errMsg) == "" {
+			errMsg = lie
+		}
+		return TaskExecFailed, errMsg
+	}
+	scope := commands
+	if lastEditSeq > 0 {
+		scope = filterPostEditSubAgentCommands(commands, lastEditSeq)
+	}
+	return applyUnresolvedCommandFailureWhenGateOff(status, errMsg, scope)
+}
+
 // applyUnresolvedCommandFailureWhenGateOff keeps a subagent from reporting
-// passed when the coding quality gate is disabled and a non-soft command
-// exited with an error that no later command resolved.
+// passed when the coding quality gate is disabled and the session ended on an
+// unconverged non-soft command failure. Once a later non-masked substantive
+// command succeeds after the last unresolved failure, the session is treated
+// as converged so intermediate exploratory/syntax/prototype failures do not
+// fail an otherwise completed task.
 func applyUnresolvedCommandFailureWhenGateOff(status TaskExecStatus, errMsg string, commands []CodingSubAgentCommandResult) (TaskExecStatus, string) {
 	if status != TaskExecPassed {
 		return status, errMsg
@@ -12929,10 +12963,85 @@ func applyUnresolvedCommandFailureWhenGateOff(status TaskExecStatus, errMsg stri
 	if len(unresolved) == 0 {
 		return status, errMsg
 	}
+	if subAgentCommandsConvergedAfterLastFailure(commands, unresolved[len(unresolved)-1]) {
+		return status, errMsg
+	}
 	if strings.TrimSpace(errMsg) == "" {
 		errMsg = formatUnresolvedSubAgentCommandsError(unresolved)
 	}
 	return TaskExecFailed, errMsg
+}
+
+func subAgentCommandsConvergedAfterLastFailure(commands []CodingSubAgentCommandResult, lastFailure CodingSubAgentCommandResult) bool {
+	failIdx := -1
+	for i := len(commands) - 1; i >= 0; i-- {
+		c := commands[i]
+		if c.Succeeded {
+			continue
+		}
+		if lastFailure.seq > 0 && c.seq == lastFailure.seq {
+			failIdx = i
+			break
+		}
+		if lastFailure.seq == 0 && c.Command == lastFailure.Command && c.WorkingDir == lastFailure.WorkingDir && c.Summary == lastFailure.Summary {
+			failIdx = i
+			break
+		}
+	}
+	if failIdx < 0 || failIdx >= len(commands)-1 {
+		return false
+	}
+	for _, later := range commands[failIdx+1:] {
+		if !later.Succeeded || later.ExpectNonZero || subAgentCommandSuccessLooksEmpty(later) {
+			continue
+		}
+		segments := subAgentCommandGuaranteedSucceededSegments(later.Command)
+		for _, seg := range segments {
+			if !subAgentSegmentIsHousekeepingOrInspection(seg) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func subAgentSegmentIsHousekeepingOrInspection(segment []string) bool {
+	if len(segment) == 0 ||
+		subAgentSegmentIsShellWrapperPrefix(segment) ||
+		subAgentSegmentIsDirectoryChangePrefix(segment) ||
+		subAgentSegmentIsPowerShellDisplayCmdlet(segment) ||
+		subAgentSegmentIsPowerShellExitCodeLiteral(segment) {
+		return true
+	}
+	stripped := stripVerificationCommandPrefixes(segment)
+	for len(stripped) > 0 && normalizeShellCommandToken(stripped[0]) == "&" {
+		stripped = stripped[1:]
+	}
+	if len(stripped) == 0 {
+		return true
+	}
+	cmd := strings.ToLower(commandNameBase(stripped[0]))
+	switch cmd {
+	case "echo", "printf", "true", "false", "write-output", "write-host",
+		"ls", "dir", "pwd", "stat", "file", "cat", "head", "tail", "wc",
+		"find", "rg", "grep", "findstr", "which", "where", "where.exe",
+		"get-childitem", "get-content", "get-item", "select-string", "test-path", "type",
+		"rm", "del", "erase", "rmdir", "remove-item":
+		return true
+	case "git":
+		switch gitCommandSubcommand(stripped[1:]) {
+		case "status", "diff", "log", "show", "rev-parse", "branch":
+			return true
+		}
+	}
+	// Bare PowerShell string literals (e.g. "=== done" or "all done") are display-only.
+	if len(stripped) == 1 && !strings.ContainsAny(stripped[0], `/\.`) {
+		raw := strings.Trim(strings.TrimSpace(stripped[0]), `"'`)
+		if strings.HasPrefix(raw, "===") || strings.HasPrefix(raw, "---") || strings.ContainsAny(raw, " \t") {
+			return true
+		}
+	}
+	return false
 }
 
 func formatUnresolvedSubAgentCommandsError(unresolved []CodingSubAgentCommandResult) string {
@@ -12957,6 +13066,13 @@ func unresolvedFailedSubAgentCommands(commands []CodingSubAgentCommandResult) []
 	if len(commands) == 0 {
 		return nil
 	}
+	hasAnySucceededCommand := false
+	for _, cmd := range commands {
+		if cmd.Succeeded && !cmd.ExpectNonZero && !subAgentCommandSuccessLooksEmpty(cmd) {
+			hasAnySucceededCommand = true
+			break
+		}
+	}
 	laterSucceeded := make(map[string]bool, len(commands))
 	laterVerificationSucceeded := false
 	unresolvedReversed := make([]CodingSubAgentCommandResult, 0)
@@ -12964,19 +13080,26 @@ func unresolvedFailedSubAgentCommands(commands []CodingSubAgentCommandResult) []
 		cmd := commands[i]
 		key := subAgentCommandFailureResolutionKey(cmd)
 		if key == "" {
-			if !cmd.Succeeded && !subAgentCommandIsSoftFailure(cmd) && !(laterVerificationSucceeded && subAgentCommandFailureCanBeResolvedByLaterVerification(cmd)) {
+			if !cmd.Succeeded && !subAgentCommandIsSoftFailure(cmd) &&
+				!(hasAnySucceededCommand && subAgentCommandIsIntentionalNegativeTestFailure(cmd)) &&
+				!(laterVerificationSucceeded && subAgentCommandFailureCanBeResolvedByLaterVerification(cmd)) {
 				unresolvedReversed = append(unresolvedReversed, cmd)
 			}
 			continue
 		}
 		if cmd.Succeeded && !subAgentCommandSuccessLooksEmpty(cmd) {
-			recordSubAgentCommandSuccessResolutionKeys(laterSucceeded, cmd)
-			if isSubAgentVerificationCommand(cmd.Command) {
-				laterVerificationSucceeded = true
+			if !cmd.ExpectNonZero {
+				recordSubAgentCommandSuccessResolutionKeys(laterSucceeded, cmd)
+				if isSubAgentVerificationCommand(cmd.Command) {
+					laterVerificationSucceeded = true
+				}
 			}
 			continue
 		}
 		if !cmd.Succeeded && laterVerificationSucceeded && subAgentCommandFailureCanBeResolvedByLaterVerification(cmd) {
+			continue
+		}
+		if !cmd.Succeeded && hasAnySucceededCommand && subAgentCommandIsIntentionalNegativeTestFailure(cmd) {
 			continue
 		}
 		if !subAgentCommandFailureResolvedByLaterSuccess(cmd, laterSucceeded) && !subAgentCommandIsSoftFailure(cmd) {
@@ -13218,10 +13341,24 @@ func subAgentSegmentIsPowerShellExitCodeLiteral(segment []string) bool {
 		return false
 	}
 	tok := strings.ToLower(strings.TrimSpace(strings.Trim(segment[0], `"'`)))
-	return tok == "$lastexitcode" ||
-		tok == "exit=$lastexitcode" ||
-		tok == "exit_code=$lastexitcode" ||
-		tok == "rc=$lastexitcode"
+	if tok == "$lastexitcode" {
+		return true
+	}
+	label, ok := strings.CutSuffix(tok, "=$lastexitcode")
+	if !ok || label == "" {
+		return false
+	}
+	return isSimpleExitCodeLabel(label)
+}
+
+func isSimpleExitCodeLabel(label string) bool {
+	for _, r := range label {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 func subAgentSegmentIsPowerShellDisplayCmdlet(segment []string) bool {
@@ -13399,6 +13536,129 @@ func subAgentCommandFailureLooksLikeCLIUsageError(cmd CodingSubAgentCommandResul
 		"不支持的选项",
 	} {
 		if strings.Contains(lower, usageMarker) {
+			return true
+		}
+	}
+	return false
+}
+
+// subAgentCommandIsIntentionalNegativeTestFailure recognizes deliberate
+// error-path / guard / mismatch verification commands on PowerShell (e.g.
+// `... --expect nonexistent; "mismatch_exit=$LASTEXITCODE"` or testing a
+// missing-binary guard script with `"missing_guard_exit=$LASTEXITCODE"`).
+// Because a PowerShell bare string literal does not reset `$LASTEXITCODE`,
+// an expected non-zero exit (1 or 2) surfaces as `Succeeded: false` even
+// though the negative assertion passed.
+func subAgentCommandIsIntentionalNegativeTestFailure(cmd CodingSubAgentCommandResult) bool {
+	if cmd.Succeeded {
+		return false
+	}
+	command := strings.TrimSpace(cmd.Command)
+	if command == "" {
+		return false
+	}
+	// Require an explicit trailing PowerShell `$LASTEXITCODE` observation
+	// literal so ordinary unexpected command failures are never suppressed.
+	segments := shellCommandSegments(command)
+	if len(segments) < 2 {
+		return false
+	}
+	lastSeg := segments[len(segments)-1]
+	if !subAgentSegmentIsPowerShellExitCodeLiteral(lastSeg) {
+		return false
+	}
+	// Never treat build/compiler/test-runner commands as negative probes.
+	for _, seg := range segments[:len(segments)-1] {
+		stripped := stripVerificationCommandPrefixes(seg)
+		for len(stripped) > 0 && normalizeShellCommandToken(stripped[0]) == "&" {
+			stripped = stripped[1:]
+		}
+		if len(stripped) == 0 {
+			continue
+		}
+		exe := strings.ToLower(commandNameBase(stripped[0]))
+		switch exe {
+		case "cmake", "msbuild", "ninja", "make", "nmake", "ctest", "pytest", "cargo",
+			"mvn", "gradle", "cl", "gcc", "g++", "clang", "clang++", "rustc":
+			return false
+		case "go", "npm", "pnpm", "yarn", "dotnet":
+			if len(stripped) > 1 {
+				sub := strings.ToLower(normalizeShellCommandToken(stripped[1]))
+				if sub == "test" || sub == "build" || sub == "vet" || sub == "check" {
+					return false
+				}
+			}
+		}
+	}
+	// Reject crash, build/link, test-runner, permission, or PowerShell parse
+	// errors in the output summary.
+	summaryLower := strings.ToLower(strings.Join(strings.Fields(cmd.Summary), " "))
+	for _, hard := range []string{
+		"panic:",
+		"segmentation fault",
+		"sigsegv",
+		"sigabrt",
+		"access violation",
+		"out of memory",
+		"stack overflow",
+		"build stopped",
+		"linker command failed",
+		"undefined reference",
+		"error msb",
+		"cmake error",
+		"fatal error",
+		"编译失败",
+		"构建失败",
+		"test failed",
+		"failed test",
+		"pytest",
+		"fail at",
+		"--- fail:",
+		"prefill 失败",
+		"decode 失败",
+		"access denied",
+		"permission denied",
+		"powershell exception:",
+	} {
+		if strings.Contains(summaryLower, hard) {
+			return false
+		}
+	}
+	// Check 1: the exit-code label itself declares a negative/error/guard check.
+	lastTok := strings.ToLower(strings.TrimSpace(strings.Trim(lastSeg[0], `"'`)))
+	if label, ok := strings.CutSuffix(lastTok, "=$lastexitcode"); ok && label != "" {
+		for _, part := range strings.FieldsFunc(label, func(r rune) bool { return r == '_' || r == '-' }) {
+			switch part {
+			case "mismatch", "missing", "guard", "isolated", "neg", "negative",
+				"fail", "failure", "error", "err", "invalid", "bad", "wrong",
+				"reject", "denied", "nonexistent", "nonzero", "fallback", "absent", "empty":
+				return true
+			}
+		}
+	}
+	// Check 2: the command text explicitly describes a negative test case or
+	// synthetic missing/nonexistent fixture.
+	cmdLower := strings.ToLower(command)
+	for _, marker := range []string{
+		"non-zero",
+		"nonzero",
+		"wrong expect",
+		"no-default",
+		"nonexistent",
+		"_missing.",
+		"_missing_",
+		"_isolated",
+		"negative test",
+		"negative case",
+		"error case",
+		"failure case",
+		"failure branch",
+		"should fail",
+		"expect fail",
+		"expected fail",
+		"不存在的",
+	} {
+		if strings.Contains(cmdLower, marker) {
 			return true
 		}
 	}
@@ -14888,7 +15148,7 @@ func filterFreshSubAgentVerificationCommands(commands []CodingSubAgentCommandRes
 	}
 	filtered := make([]CodingSubAgentCommandResult, 0, len(commands))
 	for _, cmd := range commands {
-		if !isSubAgentVerificationCommand(cmd.Command) {
+		if cmd.ExpectNonZero || !isSubAgentVerificationCommand(cmd.Command) {
 			continue
 		}
 		if lastEditSeq > 0 && cmd.seq > 0 && cmd.seq < lastEditSeq {
@@ -14905,7 +15165,7 @@ func filterSubAgentVerificationCommands(commands []CodingSubAgentCommandResult) 
 	}
 	filtered := make([]CodingSubAgentCommandResult, 0, len(commands))
 	for _, cmd := range commands {
-		if isSubAgentVerificationCommand(cmd.Command) {
+		if !cmd.ExpectNonZero && isSubAgentVerificationCommand(cmd.Command) {
 			filtered = append(filtered, cmd)
 		}
 	}
@@ -14918,7 +15178,7 @@ func filterFreshUnsafeSubAgentVerificationCommands(commands []CodingSubAgentComm
 	}
 	filtered := make([]CodingSubAgentCommandResult, 0, len(commands))
 	for _, cmd := range commands {
-		if !isUnsafeSubAgentVerificationCommand(cmd.Command) {
+		if cmd.ExpectNonZero || !isUnsafeSubAgentVerificationCommand(cmd.Command) {
 			continue
 		}
 		if lastEditSeq > 0 && cmd.seq > 0 && cmd.seq < lastEditSeq {
@@ -14935,7 +15195,7 @@ func filterUnsafeSubAgentVerificationCommands(commands []CodingSubAgentCommandRe
 	}
 	filtered := make([]CodingSubAgentCommandResult, 0, len(commands))
 	for _, cmd := range commands {
-		if isUnsafeSubAgentVerificationCommand(cmd.Command) {
+		if !cmd.ExpectNonZero && isUnsafeSubAgentVerificationCommand(cmd.Command) {
 			filtered = append(filtered, cmd)
 		}
 	}
@@ -23085,6 +23345,8 @@ func clearCodingSubAgentToolPropMaxLength(props map[string]interface{}, propName
 
 func keepCodingSubAgentToolPropertyDescription(toolName, propName string) bool {
 	switch toolName {
+	case "bash":
+		return propName == "expect_nonzero"
 	case "write_file":
 		return propName == "content" || propName == "mode"
 	case "edit_file":
