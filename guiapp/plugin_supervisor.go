@@ -116,8 +116,14 @@ func (a *App) syncGoModuleEnabled(cfg *corelib.AppConfig) {
 			}
 			a.goModule = nil
 		}
-		pluginCommandRunner = nil
+		installedPluginCatalogSource = nil
+		pluginObserverNotify = nil
 		pluginLifecycleNotify = nil
+		pluginCommandRunner = nil
+		pluginGrantTransport = nil
+		pluginPromptHolders = nil
+		pluginPromptAsk = nil
+		codingPluginGrants = nil
 		invalidatePluginPromptGrants()
 		return
 	}

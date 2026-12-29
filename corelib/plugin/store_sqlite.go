@@ -384,6 +384,7 @@ func SaveRuntimeSettings(root string, updates map[string]SettingUpdate, expected
 		}
 		nextRev = curRev + 1
 		now := time.Now().UTC().Format(time.RFC3339)
+		mutated := false
 
 		keys := make([]string, 0, len(updates))
 		for k := range updates {
@@ -399,8 +400,12 @@ func SaveRuntimeSettings(root string, updates map[string]SettingUpdate, expected
 				continue
 			}
 			if u.Delete {
-				if _, err := tx.Exec(`DELETE FROM plugin_runtime_settings WHERE setting_key = ?`, k); err != nil {
+				res, err := tx.Exec(`DELETE FROM plugin_runtime_settings WHERE setting_key = ?`, k)
+				if err != nil {
 					return err
+				}
+				if n, _ := res.RowsAffected(); n > 0 {
+					mutated = true
 				}
 				continue
 			}
@@ -422,6 +427,10 @@ func SaveRuntimeSettings(root string, updates map[string]SettingUpdate, expected
 			`, k, u.Value, secInt, nextRev, now); err != nil {
 				return err
 			}
+			mutated = true
+		}
+		if !mutated {
+			nextRev = curRev
 		}
 		return tx.Commit()
 	})

@@ -495,5 +495,30 @@ func TestClipUTF8BytesPreservesRunes(t *testing.T) {
 	}
 }
 
+func TestSaveRuntimeSettingsPreserveOnlyKeepsRevision(t *testing.T) {
+	root := t.TempDir()
+	rev1, err := SaveRuntimeSettings(root, map[string]SettingUpdate{
+		"token": {Value: "secret-1", IsSecret: true},
+	}, 0)
+	if err != nil || rev1 != 1 {
+		t.Fatalf("expected rev1=1, got rev=%d err=%v", rev1, err)
+	}
+	rev2, err := SaveRuntimeSettings(root, map[string]SettingUpdate{
+		"token":   {Preserve: true},
+		"missing": {Delete: true},
+	}, rev1)
+	if err != nil || rev2 != rev1 {
+		t.Fatalf("expected no-op save to keep rev=%d, got rev=%d err=%v", rev1, rev2, err)
+	}
+	// A subsequent save using rev1 must still succeed without spurious conflict.
+	rev3, err := SaveRuntimeSettings(root, map[string]SettingUpdate{
+		"mode": {Value: "fast"},
+	}, rev2)
+	if err != nil || rev3 != 2 {
+		t.Fatalf("expected rev3=2, got rev=%d err=%v", rev3, err)
+	}
+}
+
+
 
 
