@@ -71,12 +71,12 @@ func (c *AuxiliaryCaller) ChatCall(messages []map[string]string) (string, error)
 		Model:    c.Config.Model,
 		Protocol: c.Config.Protocol,
 	}
-	req, _, _, err := NewOpenAIChatRequest(context.Background(), cfg, interfaceMessages(msgs), OpenAIChatRequestOptions{Stream: false})
+	req, data, _, err := NewOpenAIChatRequest(context.Background(), cfg, interfaceMessages(msgs), OpenAIChatRequestOptions{Stream: false})
 	if err != nil {
 		return "", fmt.Errorf("create request: %w", err)
 	}
 
-	resp, err := c.HTTPClient.Do(req)
+	resp, err := DoWithGzipFallback(c.HTTPClient, req, data)
 	if err != nil {
 		return "", fmt.Errorf("HTTP request: %w", err)
 	}

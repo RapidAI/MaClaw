@@ -113,12 +113,16 @@ func NewIMMessageHandlerStandalone(cfg StandaloneConfig) *IMMessageHandler {
 			Timeout:   30 * time.Second,
 			KeepAlive: 30 * time.Second,
 		}).DialContext,
+		ForceAttemptHTTP2:     true,
 		TLSHandshakeTimeout:   15 * time.Second,
+		ExpectContinueTimeout: time.Second,
 		ResponseHeaderTimeout: timeout,
 		MaxIdleConns:          100,
-		MaxIdleConnsPerHost:   20,
-		MaxConnsPerHost:       20,
+		MaxIdleConnsPerHost:   32,
+		MaxConnsPerHost:       32,
 		IdleConnTimeout:       90 * time.Second,
+		ReadBufferSize:        64 << 10,
+		WriteBufferSize:       64 << 10,
 		DisableCompression:    true,
 	}
 

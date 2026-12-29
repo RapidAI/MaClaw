@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"net/http"
 	"strings"
 	"time"
 
@@ -197,9 +196,8 @@ func (h *IMMessageHandler) LLMClassify(ctx context.Context, req LLMClassifyReque
 	// NOTE: this is the doLLMRequestStream path (pending-reply-fast), not the
 	// doSimpleLLMRequest detachable path — P0-3 detached reads do not apply
 	// here, so a client-level Timeout is correct and intentionally retained.
-	client := &http.Client{
-		Timeout: time.Duration(req.TimeoutSec) * time.Second,
-	}
+	client := llm.NewSharedHTTPClient()
+	client.Timeout = time.Duration(req.TimeoutSec) * time.Second
 
 	startedAt := time.Now()
 	metrics := &llmStreamMetrics{}

@@ -8033,7 +8033,7 @@ func doResponsesRequestWithTools(ctx context.Context, cfg corelib.MaclawLLMConfi
 func doResponsesRequestWithToolsOnce(ctx context.Context, cfg corelib.MaclawLLMConfig, conversation []interface{}, tools []map[string]interface{}, policy ToolSurfaceInvocationPolicy, httpClient *http.Client) (*llm.Response, error) {
 	httpClient = llm.HTTPClientForRequestContext(ctx, httpClient)
 	choice, parallel := toolSurfacePolicyRequestOptions(policy)
-	req, _, endpoint, err := llm.NewResponsesAPIRequest(ctx, cfg, conversation, llm.ResponsesAPIRequestOptions{
+	req, data, endpoint, err := llm.NewResponsesAPIRequest(ctx, cfg, conversation, llm.ResponsesAPIRequestOptions{
 		Stream:                  false,
 		Tools:                   tools,
 		ExplicitToolReplacement: true,
@@ -8045,7 +8045,7 @@ func doResponsesRequestWithToolsOnce(ctx context.Context, cfg corelib.MaclawLLMC
 	}
 	log.Printf("[agent-loop] POST %s model=%s configured_model=%s protocol=%s wire_api=%s (stream=false)", endpoint, cfg.UpstreamModel(), cfg.Model, cfg.Protocol, cfg.WireAPI)
 
-	resp, err := httpClient.Do(req)
+	resp, err := llm.DoWithGzipFallback(httpClient, req, data)
 	if err != nil {
 		return nil, err
 	}

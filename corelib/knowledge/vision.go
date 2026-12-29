@@ -253,7 +253,7 @@ func (v *VisionDescriber) callVisionAPI(ctx context.Context, imageBase64, mimeTy
 		return "", fmt.Errorf("create request: %w", err)
 	}
 
-	resp, err := v.client.Do(req)
+	resp, err := llm.DoWithGzipFallback(v.client, req, bodyBytes)
 	if err != nil {
 		return "", fmt.Errorf("vision API call: %w", err)
 	}

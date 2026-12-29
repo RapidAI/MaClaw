@@ -3,11 +3,14 @@ package llmservice
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -98,6 +101,7 @@ type MaClawProviderClient struct {
 	failureCount       int
 	lastFailureAt      time.Time
 	refreshCredentials func() (hubID, hubSecret string) // lazy refresh after registration
+	requestGzipTargets sync.Map                        // normalized HubCenter URL -> struct{}
 	stopCh             chan struct{}
 	closeOnce          sync.Once
 }
@@ -169,7 +173,11 @@ func NewMaClawProviderClient(cfg MaClawProviderConfig) *MaClawProviderClient {
 			timeout = 300 // enforce minimum
 		}
 	}
-	client := &http.Client{Timeout: time.Duration(timeout) * time.Second}
+	transport := newOfficialHubCenterTransport(defaultOfficialResponseHeaderTimeout)
+	client := &http.Client{
+		Timeout:   time.Duration(timeout) * time.Second,
+		Transport: transport,
+	}
 	c := &MaClawProviderClient{
 		Config:        cfg,
 		HTTPClient:    client,
@@ -197,7 +205,26 @@ func (c *MaClawProviderClient) Close() error {
 	if c == nil {
 		return nil
 	}
-	c.closeOnce.Do(func() { close(c.stopCh) })
+	c.closeOnce.Do(func() {
+		close(c.stopCh)
+		c.mu.RLock()
+		httpClient := c.HTTPClient
+		c.mu.RUnlock()
+		if httpClient != nil {
+			if transport, ok := httpClient.Transport.(*http.Transport); ok && transport != nil && transport != defaultOfficialHubCenterTransport {
+				if derived, loaded := officialStreamTransportCache.LoadAndDelete(transport); loaded {
+					if dt, ok := derived.(*http.Transport); ok && dt != nil {
+						dt.CloseIdleConnections()
+					}
+				}
+				if derived, loaded := officialNonStreamTransportCache.LoadAndDelete(transport); loaded {
+					if dt, ok := derived.(*http.Transport); ok && dt != nil {
+						dt.CloseIdleConnections()
+					}
+				}
+			}
+		}
+	})
 	return nil
 }
 
@@ -312,7 +339,16 @@ func (c *MaClawProviderClient) UpdateTimeout(timeoutSec int) {
 	}
 	c.mu.Lock()
 	c.Config.TimeoutSec = timeoutSec
-	c.HTTPClient = &http.Client{Timeout: time.Duration(timeoutSec) * time.Second}
+	var transport http.RoundTripper
+	if c.HTTPClient != nil && c.HTTPClient.Transport != nil {
+		transport = c.HTTPClient.Transport
+	} else {
+		transport = newOfficialHubCenterTransport(defaultOfficialResponseHeaderTimeout)
+	}
+	c.HTTPClient = &http.Client{
+		Timeout:   time.Duration(timeoutSec) * time.Second,
+		Transport: transport,
+	}
 	c.mu.Unlock()
 }
 
@@ -370,6 +406,35 @@ type OfficialPricingQuote struct {
 	CapabilityMultiplier float64                      `json:"capability_multiplier,omitempty"`
 	ExpiresAt            time.Time                    `json:"expires_at"`
 	targetURL            string
+	bodyReuse            bool
+	quotedDigest         string
+	quotedBody           []byte
+}
+
+// QuotedBody returns the exact JSON payload bytes that produced this quote.
+func (q OfficialPricingQuote) QuotedBody() []byte {
+	return q.quotedBody
+}
+
+func (q OfficialPricingQuote) canReuseBodyFor(body []byte) (string, bool) {
+	if !q.bodyReuse || q.quotedDigest == "" || len(body) == 0 {
+		return "", false
+	}
+	if len(q.quotedBody) > 0 {
+		if len(q.quotedBody) == len(body) && bytes.Equal(q.quotedBody, body) {
+			return q.quotedDigest, true
+		}
+		return "", false
+	}
+	if officialBodyDigest(body) == q.quotedDigest {
+		return q.quotedDigest, true
+	}
+	return "", false
+}
+
+func officialBodyDigest(body []byte) string {
+	sum := sha256.Sum256(body)
+	return hex.EncodeToString(sum[:])
 }
 
 // OfficialBillingAttempt is HubCenter's authenticated reconciliation response.
@@ -670,7 +735,7 @@ func (c *MaClawProviderClient) ForwardDetailedWithQuote(ctx context.Context, quo
 	if hubID == "" || token == "" {
 		return OfficialForwardResult{NoUpstreamDispatch: true}, fmt.Errorf("maclaw official provider: hub not registered to HubCenter yet")
 	}
-	result, err := c.forwardToWithQuote(ctx, c.httpClient(), quote.targetURL, body, hubID, token, tenantID, quote.Token, serviceGroupIDs...)
+	result, err := c.forwardToWithQuote(ctx, c.httpClient(), quote.targetURL, body, hubID, token, tenantID, quote, serviceGroupIDs...)
 	if err == nil && hubCenterGatewayTimeout(result.StatusCode, result.Body) {
 		// The quote digest covers the original body, so this path cannot turn
 		// the call into SSE. Drop the quote and let the unquoted forward speak
@@ -850,17 +915,93 @@ func hubCenterAllProvidersFailed(responseBody []byte) bool {
 	return strings.Contains(msg, "all providers failed") || strings.Contains(msg, "all stream providers failed")
 }
 
+func (c *MaClawProviderClient) observeTargetRequestEncoding(targetURL string, resp *http.Response) {
+	if c == nil || resp == nil || !llmpool.HeaderSupportsGzipRequestEncoding(resp.Header) {
+		return
+	}
+	if key := normalizeHubCenterURLOne(targetURL); key != "" {
+		c.requestGzipTargets.Store(key, struct{}{})
+	}
+}
+
+func (c *MaClawProviderClient) invalidateTargetRequestEncoding(targetURL string) {
+	if c == nil {
+		return
+	}
+	if key := normalizeHubCenterURLOne(targetURL); key != "" {
+		c.requestGzipTargets.Delete(key)
+	}
+}
+
+func (c *MaClawProviderClient) prepareTargetRequestBody(targetURL string, rawBody []byte) ([]byte, bool) {
+	if c == nil || len(rawBody) == 0 {
+		return rawBody, false
+	}
+	key := normalizeHubCenterURLOne(targetURL)
+	if key == "" {
+		return rawBody, false
+	}
+	if _, ok := c.requestGzipTargets.Load(key); !ok {
+		return rawBody, false
+	}
+	return llmpool.CompressRequestBodyGzip(rawBody)
+}
+
+func (c *MaClawProviderClient) doTargetRequestWithGzipFallback(httpClient *http.Client, targetURL string, req *http.Request, rawBody []byte) (*http.Response, error) {
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	c.observeTargetRequestEncoding(targetURL, resp)
+	if len(rawBody) > 0 &&
+		strings.EqualFold(req.Header.Get("Content-Encoding"), "gzip") &&
+		(resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnsupportedMediaType) &&
+		!llmpool.HeaderSupportsGzipRequestEncoding(resp.Header) {
+		if resp.Body != nil {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			_ = resp.Body.Close()
+		}
+		c.invalidateTargetRequestEncoding(targetURL)
+		retryReq := req.Clone(req.Context())
+		retryReq.Header = req.Header.Clone()
+		retryReq.Header.Del("Content-Encoding")
+		retryReq.Body = io.NopCloser(bytes.NewReader(rawBody))
+		retryReq.ContentLength = int64(len(rawBody))
+		retryReq.GetBody = func() (io.ReadCloser, error) {
+			return io.NopCloser(bytes.NewReader(rawBody)), nil
+		}
+		resp, err = httpClient.Do(retryReq)
+		if err != nil {
+			return nil, err
+		}
+		c.observeTargetRequestEncoding(targetURL, resp)
+	}
+	return resp, nil
+}
+
+func isQuoteBodyRequiredResponse(resp *http.Response) bool {
+	return resp != nil &&
+		resp.StatusCode == http.StatusPreconditionFailed &&
+		strings.TrimSpace(resp.Header.Get(llmpool.QuoteBodyRequiredHeader)) == "1"
+}
+
 func (c *MaClawProviderClient) forwardTo(ctx context.Context, httpClient *http.Client, targetURL string, body []byte, hubID, token, tenantID string, serviceGroupIDs ...string) (OfficialForwardResult, error) {
 	endpoint := strings.TrimRight(targetURL, "/") + "/api/llm/v1/chat/completions"
 	// Unquoted official calls speak SSE so HubCenter can emit headers and
 	// heartbeats before the model finishes. Hub folds the stream back into
 	// the JSON document the desktop already expects. Quoted calls stay on
 	// forwardToWithQuote and must not change the body.
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(officialStreamBody(body)))
+	rawBody := officialStreamBody(body)
+	wireBody, gzipped := c.prepareTargetRequestBody(targetURL, rawBody)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(wireBody))
 	if err != nil {
 		return OfficialForwardResult{}, fmt.Errorf("maclaw official: create request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if gzipped {
+		req.Header.Set("Content-Encoding", "gzip")
+	}
+	req.Header.Set("Accept-Encoding", "identity")
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("X-Hub-ID", hubID)
 	req.Header.Set("X-Tenant-ID", tenantID)
@@ -868,7 +1009,7 @@ func (c *MaClawProviderClient) forwardTo(ctx context.Context, httpClient *http.C
 		req.Header.Set("X-MaClaw-Service-Group-ID", serviceGroupID)
 	}
 	applyOfficialForwardMeta(req, ctx)
-	resp, err := streamHTTPClientFrom(httpClient).Do(req)
+	resp, err := c.doTargetRequestWithGzipFallback(streamHTTPClientFrom(httpClient), targetURL, req, rawBody)
 	if err != nil {
 		return OfficialForwardResult{}, fmt.Errorf("maclaw official: forward failed: %w", err)
 	}
@@ -902,24 +1043,65 @@ func (c *MaClawProviderClient) forwardTo(ctx context.Context, httpClient *http.C
 	}, nil
 }
 
-func (c *MaClawProviderClient) forwardToWithQuote(ctx context.Context, httpClient *http.Client, targetURL string, body []byte, hubID, token, tenantID, quoteToken string, serviceGroupIDs ...string) (OfficialForwardResult, error) {
+func (c *MaClawProviderClient) forwardToWithQuote(ctx context.Context, httpClient *http.Client, targetURL string, body []byte, hubID, token, tenantID string, quote OfficialPricingQuote, serviceGroupIDs ...string) (OfficialForwardResult, error) {
 	endpoint := strings.TrimRight(targetURL, "/") + "/api/llm/v1/chat/completions"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
-	if err != nil {
-		return OfficialForwardResult{NoUpstreamDispatch: true}, fmt.Errorf("maclaw official: create quoted request: %w", err)
+	nonStreamClient := nonStreamHTTPClientFrom(httpClient)
+	send := func(reuseBody bool, digest string) (*http.Response, bool, error) {
+		var (
+			req     *http.Request
+			err     error
+			rawBody []byte
+		)
+		if reuseBody {
+			req, err = http.NewRequestWithContext(ctx, http.MethodPost, endpoint, nil)
+		} else {
+			rawBody = body
+			wireBody, gzipped := c.prepareTargetRequestBody(targetURL, rawBody)
+			req, err = http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(wireBody))
+			if err == nil && gzipped {
+				req.Header.Set("Content-Encoding", "gzip")
+			}
+		}
+		if err != nil {
+			return nil, true, err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("X-Hub-ID", hubID)
+		req.Header.Set("X-Tenant-ID", tenantID)
+		req.Header.Set(llmpool.PricingQuoteHeader, quote.Token)
+		if reuseBody {
+			req.Header.Set(llmpool.QuoteBodyReuseHeader, "1")
+			req.Header.Set(llmpool.RequestDigestHeader, digest)
+		}
+		if serviceGroupID := firstNonEmptyServiceGroupID(serviceGroupIDs); serviceGroupID != "" {
+			req.Header.Set("X-MaClaw-Service-Group-ID", serviceGroupID)
+		}
+		applyOfficialForwardMeta(req, ctx)
+		resp, doErr := c.doTargetRequestWithGzipFallback(nonStreamClient, targetURL, req, rawBody)
+		return resp, false, doErr
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("X-Hub-ID", hubID)
-	req.Header.Set("X-Tenant-ID", tenantID)
-	req.Header.Set(llmpool.PricingQuoteHeader, quoteToken)
-	if serviceGroupID := firstNonEmptyServiceGroupID(serviceGroupIDs); serviceGroupID != "" {
-		req.Header.Set("X-MaClaw-Service-Group-ID", serviceGroupID)
-	}
-	applyOfficialForwardMeta(req, ctx)
-	resp, err := httpClient.Do(req)
+
+	digest, reuseBody := quote.canReuseBodyFor(body)
+	resp, createFailed, err := send(reuseBody, digest)
 	if err != nil {
+		if createFailed {
+			return OfficialForwardResult{NoUpstreamDispatch: true}, fmt.Errorf("maclaw official: create quoted request: %w", err)
+		}
 		return OfficialForwardResult{}, fmt.Errorf("maclaw official: quoted forward failed: %w", err)
+	}
+	if reuseBody && isQuoteBodyRequiredResponse(resp) {
+		if resp.Body != nil {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			_ = resp.Body.Close()
+		}
+		resp, createFailed, err = send(false, "")
+		if err != nil {
+			if createFailed {
+				return OfficialForwardResult{NoUpstreamDispatch: true}, fmt.Errorf("maclaw official: create quoted request: %w", err)
+			}
+			return OfficialForwardResult{}, fmt.Errorf("maclaw official: quoted forward failed: %w", err)
+		}
 	}
 	defer resp.Body.Close()
 	respBody, readErr := io.ReadAll(resp.Body)
@@ -933,11 +1115,15 @@ func (c *MaClawProviderClient) forwardToWithQuote(ctx context.Context, httpClien
 
 func (c *MaClawProviderClient) quoteTo(ctx context.Context, httpClient *http.Client, targetURL string, body []byte, hubID, token, tenantID string, serviceGroupIDs ...string) (OfficialPricingQuote, int, error) {
 	endpoint := strings.TrimRight(targetURL, "/") + "/api/llm/v1/quotes"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	wireBody, gzipped := c.prepareTargetRequestBody(targetURL, body)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(wireBody))
 	if err != nil {
 		return OfficialPricingQuote{}, 0, fmt.Errorf("maclaw official: create quote request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if gzipped {
+		req.Header.Set("Content-Encoding", "gzip")
+	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("X-Hub-ID", hubID)
 	req.Header.Set("X-Tenant-ID", tenantID)
@@ -945,7 +1131,7 @@ func (c *MaClawProviderClient) quoteTo(ctx context.Context, httpClient *http.Cli
 		req.Header.Set("X-MaClaw-Service-Group-ID", serviceGroupID)
 	}
 	applyOfficialForwardMeta(req, ctx)
-	resp, err := httpClient.Do(req)
+	resp, err := c.doTargetRequestWithGzipFallback(httpClient, targetURL, req, body)
 	if err != nil {
 		return OfficialPricingQuote{}, 0, fmt.Errorf("maclaw official: quote request failed: %w", err)
 	}
@@ -972,7 +1158,27 @@ func (c *MaClawProviderClient) quoteTo(ctx context.Context, httpClient *http.Cli
 	if strings.TrimSpace(payload.Token) == "" || strings.TrimSpace(payload.Quote.ProviderID) == "" || payload.Quote.ExpiresAt.IsZero() {
 		return OfficialPricingQuote{}, resp.StatusCode, fmt.Errorf("maclaw official: malformed quote response")
 	}
-	return OfficialPricingQuote{Token: payload.Token, ProviderID: payload.Quote.ProviderID, UpstreamModel: payload.Quote.UpstreamModel, ServiceGroupID: strings.TrimSpace(payload.Quote.ServiceGroupID), Pricing: payload.Quote.Pricing, PricingSource: payload.Quote.PricingSource, ProviderMultiplier: llmpool.NormalizeCreditMultiplier(payload.Quote.ProviderMultiplier), CapabilityMultiplier: payload.Quote.CapabilityMultiplier, ExpiresAt: payload.Quote.ExpiresAt}, resp.StatusCode, nil
+	bodyReuse := strings.TrimSpace(resp.Header.Get(llmpool.QuoteBodyReuseHeader)) == "1"
+	var digest string
+	var quotedBody []byte
+	if bodyReuse && len(body) > 0 {
+		digest = officialBodyDigest(body)
+		quotedBody = body
+	}
+	return OfficialPricingQuote{
+		Token:                payload.Token,
+		ProviderID:           payload.Quote.ProviderID,
+		UpstreamModel:        payload.Quote.UpstreamModel,
+		ServiceGroupID:       strings.TrimSpace(payload.Quote.ServiceGroupID),
+		Pricing:              payload.Quote.Pricing,
+		PricingSource:        payload.Quote.PricingSource,
+		ProviderMultiplier:   llmpool.NormalizeCreditMultiplier(payload.Quote.ProviderMultiplier),
+		CapabilityMultiplier: payload.Quote.CapabilityMultiplier,
+		ExpiresAt:            payload.Quote.ExpiresAt,
+		bodyReuse:            bodyReuse,
+		quotedDigest:         digest,
+		quotedBody:           quotedBody,
+	}, resp.StatusCode, nil
 }
 
 func mergeOfficialBillingTrailers(header, trailer http.Header) http.Header {
@@ -1940,7 +2146,7 @@ func (c *MaClawProviderClient) ForwardStreamWithQuote(ctx context.Context, quote
 	if hubID == "" || token == "" {
 		return nil, fmt.Errorf("maclaw official provider: hub not registered to HubCenter yet")
 	}
-	resp, err := c.forwardStreamToWithQuote(ctx, streamHTTPClientFrom(c.httpClient()), quote.targetURL, body, hubID, token, tenantID, quote.Token, serviceGroupIDs...)
+	resp, err := c.forwardStreamToWithQuote(ctx, streamHTTPClientFrom(c.httpClient()), quote.targetURL, body, hubID, token, tenantID, quote, serviceGroupIDs...)
 	if err != nil {
 		if !requestCanceled(ctx, err) {
 			c.markOwnerPoolUnhealthy(quote.targetURL)
@@ -1974,11 +2180,16 @@ func (c *MaClawProviderClient) ForwardStreamWithQuote(ctx context.Context, quote
 
 func (c *MaClawProviderClient) forwardStreamTo(ctx context.Context, httpClient *http.Client, targetURL string, body []byte, hubID, token, tenantID string, serviceGroupIDs ...string) (*http.Response, error) {
 	endpoint := strings.TrimRight(targetURL, "/") + "/api/llm/v1/chat/completions"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	wireBody, gzipped := c.prepareTargetRequestBody(targetURL, body)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(wireBody))
 	if err != nil {
 		return nil, fmt.Errorf("maclaw official: create stream request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if gzipped {
+		req.Header.Set("Content-Encoding", "gzip")
+	}
+	req.Header.Set("Accept-Encoding", "identity")
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("X-Hub-ID", hubID)
 	req.Header.Set("X-Tenant-ID", tenantID)
@@ -1986,31 +2197,66 @@ func (c *MaClawProviderClient) forwardStreamTo(ctx context.Context, httpClient *
 		req.Header.Set("X-MaClaw-Service-Group-ID", serviceGroupID)
 	}
 	applyOfficialForwardMeta(req, ctx)
-	resp, err := httpClient.Do(req)
+	resp, err := c.doTargetRequestWithGzipFallback(httpClient, targetURL, req, body)
 	if err != nil {
 		return nil, fmt.Errorf("maclaw official: stream forward failed: %w", err)
 	}
 	return resp, nil
 }
 
-func (c *MaClawProviderClient) forwardStreamToWithQuote(ctx context.Context, httpClient *http.Client, targetURL string, body []byte, hubID, token, tenantID, quoteToken string, serviceGroupIDs ...string) (*http.Response, error) {
+func (c *MaClawProviderClient) forwardStreamToWithQuote(ctx context.Context, httpClient *http.Client, targetURL string, body []byte, hubID, token, tenantID string, quote OfficialPricingQuote, serviceGroupIDs ...string) (*http.Response, error) {
 	endpoint := strings.TrimRight(targetURL, "/") + "/api/llm/v1/chat/completions"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
-	if err != nil {
-		return nil, fmt.Errorf("maclaw official: create quoted stream request: %w", err)
+	send := func(reuseBody bool, digest string) (*http.Response, error) {
+		var (
+			req     *http.Request
+			err     error
+			rawBody []byte
+		)
+		if reuseBody {
+			req, err = http.NewRequestWithContext(ctx, http.MethodPost, endpoint, nil)
+		} else {
+			rawBody = body
+			wireBody, gzipped := c.prepareTargetRequestBody(targetURL, rawBody)
+			req, err = http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(wireBody))
+			if err == nil && gzipped {
+				req.Header.Set("Content-Encoding", "gzip")
+			}
+		}
+		if err != nil {
+			return nil, fmt.Errorf("maclaw official: create quoted stream request: %w", err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept-Encoding", "identity")
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("X-Hub-ID", hubID)
+		req.Header.Set("X-Tenant-ID", tenantID)
+		req.Header.Set(llmpool.PricingQuoteHeader, quote.Token)
+		if reuseBody {
+			req.Header.Set(llmpool.QuoteBodyReuseHeader, "1")
+			req.Header.Set(llmpool.RequestDigestHeader, digest)
+		}
+		if serviceGroupID := firstNonEmptyServiceGroupID(serviceGroupIDs); serviceGroupID != "" {
+			req.Header.Set("X-MaClaw-Service-Group-ID", serviceGroupID)
+		}
+		applyOfficialForwardMeta(req, ctx)
+		resp, err := c.doTargetRequestWithGzipFallback(httpClient, targetURL, req, rawBody)
+		if err != nil {
+			return nil, fmt.Errorf("maclaw official: quoted stream forward failed: %w", err)
+		}
+		return resp, nil
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("X-Hub-ID", hubID)
-	req.Header.Set("X-Tenant-ID", tenantID)
-	req.Header.Set(llmpool.PricingQuoteHeader, quoteToken)
-	if serviceGroupID := firstNonEmptyServiceGroupID(serviceGroupIDs); serviceGroupID != "" {
-		req.Header.Set("X-MaClaw-Service-Group-ID", serviceGroupID)
-	}
-	applyOfficialForwardMeta(req, ctx)
-	resp, err := httpClient.Do(req)
+
+	digest, reuseBody := quote.canReuseBodyFor(body)
+	resp, err := send(reuseBody, digest)
 	if err != nil {
-		return nil, fmt.Errorf("maclaw official: quoted stream forward failed: %w", err)
+		return nil, err
+	}
+	if reuseBody && isQuoteBodyRequiredResponse(resp) {
+		if resp.Body != nil {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			_ = resp.Body.Close()
+		}
+		return send(false, "")
 	}
 	return resp, nil
 }
@@ -2055,16 +2301,56 @@ func firstNonEmptyServiceGroupID(ids []string) string {
 	return ""
 }
 
+const defaultOfficialResponseHeaderTimeout = 120 * time.Second
+
+// defaultOfficialHubCenterTransport is shared by fallback clients when no
+// custom transport is attached, avoiding per-request Transport.Clone() calls
+// that would destroy TCP/TLS/HTTP2 connection pooling.
+var defaultOfficialHubCenterTransport = newOfficialHubCenterTransport(defaultOfficialResponseHeaderTimeout)
+
+// officialStreamTransportCache caches cloned *http.Transport instances derived
+// from caller-supplied transports that lacked a ResponseHeaderTimeout, so
+// repeated streaming calls reuse pooled connections instead of cloning per call.
+var officialStreamTransportCache sync.Map // map[*http.Transport]*http.Transport
+
+// officialNonStreamTransportCache caches cloned *http.Transport instances with
+// ResponseHeaderTimeout cleared for non-streaming quoted completions, so slow
+// reasoning models (e.g. 120s-600s before HTTP headers) are bounded by
+// http.Client.Timeout rather than the 120s streaming header timeout.
+var officialNonStreamTransportCache sync.Map // map[*http.Transport]*http.Transport
+
+func newOfficialHubCenterTransport(responseHeaderTimeout time.Duration) *http.Transport {
+	if responseHeaderTimeout <= 0 {
+		responseHeaderTimeout = defaultOfficialResponseHeaderTimeout
+	}
+	return &http.Transport{
+		Proxy: http.ProxyFromEnvironment,
+		DialContext: (&net.Dialer{
+			Timeout:   10 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          256,
+		MaxIdleConnsPerHost:   64,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: time.Second,
+		ResponseHeaderTimeout: responseHeaderTimeout,
+		ReadBufferSize:        64 << 10,
+		WriteBufferSize:       64 << 10,
+	}
+}
+
 func (c *MaClawProviderClient) httpClient() *http.Client {
 	if c == nil {
-		return &http.Client{Timeout: 600 * time.Second}
+		return &http.Client{Timeout: 600 * time.Second, Transport: defaultOfficialHubCenterTransport}
 	}
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	if c.HTTPClient != nil {
 		return c.HTTPClient
 	}
-	return &http.Client{Timeout: 600 * time.Second}
+	return &http.Client{Timeout: 600 * time.Second, Transport: defaultOfficialHubCenterTransport}
 }
 
 func (c *MaClawProviderClient) adminHTTPClient() *http.Client {
@@ -2073,25 +2359,17 @@ func (c *MaClawProviderClient) adminHTTPClient() *http.Client {
 	if timeout <= 0 {
 		timeout = 10 * time.Second
 	}
-	client := &http.Client{Timeout: timeout}
-	if base != nil {
+	client := &http.Client{Timeout: timeout, Transport: defaultOfficialHubCenterTransport}
+	if base != nil && base.Transport != nil {
 		client.Transport = base.Transport
 	}
 	return client
 }
 
 func (c *MaClawProviderClient) streamHTTPClient() *http.Client {
-	timeout := 600 * time.Second
-	if c != nil {
-		c.mu.RLock()
-		if c.Config.TimeoutSec >= 300 {
-			timeout = time.Duration(c.Config.TimeoutSec) * time.Second
-		}
-		c.mu.RUnlock()
-	}
 	base := c.httpClient()
 	if c == nil || base == nil {
-		return &http.Client{Transport: defaultStreamTransport(timeout)}
+		return &http.Client{Transport: defaultOfficialHubCenterTransport}
 	}
 	return streamHTTPClientFrom(base)
 }
@@ -2099,36 +2377,57 @@ func (c *MaClawProviderClient) streamHTTPClient() *http.Client {
 func streamHTTPClientFrom(base *http.Client) *http.Client {
 	// Streaming must never use a full-request Timeout (it would kill long SSE
 	// responses). Always bound ResponseHeaderTimeout so hung upstreams fail fast.
-	const defaultHeaderTimeout = 120 * time.Second
 	if base == nil {
-		return &http.Client{Transport: defaultStreamTransport(defaultHeaderTimeout)}
+		return &http.Client{Transport: defaultOfficialHubCenterTransport}
 	}
 	client := *base
 	client.Timeout = 0
 	if client.Transport == nil {
-		// Unbounded base client (Timeout==0, Transport==nil): apply a safe header wait.
-		client.Transport = defaultStreamTransport(defaultHeaderTimeout)
+		// Unbounded base client (Timeout==0, Transport==nil): reuse the shared
+		// pooled stream transport without mutating base.Transport.
+		client.Transport = defaultOfficialHubCenterTransport
 		return &client
 	}
-	// Preserve a custom transport when present, but still enforce a header timeout.
-	if transport, ok := client.Transport.(*http.Transport); ok {
-		clone := transport.Clone()
-		if clone.ResponseHeaderTimeout <= 0 {
-			clone.ResponseHeaderTimeout = defaultHeaderTimeout
+	// Preserve a custom transport when present, and reuse it directly when it
+	// already bounds ResponseHeaderTimeout (the default for MaClawProviderClient)
+	// so quotes, auth queries, and streams share one warm HTTP/2 connection pool.
+	if transport, ok := client.Transport.(*http.Transport); ok && transport != nil {
+		if transport.ResponseHeaderTimeout > 0 {
+			return &client
 		}
-		client.Transport = clone
+		if cached, ok := officialStreamTransportCache.Load(transport); ok {
+			client.Transport = cached.(*http.Transport)
+			return &client
+		}
+		clone := transport.Clone()
+		clone.ResponseHeaderTimeout = defaultOfficialResponseHeaderTimeout
+		actual, _ := officialStreamTransportCache.LoadOrStore(transport, clone)
+		client.Transport = actual.(*http.Transport)
 	}
 	return &client
 }
 
-func defaultStreamTransport(responseHeaderTimeout time.Duration) http.RoundTripper {
-	transport, ok := http.DefaultTransport.(*http.Transport)
-	if !ok {
-		return http.DefaultTransport
+func nonStreamHTTPClientFrom(base *http.Client) *http.Client {
+	if base == nil {
+		return &http.Client{Timeout: 600 * time.Second, Transport: defaultOfficialHubCenterTransport}
+	}
+	transport, ok := base.Transport.(*http.Transport)
+	if !ok || transport == nil || transport.ResponseHeaderTimeout <= 0 {
+		return base
+	}
+	if base.Timeout > 0 && transport.ResponseHeaderTimeout >= base.Timeout {
+		return base
+	}
+	client := *base
+	if cached, ok := officialNonStreamTransportCache.Load(transport); ok {
+		client.Transport = cached.(*http.Transport)
+		return &client
 	}
 	clone := transport.Clone()
-	clone.ResponseHeaderTimeout = responseHeaderTimeout
-	return clone
+	clone.ResponseHeaderTimeout = 0
+	actual, _ := officialNonStreamTransportCache.LoadOrStore(transport, clone)
+	client.Transport = actual.(*http.Transport)
+	return &client
 }
 
 // QueryAuthorization queries the tenant's LLM authorization status from HubCenter.
@@ -2190,6 +2489,7 @@ func (c *MaClawProviderClient) queryAuthorizationAt(ctx context.Context, httpCli
 	if err != nil {
 		return nil, err
 	}
+	c.observeTargetRequestEncoding(targetURL, resp)
 	defer resp.Body.Close()
 
 	body, err := io.ReadAll(resp.Body)

@@ -1172,6 +1172,7 @@ func removeLLMServiceGrantsByCardIDs(reg *llmservice.Registry, cardIDs []string)
 }
 func GetLLMServiceStatusHandler(identity *auth.IdentityService, system store.SystemSettingsRepository, securitySvc *security.SecurityService) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(llmpool.RequestEncodingHeader, "gzip")
 		principal, err := authenticateViewerRequest(r, identity)
 		if err != nil {
 			writeError(w, http.StatusUnauthorized, "UNAUTHORIZED", "Viewer authentication failed")
@@ -1212,6 +1213,7 @@ func GetLLMServiceStatusHandler(identity *auth.IdentityService, system store.Sys
 
 func GetLLMServiceAccountHandler(identity *auth.IdentityService, system store.SystemSettingsRepository, securitySvc *security.SecurityService) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(llmpool.RequestEncodingHeader, "gzip")
 		principal, err := authenticateViewerRequest(r, identity)
 		if err != nil {
 			writeError(w, http.StatusUnauthorized, "UNAUTHORIZED", "Viewer authentication failed")
@@ -1420,11 +1422,28 @@ func llmV1ModelObject(m llmservice.AuthorizedModel) map[string]any {
 	}
 }
 
+func readLLMEndpointBody(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
+	bodyBytes, err := llmpool.ReadHTTPRequestBody(r, 10<<20)
+	if err == nil {
+		return bodyBytes, true
+	}
+	switch {
+	case errors.Is(err, llmpool.ErrUnsupportedContentEncoding):
+		writeError(w, http.StatusUnsupportedMediaType, "UNSUPPORTED_CONTENT_ENCODING", err.Error())
+	case errors.Is(err, llmpool.ErrRequestBodyTooLarge):
+		writeError(w, http.StatusRequestEntityTooLarge, "REQUEST_BODY_TOO_LARGE", err.Error())
+	default:
+		writeError(w, http.StatusBadRequest, "INVALID_BODY", err.Error())
+	}
+	return nil, false
+}
+
 func LLMV1ChatCompletionsHandler(identity *auth.IdentityService, system store.SystemSettingsRepository, securitySvc *security.SecurityService, promptCacheSources ...any) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		startedAt := time.Now()
 		requestID := newLLMEndpointRequestID()
 		w.Header().Set("X-MaClaw-Request-ID", requestID)
+		w.Header().Set(llmpool.RequestEncodingHeader, "gzip")
 		principal, err := authenticateLLMEndpointRequest(r, identity, system)
 		if err != nil {
 			writeError(w, http.StatusUnauthorized, "UNAUTHORIZED", "Viewer authentication failed")
@@ -1455,9 +1474,8 @@ func LLMV1ChatCompletionsHandler(identity *auth.IdentityService, system store.Sy
 			return
 		}
 		defer downstreamSem.Release()
-		bodyBytes, err := io.ReadAll(io.LimitReader(r.Body, 10<<20))
-		if err != nil {
-			writeError(w, http.StatusBadRequest, "INVALID_BODY", err.Error())
+		bodyBytes, ok := readLLMEndpointBody(w, r)
+		if !ok {
 			return
 		}
 		var body map[string]any
@@ -1847,6 +1865,7 @@ func LLMV1ResponsesHandler(identity *auth.IdentityService, system store.SystemSe
 		startedAt := time.Now()
 		requestID := newLLMEndpointRequestID()
 		w.Header().Set("X-MaClaw-Request-ID", requestID)
+		w.Header().Set(llmpool.RequestEncodingHeader, "gzip")
 		var principal *auth.ViewerPrincipal
 		var err error
 		if forced := cloudAgentOwnerPrincipal(r); forced != nil {
@@ -1889,9 +1908,8 @@ func LLMV1ResponsesHandler(identity *auth.IdentityService, system store.SystemSe
 			return
 		}
 		defer downstreamSem.Release()
-		bodyBytes, err := io.ReadAll(io.LimitReader(r.Body, 10<<20))
-		if err != nil {
-			writeError(w, http.StatusBadRequest, "INVALID_BODY", err.Error())
+		bodyBytes, ok := readLLMEndpointBody(w, r)
+		if !ok {
 			return
 		}
 		clientIP := llmEndpointClientIP(r)
@@ -3122,7 +3140,7 @@ func writeOpenAIStreamResponse(w http.ResponseWriter, resp *http.Response, provi
 	if !ok {
 		return corelib.TokenUsageStat{}, false, fmt.Errorf("streaming not supported by response writer")
 	}
-	reader := bufio.NewReaderSize(resp.Body, 4096)
+	reader := bufio.NewReaderSize(resp.Body, 32*1024)
 	if !looksLikeOpenAIStream(resp, reader) {
 		return writeOpenAINonStreamAsStreamResponse(w, flusher, reader, resp.StatusCode, provider, model, externalModel, selectedModelDebug, tail)
 	}
@@ -3143,6 +3161,7 @@ func writeOpenAIStreamResponse(w http.ResponseWriter, resp *http.Response, provi
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	usage := corelib.TokenUsageStat{}
 	event := make([][]byte, 0, 4)
+	var eventBuf bytes.Buffer
 	flushEvent := func() error {
 		if len(event) == 0 {
 			return nil
@@ -3151,7 +3170,7 @@ func writeOpenAIStreamResponse(w http.ResponseWriter, resp *http.Response, provi
 			event = event[:0]
 			return nil
 		}
-		var eventBuf bytes.Buffer
+		eventBuf.Reset()
 		wrote := false
 		for _, line := range event {
 			if isSSECommentLine(line) {
@@ -3202,7 +3221,7 @@ func writeRawResponsesStreamResponse(w http.ResponseWriter, resp *http.Response,
 	if !ok {
 		return corelib.TokenUsageStat{}, false, fmt.Errorf("streaming not supported by response writer")
 	}
-	reader := bufio.NewReaderSize(resp.Body, 4096)
+	reader := bufio.NewReaderSize(resp.Body, 32*1024)
 	if !looksLikeOpenAIStream(resp, reader) {
 		body, err := io.ReadAll(io.LimitReader(reader, 32<<20))
 		if err != nil {
@@ -3234,6 +3253,7 @@ func writeRawResponsesStreamResponse(w http.ResponseWriter, resp *http.Response,
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	usage := corelib.TokenUsageStat{}
 	event := make([][]byte, 0, 4)
+	var eventBuf bytes.Buffer
 	flushEvent := func() error {
 		if len(event) == 0 {
 			return nil
@@ -3242,7 +3262,7 @@ func writeRawResponsesStreamResponse(w http.ResponseWriter, resp *http.Response,
 			event = event[:0]
 			return nil
 		}
-		var eventBuf bytes.Buffer
+		eventBuf.Reset()
 		for _, line := range event {
 			if isSSECommentLine(line) {
 				continue
@@ -3292,7 +3312,7 @@ func writeOpenAIChatAsResponsesStreamResponse(rw http.ResponseWriter, resp *http
 	if !ok {
 		return corelib.TokenUsageStat{}, false, fmt.Errorf("streaming not supported by response writer")
 	}
-	reader := bufio.NewReaderSize(resp.Body, 4096)
+	reader := bufio.NewReaderSize(resp.Body, 32*1024)
 	if !looksLikeOpenAIStream(resp, reader) {
 		return writeOpenAIChatNonStreamAsResponsesStreamResponse(rw, flusher, reader, resp.StatusCode, provider, model, responseModel, selectedModelDebug)
 	}

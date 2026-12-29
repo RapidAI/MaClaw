@@ -100,12 +100,12 @@ func DoResponsesAPIRequestStreamWithOptions(
 	defer cancelRoute()
 	reqCtx, cancelReq, markHeaders, headerDeadline := streamingRequestContext(routeCtx)
 	defer cancelReq()
-	req, _, endpoint, err := NewResponsesAPIRequest(reqCtx, cfg, messages, opts)
+	req, data, endpoint, err := NewResponsesAPIRequest(reqCtx, cfg, messages, opts)
 	if err != nil {
 		return nil, err
 	}
 
-	resp, err := client.Do(req)
+	resp, err := DoWithGzipFallback(client, req, data)
 	if err != nil {
 		return nil, normalizeStreamSetupError(headerDeadline, err)
 	}

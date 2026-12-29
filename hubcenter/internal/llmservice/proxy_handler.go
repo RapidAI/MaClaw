@@ -17,6 +17,33 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/llmpool"
 )
 
+func readProxyRequestBody(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
+	body, err := llmpool.ReadHTTPRequestBody(r, 10<<20) // 10MB limit
+	if err == nil {
+		return body, true
+	}
+	switch {
+	case errors.Is(err, llmpool.ErrUnsupportedContentEncoding):
+		writeJSONError(w, http.StatusUnsupportedMediaType, err.Error())
+	case errors.Is(err, llmpool.ErrRequestBodyTooLarge):
+		writeJSONError(w, http.StatusRequestEntityTooLarge, err.Error())
+	default:
+		writeJSONError(w, http.StatusBadRequest, "failed to read request body")
+	}
+	return nil, false
+}
+
+func shallowCloneBodyMap(src map[string]any) map[string]any {
+	if src == nil {
+		return nil
+	}
+	dst := make(map[string]any, len(src))
+	for k, v := range src {
+		dst[k] = v
+	}
+	return dst
+}
+
 // ProxyHandler returns an HTTP handler for the LLM proxy endpoint.
 // POST /api/llm/v1/chat/completions
 //
@@ -26,6 +53,7 @@ import (
 //   - X-Tenant-ID: tenant ID on the hub
 func ProxyHandler(cfg *ProxyConfig) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(llmpool.RequestEncodingHeader, "gzip")
 		if r.Method != http.MethodPost {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
@@ -38,31 +66,63 @@ func ProxyHandler(cfg *ProxyConfig) http.HandlerFunc {
 			return
 		}
 
-		// Read body
-		body, err := io.ReadAll(io.LimitReader(r.Body, 10<<20)) // 10MB limit
-		if err != nil {
-			writeJSONError(w, http.StatusBadRequest, "failed to read request body")
-			return
-		}
+		requestID := strings.TrimSpace(r.Header.Get("X-MaClaw-Request-ID"))
+		rawQuote := strings.TrimSpace(r.Header.Get(llmpool.PricingQuoteHeader))
+		reuseQuoteBody := rawQuote != "" && strings.TrimSpace(r.Header.Get(llmpool.QuoteBodyReuseHeader)) == "1"
+
+		var (
+			body         []byte
+			parsed       map[string]any
+			claimedQuote *ProxyQuote
+		)
 		defer r.Body.Close()
 
-		var parsed map[string]any
-		if err := json.Unmarshal(body, &parsed); err != nil {
-			writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
-			return
+		if reuseQuoteBody {
+			// Discard any empty/tiny body bytes so the HTTP/1.1 or HTTP/2 stream stays reusable.
+			_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, 4096))
+			if cfg == nil || cfg.Quotes == nil {
+				writeJSONError(w, http.StatusConflict, "pricing quote is invalid, expired, already used, or does not match this request")
+				return
+			}
+			digest := strings.TrimSpace(r.Header.Get(llmpool.RequestDigestHeader))
+			quote, rawBody, parsedBody, bodyMissing, ok := cfg.Quotes.ClaimReusingBody(rawQuote, hubID, tenantID, requestID, digest)
+			if bodyMissing {
+				w.Header().Set(llmpool.QuoteBodyRequiredHeader, "1")
+				writeJSONError(w, http.StatusPreconditionFailed, "quoted request body is no longer cached; resend with full request body")
+				return
+			}
+			if !ok {
+				writeJSONError(w, http.StatusConflict, "pricing quote is invalid, expired, already used, or does not match this request")
+				return
+			}
+			body = rawBody
+			parsed = parsedBody
+			claimedQuote = &quote
+		} else {
+			var ok bool
+			body, ok = readProxyRequestBody(w, r)
+			if !ok {
+				return
+			}
+			if err := json.Unmarshal(body, &parsed); err != nil {
+				writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
+				return
+			}
 		}
 
 		proxyReq := &ProxyRequest{
 			HubID:          hubID,
 			TenantID:       tenantID,
-			RequestID:      strings.TrimSpace(r.Header.Get("X-MaClaw-Request-ID")),
+			RequestID:      requestID,
 			ServiceGroupID: strings.TrimSpace(r.Header.Get("X-MaClaw-Service-Group-ID")),
 			Header:         r.Header.Clone(),
 			Body:           parsed,
 			RawBody:        body,
 			StartedAt:      time.Now(),
 		}
-		if rawQuote := strings.TrimSpace(r.Header.Get(llmpool.PricingQuoteHeader)); rawQuote != "" {
+		if claimedQuote != nil {
+			proxyReq.Quote = claimedQuote
+		} else if rawQuote != "" {
 			quote, ok := proxyQuoteFromRequest(cfg, rawQuote, proxyReq)
 			if !ok {
 				writeJSONError(w, http.StatusConflict, "pricing quote is invalid, expired, already used, or does not match this request")
@@ -131,6 +191,7 @@ func proxyQuoteClientModel(header http.Header, body map[string]any) string {
 // token to /chat/completions; a quote never authorizes a different request.
 func ProxyQuoteHandler(cfg *ProxyConfig) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(llmpool.RequestEncodingHeader, "gzip")
 		if r.Method != http.MethodPost {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
@@ -146,9 +207,9 @@ func ProxyQuoteHandler(cfg *ProxyConfig) http.HandlerFunc {
 			writeJSONError(w, http.StatusBadRequest, "X-Hub-ID, X-Tenant-ID, and X-MaClaw-Request-ID headers are required")
 			return
 		}
-		bodyBytes, err := io.ReadAll(io.LimitReader(r.Body, 10<<20))
-		if err != nil {
-			writeJSONError(w, http.StatusBadRequest, "failed to read request body")
+		defer r.Body.Close()
+		bodyBytes, ok := readProxyRequestBody(w, r)
+		if !ok {
 			return
 		}
 		var body map[string]any
@@ -156,6 +217,10 @@ func ProxyQuoteHandler(cfg *ProxyConfig) http.HandlerFunc {
 			writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
 			return
 		}
+		// Keep a clean top-level map copy before prepareProxyQuoteDispatch
+		// rewrites req.Body["model"], so /chat/completions can reuse the
+		// pre-parsed payload directly with zero second upload or unmarshal.
+		cachedBody := shallowCloneBodyMap(body)
 		req := &ProxyRequest{
 			HubID:          hubID,
 			TenantID:       tenantID,
@@ -201,6 +266,8 @@ func ProxyQuoteHandler(cfg *ProxyConfig) http.HandlerFunc {
 		}
 		quote, err := cfg.Quotes.Put(ProxyQuote{
 			RequestDigest:        proxyRequestDigest(bodyBytes),
+			cachedRawBody:        bodyBytes,
+			cachedBody:           cachedBody,
 			HubID:                hubID,
 			TenantID:             tenantID,
 			RequestID:            requestID,
@@ -218,6 +285,9 @@ func ProxyQuoteHandler(cfg *ProxyConfig) http.HandlerFunc {
 		if err != nil {
 			writeJSONError(w, http.StatusInternalServerError, err.Error())
 			return
+		}
+		if cfg.Quotes.HasCachedBody(quote.Token) {
+			w.Header().Set(llmpool.QuoteBodyReuseHeader, "1")
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(struct {
@@ -699,6 +769,7 @@ func isTimeWindowActive(a *TenantAuthorization, now time.Time) bool {
 // GET /api/llm/v1/authorization?hub_id=X&tenant_id=Y
 func AuthorizationQueryHandler(checker *AuthorizationChecker) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(llmpool.RequestEncodingHeader, "gzip")
 		hubID := strings.TrimSpace(r.URL.Query().Get("hub_id"))
 		tenantID := strings.TrimSpace(r.URL.Query().Get("tenant_id"))
 		if hubID == "" || tenantID == "" {
@@ -728,6 +799,7 @@ func AuthorizationBatchQueryHandler(checker *AuthorizationChecker) http.HandlerF
 	}
 
 	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(llmpool.RequestEncodingHeader, "gzip")
 		hubID := strings.TrimSpace(r.Header.Get("X-Hub-ID"))
 		if hubID == "" {
 			writeJSONError(w, http.StatusBadRequest, "X-Hub-ID header is required")

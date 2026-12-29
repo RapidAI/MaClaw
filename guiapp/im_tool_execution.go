@@ -465,7 +465,8 @@ func (h *IMMessageHandler) executeCodingWorkflowDelegateArgs(args map[string]int
 		httpClient = opts.Context.HTTPClient
 	}
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: time.Duration(corelib.DefaultLLMTimeoutSec) * time.Second}
+		httpClient = llm.NewSharedHTTPClient()
+		httpClient.Timeout = time.Duration(corelib.DefaultLLMTimeoutSec) * time.Second
 	}
 
 	log.Printf("[delegate-task] executing coding_workflow via CodingSubAgent user=%s project=%s request=%q", opts.UserID, projectPath, truncateRunes(request, 120))

@@ -37,6 +37,11 @@ const (
 	googleInteractionsSkipThoughtSignature = "skip_thought_signature_validator"
 )
 
+// BuildGoogleInteractionsEndpoint returns the :createPerUserQuota URL for rawURL.
+func BuildGoogleInteractionsEndpoint(rawURL string) string {
+	return googleaiultra.InteractionsEndpoint(rawURL)
+}
+
 // BuildGoogleInteractionsRequestData returns the endpoint and JSON body for
 // one :createPerUserQuota request. The wire request always streams; callers use
 // this for request logging and error context before entering the streaming

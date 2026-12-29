@@ -1,6 +1,7 @@
 package llmservice
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -135,7 +136,7 @@ func FetchAuthorizationBatch(ctx context.Context, hubCenterURL, machineToken, hu
 	endpoint := strings.TrimRight(hubCenterURL, "/") + "/api/llm/v1/authorization/batch"
 	payload, _ := json.Marshal(HeartbeatAuthPayload{TenantIDs: tenantIDs})
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(string(payload)))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
 	if err != nil {
 		return nil, err
 	}
@@ -143,7 +144,7 @@ func FetchAuthorizationBatch(ctx context.Context, hubCenterURL, machineToken, hu
 	req.Header.Set("Authorization", "Bearer "+machineToken)
 	req.Header.Set("X-Hub-ID", hubID)
 
-	client := &http.Client{Timeout: 15 * time.Second}
+	client := &http.Client{Timeout: 15 * time.Second, Transport: defaultOfficialHubCenterTransport}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("batch authorization request: %w", err)

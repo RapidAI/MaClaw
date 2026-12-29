@@ -271,6 +271,11 @@ type ProxyQuote struct {
 	Token         string `json:"-"`
 	RequestDigest string `json:"-"`
 	Claimed       bool   `json:"-"`
+	// cachedRawBody / cachedBody are process-local, never serialized, and
+	// released immediately on Claim or TTL sweep so /chat/completions can reuse
+	// the payload already uploaded to /quotes without re-uploading or re-parsing.
+	cachedRawBody []byte
+	cachedBody    map[string]any
 	// MemberID is the token-bank member this quote priced. Empty for an
 	// ordinary provider. The claim dials this member first. If that member
 	// fails before any business bytes reach the client, another provider may
@@ -290,17 +295,27 @@ type ProxyQuote struct {
 	ExpiresAt            time.Time                    `json:"expires_at"`
 }
 
+const (
+	defaultProxyQuoteMaxCachedBytes     int64 = 64 << 20 // 64 MiB total across in-flight quotes
+	defaultProxyQuoteMaxSingleBodyBytes int64 = 8 << 20  // 8 MiB per single quote
+)
+
 // ProxyQuoteStore is intentionally process-local: HubCenter node binding
 // already routes a tenant to one owner. A quote is never regenerated from a
 // token; missing, expired, mismatched, or already-claimed quotes are rejected.
 type ProxyQuoteStore struct {
-	mu        sync.Mutex
-	items     map[string]ProxyQuote
-	lastSweep time.Time
+	mu                 sync.Mutex
+	items              map[string]ProxyQuote
+	lastSweep          time.Time
+	cachedBodyBytes    int64
+	maxCachedBodyBytes int64
 }
 
 func NewProxyQuoteStore() *ProxyQuoteStore {
-	return &ProxyQuoteStore{items: make(map[string]ProxyQuote)}
+	return &ProxyQuoteStore{
+		items:              make(map[string]ProxyQuote),
+		maxCachedBodyBytes: defaultProxyQuoteMaxCachedBytes,
+	}
 }
 
 func (s *ProxyQuoteStore) Put(quote ProxyQuote) (ProxyQuote, error) {
@@ -327,16 +342,54 @@ func (s *ProxyQuoteStore) Put(quote ProxyQuote) (ProxyQuote, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now().UTC()
-	if now.Sub(s.lastSweep) >= proxyQuoteTTL/2 {
+	sweepExpired := func() {
 		for token, item := range s.items {
 			if !item.ExpiresAt.After(now) {
+				s.cachedBodyBytes -= int64(len(item.cachedRawBody))
 				delete(s.items, token)
 			}
 		}
+		if s.cachedBodyBytes < 0 {
+			s.cachedBodyBytes = 0
+		}
 		s.lastSweep = now
 	}
+	if now.Sub(s.lastSweep) >= proxyQuoteTTL/2 {
+		sweepExpired()
+	}
+	if len(quote.cachedRawBody) > 0 {
+		limit := s.maxCachedBodyBytes
+		if limit <= 0 {
+			limit = defaultProxyQuoteMaxCachedBytes
+		}
+		size := int64(len(quote.cachedRawBody))
+		if size <= defaultProxyQuoteMaxSingleBodyBytes && s.cachedBodyBytes+size > limit {
+			// Reclaim expired quote bodies immediately under memory pressure.
+			sweepExpired()
+		}
+		if size <= defaultProxyQuoteMaxSingleBodyBytes && s.cachedBodyBytes+size <= limit {
+			s.cachedBodyBytes += size
+		} else {
+			quote.cachedRawBody = nil
+			quote.cachedBody = nil
+		}
+	}
 	s.items[quote.Token] = quote
-	return quote, nil
+	out := quote
+	out.cachedRawBody = nil
+	out.cachedBody = nil
+	return out, nil
+}
+
+// HasCachedBody reports whether token currently holds a reusable request body.
+func (s *ProxyQuoteStore) HasCachedBody(token string) bool {
+	if s == nil || strings.TrimSpace(token) == "" {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	item, ok := s.items[strings.TrimSpace(token)]
+	return ok && len(item.cachedRawBody) > 0 && item.cachedBody != nil
 }
 
 // Claim atomically validates and consumes a quote before an upstream attempt
@@ -354,6 +407,12 @@ func (s *ProxyQuoteStore) Claim(token, hubID, tenantID, requestID, requestDigest
 	key := strings.TrimSpace(token)
 	quote, ok := s.items[key]
 	if !ok || !quote.ExpiresAt.After(time.Now().UTC()) {
+		if ok {
+			s.cachedBodyBytes -= int64(len(quote.cachedRawBody))
+			if s.cachedBodyBytes < 0 {
+				s.cachedBodyBytes = 0
+			}
+		}
 		delete(s.items, key)
 		return ProxyQuote{}, false
 	}
@@ -363,9 +422,61 @@ func (s *ProxyQuoteStore) Claim(token, hubID, tenantID, requestID, requestDigest
 		!strings.EqualFold(strings.TrimSpace(quote.RequestDigest), strings.TrimSpace(requestDigest)) {
 		return ProxyQuote{}, false
 	}
+	s.cachedBodyBytes -= int64(len(quote.cachedRawBody))
+	if s.cachedBodyBytes < 0 {
+		s.cachedBodyBytes = 0
+	}
 	delete(s.items, key)
+	quote.cachedRawBody = nil
+	quote.cachedBody = nil
 	quote.Claimed = true
 	return quote, true
+}
+
+// ClaimReusingBody validates and consumes a quote while returning the request
+// body previously cached during /api/llm/v1/quotes. If the quote matches the
+// caller's digest and identity but its cached body was not retained (for
+// example under memory pressure), the quote is left unconsumed and
+// bodyMissing=true is returned so Hub can resend the same quote with the full
+// request body.
+func (s *ProxyQuoteStore) ClaimReusingBody(token, hubID, tenantID, requestID, requestDigest string) (quote ProxyQuote, rawBody []byte, parsedBody map[string]any, bodyMissing bool, ok bool) {
+	if s == nil || strings.TrimSpace(token) == "" || strings.TrimSpace(requestDigest) == "" {
+		return ProxyQuote{}, nil, nil, false, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := strings.TrimSpace(token)
+	item, exists := s.items[key]
+	if !exists || !item.ExpiresAt.After(time.Now().UTC()) {
+		if exists {
+			s.cachedBodyBytes -= int64(len(item.cachedRawBody))
+			if s.cachedBodyBytes < 0 {
+				s.cachedBodyBytes = 0
+			}
+		}
+		delete(s.items, key)
+		return ProxyQuote{}, nil, nil, false, false
+	}
+	if !strings.EqualFold(strings.TrimSpace(item.HubID), strings.TrimSpace(hubID)) ||
+		!strings.EqualFold(strings.TrimSpace(item.TenantID), strings.TrimSpace(tenantID)) ||
+		!strings.EqualFold(strings.TrimSpace(item.RequestID), strings.TrimSpace(requestID)) ||
+		!strings.EqualFold(strings.TrimSpace(item.RequestDigest), strings.TrimSpace(requestDigest)) {
+		return ProxyQuote{}, nil, nil, false, false
+	}
+	if len(item.cachedRawBody) == 0 || item.cachedBody == nil {
+		return ProxyQuote{}, nil, nil, true, false
+	}
+	rawBody = item.cachedRawBody
+	parsedBody = item.cachedBody
+	s.cachedBodyBytes -= int64(len(rawBody))
+	if s.cachedBodyBytes < 0 {
+		s.cachedBodyBytes = 0
+	}
+	delete(s.items, key)
+	item.cachedRawBody = nil
+	item.cachedBody = nil
+	item.Claimed = true
+	return item, rawBody, parsedBody, false, true
 }
 
 // proxyRequestDigest binds an opaque quote to the exact JSON payload that was

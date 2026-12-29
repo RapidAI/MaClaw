@@ -5340,7 +5340,7 @@ func postResponsesConnectionProbe(ctx context.Context, client *http.Client, cfg 
 		}
 		return stripFunctionCalls(stripThinkTags(text)), nil
 	}
-	req, _, endpoint, err := llm.NewResponsesAPIRequest(ctx, cfg, messages, llm.ResponsesAPIRequestOptions{
+	req, data, endpoint, err := llm.NewResponsesAPIRequest(ctx, cfg, messages, llm.ResponsesAPIRequestOptions{
 		Stream: false,
 	})
 	if err != nil {
@@ -5348,7 +5348,7 @@ func postResponsesConnectionProbe(ctx context.Context, client *http.Client, cfg 
 	}
 	log.Printf("[LLM] TestResponsesAPI POST %s model=%s", endpoint, cfg.Model)
 
-	resp, err := client.Do(req)
+	resp, err := llm.DoWithGzipFallback(client, req, data)
 	globalLLMScheduler.ObserveResult(trace, err)
 	if err != nil {
 		log.Printf("[LLM] TestResponsesAPI request failed endpoint=%s model=%s err=%v", endpoint, cfg.Model, err)
@@ -5714,7 +5714,7 @@ func postVisionResponsesProbe(ctx context.Context, client *http.Client, probeCfg
 		return visionProbeInconclusive, nil
 	}
 
-	resp, err := client.Do(req)
+	resp, err := llm.DoWithGzipFallback(client, req, data)
 	globalLLMScheduler.ObserveResult(trace, err)
 	if err != nil {
 		log.Printf("[LLM] vision probe ResponsesAPI error: %v", err)

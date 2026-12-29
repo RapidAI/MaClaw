@@ -128,7 +128,7 @@ func (h *IMMessageHandler) doResponsesAPILLMRequestWithContext(ctx context.Conte
 	log.Printf("[LLM] POST %s model=%s configured_model=%s wire_api=responses %s", endpoint, upstreamModel, cfg.Model, traceFields)
 
 	startedAt := time.Now()
-	resp, err := httpClient.Do(req)
+	resp, err := llm.DoWithGzipFallback(httpClient, req, data)
 	globalLLMScheduler.ObserveResult(trace, err)
 	if err != nil {
 		log.Printf("[LLM] done %s model=%s configured_model=%s wire_api=responses status=error elapsed=%s err=%v %s", endpoint, upstreamModel, cfg.Model, time.Since(startedAt).Round(time.Millisecond), err, traceFields)
@@ -173,7 +173,7 @@ func (h *IMMessageHandler) doResponsesAPILLMRequestStream(
 	// host deadline still abort it.
 	streamCtx, cancelStream, markHeaders, headerDeadline := llm.StreamingRequestContext(reqCtx)
 	defer cancelStream()
-	req, _, endpoint, err := llm.NewResponsesAPIRequest(streamCtx, cfg, messages, llm.ResponsesAPIRequestOptions{
+	req, data, endpoint, err := llm.NewResponsesAPIRequest(streamCtx, cfg, messages, llm.ResponsesAPIRequestOptions{
 		Stream: true,
 		Tools:  tools,
 	})
@@ -187,7 +187,7 @@ func (h *IMMessageHandler) doResponsesAPILLMRequestStream(
 	log.Printf("[LLM Stream] POST %s model=%s configured_model=%s wire_api=responses %s", endpoint, upstreamModel, cfg.Model, llm.RequestTraceLogFields(reqCtx))
 
 	httpDoStartedAt := time.Now()
-	resp, err := httpClient.Do(req)
+	resp, err := llm.DoWithGzipFallback(httpClient, req, data)
 	if metrics != nil {
 		metrics.HTTPDoNanos += time.Since(httpDoStartedAt).Nanoseconds()
 	}

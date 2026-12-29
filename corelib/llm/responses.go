@@ -298,11 +298,11 @@ func doResponsesAPIRequestOnce(
 		ctx = context.Background()
 	}
 	client = HTTPClientForRequestContext(ctx, client)
-	req, _, _, err := NewResponsesAPIRequest(ctx, cfg, messages, opts)
+	req, data, _, err := NewResponsesAPIRequest(ctx, cfg, messages, opts)
 	if err != nil {
 		return nil, err
 	}
-	resp, err := client.Do(req)
+	resp, err := DoWithGzipFallback(client, req, data)
 	if err != nil {
 		return nil, err
 	}

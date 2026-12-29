@@ -870,12 +870,16 @@ func newIMMessageHandler(app *App, manager *RemoteSessionManager, conversationMe
 			Timeout:   30 * time.Second,
 			KeepAlive: 30 * time.Second,
 		}).DialContext,
+		ForceAttemptHTTP2:     true,
 		TLSHandshakeTimeout:   15 * time.Second,
+		ExpectContinueTimeout: time.Second,
 		ResponseHeaderTimeout: responseHeaderTimeout,
 		MaxIdleConns:          100,
-		MaxIdleConnsPerHost:   20,
-		MaxConnsPerHost:       20,
+		MaxIdleConnsPerHost:   32,
+		MaxConnsPerHost:       32,
 		IdleConnTimeout:       90 * time.Second,
+		ReadBufferSize:        64 << 10,
+		WriteBufferSize:       64 << 10,
 		DisableCompression:    true, // Disable automatic gzip for streaming responses.
 	}
 	// Separate transport for background tasks (scheduled tasks, auto-picked
@@ -886,12 +890,16 @@ func newIMMessageHandler(app *App, manager *RemoteSessionManager, conversationMe
 			Timeout:   30 * time.Second,
 			KeepAlive: 30 * time.Second,
 		}).DialContext,
+		ForceAttemptHTTP2:     true,
 		TLSHandshakeTimeout:   15 * time.Second,
+		ExpectContinueTimeout: time.Second,
 		ResponseHeaderTimeout: responseHeaderTimeout,
 		MaxIdleConns:          50,
-		MaxIdleConnsPerHost:   10,
-		MaxConnsPerHost:       10,
+		MaxIdleConnsPerHost:   16,
+		MaxConnsPerHost:       16,
 		IdleConnTimeout:       90 * time.Second,
+		ReadBufferSize:        64 << 10,
+		WriteBufferSize:       64 << 10,
 		DisableCompression:    true,
 	}
 

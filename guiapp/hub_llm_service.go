@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib"
+	"github.com/RapidAI/CodeClaw/corelib/llm"
 )
 
 const (
@@ -835,6 +836,7 @@ func (a *App) fetchHubLLMServiceLegacyStatus(cfg corelib.AppConfig, timeout time
 	if err != nil {
 		return HubLLMServiceStatus{}, err
 	}
+	llm.ObserveRequestGzipCapability(req.URL.String(), resp)
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
 		var failure map[string]any
@@ -892,6 +894,7 @@ func (a *App) fetchHubLLMServiceAccountStatus(cfg corelib.AppConfig, timeout tim
 	if err != nil {
 		return HubLLMServiceStatus{}, err
 	}
+	llm.ObserveRequestGzipCapability(req.URL.String(), resp)
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
 		var failure map[string]any

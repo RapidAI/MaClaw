@@ -31,7 +31,7 @@ type LLMSecurityReview struct {
 func NewLLMSecurityReview(cfg corelib.MaclawLLMConfig) *LLMSecurityReview {
 	return &LLMSecurityReview{
 		llmConfig: cfg,
-		client:    &http.Client{}, // per-request timeout via context
+		client:    llm.NewSharedHTTPClient(), // per-request timeout via context
 	}
 }
 

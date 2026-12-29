@@ -24,15 +24,28 @@ func newSharedLLMTransport() *http.Transport {
 		return &http.Transport{
 			Proxy:                 http.ProxyFromEnvironment,
 			ForceAttemptHTTP2:     true,
+			MaxIdleConns:          256,
 			MaxIdleConnsPerHost:   32,
 			IdleConnTimeout:       90 * time.Second,
 			TLSHandshakeTimeout:   10 * time.Second,
 			ExpectContinueTimeout: time.Second,
+			ReadBufferSize:        64 << 10,
+			WriteBufferSize:       64 << 10,
 		}
 	}
 	t := base.Clone()
+	t.ForceAttemptHTTP2 = true
+	if t.MaxIdleConns < 256 {
+		t.MaxIdleConns = 256
+	}
 	if t.MaxIdleConnsPerHost < 32 {
 		t.MaxIdleConnsPerHost = 32
+	}
+	if t.ReadBufferSize < 64<<10 {
+		t.ReadBufferSize = 64 << 10
+	}
+	if t.WriteBufferSize < 64<<10 {
+		t.WriteBufferSize = 64 << 10
 	}
 	return t
 }

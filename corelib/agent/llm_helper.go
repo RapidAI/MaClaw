@@ -637,7 +637,7 @@ func doSimpleOpenAIRequestOnce(ctx context.Context, cfg corelib.MaclawLLMConfig,
 	}
 	log.Printf("[LLM Simple] POST %s model=%s configured_model=%s protocol=%s (stream=%t)", endpoint, cfg.UpstreamModel(), cfg.Model, cfg.Protocol, stream)
 
-	resp, err := client.Do(req)
+	resp, err := llm.DoWithGzipFallback(client, req, data)
 	if err != nil {
 		return nil, err
 	}
@@ -697,7 +697,7 @@ func doSimpleResponsesRequestOnce(ctx context.Context, cfg corelib.MaclawLLMConf
 	}
 	log.Printf("[LLM Simple] POST %s model=%s configured_model=%s protocol=%s wire_api=%s (stream=false)", endpoint, cfg.UpstreamModel(), cfg.Model, cfg.Protocol, cfg.WireAPI)
 
-	resp, err := client.Do(req)
+	resp, err := llm.DoWithGzipFallback(client, req, data)
 	if err != nil {
 		return nil, err
 	}

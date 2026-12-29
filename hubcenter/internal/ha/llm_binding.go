@@ -14,9 +14,10 @@ import (
 // ---------------------------------------------------------------------------
 
 const (
-	BindingLeaseTTL     = 10 * time.Minute
-	BindingCooldown     = 5 * time.Minute
-	BindingSyncInterval = 30 * time.Second
+	BindingLeaseTTL      = 10 * time.Minute
+	BindingCooldown      = 5 * time.Minute
+	BindingSyncInterval  = 30 * time.Second
+	BindingRenewInterval = 15 * time.Second
 )
 
 // LLMBinding is an alias to the store type for convenience.
@@ -111,6 +112,22 @@ func (m *LLMBindingManager) TryBind(ctx context.Context, hubID, tenantID string)
 	key := hubID + "\x00" + tenantID
 	now := time.Now().UTC()
 
+	// Fast path: when this node already holds a fresh local lease renewed
+	// within BindingRenewInterval, serve under RLock without acquiring the
+	// global write lock or issuing a synchronous SQLite UPSERT on every
+	// /quotes and /chat/completions request.
+	m.mu.RLock()
+	if existing := m.bindings[key]; existing != nil &&
+		existing.NodeID == m.nodeID &&
+		!bindingExpired(existing, now) &&
+		now.Sub(existing.LastActive) < BindingRenewInterval &&
+		existing.ExpiresAt.Sub(now) > BindingLeaseTTL/2 {
+		cloned := cloneBinding(existing)
+		m.mu.RUnlock()
+		return true, cloned, nil
+	}
+	m.mu.RUnlock()
+
 	// Serialize claim/renewal attempts on this node. This cannot replace a
 	// cluster-wide compare-and-swap, but it prevents two concurrent requests
 	// handled by one HubCenter from racing through the local lease check.
@@ -118,6 +135,9 @@ func (m *LLMBindingManager) TryBind(ctx context.Context, hubID, tenantID string)
 	defer m.mu.Unlock()
 	existing := m.bindings[key]
 	if existing != nil && !bindingExpired(existing, now) && existing.NodeID == m.nodeID {
+		if now.Sub(existing.LastActive) < BindingRenewInterval && existing.ExpiresAt.Sub(now) > BindingLeaseTTL/2 {
+			return true, cloneBinding(existing), nil
+		}
 		renewed := cloneBinding(existing)
 		renewed.LastActive = now
 		renewed.ExpiresAt = now.Add(BindingLeaseTTL)

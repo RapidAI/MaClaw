@@ -1162,28 +1162,13 @@ func (h *IMMessageHandler) doOpenAILLMRequestStreamSDK(
 	onToken llm.TokenCallback,
 	metrics *llmStreamMetrics,
 ) (*llm.Response, error) {
-	requestBuildStartedAt := time.Now()
-	// CodeGen chat is buffered. The preview body is only for the error log;
-	// it has to describe the JSON call, or a failure looks like stream:true.
 	requestOpts := llm.OpenAIChatRequestOptions{
 		Stream: !corelib.IsCodeGenURL(cfg.URL),
 		Tools:  tools,
 	}
-	var endpoint string
-	var reqBody []byte
-	var err error
+	endpoint := llm.BuildOpenAIChatCompletionsEndpoint(corelib.NormalizeGLMCodingPlanOpenAIBaseURL(cfg.URL, cfg.UserAgent()))
 	if cfg.IsGoogleInteractionsProtocol() {
-		// The interactions wire is not OpenAI chat completions: build the real
-		// endpoint/body so logs and error context describe what is sent.
-		endpoint, reqBody, err = llm.BuildGoogleInteractionsRequestData(cfg, messages, requestOpts)
-	} else {
-		endpoint, reqBody, err = llm.BuildOpenAIChatRequestData(cfg, messages, requestOpts)
-	}
-	if err != nil {
-		return nil, err
-	}
-	if metrics != nil {
-		metrics.RequestBuildNanos += time.Since(requestBuildStartedAt).Nanoseconds()
+		endpoint = llm.BuildGoogleInteractionsEndpoint(cfg.URL)
 	}
 	upstreamModel := cfg.UpstreamModel()
 	log.Printf("[LLM Stream] POST %s model=%s configured_model=%s protocol=%s sdk=openai-go %s", endpoint, upstreamModel, cfg.Model, cfg.Protocol, llm.RequestTraceLogFields(reqCtx))
@@ -1234,9 +1219,20 @@ func (h *IMMessageHandler) doOpenAILLMRequestStreamSDK(
 	if rpf.Halted() {
 		log.Printf("[LLM Stream] role prefix filter halted: suppressed %d runes", rpf.SuppressedRunes())
 	}
+	buildErrorReqBody := func() (string, []byte) {
+		if cfg.IsGoogleInteractionsProtocol() {
+			if ep, body, berr := llm.BuildGoogleInteractionsRequestData(cfg, messages, requestOpts); berr == nil {
+				return ep, body
+			}
+		} else if ep, body, berr := llm.BuildOpenAIChatRequestData(cfg, messages, requestOpts); berr == nil {
+			return ep, body
+		}
+		return endpoint, nil
+	}
 	if resp == nil || len(resp.Choices) == 0 {
 		if err != nil {
-			return nil, wrapOpenAILLMStreamError(err, cfg.ProviderName, endpoint, upstreamModel, reqBody)
+			errEndpoint, reqBody := buildErrorReqBody()
+			return nil, wrapOpenAILLMStreamError(err, cfg.ProviderName, errEndpoint, upstreamModel, reqBody)
 		}
 		return resp, nil
 	}
@@ -1308,7 +1304,8 @@ func (h *IMMessageHandler) doOpenAILLMRequestStreamSDK(
 		Usage:   resp.Usage,
 	}
 	if err != nil {
-		return out, wrapOpenAILLMStreamError(err, cfg.ProviderName, endpoint, upstreamModel, reqBody)
+		errEndpoint, reqBody := buildErrorReqBody()
+		return out, wrapOpenAILLMStreamError(err, cfg.ProviderName, errEndpoint, upstreamModel, reqBody)
 	}
 	return out, nil
 }

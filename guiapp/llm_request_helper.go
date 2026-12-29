@@ -834,7 +834,7 @@ func doSimpleOpenAIRequest(ctx context.Context, cfg corelib.MaclawLLMConfig, mes
 		// classifier then never runs.
 		client = qoder.WrapClientForConfig(client, cfg)
 	}
-	httpResp, err := client.Do(req)
+	httpResp, err := llm.DoWithGzipFallback(client, req, data)
 	if err != nil {
 		log.Printf("[LLM] done %s model=%s configured_model=%s protocol=%s simple=true structured=%t status=error elapsed=%s err=%v %s", endpoint, upstreamModel, cfg.Model, cfg.Protocol, opts.ResponseFormat != nil, time.Since(startedAt).Round(time.Millisecond), err, traceFields)
 		return nil, fmt.Errorf("[%s] %w", endpoint, err)

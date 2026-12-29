@@ -566,3 +566,61 @@ func TestLLMBindingManagerRenewBindingExtendsLiveLease(t *testing.T) {
 		t.Fatalf("renewal did not extend ExpiresAt: %v", after.ExpiresAt)
 	}
 }
+
+type countingBindingTestRepo struct {
+	bindingTestRepo
+	upsertCalls int
+}
+
+func (r *countingBindingTestRepo) Upsert(ctx context.Context, binding *store.LLMNodeBinding) error {
+	r.mu.Lock()
+	r.upsertCalls++
+	r.mu.Unlock()
+	return r.bindingTestRepo.Upsert(ctx, binding)
+}
+
+func (r *countingBindingTestRepo) UpsertCount() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.upsertCalls
+}
+
+func TestLLMBindingManagerTryBindFastPathThrottlesUpserts(t *testing.T) {
+	ctx := context.Background()
+	repo := &countingBindingTestRepo{}
+	manager := NewLLMBindingManager("hc-1", repo)
+
+	// First TryBind creates the lease (1 Upsert).
+	ok, b1, err := manager.TryBind(ctx, "hub-1", "tenant-1")
+	if err != nil || !ok || b1 == nil {
+		t.Fatalf("first TryBind() = (%v, %#v, %v)", ok, b1, err)
+	}
+	if got := repo.UpsertCount(); got != 1 {
+		t.Fatalf("upserts after initial bind = %d, want 1", got)
+	}
+
+	// Immediate follow-up TryBind calls (e.g., paired /quotes + /chat/completions)
+	// should hit the RLock fast path without issuing synchronous Upsert writes.
+	for i := 0; i < 5; i++ {
+		ok, b, err := manager.TryBind(ctx, "hub-1", "tenant-1")
+		if err != nil || !ok || b == nil || b.NodeID != "hc-1" {
+			t.Fatalf("fast-path TryBind #%d = (%v, %#v, %v)", i, ok, b, err)
+		}
+	}
+	if got := repo.UpsertCount(); got != 1 {
+		t.Fatalf("upserts after fast-path calls = %d, want 1", got)
+	}
+
+	// Once LastActive ages past BindingRenewInterval, TryBind renews durably.
+	manager.mu.Lock()
+	manager.bindings["hub-1\x00tenant-1"].LastActive = time.Now().UTC().Add(-(BindingRenewInterval + time.Second))
+	manager.mu.Unlock()
+
+	ok, b2, err := manager.TryBind(ctx, "hub-1", "tenant-1")
+	if err != nil || !ok || b2 == nil {
+		t.Fatalf("stale TryBind() = (%v, %#v, %v)", ok, b2, err)
+	}
+	if got := repo.UpsertCount(); got != 2 {
+		t.Fatalf("upserts after renewal window = %d, want 2", got)
+	}
+}

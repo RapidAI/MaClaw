@@ -311,7 +311,8 @@ func (d *topicSwitchDetector) confirmWithLLM(contextText, newMessage string) Top
 
 	client := httpClient
 	if client == nil {
-		client = &http.Client{Timeout: d.llmTimeout}
+		client = llm.NewSharedHTTPClient()
+		client.Timeout = d.llmTimeout
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), d.llmTimeout)
