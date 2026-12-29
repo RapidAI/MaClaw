@@ -314,14 +314,15 @@ func ResolveLLMConfig(cfg corelib.AppConfig) (corelib.MaclawLLMConfig, error) {
 		if protocol == "" && corelib.IsAnthropicWireAPI(provider.WireAPI) {
 			protocol = "anthropic"
 		}
+		model := corelib.MigrateZhipuCodingModel(provider.Name, provider.Model)
 		built := corelib.MaclawLLMConfig{
 			URL:                          strings.TrimSpace(provider.URL),
 			Key:                          key,
-			Model:                        corelib.MigrateZhipuCodingModel(provider.Name, provider.Model),
+			Model:                        model,
 			Protocol:                     protocol,
 			ContextLength:                provider.ContextLength,
 			TimeoutSec:                   provider.TimeoutSec,
-			SupportsVision:               provider.SupportsVision,
+			SupportsVision:               corelib.ProviderSupportsVisionForModel(provider, model),
 			AgentType:                    provider.AgentType,
 			WireAPI:                      strings.TrimSpace(provider.WireAPI),
 			ProviderName:                 strings.TrimSpace(provider.Name),

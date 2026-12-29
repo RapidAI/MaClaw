@@ -95,13 +95,13 @@ func LoadLLMConfig() (corelib.MaclawLLMConfig, error) {
 			llm.TimeoutSec = p.TimeoutSec
 		}
 		llm.AgentType = p.AgentType
-		llm.SupportsVision = p.SupportsVision
 		llm.WireAPI = p.WireAPI
 		if strings.TrimSpace(cfg.MaclawLLMModel) == "" {
 			llm.Model = corelib.MigrateZhipuCodingModel(p.Name, p.Model)
 		} else {
 			llm.Model = corelib.MigrateZhipuCodingModel(p.Name, cfg.MaclawLLMModel)
 		}
+		llm.SupportsVision = corelib.ProviderSupportsVisionForModel(p, llm.Model)
 		break
 	}
 	if strings.TrimSpace(llm.Key) == "" && llmConfigUsesHubService(cfg) {

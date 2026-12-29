@@ -475,6 +475,10 @@ func sanitizeOpenAICompatForwardBodyWithOptions(cfg MaclawLLMConfig, body map[st
 		normalizeOpenAICompatForwardTools(body)
 	}
 	if isGLMCodingPlan || isDeepSeekFlash {
+		// Normalize message roles/thinking/empty-user placeholders, but keep
+		// media blocks: the forwarded caller chose what to send, and whether
+		// the model accepts images is an upstream capability answer, not a
+		// model-name decision. Flattening here silently dropped pictures.
 		normalizeOpenAICompatForwardTextOnlyMessages(body, isGLMCodingPlan, isDeepSeekFlash)
 	}
 	if isDeepSeekFlash {
@@ -1518,7 +1522,9 @@ func normalizeOpenAICompatForwardTextOnlyMessages(body map[string]interface{}, f
 				}
 			}
 		}
-		cp["content"] = openAICompatForwardTextContent(cp["content"])
+		if !openAICompatForwardContentHasMedia(cp["content"]) {
+			cp["content"] = openAICompatForwardTextContent(cp["content"])
+		}
 		if fillEmptyUser {
 			if role, _ := cp["role"].(string); role == "user" && strings.TrimSpace(fmt.Sprint(cp["content"])) == "" {
 				cp["content"] = "[No user content provided]"
@@ -1527,6 +1533,40 @@ func normalizeOpenAICompatForwardTextOnlyMessages(body map[string]interface{}, f
 		out = append(out, cp)
 	}
 	body["messages"] = out
+}
+
+// openAICompatForwardContentHasMedia reports whether forwarded content carries
+// a media block (image, audio, file, video). Such content stays structured;
+// text-only block lists (including internal thinking blocks) still collapse to
+// a string exactly as before.
+func openAICompatForwardContentHasMedia(raw interface{}) bool {
+	var blocks []interface{}
+	switch v := raw.(type) {
+	case []interface{}:
+		blocks = v
+	case []map[string]interface{}:
+		blocks = make([]interface{}, 0, len(v))
+		for _, item := range v {
+			blocks = append(blocks, item)
+		}
+	case []map[string]string:
+		blocks = make([]interface{}, 0, len(v))
+		for _, item := range v {
+			blocks = append(blocks, item)
+		}
+	default:
+		blocks = openAICompatForwardSlice(v)
+	}
+	for _, block := range blocks {
+		m := mapFromAny(block)
+		if m == nil {
+			continue
+		}
+		if OpenAICompatForwardContentBlockIsMedia(m) {
+			return true
+		}
+	}
+	return false
 }
 
 func openAICompatForwardMessageSlice(raw interface{}) []interface{} {

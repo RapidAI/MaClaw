@@ -43,6 +43,28 @@ func TestOpenAIChatCompletionsEndpoint(t *testing.T) {
 	}
 }
 
+func TestSanitizeOpenAICompatForwardThinkingBlocksStillFlattenForGLM(t *testing.T) {
+	cfg := MaclawLLMConfig{URL: "https://open.bigmodel.cn/api/paas/v4", Model: "glm-5.1", AgentType: "Kilo Code"}
+	body := map[string]interface{}{
+		"model": "glm-5.1",
+		"messages": []interface{}{map[string]interface{}{
+			"role": "assistant",
+			"content": []interface{}{
+				map[string]interface{}{"type": "thinking", "thinking": "internal trace"},
+				map[string]interface{}{"type": "text", "text": "answer"},
+			},
+		}},
+	}
+	sanitizeOpenAICompatForwardBody(cfg, body)
+	messages, _ := body["messages"].([]interface{})
+	if len(messages) != 1 {
+		t.Fatalf("messages = %#v", body["messages"])
+	}
+	if got := messages[0].(map[string]interface{})["content"]; got != "answer" {
+		t.Fatalf("thinking-only content = %#v, want flattened %q", got, "answer")
+	}
+}
+
 func TestForwardOpenAICompatRequestNormalizesGLMCodingPlanEndpointAndMessages(t *testing.T) {
 	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		if got := req.URL.String(); got != "https://open.bigmodel.cn/api/coding/paas/v4/chat/completions" {
@@ -56,9 +78,15 @@ func TestForwardOpenAICompatRequestNormalizesGLMCodingPlanEndpointAndMessages(t 
 			t.Fatalf("decode upstream request: %v", err)
 		}
 		messages := body["messages"].([]any)
-		firstContent := messages[0].(map[string]any)["content"]
-		if firstContent != "look" {
-			t.Fatalf("first content = %#v, want text-only look", firstContent)
+		firstBlocks, ok := messages[0].(map[string]any)["content"].([]any)
+		if !ok || len(firstBlocks) != 2 {
+			t.Fatalf("first content = %#v, want text + image_url blocks", messages[0].(map[string]any)["content"])
+		}
+		if got := firstBlocks[0].(map[string]any)["text"]; got != "look" {
+			t.Fatalf("first text block = %#v, want look", got)
+		}
+		if got := firstBlocks[1].(map[string]any)["type"]; got != "image_url" {
+			t.Fatalf("second block = %#v, want image_url", got)
 		}
 		secondContent := messages[1].(map[string]any)["content"]
 		if secondContent != "[No user content provided]" {
@@ -611,8 +639,15 @@ func TestForwardOpenAICompatRequestNormalizesDeepSeekFlashOptions(t *testing.T) 
 		if !strings.Contains(strings.ToLower(firstContent), "json") {
 			t.Fatalf("DeepSeek JSON instruction missing from first message: %#v", firstContent)
 		}
-		if got := messages[1].(map[string]any)["content"]; got != "text only" {
-			t.Fatalf("deepseek content = %#v, want text only", got)
+		contentBlocks, ok := messages[1].(map[string]any)["content"].([]any)
+		if !ok || len(contentBlocks) != 2 {
+			t.Fatalf("deepseek content = %#v, want text + image blocks", messages[1].(map[string]any)["content"])
+		}
+		if got := contentBlocks[0].(map[string]any)["text"]; got != "text only" {
+			t.Fatalf("deepseek text block = %#v, want text only", got)
+		}
+		if got := contentBlocks[1].(map[string]any)["type"]; got != "image_url" {
+			t.Fatalf("deepseek image block = %#v, want image_url", contentBlocks[1])
 		}
 		tools := body["tools"].([]any)
 		fn := tools[0].(map[string]any)["function"].(map[string]any)
@@ -860,8 +895,15 @@ func TestForwardOpenAICompatRequestNormalizesTypedMessages(t *testing.T) {
 		if got := messages[1].(map[string]any)["role"]; got != "user" {
 			t.Fatalf("second role = %#v, want user", got)
 		}
-		if got := messages[1].(map[string]any)["content"]; got != "Return ok true." {
-			t.Fatalf("typed content blocks = %#v, want text-only content", got)
+		typedBlocks, ok := messages[1].(map[string]any)["content"].([]any)
+		if !ok || len(typedBlocks) != 2 {
+			t.Fatalf("typed content blocks = %#v, want text + image blocks", messages[1].(map[string]any)["content"])
+		}
+		if got := typedBlocks[0].(map[string]any)["text"]; got != "Return ok true." {
+			t.Fatalf("typed text block = %#v, want Return ok true.", got)
+		}
+		if got := typedBlocks[1].(map[string]any)["type"]; got != "image_url" {
+			t.Fatalf("typed image block = %#v, want image_url", typedBlocks[1])
 		}
 		resp := `{"id":"chatcmpl-test","object":"chat.completion","model":"deepseek-v4-flash","choices":[]}`
 		return &http.Response{

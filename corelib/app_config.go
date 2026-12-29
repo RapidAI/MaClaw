@@ -1042,6 +1042,15 @@ type AppConfig struct {
 	// an absent key must run the migration once, and once true a later opt-out
 	// is preserved.
 	VectorSearchDefaultMigrated bool `json:"vector_search_default_migrated"`
+	// VisionProbeImagesMigrated is set after the one-time reset of negative
+	// vision-probe verdicts recorded before request building stopped dropping
+	// media blocks. A probe whose image the client stripped could only answer
+	// "no image" / reject, so those negatives are not capability evidence.
+	// Positive verdicts are kept; dropped negative models become unknown and
+	// are re-probed through the normal image probe. Deliberately NOT seeded in
+	// AppConfigDefaults: an absent key runs the migration once.
+	// No omitempty for the same default-true reason.
+	VisionProbeImagesMigrated bool `json:"vision_probe_images_migrated"`
 	// SharedAgentLoopCanaryPercent is optional sticky canary 0..100 for the
 	// shared agent loop. nil = use env MACLAW_SHARED_AGENT_LOOP_PERCENT or 100.
 	// Env always wins when set. 0 explicitly means 0% (never divert by canary).
@@ -1863,6 +1872,66 @@ func ApplyVectorSearchDefaultMigration(cfg *AppConfig, storedChoiceIsExplicit bo
 	return true
 }
 
+// ApplyVisionProbeImagesMigration drops negative vision-probe verdicts that
+// were recorded before request building stopped flattening media blocks.
+// Such a probe could only see a text-only request, so its negative answer
+// says nothing about the model. Positives stay untouched; a provider whose
+// model history exists treats the dropped model as unknown again and the
+// normal vision probe re-tests it with a real image. Returns true when cfg
+// changed.
+func ApplyVisionProbeImagesMigration(cfg *AppConfig) bool {
+	if cfg == nil || cfg.VisionProbeImagesMigrated {
+		return false
+	}
+	cfg.VisionProbeImagesMigrated = true
+	for i := range cfg.MaclawLLMProviders {
+		provider := &cfg.MaclawLLMProviders[i]
+		if len(provider.VisionTestedModels) == 0 {
+			continue
+		}
+		confirmed := make(map[string]struct{}, len(provider.VisionModels))
+		for _, model := range provider.VisionModels {
+			if key := strings.ToLower(strings.TrimSpace(model)); key != "" {
+				confirmed[key] = struct{}{}
+			}
+		}
+		kept := make([]string, 0, len(provider.VisionTestedModels))
+		droppedDefault := ""
+		for _, tested := range provider.VisionTestedModels {
+			model := strings.TrimSpace(tested)
+			if model == "" {
+				continue
+			}
+			if _, ok := confirmed[strings.ToLower(model)]; !ok {
+				if len(provider.VisionModels) == 0 && strings.EqualFold(strings.TrimSpace(provider.Model), model) {
+					droppedDefault = model
+				}
+				continue
+			}
+			kept = append(kept, model)
+		}
+		provider.VisionTestedModels = kept
+		// When the dropped negative was the provider's only vision record,
+		// the legacy boolean false is all that remains and would keep the
+		// default model locked as unsupported. An explicit auto row marks it
+		// unknown/probe-eligible without changing providers that never had a
+		// vision record.
+		if droppedDefault != "" {
+			hasAutoRow := false
+			for _, item := range provider.VisionByModel {
+				if strings.EqualFold(strings.TrimSpace(item.Model), droppedDefault) {
+					hasAutoRow = true
+					break
+				}
+			}
+			if !hasAutoRow {
+				provider.VisionByModel = append(provider.VisionByModel, ModelVision{Model: droppedDefault, Override: "auto"})
+			}
+		}
+	}
+	return true
+}
+
 // IsSkillMaintenanceObservationEnabled reports whether read-only maintenance
 // observation and experience collection are enabled. Nil defaults to true.
 func (c AppConfig) IsSkillMaintenanceObservationEnabled() bool {
@@ -2314,13 +2383,13 @@ func AppConfigDefaults() AppConfig {
 		// OfficeRead is the default text extractor for every supported Office
 		// format. The legacy engine and the per-format allowlist remain available
 		// for an immediate global or narrow rollback.
-		OfficeReadEngine:           "officeread",
-		OfficeReadFormats:          []string{"doc", "docx", "ppt", "pptx", "xls", "xlsx"},
-		OfficeReadScopeMigrated:    true,
-		OfficeReadFallback:         boolPtrValue(true),
-		OfficeReadEmitMarkdown:     boolPtrValue(false),
-		ASREnabled:                 true,
-		OCREnabled:                 true,
+		OfficeReadEngine:        "officeread",
+		OfficeReadFormats:       []string{"doc", "docx", "ppt", "pptx", "xls", "xlsx"},
+		OfficeReadScopeMigrated: true,
+		OfficeReadFallback:      boolPtrValue(true),
+		OfficeReadEmitMarkdown:  boolPtrValue(false),
+		ASREnabled:              true,
+		OCREnabled:              true,
 		// 故障报告 session defaults on (2026-12-22): the About panel toggle
 		// renders on; an explicit off persists (the field has no omitempty).
 		BugReportEnabled:           true,

@@ -409,16 +409,31 @@ func providerVisionTestStatus(provider corelib.MaclawLLMProvider, model string) 
 	if corelib.ProviderSupportsVisionForModel(provider, model) {
 		return "supported"
 	}
+	// An explicit off override is a recorded negative verdict even on the
+	// official Hub, where the legacy boolean is advisory.
+	if corelib.ModelVisionOverride(provider, model) == "off" {
+		return "unsupported"
+	}
 	if provider.IsHubService {
 		return "untested"
 	}
-	for _, tested := range provider.VisionTestedModels {
-		if strings.EqualFold(strings.TrimSpace(tested), model) {
+	// The same decision the runtime uses: unknown is untested (probe
+	// eligible), not unsupported. Only recorded negative evidence is
+	// unsupported, so a model whose capability changed can be re-probed.
+	if sees, known, _ := corelib.ProviderVisionDecision(provider, model); known {
+		if sees {
+			return "supported"
+		}
+		// Explicit negative evidence is a recorded per-model verdict or an
+		// admin "off" override. A legacy provider with no records keeps
+		// reporting "untested" until a connection test or override recorded
+		// a verdict; the vision migration writes an auto row for any default
+		// model whose stale negative it dropped, so that model is unknown and
+		// probe-eligible here.
+		if len(provider.VisionModels) > 0 || len(provider.VisionTestedModels) > 0 ||
+			corelib.ModelVisionOverride(provider, model) == "off" || provider.ConnectionTestPassed {
 			return "unsupported"
 		}
-	}
-	if provider.ConnectionTestPassed && strings.EqualFold(strings.TrimSpace(provider.Model), model) {
-		return "unsupported"
 	}
 	return "untested"
 }
@@ -457,22 +472,15 @@ func normalizeMaclawLLMProvider(provider corelib.MaclawLLMProvider) corelib.Macl
 		visionModels = visionModelsWithResult(visionModels, provider.Model, true)
 	}
 	provider.VisionModels = visionModels
-	// Keep the legacy field in sync with the provider's default model. Runtime
-	// profile resolution uses VisionModels, but older consumers still read this
-	// field directly.
-	provider.SupportsVision = false
-	for _, visionModel := range provider.VisionModels {
-		if strings.EqualFold(strings.TrimSpace(visionModel), provider.Model) {
-			provider.SupportsVision = true
-			break
-		}
-	}
+	// Keep the legacy field in sync with the provider's default model through
+	// the same per-model decision the runtime uses (including an explicit
+	// on/off override). Older consumers still read this field directly.
+	provider.SupportsVision = corelib.ProviderSupportsVisionForModel(provider, provider.Model)
 	tested := append([]string(nil), provider.VisionTestedModels...)
 	tested = append(tested, provider.VisionModels...)
-	if provider.ConnectionTestPassed && provider.Model != "" {
-		// Test & Save always probes vision for the model it just used.
-		tested = append(tested, provider.Model)
-	}
+	// Capability verdicts come only from probe evidence (VisionModels /
+	// VisionTestedModels). Inferring "tested" from ConnectionTestPassed made
+	// a stale or never-probed default model impossible to probe again.
 	provider.VisionTestedModels = normalizeVisionModelIDs(tested)
 	return provider
 }
@@ -1960,6 +1968,12 @@ func (a *App) materializeMaclawLLMProviderWithThinking(p corelib.MaclawLLMProvid
 	}
 	resolvedModel := corelib.MigrateZhipuCodingModel(p.Name, p.Model)
 	ctxLen, maxOut := p.EffectiveLimitsForModel(resolvedModel)
+	// Resolve capability through the per-model decision (probed history and
+	// explicit overrides), not the legacy provider boolean alone.
+	supportsVision := p.SupportsVision
+	if strings.TrimSpace(resolvedModel) != "" {
+		supportsVision = corelib.ProviderSupportsVisionForModel(p, resolvedModel)
+	}
 	cfg := corelib.ApplyGlobalThinkingLevel(corelib.MaclawLLMConfig{
 		URL:             p.URL,
 		Key:             key,
@@ -1968,7 +1982,7 @@ func (a *App) materializeMaclawLLMProviderWithThinking(p corelib.MaclawLLMProvid
 		ContextLength:   ctxLen,
 		TimeoutSec:      normalizeLLMTimeoutSec(p.TimeoutSec),
 		MaxOutputTokens: maxOut,
-		SupportsVision:  p.SupportsVision,
+		SupportsVision:  supportsVision,
 		AgentType:       p.AgentType,
 		WireAPI:         wireAPI,
 		ACPCommand:      p.ACPCommand,
@@ -2516,7 +2530,9 @@ func (a *App) materializeMaclawLLMSelection(profile string, provider corelib.Mac
 	resolved.SupportsVision = corelib.ProviderSupportsVisionForModel(provider, model)
 	resolved.Profile = profile
 	resolved.RouteSource = "base"
-	return applyOpenCodeResponsesWire(resolved)
+	resolved = applyOpenCodeResponsesWire(resolved)
+	a.maybeProbeResolvedModelVisionAsync(provider, model, resolved)
+	return resolved
 }
 
 func (a *App) materializeMaclawLLMSelectionWithThinking(profile string, provider corelib.MaclawLLMProvider, model, thinkingMode string) corelib.MaclawLLMConfig {
@@ -2526,7 +2542,9 @@ func (a *App) materializeMaclawLLMSelectionWithThinking(profile string, provider
 	resolved.SupportsVision = corelib.ProviderSupportsVisionForModel(provider, model)
 	resolved.Profile = profile
 	resolved.RouteSource = "base"
-	return applyOpenCodeResponsesWire(resolved)
+	resolved = applyOpenCodeResponsesWire(resolved)
+	a.maybeProbeResolvedModelVisionAsync(provider, model, resolved)
+	return resolved
 }
 
 // applyOpenCodeResponsesWire points models that reject Chat Completions at
@@ -3201,7 +3219,7 @@ func (a *App) GetMaclawLLMProfilePanelState() (MaclawLLMProfilePanelState, error
 			ID: maclawLLMProviderIDForRead(provider), Name: strings.TrimSpace(provider.Name),
 			Model: strings.TrimSpace(provider.Model), Models: append([]string(nil), provider.Models...),
 			ConnectionTestPassed: provider.ConnectionTestPassed,
-			IsHubService:         provider.IsHubService, SupportsVision: provider.SupportsVision,
+			IsHubService:         provider.IsHubService, SupportsVision: corelib.ProviderSupportsVisionForModel(provider, provider.Model),
 			VisionModels:       append([]string(nil), provider.VisionModels...),
 			VisionTestedModels: append([]string(nil), provider.VisionTestedModels...),
 			AuthType:           provider.AuthType,
@@ -3634,6 +3652,7 @@ func (a *App) probeUntestedAssignedProfileModels(profiles corelib.MaclawLLMProfi
 		resolved := a.materializeMaclawLLMProvider(provider)
 		resolved.Model = item.model
 		resolved.ContextLength, resolved.MaxOutputTokens = provider.EffectiveLimitsForModel(item.model)
+		resolved.SupportsVision = corelib.ProviderSupportsVisionForModel(provider, item.model)
 		result, err := a.TestMaclawLLM(resolved)
 		if err != nil {
 			return nil, fmt.Errorf("%s model %q failed its assignment test: %w", item.profile, item.model, err)
@@ -3911,6 +3930,7 @@ func (a *App) TestMaclawLLMProfile(profile, providerID, model string) (MaclawLLM
 	resolved := a.materializeMaclawLLMProvider(provider)
 	resolved.Model = model
 	resolved.ContextLength, resolved.MaxOutputTokens = provider.EffectiveLimitsForModel(model)
+	resolved.SupportsVision = corelib.ProviderSupportsVisionForModel(provider, model)
 	resolved.Profile = profile
 	resolved.RouteSource = "base"
 	var status MaclawLLMStatus
@@ -4343,6 +4363,7 @@ func (a *App) ProbeMaclawLLMProviderModel(providerName, model string) (corelib.M
 	}
 	tested := a.materializeMaclawLLMProvider(prepared)
 	tested.Model = model
+	tested.SupportsVision = corelib.ProviderSupportsVisionForModel(prepared, model)
 	return a.TestMaclawLLM(tested)
 }
 
@@ -5396,6 +5417,12 @@ func probeVisionSupportResult(probeCfg corelib.MaclawLLMConfig) visionProbeResul
 }
 
 func probeVisionSupportContext(ctx context.Context, probeCfg corelib.MaclawLLMConfig) visionProbeResult {
+	// The probe speaks the OpenAI chat or Anthropic messages wire. Native
+	// Gemini wires and ACP/CLI providers cannot answer this request shape, so
+	// report inconclusive instead of sending an unparseable request.
+	if isACPLLMConfig(probeCfg) || probeCfg.IsGoogleProtocol() || probeCfg.IsGoogleInteractionsProtocol() {
+		return visionProbeInconclusive
+	}
 	if probeCfg.Protocol == "anthropic" {
 		return probeVisionAnthropicContext(ctx, probeCfg, visionProbeRedPNG)
 	}
@@ -5834,6 +5861,12 @@ func (a *App) saveVisionProbeResult(providerID, providerName, model string, supp
 			label = providerID
 		}
 		return fmt.Errorf("provider %q not found", label)
+	}
+	if supportsVision {
+		// A fresh positive verdict re-arms runtime-rejection recording for
+		// this model; the dedupe entry from an earlier refusal must not
+		// silence it forever.
+		clearVisionRuntimeEvidencePending(providerID, providerName, model)
 	}
 	return nil
 }

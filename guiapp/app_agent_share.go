@@ -189,15 +189,16 @@ func (a *App) resolveLocalProviderForAgentShare(localProviderID string) (corelib
 		if p.IsCodexSubscriptionOAuthProvider() && strings.TrimSpace(p.OAuthAccessToken) != "" {
 			key = strings.TrimSpace(p.OAuthAccessToken)
 		}
+		model := strings.TrimSpace(p.Model)
 		return corelib.MaclawLLMConfig{
 			URL:             strings.TrimSpace(p.URL),
 			Key:             key,
-			Model:           strings.TrimSpace(p.Model),
+			Model:           model,
 			Protocol:        strings.TrimSpace(p.Protocol),
 			ContextLength:   p.ContextLength,
 			TimeoutSec:      p.TimeoutSec,
 			MaxOutputTokens: p.MaxOutputTokens,
-			SupportsVision:  p.SupportsVision,
+			SupportsVision:  corelib.ProviderSupportsVisionForModel(p, model),
 			AgentType:       p.AgentType,
 			WireAPI:         p.WireAPI,
 		}, true

@@ -160,12 +160,17 @@ func buildOpenAIChatRequestBody(
 		messages = normalizeOpenAICompatDeveloperMessages(messages)
 	}
 	if corelib.IsDeepSeekThinking(cfg) && !corelib.IsMistralAIAPIEndpoint(cfg) {
-		// Flash text-only flattening drops content[].thinking before the
-		// chat sanitizer can see it. Keep the text on reasoning_content.
+		// Content-block folding drops content[].thinking before the chat
+		// sanitizer can see it. Keep the text on reasoning_content.
 		messages = foldOpenAIThinkingBlocksIntoReasoning(messages)
 	}
-	if corelib.IsGLMCodingPlanOpenAICompat(cfg) || (corelib.IsDeepSeekFlashOpenAICompat(cfg) && !corelib.DeepSeekFlashAcceptsImages(cfg.Model)) {
-		messages = normalizeOpenAICompatTextOnlyMessageContent(messages)
+	if corelib.IsGLMCodingPlanOpenAICompat(cfg) || corelib.IsDeepSeekFlashOpenAICompat(cfg) {
+		// Flatten text-only block lists to a string for these compat paths,
+		// but never drop media blocks. Whether a model accepts images is
+		// decided by the vision probe / runtime rejection, not by the model
+		// name: stripping the probe's image made vision-capable relays answer
+		// "no image" and cached them as text-only.
+		messages = normalizeOpenAICompatMessageTextBlocks(messages)
 	}
 	messages = normalizeOpenAIChatToolCallLinkage(messages)
 	// DeepSeek relays require reasoning_content on every replayed assistant
@@ -1415,11 +1420,18 @@ func normalizeOpenAICompatDeveloperMessages(messages []interface{}) []interface{
 	return out
 }
 
-func normalizeOpenAICompatTextOnlyMessageContent(messages []interface{}) []interface{} {
+func normalizeOpenAICompatMessageTextBlocks(messages []interface{}) []interface{} {
 	out := make([]interface{}, 0, len(messages))
 	for _, message := range messages {
 		mm := toStringInterfaceMap(message)
 		if mm == nil {
+			out = append(out, message)
+			continue
+		}
+		// Capability is evidence-driven: media blocks stay in the request for
+		// every model. Flattening them by model name stripped the vision
+		// probe's own image and cached capable relays as text-only.
+		if openAICompatContentHasMedia(mm["content"]) {
 			out = append(out, message)
 			continue
 		}
@@ -1439,6 +1451,36 @@ func normalizeOpenAICompatTextOnlyMessageContent(messages []interface{}) []inter
 		out = append(out, patched)
 	}
 	return out
+}
+
+// openAICompatContentHasMedia reports whether a content value contains a
+// non-text media block (image/audio/file/video). Those blocks are kept verbatim
+// so the upstream (or the vision probe) can accept or reject them on their own
+// merits. Text and internal text blocks (thinking/reasoning) are not media and
+// keep collapsing to the text-only string this compat path requires.
+func openAICompatContentHasMedia(content interface{}) bool {
+	var blocks []interface{}
+	switch v := content.(type) {
+	case []interface{}:
+		blocks = v
+	case []map[string]interface{}:
+		blocks = make([]interface{}, 0, len(v))
+		for _, item := range v {
+			blocks = append(blocks, item)
+		}
+	default:
+		blocks = toInterfaceSlice(v)
+	}
+	for _, block := range blocks {
+		mm := toStringInterfaceMap(block)
+		if mm == nil {
+			continue
+		}
+		if corelib.OpenAICompatContentBlockIsMedia(mm) {
+			return true
+		}
+	}
+	return false
 }
 
 func textFromOpenAIContentBlocks(content interface{}) (string, bool) {

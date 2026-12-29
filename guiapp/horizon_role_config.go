@@ -82,5 +82,8 @@ func (h *IMMessageHandler) horizonModelForRole(role string, baseCfg corelib.Macl
 	// records that a horizon role override picked the endpoint.
 	resolved.Profile = baseCfg.Profile
 	resolved.RouteSource = "horizon:" + strings.TrimSpace(role)
+	// A pinned Horizon model is a resolved model like any other: record its
+	// image capability through the normal probe instead of leaving it unknown.
+	h.app.maybeProbeResolvedModelVisionAsync(provider, model, resolved)
 	return resolved
 }

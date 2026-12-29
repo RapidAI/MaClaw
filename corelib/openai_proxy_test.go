@@ -1935,8 +1935,15 @@ func TestForwardOpenAI_NormalizesGLMCodingPlanEndpointAndMessages(t *testing.T) 
 		t.Fatalf("statusCode = %d, want 200", statusCode)
 	}
 	messages := got["messages"].([]interface{})
-	if content := messages[0].(map[string]interface{})["content"]; content != "look" {
-		t.Fatalf("content = %#v, want look", content)
+	blocks, ok := messages[0].(map[string]interface{})["content"].([]interface{})
+	if !ok || len(blocks) != 2 {
+		t.Fatalf("content = %#v, want text + image_url blocks", messages[0].(map[string]interface{})["content"])
+	}
+	if got := blocks[0].(map[string]interface{})["text"]; got != "look" {
+		t.Fatalf("first text block = %#v, want look", got)
+	}
+	if got := blocks[1].(map[string]interface{})["type"]; got != "image_url" {
+		t.Fatalf("second block = %#v, want image_url", got)
 	}
 	if content := messages[1].(map[string]interface{})["content"]; content != "[No user content provided]" {
 		t.Fatalf("empty content = %#v", content)

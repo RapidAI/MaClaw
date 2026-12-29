@@ -72,15 +72,16 @@ func (app *TUIApp) materializeProvider(name string) (corelib.MaclawLLMConfig, er
 	}
 	for _, p := range app.appConfig.MaclawLLMProviders {
 		if corelib.MaclawLLMProviderNameEqual(p.Name, name) {
+			model := corelib.MigrateZhipuCodingModel(p.Name, p.Model)
 			return corelib.MaclawLLMConfig{
 				URL:             p.URL,
 				Key:             p.Key,
-				Model:           corelib.MigrateZhipuCodingModel(p.Name, p.Model),
+				Model:           model,
 				Protocol:        p.Protocol,
 				ContextLength:   p.ContextLength,
 				TimeoutSec:      p.TimeoutSec,
 				MaxOutputTokens: p.MaxOutputTokens,
-				SupportsVision:  p.SupportsVision,
+				SupportsVision:  corelib.ProviderSupportsVisionForModel(p, model),
 				AgentType:       p.AgentType,
 				WireAPI:         p.WireAPI,
 				ProviderName:    p.Name,
