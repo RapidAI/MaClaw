@@ -18,6 +18,7 @@ func TestDesktopModuleHiddenWithoutEndpoint(t *testing.T) {
 	t.Setenv(desktopCDPEnv, "")
 	t.Setenv(desktopHubURLEnv, "")
 	t.Setenv(desktopHubTokenEnv, "")
+	t.Setenv("MACLAW_LOCAL_RELAY", "")
 	tools, err := desktopRuntimeModule{}.Tools(context.Background(), agentruntime.TurnRequest{})
 	if err != nil {
 		t.Fatal(err)
@@ -62,12 +63,20 @@ func TestDesktopModuleExposesToolsWhenHubIdentityArrivesAfterStartup(t *testing.
 	if !ok {
 		t.Fatalf("modules[0]=%T, want desktopRuntimeModule", modules[0])
 	}
+	relay, ok := modules[1].(localRelayModule)
+	if !ok {
+		t.Fatalf("modules[1]=%T, want localRelayModule", modules[1])
+	}
 	turn := agentruntime.TurnRequest{Input: agentservice.ExecuteRequest{
 		Instance: agentservice.Instance{Metadata: map[string]string{"hub_bot": "1"}},
 	}}
 	before, err := desktop.Tools(context.Background(), turn)
 	if err != nil || len(before) != 0 {
 		t.Fatalf("tools before identity=%v err=%v, want none", before, err)
+	}
+	relayBefore, err := relay.Tools(context.Background(), turn)
+	if err != nil || len(relayBefore) != 0 {
+		t.Fatalf("relay tools before identity=%v err=%v, want none", relayBefore, err)
 	}
 	// Hub delivered the pairing to this process after startup.
 	t.Setenv(desktopHubURLEnv, "https://hub.example")
@@ -81,6 +90,21 @@ func TestDesktopModuleExposesToolsWhenHubIdentityArrivesAfterStartup(t *testing.
 	}
 	if len(after) != 1 || after[0].Name != desktopToolName {
 		t.Fatalf("tools after identity=%v, want the desktop tool", after)
+	}
+	// The same module set also carried the relay tools: they were hidden for
+	// the whole process by the same startup gate.
+	relayAfter, err := relay.Tools(context.Background(), turn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := map[string]bool{}
+	for _, tool := range relayAfter {
+		names[tool.Name] = true
+	}
+	for _, want := range []string{localRelayToolName, localTaskToolName, localKnowledgeToolName, localDataAskToolName} {
+		if !names[want] {
+			t.Fatalf("relay tools after identity=%v, missing %s", relayAfter, want)
+		}
 	}
 }
 
