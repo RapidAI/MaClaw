@@ -89,6 +89,9 @@ func TestDesktopOutcomeNoticeOmitsRedundantRunningPrefix(t *testing.T) {
 	if got := desktopOutcomeNotice("partial", "", "装好了也跑通了：竖屏一路正常，有两个横屏问题。"); got != "" {
 		t.Fatalf("expected no contradictory partial prefix on QA report, got %q", got)
 	}
+	if got := desktopOutcomeNotice("partial", "", "已交给 Bot 5、论文定时发送、Bot 1，结果出来会直接发到这里。"); got != "" {
+		t.Fatalf("expected no contradictory partial prefix on delegation handoff, got %q", got)
+	}
 }
 
 func TestDesktopSayIsConfirmationAsk(t *testing.T) {

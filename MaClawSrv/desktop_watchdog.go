@@ -2266,7 +2266,8 @@ func desktopOutcomeNotice(outcome, why, content string) string {
 	// confirmed publish result, a completed QA/test report, or an explicit
 	// human-action/takeover prompt.
 	if outcome == "partial" && (strings.Contains(content, "已确认发布") || strings.Contains(content, "已发布") || strings.Contains(content, "桌面已经交给你") || strings.Contains(content, "桌面控制权已经交给你") || strings.Contains(content, "就差你确认") || strings.Contains(content, "请先点「人类接管」") || strings.Contains(content, "需要登录或验证") ||
-		strings.Contains(content, "装好了也跑通了") || strings.Contains(content, "跑通了") || strings.Contains(content, "测完了") || strings.Contains(content, "测试完成") || strings.Contains(content, "实测通过")) {
+		strings.Contains(content, "装好了也跑通了") || strings.Contains(content, "跑通了") || strings.Contains(content, "测完了") || strings.Contains(content, "测试完成") || strings.Contains(content, "实测通过") ||
+		strings.Contains(content, "已交给") || strings.Contains(content, "已经交给") || strings.Contains(content, "结果出来会直接发到这里")) {
 		return ""
 	}
 	// Do not prepend "后台任务还在跑" on top of a reply that already reports

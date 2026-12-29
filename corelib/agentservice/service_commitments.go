@@ -2456,8 +2456,10 @@ func (s *Service) queueCommitmentRunNotification(db *SQLiteStore, lease WorkerLe
 	// back to generic filler like "任务还需要你的输入才能继续。" or "任务已完成。".
 	if strings.TrimSpace(c.OpenQuestion) == "" && strings.TrimSpace(run.AssistantMessageID) != "" {
 		if msg, msgErr := s.store.GetMessage(run.SessionID, run.AssistantMessageID); msgErr == nil {
-			if commitmentRunSilencedSchedule(run, &msg) ||
-				(hasSess && hubInternalWakeSessionKey(sessionClientKey(sess)) && strings.TrimSpace(msg.Content) == "" && strings.TrimSpace(msg.Metadata["send_to_user"]) == "") {
+			bareOrEmpty := strings.TrimSpace(msg.Content) == "" && stripLeadingCompletionStamp(msg.Metadata["send_to_user"]) == ""
+			silencedWake := hasSess && hubInternalWakeSessionKey(sessionClientKey(sess)) && bareOrEmpty
+			silencedToken := bareOrEmpty && strings.EqualFold(strings.TrimSpace(msg.Metadata["outcome_results"]), commitmentSilentToken)
+			if commitmentRunSilencedSchedule(run, &msg) || silencedWake || silencedToken {
 				return
 			}
 		}

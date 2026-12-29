@@ -128,6 +128,55 @@ func TestVerificationNoticeStripsContradictoryDoneStamp(t *testing.T) {
 	}
 }
 
+func TestSilencedHubWakeWithBareDoneStampStaysSilent(t *testing.T) {
+	ctx, store, svc, p, inst, _ := notificationDelivererTestService(t)
+	wakeSess, err := svc.CreateSession(ctx, p, inst.ID, CreateSessionInput{
+		Title:    "wake",
+		Metadata: map[string]string{"client_session_key": "bot_1#xwake-note_abc123"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, _, err := store.CreateCommitmentIdempotent(ctx, CreateCommitmentInput{
+		MessageID: "msg-wake-done", TenantID: p.TenantID, UserID: p.UserID, BotID: inst.ID,
+		SessionID: wakeSess.ID, Title: "你的 Hub 信箱里有其他 MBot 发来的新消息", Request: "wake",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.BeginExecution(ctx, c.ID, "run-wake-done", "maclawsrv", "worker-1", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.db.Exec(`UPDATE commitments SET status=?,wait_reason=? WHERE id=?`, CommitmentStatusCompleted, CommitmentWaitNone, c.ID); err != nil {
+		t.Fatal(err)
+	}
+	lease, err := store.ActiveLeaseForRun(ctx, "run-wake-done")
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := Message{
+		ID: "msg-wake-done-out", SessionID: wakeSess.ID, TenantID: p.TenantID, UserID: p.UserID, InstanceID: inst.ID,
+		Role: MessageRoleAssistant, Content: "",
+		Metadata: map[string]string{"send_to_user": "做成了。", "outcome_results": "NO_UPDATE", "task_outcome": "done"},
+	}
+	if err := store.SaveMessage(msg); err != nil {
+		t.Fatal(err)
+	}
+	run := &Run{ID: "run-wake-done", TenantID: p.TenantID, UserID: p.UserID, InstanceID: inst.ID, SessionID: wakeSess.ID, Status: RunStatusSucceeded, AssistantMessageID: msg.ID, Metadata: map[string]string{}}
+	if err := store.SaveRun(*run); err != nil {
+		t.Fatal(err)
+	}
+	svc.queueCommitmentRunNotification(store, lease, run)
+
+	var rows int
+	if err := store.db.QueryRow(`SELECT count(1) FROM notification_outbox WHERE commitment_id=?`, c.ID).Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 0 {
+		t.Fatalf("silenced xwake run with bare 做成了。 queued %d outbox rows, want 0", rows)
+	}
+}
+
 type silentCommitmentFixture struct {
 	lease WorkerLease
 	run   *Run
