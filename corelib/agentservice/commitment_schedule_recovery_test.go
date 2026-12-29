@@ -443,4 +443,29 @@ func TestUserInputReminderSelfHealsRestartStuckScheduleAndHumanizesBlocker(t *te
 	if got := humanizeManualReviewBlocker("interrupted by restart"); got != "服务重启导致上次执行中断" {
 		t.Fatalf("humanizeManualReviewBlocker = %q, want Chinese explanation", got)
 	}
+	for _, tc := range []struct {
+		raw  string
+		want string
+	}{
+		{
+			raw:  `LLM call failed: [https://hub.mypapers.top/api/llm/v1/chat/completions] stream provider gbf-orcarouter-z-ai-glm-5-3-flash-free failed: {"code":"free_rate_limited"}`,
+			want: "模型接口触发限流或额度不足",
+		},
+		{
+			raw:  `LLM call failed: [https://hub.mypapers.top/api/llm/v1/chat/completions] stream provider foo failed for loop`,
+			want: "模型服务暂时返回异常",
+		},
+		{
+			raw:  `LLM call failed: context deadline exceeded`,
+			want: "模型或网络请求超时/连接中断",
+		},
+		{
+			raw:  `需要确认是否删除旧仓库`,
+			want: "需要确认是否删除旧仓库",
+		},
+	} {
+		if got := humanizeManualReviewBlocker(tc.raw); got != tc.want {
+			t.Fatalf("humanizeManualReviewBlocker(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
 }

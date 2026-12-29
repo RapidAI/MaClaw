@@ -203,6 +203,20 @@ func handleDesktopScheduleTimerWakeup(ctx context.Context, svc *agentservice.Ser
 	// prompts every interval and can overwrite waiting/user_input with
 	// timer_waiting, breaking the human's later reply routing. Chain the next
 	// slot so the schedule resumes naturally once the wait is answered.
+	// Exception: a recurring schedule left in manual_review solely because a
+	// prior server restart interrupted an occurrence self-heals back to timer
+	// waiting and fires normally instead of skipping forever.
+	if c.Status == agentservice.CommitmentStatusWaiting &&
+		c.WaitReason == agentservice.CommitmentWaitManualReview &&
+		agentservice.IsRestartManualReviewBlocker(c.Blocker) {
+		if err := svc.ReopenScheduleCommitmentAfterRestart(ctx, c.ID, c.ExecutionEpoch); err != nil {
+			log.Printf("[desktop-schedule] self-heal restart manual_review task=%s failed: %v", task.ID, err)
+		} else {
+			log.Printf("[desktop-schedule] self-healed restart manual_review task=%s due=%s", task.ID, due.Format(time.RFC3339))
+			c.WaitReason = agentservice.CommitmentWaitTimer
+			c.Blocker = ""
+		}
+	}
 	if c.Status == agentservice.CommitmentStatusWaiting &&
 		(c.WaitReason == agentservice.CommitmentWaitUserInput || c.WaitReason == agentservice.CommitmentWaitManualReview) {
 		log.Printf("[desktop-schedule] skip occurrence task=%s due=%s: waiting on %s", task.ID, due.Format(time.RFC3339), c.WaitReason)

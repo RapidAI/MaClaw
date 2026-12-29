@@ -3304,6 +3304,26 @@ func (s *Service) executeUserInputReminder(ctx context.Context, db *SQLiteStore,
 	return nil
 }
 
+// IsRestartManualReviewBlocker reports whether a manual_review blocker string
+// came from a process restart interrupting an in-flight run rather than a real
+// human review or approval gate.
+func IsRestartManualReviewBlocker(raw string) bool {
+	return isRestartManualReviewBlocker(raw)
+}
+
+// ReopenScheduleCommitmentAfterRestart returns a recurring schedule commitment
+// stuck in waiting/manual_review after a server restart back to timer waiting.
+func (s *Service) ReopenScheduleCommitmentAfterRestart(ctx context.Context, commitmentID string, epoch int) error {
+	if s == nil {
+		return nil
+	}
+	db, ok := s.store.(*SQLiteStore)
+	if !ok || db == nil {
+		return nil
+	}
+	return db.ReopenScheduleCommitmentAfterRestart(ctx, commitmentID, epoch)
+}
+
 func isRestartManualReviewBlocker(raw string) bool {
 	low := strings.ToLower(strings.TrimSpace(raw))
 	if low == "" {
@@ -3322,6 +3342,42 @@ func humanizeManualReviewBlocker(raw string) string {
 	}
 	if isRestartManualReviewBlocker(trimmed) {
 		return "服务重启导致上次执行中断"
+	}
+	low := strings.ToLower(trimmed)
+	switch {
+	case strings.Contains(low, "free_rate_limited") ||
+		strings.Contains(low, "rate_limit") ||
+		strings.Contains(low, "rate limited") ||
+		strings.Contains(low, "too many requests") ||
+		strings.Contains(low, "status=429") ||
+		strings.Contains(low, "429") && strings.Contains(low, "llm") ||
+		strings.Contains(low, "insufficient_quota") ||
+		strings.Contains(low, "buy_credits"):
+		return "模型接口触发限流或额度不足"
+	case strings.Contains(low, "unauthorized") ||
+		strings.Contains(low, "invalid_api_key") ||
+		strings.Contains(low, "authentication failed") ||
+		(strings.Contains(low, "401") || strings.Contains(low, "403")) && strings.Contains(low, "llm"):
+		return "模型服务鉴权失败或密钥失效"
+	case strings.Contains(low, "context deadline exceeded") ||
+		strings.Contains(low, "timed out") ||
+		strings.Contains(low, "timeout") ||
+		strings.Contains(low, "connection reset") ||
+		strings.Contains(low, "connection refused") ||
+		strings.Contains(low, "dial tcp") ||
+		strings.Contains(low, "unexpected eof"):
+		return "模型或网络请求超时/连接中断"
+	case strings.Contains(low, "llm call failed") ||
+		strings.Contains(low, "stream provider") ||
+		strings.Contains(low, "/chat/completions") ||
+		strings.Contains(low, "invalid_request_error") ||
+		strings.Contains(low, "http://") ||
+		strings.Contains(low, "https://"):
+		return "模型服务暂时返回异常"
+	}
+	runes := []rune(trimmed)
+	if len(runes) > 120 {
+		return strings.TrimSpace(string(runes[:120])) + "…"
 	}
 	return trimmed
 }

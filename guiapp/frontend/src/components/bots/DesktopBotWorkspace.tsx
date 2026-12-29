@@ -233,7 +233,7 @@ import {
     desktopBotDeliveryFromOutbox,
 } from './desktopBots';
 import { botWindowIsForeground, setBotWindowForeground, subscribeBotUnread, unreadBotReplyCounts, unreadSnapshotFor, watchBotReplies } from './botUnread';
-import { pickPendingAskNotice, playDesktopBotAttentionChime, type PendingAskNotice } from './desktopBotAttentionNotice';
+import { dismissNoticeKeys, pickPendingAskNotice, playDesktopBotAttentionChime, pruneResolvedNoticeKeys, type PendingAskNotice } from './desktopBotAttentionNotice';
 import { applyBotOrder, botOrderIds, dropIndexForPointer, moveBotToIndex, sameBotOrder, sortBotsByName } from './desktopBotOrder';
 import { desktopBotCorrectAttachClaim } from './desktopBotDelivery';
 import { activeRunsOccupy, botBusyPhase, reattachStalePending, turnRetiredByHub, TURN_GONE_GRACE_MS } from './desktopBotBusy';
@@ -11922,6 +11922,22 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
     const handleRowDelete = useCallback((botId: string) => {
         void rowActionHandlersRef.current.remove(botId);
     }, []);
+    useEffect(() => {
+        dismissedAskNoticeKeysRef.current.clear();
+        chimePlayedKeysRef.current.clear();
+        setAskNoticeDismissTick(t => t + 1);
+    }, [userId]);
+
+    useEffect(() => {
+        pruneResolvedNoticeKeys({
+            bots,
+            activeRunsByBot,
+            messagesByBot,
+            dismissedKeys: dismissedAskNoticeKeysRef.current,
+            chimeKeys: chimePlayedKeysRef.current,
+        });
+    }, [bots, activeRunsByBot, messagesByBot]);
+
     const pendingAskNotice: PendingAskNotice | null = useMemo(
         () => pickPendingAskNotice({
             bots,
@@ -11934,16 +11950,24 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
     );
 
     useEffect(() => {
-        const key = handoffNotice
-            ? `handoff:${handoffNotice.botId}:${handoffNotice.reason}`
-            : pendingAskNotice?.key || '';
-        if (!key || chimePlayedKeysRef.current.has(key)) return;
-        chimePlayedKeysRef.current.add(key);
-        playDesktopBotAttentionChime();
+        const handoffKey = handoffNotice ? `handoff:${handoffNotice.botId}:${handoffNotice.reason}` : '';
+        const askKey = !handoffNotice && pendingAskNotice ? (pendingAskNotice.questionKey || pendingAskNotice.key) : '';
+        let shouldChime = false;
+        if (handoffKey && !chimePlayedKeysRef.current.has(handoffKey)) {
+            chimePlayedKeysRef.current.add(handoffKey);
+            shouldChime = true;
+        }
+        if (askKey && !chimePlayedKeysRef.current.has(askKey)) {
+            chimePlayedKeysRef.current.add(askKey);
+            shouldChime = true;
+        }
+        if (shouldChime) {
+            playDesktopBotAttentionChime();
+        }
     }, [handoffNotice, pendingAskNotice]);
 
     const openPendingAskNotice = (notice: PendingAskNotice) => {
-        dismissedAskNoticeKeysRef.current.add(notice.key);
+        dismissNoticeKeys(dismissedAskNoticeKeysRef.current, notice);
         setAskNoticeDismissTick(t => t + 1);
         setSelectedCollabId('');
         setSelectedId(notice.botId);
@@ -12038,6 +12062,8 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                     data-testid="desktop-bot-ask-notice"
                     role="button"
                     tabIndex={0}
+                    aria-live="polite"
+                    title={localizeText(lang, 'Click to open this MBot', '点击跳转到该 MBot 处理', '點擊跳轉到該 MBot 處理')}
                     onClick={() => openPendingAskNotice(pendingAskNotice)}
                     onKeyDown={(event) => {
                         if (event.target !== event.currentTarget) return;
@@ -12052,7 +12078,9 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                                 ? (lang.startsWith('en') ? 'Credential needed' : lang.includes('Hant') ? '需要輸入憑據' : '需要输入凭据')
                                 : pendingAskNotice.kind === 'confirm'
                                     ? (lang.startsWith('en') ? 'Needs confirmation' : lang.includes('Hant') ? '需要確認' : '需要确认')
-                                    : (lang.startsWith('en') ? 'Needs your choice' : lang.includes('Hant') ? '需要你選擇' : '需要你选择')
+                                    : pendingAskNotice.kind === 'text'
+                                        ? (lang.startsWith('en') ? 'Needs your reply' : lang.includes('Hant') ? '需要你回覆' : '需要你回复')
+                                        : (lang.startsWith('en') ? 'Needs your choice' : lang.includes('Hant') ? '需要你選擇' : '需要你选择')
                         }
                     </strong>
                     <span>{pendingAskNotice.question}</span>
@@ -12064,7 +12092,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                         title={text.handoffNoticeClose}
                         onClick={(event) => {
                             event.stopPropagation();
-                            dismissedAskNoticeKeysRef.current.add(pendingAskNotice.key);
+                            dismissNoticeKeys(dismissedAskNoticeKeysRef.current, pendingAskNotice);
                             setAskNoticeDismissTick(t => t + 1);
                         }}
                     >

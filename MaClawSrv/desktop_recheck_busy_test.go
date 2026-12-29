@@ -182,3 +182,71 @@ func TestDesktopHydrateRecheckOwnerRestoresBindingAfterRestart(t *testing.T) {
 		t.Fatalf("hydrated account = (%q,%q), want (%q,%q)", account.UserID, account.TenantID, wantUser, hubTenant)
 	}
 }
+
+func TestDesktopHydrateRecheckOwnerFallsBackToListInstancesByHubBotID(t *testing.T) {
+	store := agentservice.NewMemoryStore()
+	svc, err := agentservice.NewService(
+		agentservice.Config{DataRoot: t.TempDir(), TokenSecret: "test-token-secret-0123456789012345"},
+		store,
+		agentservice.EchoExecutor{},
+	)
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+
+	const (
+		serviceTenant = "service-tenant-fb"
+		serviceUser   = "service-account-fb"
+		hubTenant     = "hub-tenant-fb"
+		hubUser       = "hub-user-fb"
+		botID         = "bot_recheck_fallback"
+		instanceID    = "inst_recheck_fallback"
+	)
+	inst := agentservice.Instance{
+		ID:       instanceID,
+		TenantID: serviceTenant,
+		UserID:   serviceUser,
+		Name:     "Bot Fallback",
+		Metadata: map[string]string{
+			"hub_bot":             "1",
+			"hub_user_id":         hubUser,
+			"hub_tenant_id":       hubTenant,
+			desktopBotMetadataKey: botID,
+		},
+	}
+	if err := store.SaveInstance(inst); err != nil {
+		t.Fatalf("SaveInstance: %v", err)
+	}
+	t.Cleanup(func() {
+		desktopUserByInstance.Delete(inst.ID)
+		desktopPrincipalByInstance.Delete(inst.ID)
+		desktopNoDesktopByInstance.Delete(inst.ID)
+		desktopDeviceByInstance.Delete(inst.ID)
+		desktopOrientationByInstance.Delete(inst.ID)
+	})
+	desktopUserByInstance.Delete(inst.ID)
+
+	// Legacy / empty InstanceID payload where only c.BotID (Hub bot_* ID) is set.
+	c := agentservice.Commitment{
+		TenantID: serviceTenant,
+		UserID:   serviceUser,
+		BotID:    botID,
+	}
+	payload := desktopRecheckPayload{
+		ConditionKind: agentservice.CommitmentConditionDesktopOffline,
+		InstanceID:    "",
+	}
+	desktopHydrateRecheckOwner(context.Background(), svc, c, &payload)
+
+	if payload.InstanceID != inst.ID {
+		t.Fatalf("payload.InstanceID = %q, want %q", payload.InstanceID, inst.ID)
+	}
+	account, ok := desktopAccountForInstance(inst.ID)
+	if !ok {
+		t.Fatal("expected desktopAccountForInstance to be hydrated via ListInstances fallback")
+	}
+	wantUser := desktopBotUser(hubUser, inst.Metadata)
+	if account.UserID != wantUser || account.TenantID != hubTenant {
+		t.Fatalf("hydrated account = (%q,%q), want (%q,%q)", account.UserID, account.TenantID, wantUser, hubTenant)
+	}
+}

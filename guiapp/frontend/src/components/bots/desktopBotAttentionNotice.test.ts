@@ -1,7 +1,9 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import {
+    dismissNoticeKeys,
     pickPendingAskNotice,
     playDesktopBotAttentionChime,
+    pruneResolvedNoticeKeys,
     resetAttentionChimeCooldownForTest,
 } from './desktopBotAttentionNotice';
 
@@ -110,6 +112,78 @@ describe('desktopBotAttentionNotice', () => {
         expect(second?.botId).toBe('bot_1');
     });
 
+    it('deduplicates the same question across messagesByBot and activeRunsByBot after dismissal', () => {
+        const dismissed = new Set<string>();
+        const fromMsg = pickPendingAskNotice({
+            bots: [{ id: 'bot_1', title: 'Bot 1' }],
+            selectedBotId: 'bot_1',
+            activeRunsByBot: {},
+            messagesByBot: {
+                bot_1: [
+                    {
+                        id: 'm_dup',
+                        role: 'assistant',
+                        askUser: { question: '是否推送分支到 GitHub？', inputType: 'confirm', options: ['确认', '取消'] },
+                    },
+                ],
+            },
+            dismissedKeys: dismissed,
+        });
+        expect(fromMsg).not.toBeNull();
+        dismissNoticeKeys(dismissed, fromMsg!);
+
+        const fromRun = pickPendingAskNotice({
+            bots: [{ id: 'bot_1', title: 'Bot 1' }],
+            selectedBotId: 'bot_1',
+            activeRunsByBot: {
+                bot_1: [
+                    {
+                        run_id: 'run_dup',
+                        commitment_id: 'c_dup',
+                        waiting_for_user: true,
+                        commitment_pending_ask: {
+                            question: '是否推送分支到 GitHub？',
+                            input_type: 'confirm',
+                            options: ['确认', '取消'],
+                        },
+                    },
+                ],
+            },
+            messagesByBot: {},
+            dismissedKeys: dismissed,
+        });
+        expect(fromRun).toBeNull();
+
+        // Once the first ask is resolved, pruning clears the q:... key so a
+        // later task asking the same question surfaces normally again.
+        const chimeKeys = new Set<string>([fromMsg!.questionKey]);
+        pruneResolvedNoticeKeys({
+            bots: [{ id: 'bot_1', title: 'Bot 1' }],
+            activeRunsByBot: { bot_1: [] },
+            messagesByBot: { bot_1: [] },
+            dismissedKeys: dismissed,
+            chimeKeys,
+        });
+        expect(chimeKeys.size).toBe(0);
+        const laterAsk = pickPendingAskNotice({
+            bots: [{ id: 'bot_1', title: 'Bot 1' }],
+            selectedBotId: 'bot_1',
+            activeRunsByBot: {},
+            messagesByBot: {
+                bot_1: [
+                    {
+                        id: 'm_later',
+                        role: 'assistant',
+                        askUser: { question: '是否推送分支到 GitHub？', inputType: 'confirm', options: ['确认', '取消'] },
+                    },
+                ],
+            },
+            dismissedKeys: dismissed,
+        });
+        expect(laterAsk).not.toBeNull();
+        expect(laterAsk?.key).toBe('msg-ask:bot_1:m_later');
+    });
+
     it('debounces Web Audio chime playback and degrades safely without AudioContext', () => {
         const orig = (window as unknown as { AudioContext?: unknown }).AudioContext;
         try {
@@ -150,6 +224,53 @@ describe('desktopBotAttentionNotice', () => {
             expect(playDesktopBotAttentionChime(11_000)).toBe(false);
             // After cooldown: plays again
             expect(playDesktopBotAttentionChime(13_000)).toBe(true);
+        } finally {
+            if (orig !== undefined) {
+                (window as unknown as { AudioContext?: unknown }).AudioContext = orig;
+            } else {
+                delete (window as unknown as { AudioContext?: unknown }).AudioContext;
+            }
+        }
+    });
+
+    it('resumes a suspended AudioContext before scheduling chime notes', async () => {
+        const orig = (window as unknown as { AudioContext?: unknown }).AudioContext;
+        try {
+            const start = vi.fn();
+            const stop = vi.fn();
+            const connect = vi.fn();
+            const resume = vi.fn().mockResolvedValue(undefined);
+            const close = vi.fn().mockResolvedValue(undefined);
+            const MockCtx = vi.fn().mockImplementation(function () {
+                return {
+                    state: 'suspended',
+                    currentTime: 0,
+                    destination: {},
+                    resume,
+                    createOscillator: () => ({
+                        type: 'sine',
+                        frequency: { setValueAtTime: vi.fn() },
+                        connect,
+                        start,
+                        stop,
+                    }),
+                    createGain: () => ({
+                        gain: {
+                            setValueAtTime: vi.fn(),
+                            exponentialRampToValueAtTime: vi.fn(),
+                        },
+                        connect,
+                    }),
+                    close,
+                };
+            });
+            (window as unknown as { AudioContext?: unknown }).AudioContext = MockCtx;
+
+            expect(playDesktopBotAttentionChime(20_000)).toBe(true);
+            expect(resume).toHaveBeenCalledTimes(1);
+            expect(start).not.toHaveBeenCalled();
+            await Promise.resolve();
+            expect(start).toHaveBeenCalledTimes(2);
         } finally {
             if (orig !== undefined) {
                 (window as unknown as { AudioContext?: unknown }).AudioContext = orig;

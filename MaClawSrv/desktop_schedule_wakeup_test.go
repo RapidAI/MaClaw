@@ -443,3 +443,51 @@ func TestDeleteDesktopBotScheduleWithoutServiceStillDeletes(t *testing.T) {
 		t.Fatalf("row survived delete: %+v", got)
 	}
 }
+
+func TestScheduleTimerWakeupSelfHealsRestartManualReview(t *testing.T) {
+	t.Setenv("MACLAW_SCHED_WAKEUP_CLOCK", "true")
+
+	t.Run("restart blocker self-heals and fires", func(t *testing.T) {
+		svc, _ := newDesktopScheduleWakeupTestService(t)
+		mgr := newDesktopScheduleWakeupTestManager(t)
+		hour, minute, due := recentSlotSpec(30 * time.Second)
+		taskID := addDesktopWakeupTestRow(t, mgr, hour, minute)
+		admitted := stubDesktopScheduleAdmission(t)
+		commitmentID := agentservice.ScheduleCommitmentID(taskID)
+
+		stuck := agentservice.Commitment{
+			ID:         commitmentID,
+			Status:     agentservice.CommitmentStatusWaiting,
+			WaitReason: agentservice.CommitmentWaitManualReview,
+			Blocker:    "interrupted by restart",
+		}
+		if err := handleDesktopScheduleTimerWakeup(context.Background(), svc, mgr, stuck, desktopScheduleWakeupForTest(t, taskID, due)); err != nil {
+			t.Fatal(err)
+		}
+		if len(*admitted) != 1 {
+			t.Fatalf("expected restart manual_review schedule to self-heal and fire, admitted=%v", *admitted)
+		}
+	})
+
+	t.Run("non-restart manual_review still skips", func(t *testing.T) {
+		svc, _ := newDesktopScheduleWakeupTestService(t)
+		mgr := newDesktopScheduleWakeupTestManager(t)
+		hour, minute, due := recentSlotSpec(30 * time.Second)
+		taskID := addDesktopWakeupTestRow(t, mgr, hour, minute)
+		admitted := stubDesktopScheduleAdmission(t)
+		commitmentID := agentservice.ScheduleCommitmentID(taskID)
+
+		realReview := agentservice.Commitment{
+			ID:         commitmentID,
+			Status:     agentservice.CommitmentStatusWaiting,
+			WaitReason: agentservice.CommitmentWaitManualReview,
+			Blocker:    "awaiting human approval",
+		}
+		if err := handleDesktopScheduleTimerWakeup(context.Background(), svc, mgr, realReview, desktopScheduleWakeupForTest(t, taskID, due)); err != nil {
+			t.Fatal(err)
+		}
+		if len(*admitted) != 0 {
+			t.Fatalf("expected genuine manual_review schedule to stay skipped, admitted=%v", *admitted)
+		}
+	})
+}

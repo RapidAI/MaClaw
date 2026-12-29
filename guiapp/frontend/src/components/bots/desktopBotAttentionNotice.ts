@@ -39,6 +39,7 @@ export interface PendingAskBotLike {
 
 export interface PendingAskNotice {
     key: string;
+    questionKey: string;
     botId: string;
     botTitle: string;
     question: string;
@@ -50,6 +51,68 @@ function compactOneLine(raw: string, maxLen = 96): string {
     const cleaned = String(raw || '').replace(/\s+/g, ' ').trim();
     if (cleaned.length <= maxLen) return cleaned;
     return cleaned.slice(0, maxLen - 1) + '…';
+}
+
+function buildQuestionKey(botId: string, question: string): string {
+    return `q:${botId}:${question.toLowerCase()}`;
+}
+
+export function dismissNoticeKeys(dismissedKeys: Set<string>, notice: PendingAskNotice): void {
+    dismissedKeys.add(notice.key);
+    if (notice.questionKey) dismissedKeys.add(notice.questionKey);
+}
+
+/**
+ * Removes resolved `q:...` dedup keys from dismissedKeys / chimeKeys once no
+ * bot currently has that pending question active, so a repeated question in a
+ * later task (e.g. a second JD purchase 2 hours later) still surfaces the dark
+ * banner and plays the chime.
+ */
+export function pruneResolvedNoticeKeys(params: {
+    bots: PendingAskBotLike[];
+    activeRunsByBot: Record<string, PendingAskRunLike[] | undefined>;
+    messagesByBot: Record<string, PendingAskMessageLike[] | undefined>;
+    dismissedKeys: Set<string>;
+    chimeKeys: Set<string>;
+}): void {
+    const { bots, activeRunsByBot, messagesByBot, dismissedKeys, chimeKeys } = params;
+    const liveQuestionKeys = new Set<string>();
+    for (const bot of bots) {
+        for (const row of activeRunsByBot[bot.id] || []) {
+            if (!row || !row.waiting_for_user) continue;
+            const ask = row.commitment_pending_ask;
+            if (!ask || ask.handoff_answers) continue;
+            const question = compactOneLine(ask.question || row.commitment_open_question || '');
+            const optionCount = Array.isArray(ask.options) ? ask.options.length : 0;
+            if (!question && optionCount === 0 && !ask.secret_name) continue;
+            const kind = classifyAskKind(ask.input_type, optionCount, ask.secret_name);
+            const displayQuestion = question || (kind === 'secret' ? '需要输入安全凭据' : '需要你的确认或选择');
+            liveQuestionKeys.add(buildQuestionKey(bot.id, displayQuestion));
+        }
+        for (const msg of messagesByBot[bot.id] || []) {
+            if (!msg || msg.role !== 'assistant' || msg.askResolved || !msg.askUser) continue;
+            if (msg.interaction?.kind === 'native_handoff') continue;
+            const question = compactOneLine(msg.askUser.question || '');
+            const optionCount = Array.isArray(msg.askUser.options) ? msg.askUser.options.length : 0;
+            if (!question && optionCount === 0 && !msg.askUser.secretName) continue;
+            const kind = classifyAskKind(msg.askUser.inputType, optionCount, msg.askUser.secretName);
+            const displayQuestion = question || (kind === 'secret' ? '需要输入安全凭据' : '需要你的确认或选择');
+            liveQuestionKeys.add(buildQuestionKey(bot.id, displayQuestion));
+        }
+    }
+    for (const target of [dismissedKeys, chimeKeys]) {
+        for (const key of Array.from(target)) {
+            if (key.startsWith('q:') && !liveQuestionKeys.has(key)) {
+                target.delete(key);
+            }
+        }
+        // Bound long-running session memory for per-id keys as well.
+        while (target.size > 200) {
+            const oldest = target.values().next().value;
+            if (oldest === undefined) break;
+            target.delete(oldest);
+        }
+    }
 }
 
 function classifyAskKind(inputType?: string, optionCount = 0, secretName?: string): PendingAskNotice['kind'] {
@@ -86,17 +149,19 @@ export function pickPendingAskNotice(params: {
             const optionCount = Array.isArray(ask?.options) ? ask!.options!.length : 0;
             const hasStructuredAsk = Boolean(ask && (question || optionCount > 0 || ask.secret_name));
             if (!hasStructuredAsk) continue;
-            const key = `run-ask:${bot.id}:${row.commitment_id || row.run_id || ''}:${ask?.asked_at || question}`;
-            if (dismissedKeys.has(key)) {
-                foundForBot = true;
+            const kind = classifyAskKind(ask?.input_type, optionCount, ask?.secret_name);
+            const displayQuestion = question || (kind === 'secret' ? '需要输入安全凭据' : '需要你的确认或选择');
+            const key = `run-ask:${bot.id}:${row.commitment_id || row.run_id || ''}:${ask?.asked_at || displayQuestion}`;
+            const questionKey = buildQuestionKey(bot.id, displayQuestion);
+            if (dismissedKeys.has(key) || dismissedKeys.has(questionKey)) {
                 continue;
             }
-            const kind = classifyAskKind(ask?.input_type, optionCount, ask?.secret_name);
             candidates.push({
                 key,
+                questionKey,
                 botId: bot.id,
                 botTitle: bot.title,
-                question: question || (kind === 'secret' ? '需要输入安全凭据' : '需要你的确认或选择'),
+                question: displayQuestion,
                 optionCount,
                 kind,
                 // Prioritize background bots (user isn't looking at them) slightly
@@ -116,14 +181,17 @@ export function pickPendingAskNotice(params: {
             const question = compactOneLine(msg.askUser.question || '');
             const optionCount = Array.isArray(msg.askUser.options) ? msg.askUser.options.length : 0;
             if (!question && optionCount === 0 && !msg.askUser.secretName) continue;
-            const key = `msg-ask:${bot.id}:${msg.id}`;
-            if (dismissedKeys.has(key)) break;
             const kind = classifyAskKind(msg.askUser.inputType, optionCount, msg.askUser.secretName);
+            const displayQuestion = question || (kind === 'secret' ? '需要输入安全凭据' : '需要你的确认或选择');
+            const key = `msg-ask:${bot.id}:${msg.id}`;
+            const questionKey = buildQuestionKey(bot.id, displayQuestion);
+            if (dismissedKeys.has(key) || dismissedKeys.has(questionKey)) break;
             candidates.push({
                 key,
+                questionKey,
                 botId: bot.id,
                 botTitle: bot.title,
-                question: question || (kind === 'secret' ? '需要输入安全凭据' : '需要你的确认或选择'),
+                question: displayQuestion,
                 optionCount,
                 kind,
                 priority: bot.id === selectedBotId ? 1 : 2,
@@ -157,30 +225,42 @@ export function playDesktopBotAttentionChime(now = Date.now()): boolean {
     if (!AudioContextCtor) return false;
     try {
         const ctx = new AudioContextCtor();
-        if (ctx.state === 'suspended' && typeof ctx.resume === 'function') {
-            void ctx.resume().catch(() => {});
-        }
-        const t0 = ctx.currentTime + 0.01;
-        const notes = [
-            { freq: 659.25, start: t0, dur: 0.12 },       // E5
-            { freq: 880.0, start: t0 + 0.09, dur: 0.16 }, // A5
-        ];
-        for (const note of notes) {
-            const osc = ctx.createOscillator();
-            const gain = ctx.createGain();
-            osc.type = 'sine';
-            osc.frequency.setValueAtTime(note.freq, note.start);
-            gain.gain.setValueAtTime(0.0001, note.start);
-            gain.gain.exponentialRampToValueAtTime(0.08, note.start + 0.018);
-            gain.gain.exponentialRampToValueAtTime(0.0001, note.start + note.dur);
-            osc.connect(gain);
-            gain.connect(ctx.destination);
-            osc.start(note.start);
-            osc.stop(note.start + note.dur + 0.02);
-        }
+        const scheduleNotes = () => {
+            try {
+                const t0 = ctx.currentTime + 0.01;
+                const notes = [
+                    { freq: 659.25, start: t0, dur: 0.12 },       // E5
+                    { freq: 880.0, start: t0 + 0.09, dur: 0.16 }, // A5
+                ];
+                for (const note of notes) {
+                    const osc = ctx.createOscillator();
+                    const gain = ctx.createGain();
+                    osc.type = 'sine';
+                    osc.frequency.setValueAtTime(note.freq, note.start);
+                    gain.gain.setValueAtTime(0.0001, note.start);
+                    gain.gain.exponentialRampToValueAtTime(0.08, note.start + 0.018);
+                    gain.gain.exponentialRampToValueAtTime(0.0001, note.start + note.dur);
+                    osc.connect(gain);
+                    gain.connect(ctx.destination);
+                    osc.start(note.start);
+                    osc.stop(note.start + note.dur + 0.02);
+                }
+                if (typeof ctx.close === 'function') {
+                    setTimeout(() => { void ctx.close().catch(() => {}); }, 500);
+                }
+            } catch {
+                if (typeof ctx.close === 'function') {
+                    void ctx.close().catch(() => {});
+                }
+            }
+        };
         lastChimeAt = now;
-        if (typeof ctx.close === 'function') {
-            setTimeout(() => { void ctx.close().catch(() => {}); }, 500);
+        if (ctx.state === 'suspended' && typeof ctx.resume === 'function') {
+            void ctx.resume().then(scheduleNotes).catch(() => {
+                if (typeof ctx.close === 'function') void ctx.close().catch(() => {});
+            });
+        } else {
+            scheduleNotes();
         }
         return true;
     } catch {

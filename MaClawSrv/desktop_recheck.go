@@ -223,14 +223,28 @@ func desktopHydrateRecheckOwner(ctx context.Context, svc *agentservice.Service, 
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	inst, err := svc.GetInstance(ctx, agentservice.Principal{
+	p := agentservice.Principal{
 		TenantID: strings.TrimSpace(c.TenantID),
 		UserID:   strings.TrimSpace(c.UserID),
-	}, instanceID)
+	}
+	inst, err := svc.GetInstance(ctx, p, instanceID)
+	if (err != nil || inst == nil) && strings.TrimSpace(c.BotID) != "" {
+		if list, listErr := svc.ListInstances(ctx, p); listErr == nil {
+			wantBot := strings.TrimSpace(c.BotID)
+			for i := range list {
+				if strings.TrimSpace(list[i].ID) == wantBot ||
+					strings.TrimSpace(list[i].Metadata[desktopBotMetadataKey]) == wantBot {
+					inst = &list[i]
+					err = nil
+					break
+				}
+			}
+		}
+	}
 	if err != nil || inst == nil {
 		return
 	}
-	if strings.TrimSpace(payload.InstanceID) == "" {
+	if strings.TrimSpace(payload.InstanceID) == "" || strings.TrimSpace(payload.InstanceID) != strings.TrimSpace(inst.ID) {
 		payload.InstanceID = strings.TrimSpace(inst.ID)
 	}
 	rememberDesktopOwner(inst.ID, inst.Metadata, c.UserID, c.TenantID)
