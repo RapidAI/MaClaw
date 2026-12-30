@@ -83,27 +83,32 @@ func NewCircuitBreaker(clk Clock, cfg CircuitBreakerConfig) *CircuitBreaker {
 
 // Allow reports whether a request may proceed to this peer right now.
 func (cb *CircuitBreaker) Allow() bool {
+	allowed, _ := cb.allowWithProbe()
+	return allowed
+}
+
+func (cb *CircuitBreaker) allowWithProbe() (allowed bool, isProbe bool) {
 	cb.mu.Lock()
 	defer cb.mu.Unlock()
 
 	switch cb.state {
 	case CircuitClosed:
-		return true
+		return true, false
 	case CircuitOpen:
 		if cb.clock.MonoMilli()-cb.openedAtMonoMs >= cb.openDurationMs {
 			cb.state = CircuitHalfOpen
 			cb.halfOpenInFlight = true
-			return true
+			return true, true
 		}
-		return false
+		return false, false
 	case CircuitHalfOpen:
 		if cb.halfOpenInFlight {
-			return false
+			return false, false
 		}
 		cb.halfOpenInFlight = true
-		return true
+		return true, true
 	default:
-		return true
+		return true, false
 	}
 }
 
@@ -228,6 +233,9 @@ func NewHTTPTransport(signer *Signer, client *http.Client, clk Clock) *HTTPTrans
 func (t *HTTPTransport) getBreaker(peerID string) *CircuitBreaker {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if t.breakers == nil {
+		t.breakers = make(map[string]*CircuitBreaker)
+	}
 	cb := t.breakers[peerID]
 	if cb == nil {
 		cb = NewCircuitBreaker(t.Clock, t.Breaker)
@@ -240,16 +248,35 @@ func (t *HTTPTransport) CircuitState(peerID string) CircuitState {
 	if t == nil {
 		return CircuitClosed
 	}
-	return t.getBreaker(peerID).State()
+	t.mu.Lock()
+	cb := t.breakers[peerID]
+	t.mu.Unlock()
+	if cb == nil {
+		return CircuitClosed
+	}
+	return cb.State()
 }
 
 func (t *HTTPTransport) Do(ctx context.Context, peerID, baseURL, method, path string, body []byte, contentType string) (*PeerResponse, error) {
 	if t == nil {
 		return nil, errors.New("nil transport")
 	}
+	if t.Client == nil {
+		return nil, errors.New("nil http client")
+	}
+	baseURL = strings.TrimSpace(baseURL)
+	if baseURL == "" {
+		return nil, fmt.Errorf("empty baseURL for peer %q", peerID)
+	}
 	cb := t.getBreaker(peerID)
-	if !cb.Allow() {
+	allowed, isProbe := cb.allowWithProbe()
+	if !allowed {
 		return nil, fmt.Errorf("%w: peer=%s", ErrCircuitOpen, peerID)
+	}
+	releaseIfProbe := func() {
+		if isProbe {
+			cb.CancelProbe()
+		}
 	}
 
 	fullURL := strings.TrimRight(baseURL, "/") + "/" + strings.TrimLeft(path, "/")
@@ -259,7 +286,7 @@ func (t *HTTPTransport) Do(ctx context.Context, peerID, baseURL, method, path st
 	}
 	req, err := http.NewRequestWithContext(ctx, method, fullURL, bodyReader)
 	if err != nil {
-		cb.RecordFailure()
+		releaseIfProbe()
 		return nil, err
 	}
 	if contentType != "" {
@@ -267,7 +294,7 @@ func (t *HTTPTransport) Do(ctx context.Context, peerID, baseURL, method, path st
 	}
 	if t.Signer != nil {
 		if err := t.Signer.SignRequest(req, body); err != nil {
-			cb.RecordFailure()
+			releaseIfProbe()
 			return nil, err
 		}
 	}
@@ -275,7 +302,7 @@ func (t *HTTPTransport) Do(ctx context.Context, peerID, baseURL, method, path st
 	resp, err := t.Client.Do(req)
 	if err != nil {
 		if errors.Is(ctx.Err(), context.Canceled) {
-			cb.CancelProbe()
+			releaseIfProbe()
 		} else {
 			cb.RecordFailure()
 		}
@@ -290,7 +317,7 @@ func (t *HTTPTransport) Do(ctx context.Context, peerID, baseURL, method, path st
 	respBody, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
 		if errors.Is(ctx.Err(), context.Canceled) {
-			cb.CancelProbe()
+			releaseIfProbe()
 		} else {
 			cb.RecordFailure()
 		}

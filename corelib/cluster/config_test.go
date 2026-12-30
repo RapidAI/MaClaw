@@ -77,4 +77,53 @@ func TestConfigNormalizeValidation(t *testing.T) {
 	if err := dupNodes.Normalize(); err == nil {
 		t.Fatalf("expected duplicate enabled node_id to fail Normalize()")
 	}
+
+	dupFQDN := Config{
+		Enabled: true, ClusterID: "c1", SelfFQDN: "hub1.example.com",
+		Nodes: []NodeConfig{
+			{FQDN: "HUB1.Example.COM", Enabled: true},
+			{FQDN: "hub1.example.com", Enabled: true},
+		},
+	}
+	if err := dupFQDN.Normalize(); err == nil {
+		t.Fatalf("expected duplicate enabled FQDN-derived node_id to fail Normalize()")
+	}
+
+	fqdnOnly := Config{
+		Enabled:        true,
+		ClusterID:      "c1",
+		SelfFQDN:       " HUB1.example.com ",
+		PrivateKeyPath: " /var/lib/maclaw/key.pem ",
+		Blob:           BlobConfig{Mode: " PEER_REPLICATED ", RootDir: " /var/lib/maclaw/blobs "},
+		Nodes: []NodeConfig{
+			{FQDN: " HUB1.example.com ", AdvertiseURL: "https://hub1.example.com/", Role: " Active ", Enabled: true},
+			{FQDN: " HUB2.example.com ", AdvertiseURL: "https://hub2.example.com/", Role: " Standby ", Enabled: true},
+		},
+	}
+	if err := fqdnOnly.Normalize(); err != nil {
+		t.Fatalf("expected FQDN-only catalog to normalize cleanly, got %v", err)
+	}
+	if fqdnOnly.NodeID != "hub1.example.com" || fqdnOnly.Nodes[1].NodeID != "hub2.example.com" || fqdnOnly.Nodes[1].Role != "standby" {
+		t.Fatalf("unexpected FQDN-only normalization: self=%q peer=%+v", fqdnOnly.NodeID, fqdnOnly.Nodes[1])
+	}
+	if fqdnOnly.PrivateKeyPath != "/var/lib/maclaw/key.pem" || fqdnOnly.Blob.Mode != "peer_replicated" || fqdnOnly.Blob.RootDir != "/var/lib/maclaw/blobs" {
+		t.Fatalf("expected trimmed key/blob fields, got key=%q blob=%+v", fqdnOnly.PrivateKeyPath, fqdnOnly.Blob)
+	}
+
+	// Copy-by-value Normalize() MUST NOT mutate the caller's original Nodes slice backing array.
+	orig := Config{
+		Enabled:   true,
+		ClusterID: "c1",
+		SelfFQDN:  "hub1.example.com",
+		Nodes: []NodeConfig{
+			{FQDN: " HUB1.EXAMPLE.COM ", Role: " Active ", Enabled: true},
+		},
+	}
+	copied := orig
+	if err := copied.Normalize(); err != nil {
+		t.Fatalf("copied.Normalize(): %v", err)
+	}
+	if orig.Nodes[0].FQDN != " HUB1.EXAMPLE.COM " || orig.Nodes[0].NodeID != "" {
+		t.Fatalf("Normalize() mutated caller's original Nodes slice backing array: %+v", orig.Nodes[0])
+	}
 }

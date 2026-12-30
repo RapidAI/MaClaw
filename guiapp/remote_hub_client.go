@@ -589,6 +589,11 @@ func (c *RemoteHubClient) dialWithFailoverLocked() (*websocket.Conn, string, err
 	lastErr := err
 	for attempt := 0; attempt < 4; attempt++ {
 		nextEp, ok := c.endpointSelector.SelectExcluding("", tried)
+		if !ok {
+			// If all endpoints were previously marked unroutable (e.g. local Wi-Fi outage during ProbeAll),
+			// still attempt untried siblings so reconnect recovers without waiting for a post-connect probe.
+			nextEp, ok = c.endpointSelector.SelectFallbackExcluding(tried)
+		}
 		cand := strings.TrimRight(nextEp.BaseURL, "/")
 		if !ok || cand == "" || tried[cand] {
 			break
@@ -4464,10 +4469,10 @@ func (c *RemoteHubClient) rotateHubEndpointAfterGracefulClose() (bool, time.Dura
 	if c.endpointSelector == nil || c.hubURL == "" {
 		return false, 0
 	}
-	failedURL := c.hubURL
+	failedURL := strings.TrimRight(strings.TrimSpace(c.hubURL), "/")
 	c.endpointSelector.RecordOutcome(failedURL, false)
-	nextEp, ok := c.endpointSelector.Select("", failedURL)
-	if !ok || nextEp.BaseURL == "" || nextEp.BaseURL == failedURL {
+	nextEp, ok := c.endpointSelector.SelectExcluding("", map[string]bool{failedURL: true})
+	if !ok || nextEp.BaseURL == "" {
 		return false, 0
 	}
 	c.activeHubURL = nextEp.BaseURL

@@ -244,6 +244,23 @@ type dirtyDelta struct {
 // cluster_change_log and cluster_row_clocks inside one single SQLite transaction.
 // Returns the number of promoted change-log entries.
 func (d *Domain) PromoteDirty(ctx context.Context) (int, error) {
+	// Zero-write-lock fast path for idle sync ticks: skip WriteScheduler & writeDB BeginTx
+	// when both dirty queues are empty (WAL readDB observes all committed local writes).
+	var dummy int
+	errDirty := d.readDB.QueryRowContext(ctx, `SELECT 1 FROM cluster_dirty_log LIMIT 1`).Scan(&dummy)
+	if errDirty != nil && !errors.Is(errDirty, sql.ErrNoRows) {
+		return 0, errDirty
+	}
+	if errors.Is(errDirty, sql.ErrNoRows) {
+		errDelta := d.readDB.QueryRowContext(ctx, `SELECT 1 FROM cluster_dirty_deltas LIMIT 1`).Scan(&dummy)
+		if errDelta != nil && !errors.Is(errDelta, sql.ErrNoRows) {
+			return 0, errDelta
+		}
+		if errors.Is(errDelta, sql.ErrNoRows) {
+			return 0, nil
+		}
+	}
+
 	if err := d.sched.Acquire(ctx, P2IncrementalApply); err != nil {
 		return 0, err
 	}
@@ -572,7 +589,7 @@ func (d *Domain) PromoteDirty(ctx context.Context) (int, error) {
 		}
 	}
 	if !lastHLC.IsZero() {
-		_, _ = tx.ExecContext(ctx, `INSERT INTO cluster_local_meta (key, int_val, text_val) VALUES (?, ?, '') ON CONFLICT(key) DO UPDATE SET int_val = excluded.int_val`, metaKeyLastHLCWall, lastHLC.WallMs)
+		_, _ = tx.ExecContext(ctx, `INSERT INTO cluster_local_meta (key, int_val, text_val) VALUES (?, ?, '') ON CONFLICT(key) DO UPDATE SET int_val = MAX(cluster_local_meta.int_val, excluded.int_val)`, metaKeyLastHLCWall, lastHLC.WallMs)
 		_, _ = tx.ExecContext(ctx, `INSERT INTO cluster_local_meta (key, int_val, text_val) VALUES (?, ?, '') ON CONFLICT(key) DO UPDATE SET int_val = excluded.int_val`, metaKeyLastHLCLogical, int64(lastHLC.Logical))
 	}
 
@@ -648,25 +665,61 @@ func (d *Domain) ReadPullBatch(ctx context.Context, plane Plane, shardID string,
 		if len(entries) > limit {
 			hasMore = true
 			// Never split a tx_group_id across batches: if the boundary entry shares a tx_group_id
-			// with entries[limit], pull the rest of that tx_group_id or trim back to previous tx boundary.
+			// with entries[limit], trim back to previous tx boundary, or if a single tx_group_id
+			// exceeds limit, fetch the remaining contiguous entries of that tx_group_id.
 			cut := limit
 			boundaryTx := entries[cut-1].txGroupID
 			if boundaryTx != 0 && entries[cut].txGroupID == boundaryTx {
-				// Walk back to before boundaryTx if possible so we stay within limit.
 				trimmed := cut - 1
 				for trimmed > 0 && entries[trimmed-1].txGroupID == boundaryTx {
 					trimmed--
 				}
 				if trimmed > 0 {
 					cut = trimmed
+					entries = entries[:cut]
 				} else {
-					// Single tx_group_id larger than limit: extend to include the full tx.
-					for cut < len(entries) && entries[cut].txGroupID == boundaryTx {
-						cut++
+					// Single tx_group_id larger than limit: extend to include the full tx (bounded).
+					const maxTxGroupExtend = 10000
+					lastLoadedSeq := entries[len(entries)-1].seq
+					extRows, extErr := d.readDB.QueryContext(ctx, `
+						SELECT seq, table_name, sync_key_text, op_kind, op_uid, tx_group_id, hlc_wall_ms, hlc_logical, source_node_id, frame_blob
+						FROM cluster_change_log
+						WHERE plane = ? AND shard_id = ? AND seq > ? AND tx_group_id = ?
+						ORDER BY seq ASC
+						LIMIT ?
+					`, string(plane), shardID, lastLoadedSeq, boundaryTx, maxTxGroupExtend)
+					if extErr != nil {
+						return nil, extErr
 					}
+					for extRows.Next() {
+						var e logEntry
+						var opInt int
+						var uidBytes []byte
+						if err := extRows.Scan(&e.seq, &e.table, &e.syncKey, &opInt, &uidBytes, &e.txGroupID, &e.hlc.WallMs, &e.hlc.Logical, &e.hlc.NodeID, &e.frameBlob); err != nil {
+							extRows.Close()
+							return nil, err
+						}
+						e.op = wire.OpKind(opInt)
+						copy(e.opUID[:], uidBytes)
+						entries = append(entries, e)
+					}
+					extRowsErr := extRows.Err()
+					extRows.Close()
+					if extRowsErr != nil {
+						return nil, extRowsErr
+					}
+					// Recompute hasMore accurately after extending past the initial limit+1 window.
+					var nextSeq int64
+					nextErr := d.readDB.QueryRowContext(ctx, `
+						SELECT seq FROM cluster_change_log
+						WHERE plane = ? AND shard_id = ? AND seq > ?
+						ORDER BY seq ASC LIMIT 1
+					`, string(plane), shardID, entries[len(entries)-1].seq).Scan(&nextSeq)
+					hasMore = (nextErr == nil)
 				}
+			} else {
+				entries = entries[:cut]
 			}
-			entries = entries[:cut]
 		}
 		if len(entries) == 0 {
 			break
@@ -687,7 +740,7 @@ func (d *Domain) ReadPullBatch(ctx context.Context, plane Plane, shardID string,
 			if meta == nil || meta.Policy.Mode == SyncLocalOnly {
 				continue
 			}
-			if meta.Policy.Mode == SyncLWW && lastIdx[lwwKey{e.table, e.syncKey}] != i && i != len(entries)-1 {
+			if meta.Policy.Mode == SyncLWW && lastIdx[lwwKey{e.table, e.syncKey}] != i {
 				continue
 			}
 			if len(e.frameBlob) > 0 {
@@ -700,7 +753,9 @@ func (d *Domain) ReadPullBatch(ctx context.Context, plane Plane, shardID string,
 				continue
 			}
 
-			// LWW pointer row: hydrate live columns from business table (or emit Tombstone if deleted/filtered out).
+			// LWW pointer row: hydrate live columns from business table (or emit Tombstone if deleted/filtered out),
+			// pairing the hydrated row with its current cluster_row_clocks HLC so newer updates or remote-applied
+			// versions are never mislabeled with an older change_log HLC.
 			fr := wire.RowFrame{
 				DBID:      d.dbID,
 				Plane:     string(plane),
@@ -713,6 +768,17 @@ func (d *Domain) ReadPullBatch(ctx context.Context, plane Plane, shardID string,
 				HLC:       e.hlc,
 				LocalSeq:  e.seq,
 			}
+			var liveClock wire.HLC
+			var liveDeleted int
+			hasLiveClock := false
+			if meta.Policy.Mode == SyncLWW {
+				if scanErr := d.readDB.QueryRowContext(ctx, `
+					SELECT hlc_wall_ms, hlc_logical, source_node_id, deleted
+					FROM cluster_row_clocks WHERE table_name = ? AND sync_key_text = ?
+				`, e.table, e.syncKey).Scan(&liveClock.WallMs, &liveClock.Logical, &liveClock.NodeID, &liveDeleted); scanErr == nil {
+					hasLiveClock = true
+				}
+			}
 			if e.op == wire.OpUpsert {
 				cols, found, err := d.readRowDB(ctx, d.readDB, meta, e.syncKey)
 				if err != nil {
@@ -721,13 +787,21 @@ func (d *Domain) ReadPullBatch(ctx context.Context, plane Plane, shardID string,
 				if !found {
 					// Row was deleted or transitioned out of RowFilterSQL after this log entry; emit tombstone.
 					fr.Op = wire.OpDelete
+					if hasLiveClock && liveClock.Compare(fr.HLC) > 0 {
+						fr.HLC = liveClock
+					}
 				} else {
 					cols, err = d.offloadLargeColumns(cols)
 					if err != nil {
 						return nil, err
 					}
 					fr.Columns = cols
+					if hasLiveClock && liveDeleted == 0 && liveClock.Compare(fr.HLC) > 0 {
+						fr.HLC = liveClock
+					}
 				}
+			} else if e.op == wire.OpDelete && hasLiveClock && liveDeleted == 1 && liveClock.Compare(fr.HLC) > 0 {
+				fr.HLC = liveClock
 			}
 			frames = append(frames, fr)
 		}
@@ -772,6 +846,13 @@ func (d *Domain) ApplyBatch(ctx context.Context, batch *wire.BatchWireFrame, pri
 		return res, nil
 	}
 
+	// Promote pending local dirty writes (including dirty deltas) before applying a remote
+	// batch so local mutations receive real HLC row clocks and cannot be clobbered by older
+	// delayed remote frames; PromoteDirty has a zero-write-lock fast path when both queues are empty.
+	if batch.SourceNodeID != d.nodeID {
+		_, _ = d.PromoteDirty(ctx)
+	}
+
 	// Step 1: Hydrate any TagBlobRef columns OUTSIDE the SQLite write lock (zero network I/O under lock).
 	hydrated := make([]wire.RowFrame, len(batch.Frames))
 	for i := range batch.Frames {
@@ -792,6 +873,11 @@ func (d *Domain) ApplyBatch(ctx context.Context, batch *wire.BatchWireFrame, pri
 	chunks := splitTxCoherentChunks(hydrated, maxRows)
 
 	var allEvents []AppliedEvent
+	defer func() {
+		if len(allEvents) > 0 {
+			d.emitHooks(allEvents)
+		}
+	}()
 	for idx, chunk := range chunks {
 		if idx > 0 && d.sched.HasHigherPriorityWaiter(prio) && d.sched.YieldDuration > 0 {
 			timer := time.NewTimer(d.sched.YieldDuration)
@@ -810,7 +896,6 @@ func (d *Domain) ApplyBatch(ctx context.Context, batch *wire.BatchWireFrame, pri
 		allEvents = append(allEvents, chunkEvents...)
 	}
 
-	d.emitHooks(allEvents)
 	return res, nil
 }
 
@@ -964,13 +1049,24 @@ func (d *Domain) applyRowByRowFallback(ctx context.Context, sorted []wire.RowFra
 			res.DLQ++
 			continue
 		}
-		_, _ = tx.ExecContext(ctx, `UPDATE cluster_apply_guard SET applying = 1 WHERE id = 1`)
-		applied, deferFK, err := d.applyOneFrameTx(ctx, tx, meta, fr, nowMs, res)
+		if _, err := tx.ExecContext(ctx, `UPDATE cluster_apply_guard SET applying = 1 WHERE id = 1`); err != nil {
+			_ = tx.Rollback()
+			return events, err
+		}
+		var rowRes ApplyResult
+		applied, deferFK, err := d.applyOneFrameTx(ctx, tx, meta, fr, nowMs, &rowRes)
 		if err != nil {
 			_ = tx.Rollback()
 			return events, err
 		}
-		_, _ = tx.ExecContext(ctx, `UPDATE cluster_apply_guard SET applying = 0 WHERE id = 1`)
+		if curHLC := d.hlc.Current(); !curHLC.IsZero() {
+			_, _ = tx.ExecContext(ctx, `INSERT INTO cluster_local_meta (key, int_val, text_val) VALUES (?, ?, '') ON CONFLICT(key) DO UPDATE SET int_val = MAX(cluster_local_meta.int_val, excluded.int_val)`, metaKeyLastHLCWall, curHLC.WallMs)
+			_, _ = tx.ExecContext(ctx, `INSERT INTO cluster_local_meta (key, int_val, text_val) VALUES (?, ?, '') ON CONFLICT(key) DO UPDATE SET int_val = excluded.int_val`, metaKeyLastHLCLogical, int64(curHLC.Logical))
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE cluster_apply_guard SET applying = 0 WHERE id = 1`); err != nil {
+			_ = tx.Rollback()
+			return events, err
+		}
 		if commitErr := tx.Commit(); commitErr != nil {
 			_ = tx.Rollback()
 			if isForeignKeyErr(commitErr) {
@@ -980,12 +1076,14 @@ func (d *Domain) applyRowByRowFallback(ctx context.Context, sorted []wire.RowFra
 			}
 			return events, commitErr
 		}
+		res.Quarantined += rowRes.Quarantined
+		res.DLQ += rowRes.DLQ
 		if deferFK {
 			res.DeferredFK++
 		} else if applied {
 			res.Applied++
 			events = append(events, AppliedEvent{DBID: d.dbID, Table: fr.Table, SyncKey: fr.SyncKey, Op: fr.Op, HLC: fr.HLC})
-		} else {
+		} else if rowRes.Quarantined == 0 && rowRes.DLQ == 0 {
 			res.Skipped++
 		}
 	}
@@ -1066,9 +1164,22 @@ func (d *Domain) applyOneFrameTx(ctx context.Context, tx *sql.Tx, meta *TableMet
 			}
 		}
 
-		// Causal Dirty-vs-Apply Guard: if an unpromoted local dirty row exists for this key,
-		// remove it when remote HLC supersedes our clock so CDCPromoter never echoes remote data back!
-		_, _ = tx.ExecContext(ctx, `DELETE FROM cluster_dirty_log WHERE table_name = ? AND sync_key_text = ?`, fr.Table, fr.SyncKey)
+		// Causal Dirty-vs-Apply Guard: if an unpromoted local dirty row arrived in the
+		// narrow race window between PromoteDirty and this tx, only overwrite and remove
+		// it when the remote frame's HLC beats our current wall clock; otherwise leave
+		// the newer local dirty write intact for promotion.
+		if fr.HLC.NodeID != d.nodeID {
+			var hasDirty int
+			if scanErr := tx.QueryRowContext(ctx, `SELECT 1 FROM cluster_dirty_log WHERE table_name = ? AND sync_key_text = ? LIMIT 1`, fr.Table, fr.SyncKey).Scan(&hasDirty); scanErr == nil {
+				localNow := wire.HLC{WallMs: nowMs, Logical: 0, NodeID: d.nodeID}
+				if fr.HLC.Compare(localNow) <= 0 {
+					return false, false, nil
+				}
+				_, _ = tx.ExecContext(ctx, `DELETE FROM cluster_dirty_log WHERE table_name = ? AND sync_key_text = ?`, fr.Table, fr.SyncKey)
+			}
+		} else {
+			_, _ = tx.ExecContext(ctx, `DELETE FROM cluster_dirty_log WHERE table_name = ? AND sync_key_text = ?`, fr.Table, fr.SyncKey)
+		}
 
 		if fr.Op == wire.OpDelete {
 			return d.applyLWWDeleteTx(ctx, tx, meta, fr, nowMs, res)
@@ -1101,12 +1212,9 @@ func (d *Domain) applyLWWDeleteTx(ctx context.Context, tx *sql.Tx, meta *TableMe
 		res.DLQ++
 		return false, false, nil
 	}
-	conds := make([]string, len(meta.SyncKeyCols))
-	for i, c := range meta.SyncKeyCols {
-		conds[i] = fmt.Sprintf(`"%s" = ?`, strings.ReplaceAll(c, `"`, `""`))
-	}
+	conds, args := buildSyncKeyWhere(meta.SyncKeyCols, keyVals)
 	q := fmt.Sprintf(`DELETE FROM "%s" WHERE %s`, strings.ReplaceAll(meta.Policy.Table, `"`, `""`), strings.Join(conds, " AND "))
-	if _, err := tx.ExecContext(ctx, q, keyVals...); err != nil {
+	if _, err := tx.ExecContext(ctx, q, args...); err != nil {
 		return d.handleApplyError(ctx, tx, fr, err, nowMs, res)
 	}
 	if _, err := tx.ExecContext(ctx, `
@@ -1306,6 +1414,7 @@ func (d *Domain) ReplayPendingFK(ctx context.Context) (replayed int, remaining i
 		id         int64
 		retryCount int
 		blob       []byte
+		frame      *wire.RowFrame
 	}
 	var items []item
 	for rows.Next() {
@@ -1316,30 +1425,53 @@ func (d *Domain) ReplayPendingFK(ctx context.Context) (replayed int, remaining i
 		}
 		items = append(items, it)
 	}
+	rowsErr := rows.Err()
 	rows.Close()
+	if rowsErr != nil {
+		return 0, 0, rowsErr
+	}
 	if len(items) == 0 {
 		return 0, 0, nil
 	}
 
-	nowMs := d.clock.NowMilli()
+	// Decode up front and sort by FK topological rank (parents before children)
+	// so multi-level deferred FK chains resolve cleanly in a single replay pass.
+	valid := make([]item, 0, len(items))
 	for _, it := range items {
 		fr, decErr := wire.DecodeFrame(it.blob)
 		if decErr != nil {
 			_, _ = d.writeDB.ExecContext(ctx, `DELETE FROM cluster_pending_fk_queue WHERE id = ?`, it.id)
 			continue
 		}
+		it.frame = fr
+		valid = append(valid, it)
+	}
+	sort.SliceStable(valid, func(i, j int) bool {
+		ri, rj := d.fkRank[valid[i].frame.Table], d.fkRank[valid[j].frame.Table]
+		if ri != rj {
+			return ri < rj
+		}
+		return valid[i].id < valid[j].id
+	})
+
+	nowMs := d.clock.NowMilli()
+	for idx, it := range valid {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return replayed, remaining + (len(valid) - idx), ctxErr
+		}
+		fr := it.frame
 		if it.retryCount >= maxFKReplayRetries {
-			_, _ = d.writeDB.ExecContext(ctx, `
-				INSERT INTO cluster_apply_dlq (table_name, sync_key_text, hlc_wall_ms, hlc_logical, source_node_id, reason, frame_blob, created_at_ms)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-			`, fr.Table, fr.SyncKey, fr.HLC.WallMs, fr.HLC.Logical, fr.HLC.NodeID, "fk_orphan_max_retries_exceeded", it.blob, nowMs)
-			_, _ = d.writeDB.ExecContext(ctx, `DELETE FROM cluster_pending_fk_queue WHERE id = ?`, it.id)
+			if err := d.movePendingFKToDLQ(ctx, it.id, fr, it.blob, "fk_orphan_max_retries_exceeded", nowMs); err != nil {
+				return replayed, remaining + (len(valid) - idx), err
+			}
 			continue
 		}
 		res, appErr := d.ApplyBatch(ctx, &wire.BatchWireFrame{Frames: []wire.RowFrame{*fr}}, P2IncrementalApply)
 		if appErr == nil && res.DeferredFK == 0 {
 			_, _ = d.writeDB.ExecContext(ctx, `DELETE FROM cluster_pending_fk_queue WHERE id = ?`, it.id)
 			replayed++
+		} else if ctx.Err() != nil {
+			return replayed, remaining + (len(valid) - idx), ctx.Err()
 		} else {
 			// ApplyBatch's enqueuePendingFK already replaced (table, sync_key) with a fresh row;
 			// preserve the incremented retry_count on the surviving row and never leave duplicates.
@@ -1354,11 +1486,35 @@ func (d *Domain) ReplayPendingFK(ctx context.Context) (replayed int, remaining i
 	return replayed, remaining, nil
 }
 
+func (d *Domain) movePendingFKToDLQ(ctx context.Context, pendingID int64, fr *wire.RowFrame, rawBlob []byte, reason string, nowMs int64) error {
+	if err := d.sched.Acquire(ctx, P2IncrementalApply); err != nil {
+		return err
+	}
+	defer d.sched.Release()
+	tx, err := d.writeDB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO cluster_apply_dlq (table_name, sync_key_text, hlc_wall_ms, hlc_logical, source_node_id, reason, frame_blob, created_at_ms)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+	`, fr.Table, fr.SyncKey, fr.HLC.WallMs, fr.HLC.Logical, fr.HLC.NodeID, reason, rawBlob, nowMs); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM cluster_pending_fk_queue WHERE id = ?`, pendingID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // PrepareAndCommitQuorumSync implements Lock-Free Pre-Commit Quorum Sync (RPO=0, zero ghost commits):
 //  1. Assigns HLC & OpUID and offloads any >64KiB columns OUTSIDE the SQLite write lock.
 //  2. Calls replicateQuorumFn to synchronously replicate the RowFrame to a majority of peers
 //     (still holding ZERO SQLite write locks during network RTT).
-//  3. ONLY after replicateQuorumFn succeeds does it commit the frame locally in one atomic tx.
+//  3. ONLY after replicateQuorumFn succeeds does it commit the frame, persist the HLC watermark,
+//     and append the cluster_change_log entry in ONE atomic SQLite transaction (eliminating any
+//     crash window between local commit and change-log recording and avoiding a second WAL fsync).
 //     If replicateQuorumFn fails/times out, returns the error with ZERO local ghost commit!
 func (d *Domain) PrepareAndCommitQuorumSync(
 	ctx context.Context,
@@ -1368,6 +1524,9 @@ func (d *Domain) PrepareAndCommitQuorumSync(
 	meta := d.metas[fr.Table]
 	if meta == nil {
 		return fmt.Errorf("unknown table %q", fr.Table)
+	}
+	if meta.Policy.Mode == SyncLocalOnly {
+		return fmt.Errorf("table %q is SyncLocalOnly and cannot use QuorumSync", fr.Table)
 	}
 	if fr.DBID == "" {
 		fr.DBID = d.dbID
@@ -1389,16 +1548,44 @@ func (d *Domain) PrepareAndCommitQuorumSync(
 		fr.TxGroupID = d.txGroupSeq.Add(1)
 	}
 
-	cols, err := d.offloadLargeColumns(fr.Columns)
+	// Keep hydrated columns for local SQLite apply (only hydrating if caller passed TagBlobRef)
+	// while offloading >threshold columns once for network replication & change_log storage.
+	applyCols := fr.Columns
+	needsHydrate := false
+	for _, c := range applyCols {
+		if c.Tag == wire.TagBlobRef {
+			needsHydrate = true
+			break
+		}
+	}
+	if needsHydrate {
+		var err error
+		applyCols, err = d.hydrateBlobRefs(applyCols)
+		if err != nil {
+			return fmt.Errorf("hydrate blob refs table=%s key=%s: %w", fr.Table, fr.SyncKey, err)
+		}
+	}
+
+	wireCols, err := d.offloadLargeColumns(applyCols)
 	if err != nil {
 		return err
 	}
-	fr.Columns = cols
+	wireFr := fr
+	wireFr.Columns = wireCols
+
+	applyFr := fr
+	applyFr.Columns = applyCols
+
+	frameBlob, err := wire.EncodeFrame(&wireFr)
+	if err != nil {
+		return err
+	}
+	rowHash := wireFr.RowHash()
 
 	batch := &wire.BatchWireFrame{
 		SourceNodeID:    d.nodeID,
 		DBIncarnationID: d.incarnationID,
-		Frames:          []wire.RowFrame{fr},
+		Frames:          []wire.RowFrame{wireFr},
 	}
 
 	// Step 1: Synchronously reach peer quorum BEFORE local SQLite write lock.
@@ -1408,45 +1595,91 @@ func (d *Domain) PrepareAndCommitQuorumSync(
 		}
 	}
 
-	// Step 2: Quorum reached! Commit locally atomically with P1 foreground priority.
-	res, err := d.ApplyBatch(ctx, batch, P1ForegroundWrite)
+	// Step 2: Quorum reached! Commit locally + record cluster_change_log in ONE atomic P1 tx.
+	applied, err := d.commitQuorumFrameAtomic(ctx, meta, &applyFr, &wireFr, frameBlob, rowHash)
 	if err != nil {
 		return err
 	}
-	if res.DLQ > 0 || res.Quarantined > 0 {
-		return fmt.Errorf("local quorum commit rejected (dlq=%d quarantined=%d)", res.DLQ, res.Quarantined)
-	}
-
-	// Step 3: Record the committed frame in originator's cluster_change_log so any
-	// temporarily offline/slower replica that missed Step 1's synchronous quorum push
-	// converges automatically via incremental Pull on recovery (peers that already
-	// applied it in Step 1 skip it idempotently via OpUID).
-	if err := d.appendCommittedFrameToChangeLog(ctx, fr); err != nil {
-		return fmt.Errorf("record quorum commit in change log: %w", err)
+	if applied {
+		d.emitHooks([]AppliedEvent{{
+			DBID:    d.dbID,
+			Table:   wireFr.Table,
+			SyncKey: wireFr.SyncKey,
+			Op:      wireFr.Op,
+			HLC:     wireFr.HLC,
+		}})
 	}
 	return nil
 }
 
-func (d *Domain) appendCommittedFrameToChangeLog(ctx context.Context, fr wire.RowFrame) error {
+func (d *Domain) commitQuorumFrameAtomic(
+	ctx context.Context,
+	meta *TableMeta,
+	applyFr *wire.RowFrame,
+	wireFr *wire.RowFrame,
+	frameBlob []byte,
+	rowHash [32]byte,
+) (bool, error) {
 	if err := d.sched.Acquire(ctx, P1ForegroundWrite); err != nil {
-		return err
+		return false, err
 	}
 	defer d.sched.Release()
 
-	frameBlob, err := wire.EncodeFrame(&fr)
+	tx, err := d.writeDB.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return false, err
 	}
-	rh := fr.RowHash()
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx, `UPDATE cluster_apply_guard SET applying = 1 WHERE id = 1`); err != nil {
+		return false, err
+	}
+	if _, err := tx.ExecContext(ctx, `PRAGMA defer_foreign_keys = ON`); err != nil {
+		return false, err
+	}
+
+	if _, err := d.hlc.Observe(wireFr.HLC); err != nil {
+		return false, fmt.Errorf("local quorum commit rejected HLC: %w", err)
+	}
+
 	nowMs := d.clock.NowMilli()
-	_, err = d.writeDB.ExecContext(ctx, `
-		INSERT INTO cluster_change_log (
-			plane, shard_id, table_name, sync_key_text, op_kind, op_uid, tx_group_id,
-			hlc_wall_ms, hlc_logical, source_node_id, row_hash, frame_blob, created_at_ms
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, fr.Plane, fr.ShardID, fr.Table, fr.SyncKey, int(fr.Op), fr.OpUID[:], fr.TxGroupID,
-		fr.HLC.WallMs, fr.HLC.Logical, fr.HLC.NodeID, rh[:], frameBlob, nowMs)
-	return err
+	var res ApplyResult
+	applied, deferFK, err := d.applyOneFrameTx(ctx, tx, meta, applyFr, nowMs, &res)
+	if err != nil {
+		return false, err
+	}
+	if deferFK || res.DLQ > 0 || res.Quarantined > 0 {
+		return false, fmt.Errorf("local quorum commit rejected (deferred_fk=%v dlq=%d quarantined=%d)", deferFK, res.DLQ, res.Quarantined)
+	}
+
+	// Record the committed frame in originator's cluster_change_log inside the SAME tx so
+	// any temporarily offline/slower replica that missed Step 1's synchronous quorum push
+	// converges automatically via incremental Pull on recovery (peers that already applied
+	// it in Step 1 skip it idempotently via OpUID/HLC).
+	if applied {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO cluster_change_log (
+				plane, shard_id, table_name, sync_key_text, op_kind, op_uid, tx_group_id,
+				hlc_wall_ms, hlc_logical, source_node_id, row_hash, frame_blob, created_at_ms
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`, wireFr.Plane, wireFr.ShardID, wireFr.Table, wireFr.SyncKey, int(wireFr.Op), wireFr.OpUID[:], wireFr.TxGroupID,
+			wireFr.HLC.WallMs, wireFr.HLC.Logical, wireFr.HLC.NodeID, rowHash[:], frameBlob, nowMs); err != nil {
+			return false, fmt.Errorf("record quorum commit in change log: %w", err)
+		}
+	}
+
+	if curHLC := d.hlc.Current(); !curHLC.IsZero() {
+		_, _ = tx.ExecContext(ctx, `INSERT INTO cluster_local_meta (key, int_val, text_val) VALUES (?, ?, '') ON CONFLICT(key) DO UPDATE SET int_val = MAX(cluster_local_meta.int_val, excluded.int_val)`, metaKeyLastHLCWall, curHLC.WallMs)
+		_, _ = tx.ExecContext(ctx, `INSERT INTO cluster_local_meta (key, int_val, text_val) VALUES (?, ?, '') ON CONFLICT(key) DO UPDATE SET int_val = excluded.int_val`, metaKeyLastHLCLogical, int64(curHLC.Logical))
+	}
+
+	if _, err := tx.ExecContext(ctx, `UPDATE cluster_apply_guard SET applying = 0 WHERE id = 1`); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return applied, nil
 }
 
 func (d *Domain) offloadLargeColumns(cols []wire.ColumnValue) ([]wire.ColumnValue, error) {
@@ -1517,6 +1750,21 @@ func (d *Domain) readRowDB(ctx context.Context, db *sql.DB, meta *TableMeta, syn
 	return d.readRowGeneric(ctx, db, meta, syncKey)
 }
 
+func buildSyncKeyWhere(cols []string, vals []any) (conds []string, args []any) {
+	conds = make([]string, len(cols))
+	args = make([]any, 0, len(vals))
+	for i, c := range cols {
+		ec := strings.ReplaceAll(c, `"`, `""`)
+		if vals[i] == nil {
+			conds[i] = fmt.Sprintf(`"%s" IS NULL`, ec)
+		} else {
+			conds[i] = fmt.Sprintf(`"%s" = ?`, ec)
+			args = append(args, vals[i])
+		}
+	}
+	return conds, args
+}
+
 func (d *Domain) readRowGeneric(ctx context.Context, q rowQuerier, meta *TableMeta, syncKey string) ([]wire.ColumnValue, bool, error) {
 	keyVals, err := wire.DecodeSyncKey(syncKey)
 	if err != nil {
@@ -1530,12 +1778,9 @@ func (d *Domain) readRowGeneric(ctx context.Context, q rowQuerier, meta *TableMe
 	for i, c := range meta.SyncCols {
 		colExprs[i] = `"` + strings.ReplaceAll(c, `"`, `""`) + `"`
 	}
-	conds := make([]string, len(meta.SyncKeyCols))
-	for i, c := range meta.SyncKeyCols {
-		conds[i] = fmt.Sprintf(`"%s" = ?`, strings.ReplaceAll(c, `"`, `""`))
-	}
+	conds, args := buildSyncKeyWhere(meta.SyncKeyCols, keyVals)
 	if filter := strings.TrimSpace(meta.Policy.RowFilterSQL); filter != "" {
-		conds = append(conds, "("+strings.ReplaceAll(filter, "NEW.", "")+")")
+		conds = append(conds, "("+rowFilterNewPrefixRe.ReplaceAllString(filter, "")+")")
 	}
 	query := fmt.Sprintf(`SELECT %s FROM "%s" WHERE %s LIMIT 1`,
 		strings.Join(colExprs, ", "),
@@ -1548,7 +1793,7 @@ func (d *Domain) readRowGeneric(ctx context.Context, q rowQuerier, meta *TableMe
 	for i := range rawVals {
 		ptrs[i] = &rawVals[i]
 	}
-	if err := q.QueryRowContext(ctx, query, keyVals...).Scan(ptrs...); err != nil {
+	if err := q.QueryRowContext(ctx, query, args...).Scan(ptrs...); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, false, nil
 		}

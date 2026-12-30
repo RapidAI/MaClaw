@@ -4,12 +4,16 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
 
 	"github.com/RapidAI/CodeClaw/corelib/cluster/wire"
 )
+
+var rowFilterNewPrefixRe = regexp.MustCompile(`(?i)\bNEW\.`)
 
 // OnlineSnapshotInfo describes a consistent WAL snapshot exported via VACUUM INTO.
 type OnlineSnapshotInfo struct {
@@ -23,6 +27,9 @@ type OnlineSnapshotInfo struct {
 // using SQLite's read-consistent `VACUUM INTO` without blocking live foreground writers,
 // returning the exact cutSeq from which the joining node should resume incremental Pull.
 func (d *Domain) ExportOnlineSnapshot(ctx context.Context, dstPath string) (*OnlineSnapshotInfo, error) {
+	if strings.TrimSpace(dstPath) == "" || strings.ContainsRune(dstPath, '\x00') {
+		return nil, fmt.Errorf("invalid snapshot destination path")
+	}
 	// Ensure recent dirty entries are promoted before cutting the snapshot.
 	_, _ = d.PromoteDirty(ctx)
 
@@ -43,6 +50,7 @@ func (d *Domain) ExportOnlineSnapshot(ctx context.Context, dstPath string) (*Onl
 	_, vacErr := d.readDB.ExecContext(ctx, fmt.Sprintf(`VACUUM INTO '%s'`, escaped))
 	d.sched.Release()
 	if vacErr != nil {
+		_ = os.Remove(dstPath)
 		return nil, fmt.Errorf("online snapshot vacuum into %s: %w", dstPath, vacErr)
 	}
 	st, err := os.Stat(dstPath)
@@ -71,7 +79,7 @@ func (d *Domain) TableMerkleChecksum(ctx context.Context, table string) ([32]byt
 	keyExpr := wire.SQLQuoteKeyExpr("", meta.SyncKeyCols)
 	whereClause := ""
 	if filter := strings.TrimSpace(meta.Policy.RowFilterSQL); filter != "" {
-		whereClause = " WHERE (" + strings.ReplaceAll(filter, "NEW.", "") + ")"
+		whereClause = " WHERE (" + rowFilterNewPrefixRe.ReplaceAllString(filter, "") + ")"
 	}
 	query := fmt.Sprintf(`SELECT %s, %s FROM "%s"%s ORDER BY %s ASC`,
 		keyExpr,
@@ -99,7 +107,13 @@ func (d *Domain) TableMerkleChecksum(ctx context.Context, table string) ([32]byt
 		if err := rows.Scan(ptrs...); err != nil {
 			return [32]byte{}, 0, err
 		}
-		syncKey, _ := rawVals[0].(string)
+		var syncKey string
+		switch v := rawVals[0].(type) {
+		case string:
+			syncKey = v
+		case []byte:
+			syncKey = string(v)
+		}
 		cols := make([]wire.ColumnValue, len(meta.SyncCols))
 		for i, name := range meta.SyncCols {
 			cv, err := wire.ColumnValueFromAny(name, rawVals[i+1])
@@ -155,6 +169,9 @@ func (d *Domain) UpdatePeerCursor(ctx context.Context, peerID string, plane Plan
 	scanErr := d.readDB.QueryRowContext(ctx, `
 		SELECT peer_incarnation FROM cluster_peer_cursors WHERE peer_node_id = ? AND plane = ? AND shard_id = ?
 	`, peerID, string(plane), shardID).Scan(&prevInc)
+	if scanErr != nil && !errors.Is(scanErr, sql.ErrNoRows) {
+		return false, scanErr
+	}
 	if scanErr == nil && prevInc > 0 && peerIncarnation > 0 && prevInc != peerIncarnation {
 		incarnationChanged = true
 	}
@@ -204,8 +221,8 @@ func (d *Domain) PruneChangeLog(ctx context.Context, plane Plane, shardID string
 	}
 
 	nowMs := d.clock.NowMilli()
-	var maxSeq sql.NullInt64
-	if err := d.readDB.QueryRowContext(ctx, `SELECT MAX(seq) FROM cluster_change_log WHERE plane = ? AND shard_id = ?`, string(plane), shardID).Scan(&maxSeq); err != nil {
+	var maxSeq, minCreatedMs sql.NullInt64
+	if err := d.readDB.QueryRowContext(ctx, `SELECT MAX(seq), MIN(created_at_ms) FROM cluster_change_log WHERE plane = ? AND shard_id = ?`, string(plane), shardID).Scan(&maxSeq, &minCreatedMs); err != nil {
 		return 0, 0, err
 	}
 
@@ -220,7 +237,15 @@ func (d *Domain) PruneChangeLog(ctx context.Context, plane Plane, shardID string
 				WHERE peer_node_id = ? AND plane = ? AND shard_id = ?
 			`, pid, string(plane), shardID).Scan(&ackSeq, &updMs)
 			if scanErr != nil {
-				// Peer has never reported an ack yet; keep conservative retention.
+				if !errors.Is(scanErr, sql.ErrNoRows) {
+					return 0, 0, scanErr
+				}
+				// If a peer has never acked yet, protect recent logs within lagGraceMs;
+				// once the oldest change-log entry is older than lagGraceMs, stop letting a
+				// never-started/decommissioned peer pin cluster_change_log indefinitely.
+				if lagGraceMs > 0 && minCreatedMs.Valid && nowMs-minCreatedMs.Int64 > lagGraceMs {
+					continue
+				}
 				ackFloor = 0
 				break
 			}
@@ -238,8 +263,16 @@ func (d *Domain) PruneChangeLog(ctx context.Context, plane Plane, shardID string
 		}
 	}
 
-	cutoff := maxSeq.Int64 - retainedWindow
-	if ackFloor < cutoff {
+	var cutoff int64
+	if err := d.readDB.QueryRowContext(ctx, `
+		SELECT seq FROM cluster_change_log
+		WHERE plane = ? AND shard_id = ?
+		ORDER BY seq DESC
+		LIMIT 1 OFFSET ?
+	`, string(plane), shardID, retainedWindow).Scan(&cutoff); err != nil && err != sql.ErrNoRows {
+		return 0, 0, err
+	}
+	if cutoff > 0 && ackFloor < cutoff {
 		cutoff = ackFloor
 	}
 	if cutoff > 0 {
@@ -258,19 +291,46 @@ func (d *Domain) PruneChangeLog(ctx context.Context, plane Plane, shardID string
 	}
 
 	// Tombstone GC + advance tombstone_horizon_ms to prevent zombie row resurrection.
+	// Bound deletions per tick (LIMIT 2000) so maintenance never stalls foreground P1 writes,
+	// and advance tombstone_horizon_ms to the exact max deleted_at_ms actually collected so
+	// partially pruned backlogs never falsely force healthy peers into full snapshot rebuilds.
 	tombCutoff := nowMs - tombstoneRetentionMs
 	if tombCutoff > 0 {
-		res, err := d.writeDB.ExecContext(ctx, `
-			DELETE FROM cluster_row_clocks WHERE deleted = 1 AND deleted_at_ms > 0 AND deleted_at_ms <= ?
-		`, tombCutoff)
-		if err != nil {
+		var batchMax sql.NullInt64
+		if err := d.readDB.QueryRowContext(ctx, `
+			SELECT MAX(deleted_at_ms) FROM (
+				SELECT deleted_at_ms FROM cluster_row_clocks
+				WHERE deleted = 1 AND deleted_at_ms > 0 AND deleted_at_ms <= ?
+				ORDER BY deleted_at_ms ASC LIMIT 2000
+			)
+		`, tombCutoff).Scan(&batchMax); err != nil {
 			return deletedOps, 0, err
 		}
-		deletedTombstones, _ = res.RowsAffected()
-		if deletedTombstones > 0 {
-			_ = SetTombstoneHorizonMs(ctx, d.writeDB, tombCutoff)
+		if batchMax.Valid && batchMax.Int64 > 0 {
+			res, err := d.writeDB.ExecContext(ctx, `
+				DELETE FROM cluster_row_clocks
+				WHERE rowid IN (
+					SELECT rowid FROM cluster_row_clocks
+					WHERE deleted = 1 AND deleted_at_ms > 0 AND deleted_at_ms <= ?
+					ORDER BY deleted_at_ms ASC LIMIT 2000
+				)
+			`, tombCutoff)
+			if err != nil {
+				return deletedOps, 0, err
+			}
+			deletedTombstones, _ = res.RowsAffected()
+			if deletedTombstones > 0 {
+				_ = SetTombstoneHorizonMs(ctx, d.writeDB, batchMax.Int64)
+			}
 		}
-		_, _ = d.writeDB.ExecContext(ctx, `DELETE FROM cluster_applied_op_uids WHERE applied_at_ms <= ?`, tombCutoff)
+		_, _ = d.writeDB.ExecContext(ctx, `
+			DELETE FROM cluster_applied_op_uids
+			WHERE rowid IN (
+				SELECT rowid FROM cluster_applied_op_uids
+				WHERE applied_at_ms <= ?
+				ORDER BY applied_at_ms ASC LIMIT 2000
+			)
+		`, tombCutoff)
 	}
 
 	return deletedOps, deletedTombstones, nil
@@ -301,10 +361,15 @@ func (d *Domain) MinUnackedSeq(ctx context.Context, plane Plane, shardID string,
 	if !maxSeq.Valid || maxSeq.Int64 <= 0 {
 		return 0
 	}
-	windowFloor := maxSeq.Int64 - fallbackWindow
-	if windowFloor < 0 {
-		windowFloor = 0
-	}
+	// Resolve the exact fallbackWindow-th newest seq for this (plane, shard_id) so heavy
+	// traffic on the other plane advancing the shared AUTOINCREMENT seq never skips rows here.
+	var windowFloor int64
+	_ = d.readDB.QueryRowContext(ctx, `
+		SELECT seq FROM cluster_change_log
+		WHERE plane = ? AND shard_id = ?
+		ORDER BY seq DESC
+		LIMIT 1 OFFSET ?
+	`, string(plane), shardID, fallbackWindow).Scan(&windowFloor)
 
 	var bestAck int64 = -1
 	minRecentAck := maxSeq.Int64

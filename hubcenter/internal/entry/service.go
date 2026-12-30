@@ -136,7 +136,7 @@ func (s *Service) enrichResolveResult(ctx context.Context, res *ResolveResult) *
 			continue
 		}
 		res.Hubs[i].ClusterID = c.cid
-		res.Hubs[i].Endpoints = c.eps
+		res.Hubs[i].Endpoints = append([]remote.ClusterEndpoint(nil), c.eps...)
 		if c.bestURL != "" {
 			res.Hubs[i].BaseURL = c.bestURL
 		}

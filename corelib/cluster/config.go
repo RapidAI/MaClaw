@@ -78,31 +78,60 @@ func (c *Config) Normalize() error {
 	c.ClusterID = strings.TrimSpace(c.ClusterID)
 	c.SelfFQDN = strings.ToLower(strings.TrimSpace(c.SelfFQDN))
 	c.NodeID = strings.TrimSpace(c.NodeID)
+	c.NodeName = strings.TrimSpace(c.NodeName)
 	c.ShardID = strings.TrimSpace(c.ShardID)
+	c.Role = strings.ToLower(strings.TrimSpace(c.Role))
 	c.AdvertiseURL = strings.TrimRight(strings.TrimSpace(c.AdvertiseURL), "/")
 	c.PublicURL = strings.TrimRight(strings.TrimSpace(c.PublicURL), "/")
 	c.CanonicalPublicURL = strings.TrimRight(strings.TrimSpace(c.CanonicalPublicURL), "/")
+	c.PrivateKeyPath = strings.TrimSpace(c.PrivateKeyPath)
+	c.ClusterSecret = strings.TrimSpace(c.ClusterSecret)
+	c.PrevClusterSecret = strings.TrimSpace(c.PrevClusterSecret)
+	c.Lease.WitnessURL = strings.TrimRight(strings.TrimSpace(c.Lease.WitnessURL), "/")
+	c.Lease.WitnessAuthToken = strings.TrimSpace(c.Lease.WitnessAuthToken)
+	c.Blob.Mode = strings.ToLower(strings.TrimSpace(c.Blob.Mode))
+	c.Blob.RootDir = strings.TrimSpace(c.Blob.RootDir)
+	c.SeedURLs = normalizeURLList(c.SeedURLs)
+	c.PublicDomains = normalizeURLList(c.PublicDomains)
+
+	if len(c.Nodes) > 0 {
+		nodesCopy := make([]NodeConfig, len(c.Nodes))
+		copy(nodesCopy, c.Nodes)
+		for i := range nodesCopy {
+			nodesCopy[i].FQDN = strings.ToLower(strings.TrimSpace(nodesCopy[i].FQDN))
+			nodesCopy[i].NodeID = strings.TrimSpace(nodesCopy[i].NodeID)
+			if nodesCopy[i].NodeID == "" && nodesCopy[i].FQDN != "" {
+				nodesCopy[i].NodeID = nodesCopy[i].FQDN
+			}
+			nodesCopy[i].NodeName = strings.TrimSpace(nodesCopy[i].NodeName)
+			nodesCopy[i].ShardID = strings.TrimSpace(nodesCopy[i].ShardID)
+			nodesCopy[i].Role = strings.ToLower(strings.TrimSpace(nodesCopy[i].Role))
+			nodesCopy[i].AdvertiseURL = strings.TrimRight(strings.TrimSpace(nodesCopy[i].AdvertiseURL), "/")
+			nodesCopy[i].PublicURL = strings.TrimRight(strings.TrimSpace(nodesCopy[i].PublicURL), "/")
+		}
+		c.Nodes = nodesCopy
+	}
 
 	if c.SelfFQDN != "" {
 		for _, n := range c.Nodes {
-			if strings.EqualFold(strings.TrimSpace(n.FQDN), c.SelfFQDN) {
+			if n.FQDN == c.SelfFQDN {
 				if c.NodeID == "" {
-					c.NodeID = strings.TrimSpace(n.NodeID)
+					c.NodeID = n.NodeID
 				}
 				if c.NodeName == "" {
-					c.NodeName = strings.TrimSpace(n.NodeName)
+					c.NodeName = n.NodeName
 				}
 				if c.ShardID == "" {
-					c.ShardID = strings.TrimSpace(n.ShardID)
+					c.ShardID = n.ShardID
 				}
 				if c.Role == "" {
-					c.Role = strings.TrimSpace(n.Role)
+					c.Role = n.Role
 				}
 				if c.AdvertiseURL == "" {
-					c.AdvertiseURL = strings.TrimRight(strings.TrimSpace(n.AdvertiseURL), "/")
+					c.AdvertiseURL = n.AdvertiseURL
 				}
 				if c.PublicURL == "" {
-					c.PublicURL = strings.TrimRight(strings.TrimSpace(n.PublicURL), "/")
+					c.PublicURL = n.PublicURL
 				}
 				break
 			}
@@ -137,7 +166,11 @@ func (c *Config) Normalize() error {
 		c.Lease.RenewIntervalMs = c.Lease.TTLMs / 3
 	}
 	if c.Lease.GuardMs <= 0 {
-		c.Lease.GuardMs = (2 * time.Second).Milliseconds()
+		guard := (2 * time.Second).Milliseconds()
+		if sixth := c.Lease.TTLMs / 6; sixth > 0 && sixth < guard {
+			guard = sixth
+		}
+		c.Lease.GuardMs = guard
 	}
 	if c.Sync.PushDebounceMs <= 0 {
 		c.Sync.PushDebounceMs = 300
@@ -178,23 +211,39 @@ func (c *Config) Normalize() error {
 			if !n.Enabled {
 				continue
 			}
-			nid := strings.TrimSpace(n.NodeID)
-			if nid != "" {
-				if seenNodeIDs[nid] {
-					return fmt.Errorf("duplicate enabled cluster.nodes node_id %q", nid)
+			if n.NodeID != "" {
+				if seenNodeIDs[n.NodeID] {
+					return fmt.Errorf("duplicate enabled cluster.nodes node_id %q", n.NodeID)
 				}
-				seenNodeIDs[nid] = true
+				seenNodeIDs[n.NodeID] = true
 			}
-			if r := strings.TrimSpace(n.Role); r != "" && !isValidNodeRole(r) {
-				return fmt.Errorf("invalid role %q for cluster node %q", r, nid)
+			if n.Role != "" && !isValidNodeRole(n.Role) {
+				return fmt.Errorf("invalid role %q for cluster node %q", n.Role, n.NodeID)
 			}
 		}
 	}
 	return nil
 }
 
+func normalizeURLList(items []string) []string {
+	if len(items) == 0 {
+		return items
+	}
+	seen := make(map[string]bool, len(items))
+	out := make([]string, 0, len(items))
+	for _, raw := range items {
+		v := strings.TrimRight(strings.TrimSpace(raw), "/")
+		if v == "" || seen[v] {
+			continue
+		}
+		seen[v] = true
+		out = append(out, v)
+	}
+	return out
+}
+
 func isValidNodeRole(role string) bool {
-	switch coord.NodeRole(strings.TrimSpace(role)) {
+	switch coord.NodeRole(strings.ToLower(strings.TrimSpace(role))) {
 	case coord.RoleActive, coord.RoleStandby, coord.RoleGatewayEdge, coord.RoleWorker, coord.RoleWitness:
 		return true
 	default:

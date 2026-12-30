@@ -856,9 +856,11 @@ func (s *Service) BroadcastAllOnlineRaw(rawJSON []byte) int {
 func (s *Service) GracefulCloseAll() {
 	s.runtime.mu.RLock()
 	conns := make([]*ws.ConnContext, 0, len(s.runtime.desktopsByMachine))
-	for _, conn := range s.runtime.desktopsByMachine {
+	machineIDs := make([]string, 0, len(s.runtime.desktopsByMachine))
+	for machineID, conn := range s.runtime.desktopsByMachine {
 		if conn != nil && conn.Conn != nil {
 			conns = append(conns, conn)
+			machineIDs = append(machineIDs, machineID)
 		}
 	}
 	s.runtime.mu.RUnlock()
@@ -870,7 +872,8 @@ func (s *Service) GracefulCloseAll() {
 	log.Printf("[device] GracefulCloseAll: sending close(1001) to %d connected machines", len(conns))
 	closeMsg := websocket.FormatCloseMessage(websocket.CloseGoingAway, "server restarting")
 	deadline := time.Now().Add(3 * time.Second)
-	for _, conn := range conns {
+	for i, conn := range conns {
+		s.notifyClusterOffline(machineIDs[i])
 		// WriteControl may race with concurrent writes from the send goroutine.
 		// Recover from any panic rather than crashing the shutdown path.
 		func(c *ws.ConnContext) {

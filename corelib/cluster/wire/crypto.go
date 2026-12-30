@@ -99,9 +99,36 @@ func EnsureNodeKeyPair(path string) (*NodeKeyMaterial, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(path, pemBytes, 0o600); err != nil {
+	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp-*")
+	if err != nil {
 		return nil, err
 	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmp.Write(pemBytes); err != nil {
+		_ = tmp.Close()
+		return nil, err
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return nil, err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return nil, err
+	}
+	if err := tmp.Close(); err != nil {
+		return nil, err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return nil, err
+	}
+	cleanup = false
 	km.KeyPath = path
 	return km, nil
 }
@@ -167,6 +194,9 @@ func (nc *NonceCache) CheckAndRecord(key string, ttlSec int64) bool {
 		if len(nc.entries) >= nc.maxSize {
 			removed := 0
 			target := nc.maxSize / 8
+			if target < 1 {
+				target = 1
+			}
 			for k := range nc.entries {
 				delete(nc.entries, k)
 				removed++
@@ -215,12 +245,21 @@ func NewSigner(clusterID, nodeID, secret string, keys *NodeKeyMaterial, clk Cloc
 
 // SetPeerPublicKey registers or updates a peer node's Ed25519 public key.
 func (s *Signer) SetPeerPublicKey(nodeID string, pub ed25519.PublicKey) {
-	if s == nil || nodeID == "" || len(pub) == 0 {
+	if s == nil || nodeID == "" || len(pub) != ed25519.PublicKeySize {
 		return
 	}
+	cp := make(ed25519.PublicKey, ed25519.PublicKeySize)
+	copy(cp, pub)
 	s.mu.Lock()
-	s.peerKeys[nodeID] = pub
+	s.peerKeys[nodeID] = cp
 	s.mu.Unlock()
+}
+
+func (s *Signer) nowSec() int64 {
+	if s != nil && s.Clock != nil {
+		return s.Clock.NowMilli() / 1000
+	}
+	return time.Now().Unix()
 }
 
 // SignRequest attaches V2 body-bound authentication headers to req.
@@ -228,7 +267,7 @@ func (s *Signer) SignRequest(req *http.Request, body []byte) error {
 	if s == nil || req == nil {
 		return errors.New("nil signer or request")
 	}
-	tsSec := s.Clock.NowMilli() / 1000
+	tsSec := s.nowSec()
 	tsStr := strconv.FormatInt(tsSec, 10)
 
 	var nonceBytes [12]byte
@@ -262,6 +301,41 @@ func (s *Signer) SignRequest(req *http.Request, body []byte) error {
 // VerifyRequest authenticates an inbound inter-node request against body bytes.
 // Returns the authenticated peer node ID.
 func (s *Signer) VerifyRequest(req *http.Request, body []byte, allowUnknownPeerKey bool) (string, error) {
+	return s.verifyRequest(req, body, allowUnknownPeerKey, false)
+}
+
+// VerifyJoinRequest authenticates an inbound /membership/join request. When a
+// shared ClusterSecret is configured, a valid ClusterSecret (or PrevClusterSecret)
+// HMAC + timestamp + body hash + nonce allows a rebuilt node reusing the same
+// node_id to re-enroll with a fresh Ed25519 keypair; callers MUST still verify
+// proof-of-possession of any advertised PublicKeyDER via VerifyKeyProofOfPossession.
+func (s *Signer) VerifyJoinRequest(req *http.Request, body []byte) (string, error) {
+	return s.verifyRequest(req, body, true, true)
+}
+
+// VerifyKeyProofOfPossession verifies that X-Cluster-Signature-V2 on req was
+// signed by the private key corresponding to pub.
+func (s *Signer) VerifyKeyProofOfPossession(req *http.Request, body []byte, pub ed25519.PublicKey) error {
+	if s == nil || req == nil || len(pub) != ed25519.PublicKeySize {
+		return errors.New("invalid proof-of-possession arguments")
+	}
+	clusterID := strings.TrimSpace(req.Header.Get(HeaderClusterID))
+	peerID := strings.TrimSpace(req.Header.Get(HeaderNodeID))
+	tsStr := strings.TrimSpace(req.Header.Get(HeaderTimestamp))
+	nonce := strings.TrimSpace(req.Header.Get(HeaderNonce))
+	bodyHash := sha256.Sum256(body)
+	bodyHashHex := hex.EncodeToString(bodyHash[:])
+	canonical := canonicalSignString(clusterID, peerID, req.Method, req.URL.RequestURI(), tsStr, nonce, bodyHashHex)
+
+	sigB64 := strings.TrimSpace(req.Header.Get(HeaderSignatureV2))
+	sig, err := base64.StdEncoding.DecodeString(sigB64)
+	if err != nil || !ed25519.Verify(pub, []byte(canonical), sig) {
+		return errors.New("ed25519 proof-of-possession signature verification failed")
+	}
+	return nil
+}
+
+func (s *Signer) verifyRequest(req *http.Request, body []byte, allowUnknownPeerKey bool, allowKeyReenroll bool) (string, error) {
 	if s == nil || req == nil {
 		return "", errors.New("nil signer or request")
 	}
@@ -282,7 +356,7 @@ func (s *Signer) VerifyRequest(req *http.Request, body []byte, allowUnknownPeerK
 	if win <= 0 {
 		win = DefaultReplayWindowSec
 	}
-	nowSec := s.Clock.NowMilli() / 1000
+	nowSec := s.nowSec()
 	diff := nowSec - tsSec
 	if diff < 0 {
 		diff = -diff
@@ -292,8 +366,8 @@ func (s *Signer) VerifyRequest(req *http.Request, body []byte, allowUnknownPeerK
 	}
 
 	nonce := strings.TrimSpace(req.Header.Get(HeaderNonce))
-	if len(nonce) < 12 {
-		return "", errors.New("missing or short nonce")
+	if len(nonce) < 12 || len(nonce) > 128 {
+		return "", errors.New("invalid nonce length")
 	}
 
 	bodyHash := sha256.Sum256(body)
@@ -317,19 +391,25 @@ func (s *Signer) VerifyRequest(req *http.Request, body []byte, allowUnknownPeerK
 	}
 
 	// Verify peer Ed25519 signature if we know its public key (or strictly require it).
+	// For /membership/join with a valid ClusterSecret HMAC, allowKeyReenroll skips the
+	// old cached peer key so a rebuilt machine reusing node_id can rotate its Ed25519 key;
+	// handleMembershipJoin still verifies proof-of-possession against the newly presented key.
 	s.mu.RLock()
 	peerPub, hasKey := s.peerKeys[peerID]
 	s.mu.RUnlock()
 
-	if hasKey {
+	if hasKey && !(allowKeyReenroll && s.ClusterSecret != "") {
+		if len(peerPub) != ed25519.PublicKeySize {
+			return "", fmt.Errorf("invalid cached peer public key length for node %q", peerID)
+		}
 		sigB64 := strings.TrimSpace(req.Header.Get(HeaderSignatureV2))
 		sig, err := base64.StdEncoding.DecodeString(sigB64)
 		if err != nil || !ed25519.Verify(peerPub, []byte(canonical), sig) {
 			return "", errors.New("ed25519 V2 signature verification failed")
 		}
-	} else if !allowUnknownPeerKey {
+	} else if !hasKey && !allowUnknownPeerKey {
 		return "", fmt.Errorf("unknown peer public key for node %q", peerID)
-	} else if s.ClusterSecret == "" {
+	} else if !hasKey && s.ClusterSecret == "" {
 		return "", fmt.Errorf("cannot authenticate unknown peer %q without cluster_secret", peerID)
 	}
 
@@ -351,6 +431,3 @@ func computeSecretMAC(secret, canonical string) string {
 	mac.Write([]byte(canonical))
 	return hex.EncodeToString(mac.Sum(nil))
 }
-
-// Unused import guard for time if needed by callers.
-var _ = time.Second

@@ -28,8 +28,8 @@ func (e *Engine) RegisterRoutes(mux *http.ServeMux, adminAuth func(http.Handler)
 	mux.Handle("/api/internal/cluster/relay/rpc", e.peerAuth(false, http.HandlerFunc(e.relay.HandleHTTP)))
 	mux.Handle("/api/internal/cluster/mesh/gossip", e.peerAuth(false, http.HandlerFunc(e.handleMeshGossip)))
 	mux.Handle("/api/internal/cluster/blob", e.peerAuth(false, http.HandlerFunc(e.blobs.HandleHTTP)))
-	// Join allows unknown peer Ed25519 key on first arrival (still strictly verified by ClusterSecret HMAC + Nonce!).
-	mux.Handle("/api/internal/cluster/membership/join", e.peerAuth(true, http.HandlerFunc(e.handleMembershipJoin)))
+	// Join allows unknown or rotated peer Ed25519 key (still strictly verified by ClusterSecret HMAC + Nonce + key proof-of-possession).
+	mux.Handle("/api/internal/cluster/membership/join", e.peerAuthJoin(http.HandlerFunc(e.handleMembershipJoin)))
 	mux.Handle("/api/internal/cluster/membership/leave", e.peerAuth(false, http.HandlerFunc(e.handleMembershipLeave)))
 
 	// Public client discovery & load-aware health endpoints (shared protocol for Hub & Hub Center).
@@ -80,6 +80,28 @@ func (e *Engine) peerAuth(allowUnknownKey bool, next http.Handler) http.Handler 
 	})
 }
 
+func (e *Engine) peerAuthJoin(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(io.LimitReader(r.Body, wire.MaxBatchDecodeBytes+1))
+		if err != nil {
+			http.Error(w, "read body failed", http.StatusBadRequest)
+			return
+		}
+		if int64(len(body)) > wire.MaxBatchDecodeBytes {
+			http.Error(w, "body too large", http.StatusRequestEntityTooLarge)
+			return
+		}
+		if e.signer != nil {
+			if _, err := e.signer.VerifyJoinRequest(r, body); err != nil {
+				http.Error(w, "cluster join auth failed: "+err.Error(), http.StatusUnauthorized)
+				return
+			}
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		next.ServeHTTP(w, r)
+	})
+}
+
 func (e *Engine) handleCDCPush(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -107,7 +129,11 @@ func (e *Engine) handleCDCPush(w http.ResponseWriter, r *http.Request) {
 	// Promote any unpromoted local dirty writes first so Causal Dirty-vs-Apply
 	// compares against real HLC row clocks before remote push frames land.
 	_, _ = dom.PromoteDirty(r.Context())
-	res, err := dom.ApplyBatch(r.Context(), batch, cdc.P2IncrementalApply)
+	prio := cdc.P2IncrementalApply
+	if strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("priority")), "p1") {
+		prio = cdc.P1ForegroundWrite
+	}
+	res, err := dom.ApplyBatch(r.Context(), batch, prio)
 	if err != nil {
 		http.Error(w, "apply batch: "+err.Error(), http.StatusInternalServerError)
 		return
@@ -131,9 +157,13 @@ func (e *Engine) handleCDCPull(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unknown db_id", http.StatusNotFound)
 		return
 	}
-	plane := cdc.Plane(strings.TrimSpace(q.Get("plane")))
+	plane := cdc.Plane(strings.ToLower(strings.TrimSpace(q.Get("plane"))))
 	if plane == "" {
 		plane = cdc.PlaneShard
+	}
+	if plane != cdc.PlaneGlobal && plane != cdc.PlaneShard {
+		http.Error(w, "invalid plane", http.StatusBadRequest)
+		return
 	}
 	shardID := strings.TrimSpace(q.Get("shard_id"))
 	if shardID == "" {
@@ -200,7 +230,7 @@ func (e *Engine) handleCDCSnapshot(w http.ResponseWriter, r *http.Request) {
 	}
 	defer os.RemoveAll(tmpDir)
 
-	snapPath := filepath.Join(tmpDir, dbID+".db")
+	snapPath := filepath.Join(tmpDir, "snapshot.db")
 	info, err := dom.ExportOnlineSnapshot(r.Context(), snapPath)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -251,12 +281,26 @@ func (e *Engine) handleMembershipJoin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	rawBody, err := io.ReadAll(r.Body)
+	if err != nil {
+		http.Error(w, "read join body failed", http.StatusBadRequest)
+		return
+	}
 	var rec coord.NodeRecord
-	if err := json.NewDecoder(r.Body).Decode(&rec); err != nil {
+	if err := json.Unmarshal(rawBody, &rec); err != nil {
 		http.Error(w, "invalid join payload", http.StatusBadRequest)
 		return
 	}
-	if rec.ClusterID != e.cfg.ClusterID || strings.TrimSpace(rec.NodeID) == "" {
+	rec.ClusterID = strings.TrimSpace(rec.ClusterID)
+	rec.NodeID = strings.TrimSpace(rec.NodeID)
+	rec.NodeName = strings.TrimSpace(rec.NodeName)
+	rec.ShardID = strings.TrimSpace(rec.ShardID)
+	rec.FQDN = strings.ToLower(strings.TrimSpace(rec.FQDN))
+	rec.AdvertiseURL = strings.TrimRight(strings.TrimSpace(rec.AdvertiseURL), "/")
+	rec.PublicURL = strings.TrimRight(strings.TrimSpace(rec.PublicURL), "/")
+	rec.Role = coord.NodeRole(strings.ToLower(strings.TrimSpace(string(rec.Role))))
+	rec.State = coord.NodeState(strings.ToLower(strings.TrimSpace(string(rec.State))))
+	if rec.ClusterID != e.cfg.ClusterID || rec.NodeID == "" {
 		http.Error(w, "invalid cluster_id or node_id", http.StatusBadRequest)
 		return
 	}
@@ -272,6 +316,14 @@ func (e *Engine) handleMembershipJoin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if rec.State != "" {
+		switch rec.State {
+		case coord.StateBootstrapping, coord.StateJoining, coord.StateActive, coord.StateDegraded, coord.StateIsolated, coord.StateDraining:
+		default:
+			http.Error(w, "invalid node state", http.StatusBadRequest)
+			return
+		}
+	}
 	var parsedPub []byte
 	if len(rec.PublicKeyDER) > 0 {
 		pub, err := wire.ParsePublicKeyDER(rec.PublicKeyDER)
@@ -279,11 +331,41 @@ func (e *Engine) handleMembershipJoin(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "invalid public_key_der: "+err.Error(), http.StatusBadRequest)
 			return
 		}
+		if e.signer != nil && strings.TrimSpace(r.Header.Get(wire.HeaderSignatureV2)) != "" {
+			if err := e.signer.VerifyKeyProofOfPossession(r, rawBody, pub); err != nil {
+				http.Error(w, "public_key_der proof-of-possession failed: "+err.Error(), http.StatusUnauthorized)
+				return
+			}
+		} else if e.signer != nil && e.signer.ClusterSecret != "" {
+			http.Error(w, "missing ed25519 signature proving possession of public_key_der", http.StatusUnauthorized)
+			return
+		}
 		parsedPub = pub
 	}
 	rec.Enabled = true
+	if rec.Role == "" {
+		rec.Role = coord.RoleActive
+	}
+	if rec.ShardID == "" {
+		rec.ShardID = "shard-0"
+	}
+	if rec.NodeName == "" {
+		rec.NodeName = rec.NodeID
+	}
+	if rec.PublicURL == "" {
+		rec.PublicURL = rec.AdvertiseURL
+	}
+	if rec.AdvertiseURL == "" {
+		rec.AdvertiseURL = rec.PublicURL
+	}
 	if rec.State == "" {
 		rec.State = coord.StateJoining
+	}
+	if rec.State == coord.StateDraining {
+		rec.Draining = true
+	}
+	if rec.Priority <= 0 {
+		rec.Priority = defaultRolePriority(rec.Role)
 	}
 	if err := e.membership.UpsertNode(r.Context(), rec); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -292,6 +374,7 @@ func (e *Engine) handleMembershipJoin(w http.ResponseWriter, r *http.Request) {
 	if len(parsedPub) > 0 {
 		e.signer.SetPeerPublicKey(rec.NodeID, parsedPub)
 	}
+	e.refreshPeerKeys(r.Context())
 	nodes, err := e.membership.ListNodes(r.Context(), e.cfg.ClusterID)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -309,7 +392,12 @@ func (e *Engine) handleMembershipLeave(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		NodeID string `json:"node_id"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.NodeID) == "" {
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid leave payload", http.StatusBadRequest)
+		return
+	}
+	req.NodeID = strings.TrimSpace(req.NodeID)
+	if req.NodeID == "" {
 		http.Error(w, "invalid leave payload", http.StatusBadRequest)
 		return
 	}
@@ -321,6 +409,7 @@ func (e *Engine) handleMembershipLeave(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	e.refreshPeerKeys(r.Context())
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 }

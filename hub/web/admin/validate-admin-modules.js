@@ -37,6 +37,7 @@ const expectedScripts = [
   'card-store-tab.js',
   'usage-stats-tab.js',
   'failure-logs-tab.js',
+  'cluster-tab.js',
   'link-health-tab.js',
   'knowledge-management-tab.js',
   'digital-assets-tab.js',
@@ -1131,10 +1132,12 @@ function assertAdminApiRoutesRegistered() {
   const router = fs.readFileSync(routerPath, 'utf8');
   const migrationHandlerPath = path.join(root, '..', '..', 'internal', 'httpapi', 'migration_handlers.go');
   const migrationHandler = fs.existsSync(migrationHandlerPath) ? fs.readFileSync(migrationHandlerPath, 'utf8') : '';
+  const clusterAdminHandlerPath = path.join(root, '..', '..', 'internal', 'httpapi', 'cluster_admin_handler.go');
+  const clusterAdminHandler = fs.existsSync(clusterAdminHandlerPath) ? fs.readFileSync(clusterAdminHandlerPath, 'utf8') : '';
   const routes = [];
   const routePattern = /mux\.HandleFunc\("(GET|POST|PUT|PATCH|DELETE) (\/api\/admin\/[^" ]+)/g;
   let routeMatch;
-  [router, migrationHandler].forEach(function(content) {
+  [router, migrationHandler, clusterAdminHandler].forEach(function(content) {
     routePattern.lastIndex = 0;
     while ((routeMatch = routePattern.exec(content))) {
       routes.push(routeMatch[2]);

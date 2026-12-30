@@ -44,6 +44,7 @@ This folder now uses a thin-shell structure.
 - usage-stats-tab.js: usage reporting
 - failure-logs-tab.js: failure log search and paging
 - link-health-tab.js: device<->brain link health (GUI online ratio, gui_offline rejections, event delivery)
+- cluster-tab.js: unified cluster configuration, one-click Join Bundle onboarding, live Seed-Join, topology/leases, and graceful drain
 
 ## Maintenance rule
 

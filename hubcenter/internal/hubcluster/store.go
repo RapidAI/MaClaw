@@ -5,9 +5,10 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
+	"sort"
 	"strings"
-	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/cluster/wire"
 	"github.com/RapidAI/CodeClaw/corelib/remote"
@@ -139,6 +140,7 @@ func (s *Store) initSchema(ctx context.Context) error {
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_hce_hub_status ON hub_cluster_endpoints (hub_id, status, draining)`,
 		`CREATE INDEX IF NOT EXISTS idx_hce_cluster_id ON hub_cluster_endpoints (cluster_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_hce_fqdn ON hub_cluster_endpoints (fqdn)`,
 
 		`CREATE TABLE IF NOT EXISTS hub_cluster_domains (
 			hub_id        TEXT NOT NULL,
@@ -168,6 +170,22 @@ func (s *Store) initSchema(ctx context.Context) error {
 	return nil
 }
 
+func normalizeEndpointBaseURL(raw string) string {
+	u := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if u == "" {
+		return ""
+	}
+	if !strings.Contains(u, "://") {
+		u = "https://" + strings.TrimLeft(u, "/")
+	}
+	return u
+}
+
+func isNonTrafficRole(role string) bool {
+	r := strings.ToLower(strings.TrimSpace(role))
+	return r == "witness" || r == "worker"
+}
+
 // BindClusterRegistration idempotently binds a Hub node endpoint and all declared cluster
 // domains under a single logical hub_id.
 func (s *Store) BindClusterRegistration(ctx context.Context, in ClusterRegistrationBinding) error {
@@ -175,7 +193,7 @@ func (s *Store) BindClusterRegistration(ctx context.Context, in ClusterRegistrat
 	if hubID == "" {
 		return errors.New("hub_id is required")
 	}
-	baseURL := strings.TrimRight(strings.TrimSpace(in.BaseURL), "/")
+	baseURL := normalizeEndpointBaseURL(in.BaseURL)
 	if baseURL == "" {
 		return errors.New("base_url is required")
 	}
@@ -190,7 +208,7 @@ func (s *Store) BindClusterRegistration(ctx context.Context, in ClusterRegistrat
 	if shardID == "" {
 		shardID = "shard-0"
 	}
-	role := strings.TrimSpace(in.Role)
+	role := strings.ToLower(strings.TrimSpace(in.Role))
 	if role == "" {
 		role = "active"
 	}
@@ -210,6 +228,10 @@ func (s *Store) BindClusterRegistration(ctx context.Context, in ClusterRegistrat
 	if weight <= 0 {
 		weight = 100
 	}
+	initScore := 100
+	if isNonTrafficRole(role) {
+		initScore = 0
+	}
 	nowMs := s.clock.NowMilli()
 
 	tx, err := s.writeDB.BeginTx(ctx, nil)
@@ -223,7 +245,7 @@ func (s *Store) BindClusterRegistration(ctx context.Context, in ClusterRegistrat
 			hub_id, cluster_id, node_id, shard_id, fqdn, base_url, region, role,
 			weight, priority, status, draining, admin_draining, quality_score, active_conns, max_conns,
 			app_version, last_seen_at_ms, created_at_ms, updated_at_ms
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'online', 0, 0, 100, 0, 10000, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'online', 0, 0, ?, 0, 10000, ?, ?, ?, ?)
 		ON CONFLICT(hub_id, node_id) DO UPDATE SET
 			cluster_id = CASE WHEN excluded.cluster_id <> '' THEN excluded.cluster_id ELSE hub_cluster_endpoints.cluster_id END,
 			shard_id = excluded.shard_id,
@@ -235,22 +257,20 @@ func (s *Store) BindClusterRegistration(ctx context.Context, in ClusterRegistrat
 			priority = excluded.priority,
 			status = 'online',
 			draining = 0,
+			quality_score = excluded.quality_score,
 			app_version = CASE WHEN excluded.app_version <> '' THEN excluded.app_version ELSE hub_cluster_endpoints.app_version END,
 			last_seen_at_ms = excluded.last_seen_at_ms,
 			updated_at_ms = excluded.updated_at_ms
 	`, hubID, strings.TrimSpace(in.ClusterID), nodeID, shardID, fqdn, baseURL, strings.TrimSpace(in.Region), role,
-		weight, prio, strings.TrimSpace(in.AppVersion), nowMs, nowMs, nowMs); err != nil {
+		weight, prio, initScore, strings.TrimSpace(in.AppVersion), nowMs, nowMs, nowMs); err != nil {
 		return err
 	}
 
 	// Bind canonical public URL as primary domain if provided.
 	upsertDomain := func(rawURL, domainShard, domainNode string, primary bool) error {
-		u := strings.TrimRight(strings.TrimSpace(rawURL), "/")
+		u := normalizeEndpointBaseURL(rawURL)
 		if u == "" {
 			return nil
-		}
-		if !strings.Contains(u, "://") {
-			u = "https://" + strings.TrimLeft(u, "/")
 		}
 		dom := extractHost(u)
 		if dom == "" {
@@ -279,8 +299,10 @@ func (s *Store) BindClusterRegistration(ctx context.Context, in ClusterRegistrat
 			return err
 		}
 	}
-	if err := upsertDomain(baseURL, shardID, nodeID, in.CanonicalPublicURL == ""); err != nil {
-		return err
+	if !isNonTrafficRole(role) {
+		if err := upsertDomain(baseURL, shardID, nodeID, in.CanonicalPublicURL == ""); err != nil {
+			return err
+		}
 	}
 	for _, extra := range in.ClusterDomains {
 		if err := upsertDomain(extra, "", "", false); err != nil {
@@ -306,11 +328,11 @@ func (s *Store) RecordNodeHeartbeat(ctx context.Context, hubID string, in NodeHe
 	if shardID == "" {
 		shardID = "shard-0"
 	}
-	role := strings.TrimSpace(in.Role)
+	role := strings.ToLower(strings.TrimSpace(in.Role))
 	if role == "" {
 		role = "active"
 	}
-	baseURL := strings.TrimRight(strings.TrimSpace(in.BaseURL), "/")
+	baseURL := normalizeEndpointBaseURL(in.BaseURL)
 	fqdn := strings.ToLower(strings.TrimSpace(in.FQDN))
 	if fqdn == "" && baseURL != "" {
 		fqdn = extractHost(baseURL)
@@ -331,9 +353,20 @@ func (s *Store) RecordNodeHeartbeat(ctx context.Context, hubID string, in NodeHe
 	if maxConns <= 0 {
 		maxConns = 10000
 	}
+	activeConns := in.ActiveConns
+	if activeConns < 0 {
+		activeConns = 0
+	}
 	qScore := in.QualityScore
-	if qScore <= 0 && (status == "online" || status == "active") && !in.Draining && role != "witness" && role != "worker" {
+	if qScore > 100 {
 		qScore = 100
+	}
+	if isNonTrafficRole(role) || in.Draining || (status != "online" && status != "active" && status != "degraded") {
+		qScore = 0
+	} else if qScore <= 0 && (status == "online" || status == "active") {
+		qScore = 100
+	} else if qScore < 0 {
+		qScore = 0
 	}
 	draining := 0
 	if in.Draining {
@@ -360,7 +393,12 @@ func (s *Store) RecordNodeHeartbeat(ctx context.Context, hubID string, in NodeHe
 			region = CASE WHEN excluded.region <> '' THEN excluded.region ELSE hub_cluster_endpoints.region END,
 			role = excluded.role,
 			weight = CASE WHEN ? > 0 THEN excluded.weight ELSE hub_cluster_endpoints.weight END,
-			priority = CASE WHEN ? > 0 THEN excluded.priority ELSE hub_cluster_endpoints.priority END,
+			priority = CASE
+				WHEN ? > 0 THEN excluded.priority
+				WHEN excluded.role = 'standby' AND hub_cluster_endpoints.priority = 100 THEN 50
+				WHEN excluded.role = 'active' AND hub_cluster_endpoints.priority = 50 THEN 100
+				ELSE hub_cluster_endpoints.priority
+			END,
 			status = excluded.status,
 			draining = excluded.draining,
 			quality_score = excluded.quality_score,
@@ -370,13 +408,13 @@ func (s *Store) RecordNodeHeartbeat(ctx context.Context, hubID string, in NodeHe
 			last_seen_at_ms = excluded.last_seen_at_ms,
 			updated_at_ms = excluded.updated_at_ms
 	`, hubID, strings.TrimSpace(in.ClusterID), nodeID, shardID, fqdn, baseURL, strings.TrimSpace(in.Region), role,
-		weight, prio, status, draining, qScore, in.ActiveConns, maxConns, strings.TrimSpace(in.AppVersion), nowMs, nowMs, nowMs,
+		weight, prio, status, draining, qScore, activeConns, maxConns, strings.TrimSpace(in.AppVersion), nowMs, nowMs, nowMs,
 		in.Weight, in.Priority); err != nil {
 		return err
 	}
 
 	// Keep hub_cluster_domains in sync automatically for dynamically Seed-Joined Hub nodes.
-	if baseURL != "" && fqdn != "" && role != "witness" && role != "worker" {
+	if baseURL != "" && fqdn != "" && !isNonTrafficRole(role) {
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO hub_cluster_domains (hub_id, domain, base_url, shard_id, node_id, is_primary, enabled, created_at_ms, updated_at_ms)
 			VALUES (?, ?, ?, ?, ?, 0, 1, ?, ?)
@@ -397,10 +435,6 @@ func (s *Store) RecordNodeHeartbeat(ctx context.Context, hubID string, in NodeHe
 // Admin drain persists across heartbeats and node restarts until explicitly cleared; clearing
 // admin drain also clears any stale self-draining flag.
 func (s *Store) SetNodeDraining(ctx context.Context, hubID, nodeID string, draining bool) error {
-	dr := 0
-	if draining {
-		dr = 1
-	}
 	var (
 		res sql.Result
 		err error
@@ -412,9 +446,9 @@ func (s *Store) SetNodeDraining(ctx context.Context, hubID, nodeID string, drain
 		`, s.clock.NowMilli(), strings.TrimSpace(hubID), strings.TrimSpace(nodeID))
 	} else {
 		res, err = s.writeDB.ExecContext(ctx, `
-			UPDATE hub_cluster_endpoints SET admin_draining = ?, draining = 0, updated_at_ms = ?
+			UPDATE hub_cluster_endpoints SET admin_draining = 0, draining = 0, updated_at_ms = ?
 			WHERE hub_id = ? AND node_id = ?
-		`, dr, s.clock.NowMilli(), strings.TrimSpace(hubID), strings.TrimSpace(nodeID))
+		`, s.clock.NowMilli(), strings.TrimSpace(hubID), strings.TrimSpace(nodeID))
 	}
 	if err != nil {
 		return err
@@ -426,7 +460,8 @@ func (s *Store) SetNodeDraining(ctx context.Context, hubID, nodeID string, drain
 	return nil
 }
 
-// ListEndpoints returns all endpoints bound to hubID with computed live Routable status.
+// ListEndpoints returns all endpoints bound to hubID with computed live Routable status,
+// ordered with live routable nodes first.
 func (s *Store) ListEndpoints(ctx context.Context, hubID string) ([]EndpointRecord, error) {
 	nowMs := s.clock.NowMilli()
 	rows, err := s.readDB.QueryContext(ctx, `
@@ -457,10 +492,31 @@ func (s *Store) ListEndpoints(ctx context.Context, hubID string) ([]EndpointReco
 		}
 		st := strings.ToLower(strings.TrimSpace(r.Status))
 		liveStatus := st == "online" || st == "active" || st == "degraded"
-		r.Routable = !stale && !r.Draining && liveStatus && r.Role != "witness" && r.Role != "worker" && r.BaseURL != ""
+		r.Routable = !stale && !r.Draining && liveStatus && !isNonTrafficRole(r.Role) && r.BaseURL != ""
+		if !r.Routable {
+			r.QualityScore = 0
+		}
 		out = append(out, r)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Routable != out[j].Routable {
+			return out[i].Routable
+		}
+		if out[i].Priority != out[j].Priority {
+			return out[i].Priority > out[j].Priority
+		}
+		if out[i].QualityScore != out[j].QualityScore {
+			return out[i].QualityScore > out[j].QualityScore
+		}
+		if out[i].ActiveConns != out[j].ActiveConns {
+			return out[i].ActiveConns < out[j].ActiveConns
+		}
+		return out[i].NodeID < out[j].NodeID
+	})
+	return out, nil
 }
 
 // ListDomains returns all access domains bound to hubID.
@@ -507,7 +563,8 @@ func (s *Store) ResolveHubIDByClusterID(ctx context.Context, clusterID string) (
 }
 
 // ClientEndpointsForHub implements the entry-service enrichment contract: returns
-// (clusterID, bestHealthyBaseURL, allClientEndpoints) for a logical Hub cluster.
+// (clusterID, bestHealthyBaseURL, allClientEndpoints) for a logical Hub cluster,
+// excluding non-traffic witness/worker nodes.
 func (s *Store) ClientEndpointsForHub(ctx context.Context, hubID string) (clusterID string, bestBaseURL string, endpoints []remote.ClusterEndpoint, err error) {
 	eps, err := s.ListEndpoints(ctx, hubID)
 	if err != nil || len(eps) == 0 {
@@ -517,6 +574,9 @@ func (s *Store) ClientEndpointsForHub(ctx context.Context, hubID string) (cluste
 	for _, ep := range eps {
 		if clusterID == "" && ep.ClusterID != "" {
 			clusterID = ep.ClusterID
+		}
+		if isNonTrafficRole(ep.Role) {
+			continue
 		}
 		if bestBaseURL == "" && ep.Routable {
 			bestBaseURL = ep.BaseURL
@@ -608,7 +668,10 @@ func normalizeOriginURL(raw string) (origin string, host string) {
 		port = ""
 	}
 	if port != "" {
-		return scheme + "://" + host + ":" + port, host
+		return scheme + "://" + net.JoinHostPort(host, port), host
+	}
+	if strings.Contains(host, ":") {
+		return scheme + "://[" + host + "]", host
 	}
 	return scheme + "://" + host, host
 }
@@ -620,6 +683,3 @@ func extractHost(rawURL string) string {
 	}
 	return strings.ToLower(strings.TrimSpace(u.Hostname()))
 }
-
-// Keep unused time import check clean if needed.
-var _ = time.Second

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/cluster"
 	"github.com/RapidAI/CodeClaw/corelib/cluster/cdc"
@@ -24,7 +25,8 @@ type CacheHooks struct {
 // Bridge adapts the unified corelib/cluster.Engine to Hub Center without
 // modifying upper business repositories.
 type Bridge struct {
-	engine *cluster.Engine
+	engine     *cluster.Engine
+	stopCancel context.CancelFunc
 }
 
 // NewBridge initializes the Hub Center unified cluster Engine, ensures sync_uid
@@ -35,30 +37,42 @@ func NewBridge(ctx context.Context, writeDB, readDB *sql.DB, cfg cluster.Config,
 	if !cfg.Enabled {
 		return nil, nil
 	}
-	if err := EnsureHubCenterSyncUIDColumns(ctx, writeDB); err != nil {
-		return nil, err
-	}
 	eng, err := cluster.NewEngine(ctx, writeDB, readDB, cfg, opts)
 	if err != nil {
 		return nil, err
 	}
+	if err := cdc.InitClusterSchema(ctx, writeDB); err != nil {
+		eng.Stop()
+		return nil, fmt.Errorf("init hubcenter cdc schema: %w", err)
+	}
+	if err := EnsureHubCenterSyncUIDColumns(ctx, writeDB); err != nil {
+		eng.Stop()
+		return nil, err
+	}
 	policies, err := filterExistingPolicies(ctx, writeDB, HubCenterMainDBPolicies())
 	if err != nil {
+		eng.Stop()
 		return nil, fmt.Errorf("inspect hubcenter tables: %w", err)
 	}
 	dom, err := eng.RegisterDatabase(ctx, "main", writeDB, readDB, policies, true)
 	if err != nil {
+		eng.Stop()
 		return nil, fmt.Errorf("register hubcenter main cdc domain: %w", err)
 	}
+	stopCtx, stopCancel := context.WithCancel(context.Background())
 	routeTrigger := newCoalescedTrigger(func() {
-		if hooks.OnRouteChanged != nil {
-			hooks.OnRouteChanged(context.Background())
+		if stopCtx.Err() != nil || hooks.OnRouteChanged == nil {
+			return
 		}
+		rCtx, cancel := context.WithTimeout(stopCtx, 15*time.Second)
+		defer cancel()
+		hooks.OnRouteChanged(rCtx)
 	})
 	llmTrigger := newCoalescedTrigger(func() {
-		if hooks.OnLLMRegistryChanged != nil {
-			hooks.OnLLMRegistryChanged()
+		if stopCtx.Err() != nil || hooks.OnLLMRegistryChanged == nil {
+			return
 		}
+		hooks.OnLLMRegistryChanged()
 	})
 
 	routeTableSet := map[string]bool{
@@ -94,7 +108,7 @@ func NewBridge(ctx context.Context, writeDB, readDB *sql.DB, cfg cluster.Config,
 			llmTrigger.Fire()
 		}
 	})
-	return &Bridge{engine: eng}, nil
+	return &Bridge{engine: eng, stopCancel: stopCancel}, nil
 }
 
 // Engine returns the underlying unified cluster.Engine.
@@ -115,10 +129,15 @@ func (b *Bridge) Start(ctx context.Context) {
 
 // Stop shuts down the background cluster loops cleanly.
 func (b *Bridge) Stop() {
-	if b == nil || b.engine == nil {
+	if b == nil {
 		return
 	}
-	b.engine.Stop()
+	if b.stopCancel != nil {
+		b.stopCancel()
+	}
+	if b.engine != nil {
+		b.engine.Stop()
+	}
 }
 
 // RegisterHTTPRoutes mounts /api/internal/cluster/*, /api/client/{quality,endpoints}, and /api/admin/cluster/*.
@@ -190,11 +209,22 @@ func (c *coalescedTrigger) Fire() {
 	c.dirty = false
 	c.mu.Unlock()
 
+	completed := false
+	defer func() {
+		if !completed {
+			c.mu.Lock()
+			c.running = false
+			c.dirty = false
+			c.mu.Unlock()
+		}
+	}()
+
 	for {
 		c.fn()
 		c.mu.Lock()
 		if !c.dirty {
 			c.running = false
+			completed = true
 			c.mu.Unlock()
 			return
 		}

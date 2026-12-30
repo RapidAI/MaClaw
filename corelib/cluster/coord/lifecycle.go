@@ -79,58 +79,69 @@ func (lc *LifecycleController) OnStateChange(fn func(prev, next NodeState)) {
 // SetState transitions to next and notifies observers.
 func (lc *LifecycleController) SetState(next NodeState) {
 	lc.mu.Lock()
-	prev := lc.state
+	prev, isoCallbacks, chgCallbacks, changed := lc.transitionLocked(next)
+	lc.mu.Unlock()
+	if changed {
+		fireStateCallbacks(prev, next, isoCallbacks, chgCallbacks)
+	}
+}
+
+func (lc *LifecycleController) transitionLocked(next NodeState) (prev NodeState, iso []func(), chg []func(NodeState, NodeState), changed bool) {
+	prev = lc.state
 	if prev == next {
-		lc.mu.Unlock()
-		return
+		return prev, nil, nil, false
 	}
 	lc.state = next
-	isoCallbacks := append([]func(){}, lc.onIsolated...)
-	chgCallbacks := append([]func(NodeState, NodeState){}, lc.onStateChange...)
-	lc.mu.Unlock()
-
 	if next == StateIsolated || next == StateDraining {
-		for _, fn := range isoCallbacks {
-			fn()
-		}
+		iso = append([]func(){}, lc.onIsolated...)
 	}
-	for _, fn := range chgCallbacks {
+	chg = append([]func(NodeState, NodeState){}, lc.onStateChange...)
+	return prev, iso, chg, true
+}
+
+func fireStateCallbacks(prev, next NodeState, iso []func(), chg []func(NodeState, NodeState)) {
+	for _, fn := range iso {
+		fn()
+	}
+	for _, fn := range chg {
 		fn(prev, next)
 	}
 }
 
-// EvaluateQuorum updates Active / Degraded / Isolated based on reachable voting members
-// (including self and optional Witness). Does not override Bootstrapping/Joining/Draining.
+// EvaluateQuorum atomically updates Active / Degraded / Isolated based on reachable
+// voting members (including self and optional Witness). Does not override
+// Bootstrapping/Joining/Draining even under concurrent SetState(StateDraining).
 func (lc *LifecycleController) EvaluateQuorum(reachableVoters, totalVoters int) NodeState {
-	lc.mu.RLock()
+	lc.mu.Lock()
 	cur := lc.state
-	override := lc.singleSurvivorOverride
-	lc.mu.RUnlock()
-
 	if cur == StateBootstrapping || cur == StateJoining || cur == StateDraining {
+		lc.mu.Unlock()
 		return cur
 	}
-	if totalVoters <= 1 || override {
+	var next NodeState
+	if totalVoters <= 1 || lc.singleSurvivorOverride {
 		if totalVoters > 1 && reachableVoters < totalVoters {
-			lc.SetState(StateDegraded)
-			return StateDegraded
+			next = StateDegraded
+		} else {
+			next = StateActive
 		}
-		lc.SetState(StateActive)
-		return StateActive
+	} else {
+		quorum := totalVoters/2 + 1
+		switch {
+		case reachableVoters < quorum:
+			next = StateIsolated
+		case reachableVoters < totalVoters:
+			next = StateDegraded
+		default:
+			next = StateActive
+		}
 	}
-
-	quorum := totalVoters/2 + 1
-	switch {
-	case reachableVoters < quorum:
-		lc.SetState(StateIsolated)
-		return StateIsolated
-	case reachableVoters < totalVoters:
-		lc.SetState(StateDegraded)
-		return StateDegraded
-	default:
-		lc.SetState(StateActive)
-		return StateActive
+	prev, isoCallbacks, chgCallbacks, changed := lc.transitionLocked(next)
+	lc.mu.Unlock()
+	if changed {
+		fireStateCallbacks(prev, next, isoCallbacks, chgCallbacks)
 	}
+	return next
 }
 
 // ForceSingleSurvivor is the explicit operator disaster-recovery escape hatch
@@ -138,10 +149,16 @@ func (lc *LifecycleController) EvaluateQuorum(reachableVoters, totalVoters int) 
 func (lc *LifecycleController) ForceSingleSurvivor(enabled bool) {
 	lc.mu.Lock()
 	lc.singleSurvivorOverride = enabled
-	cur := lc.state
+	var prev NodeState
+	var isoCallbacks []func()
+	var chgCallbacks []func(NodeState, NodeState)
+	var changed bool
+	if enabled && lc.state == StateIsolated {
+		prev, isoCallbacks, chgCallbacks, changed = lc.transitionLocked(StateDegraded)
+	}
 	lc.mu.Unlock()
-	if enabled && cur == StateIsolated {
-		lc.SetState(StateDegraded)
+	if changed {
+		fireStateCallbacks(prev, StateDegraded, isoCallbacks, chgCallbacks)
 	}
 }
 

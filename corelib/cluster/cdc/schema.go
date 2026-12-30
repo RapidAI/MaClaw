@@ -5,7 +5,9 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/binary"
+	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 )
@@ -58,6 +60,7 @@ func InitClusterSchema(ctx context.Context, db *sql.DB) error {
 			applying INTEGER NOT NULL DEFAULT 0
 		)`,
 		`INSERT OR IGNORE INTO cluster_apply_guard (id, applying) VALUES (1, 0)`,
+		`UPDATE cluster_apply_guard SET applying = 0 WHERE id = 1`,
 
 		`CREATE TABLE IF NOT EXISTS cluster_local_meta (
 			key TEXT PRIMARY KEY,
@@ -118,6 +121,7 @@ func InitClusterSchema(ctx context.Context, db *sql.DB) error {
 			deleted_at_ms INTEGER NOT NULL DEFAULT 0,
 			PRIMARY KEY (table_name, sync_key_text)
 		)`,
+		`CREATE INDEX IF NOT EXISTS idx_crc_deleted_at ON cluster_row_clocks (deleted_at_ms) WHERE deleted = 1`,
 
 		`CREATE TABLE IF NOT EXISTS cluster_applied_op_uids (
 			op_uid BLOB PRIMARY KEY,
@@ -159,6 +163,7 @@ func InitClusterSchema(ctx context.Context, db *sql.DB) error {
 			last_error TEXT NOT NULL DEFAULT '',
 			created_at_ms INTEGER NOT NULL
 		)`,
+		`CREATE INDEX IF NOT EXISTS idx_cpfk_table_key ON cluster_pending_fk_queue (table_name, sync_key_text)`,
 
 		`CREATE TABLE IF NOT EXISTS cluster_apply_dlq (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -229,9 +234,21 @@ func ResetIncarnationID(ctx context.Context, db *sql.DB) (int64, error) {
 
 // LoadPersistedHLC reads the last persisted HLC watermark from cluster_local_meta.
 func LoadPersistedHLC(ctx context.Context, db *sql.DB) (wallMs int64, logical int32, err error) {
-	_ = db.QueryRowContext(ctx, `SELECT int_val FROM cluster_local_meta WHERE key = ?`, metaKeyLastHLCWall).Scan(&wallMs)
+	if err := db.QueryRowContext(ctx, `SELECT int_val FROM cluster_local_meta WHERE key = ?`, metaKeyLastHLCWall).Scan(&wallMs); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return 0, 0, err
+	}
 	var log64 int64
-	_ = db.QueryRowContext(ctx, `SELECT int_val FROM cluster_local_meta WHERE key = ?`, metaKeyLastHLCLogical).Scan(&log64)
+	if err := db.QueryRowContext(ctx, `SELECT int_val FROM cluster_local_meta WHERE key = ?`, metaKeyLastHLCLogical).Scan(&log64); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return 0, 0, err
+	}
+	if wallMs < 0 {
+		wallMs = 0
+	}
+	if log64 < 0 {
+		log64 = 0
+	} else if log64 > math.MaxInt32 {
+		log64 = math.MaxInt32
+	}
 	return wallMs, int32(log64), nil
 }
 

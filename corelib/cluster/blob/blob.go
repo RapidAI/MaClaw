@@ -89,8 +89,10 @@ func (d *LocalFSDriver) PutWithHash(ctx context.Context, namespace string, hash 
 	if err != nil {
 		return err
 	}
-	if _, err := os.Stat(dst); err == nil {
-		return nil // already stored
+	if st, err := os.Stat(dst); err == nil && st.Size() == int64(len(data)) {
+		if existing, rErr := os.ReadFile(dst); rErr == nil && sha256.Sum256(existing) == hash {
+			return nil // already stored and verified
+		}
 	}
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
@@ -110,12 +112,16 @@ func (d *LocalFSDriver) PutWithHash(ctx context.Context, namespace string, hash 
 		_ = tmp.Close()
 		return err
 	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
 	if err := tmp.Close(); err != nil {
 		return err
 	}
 	if err := os.Rename(tmpName, dst); err != nil {
-		// On Windows/race a concurrent writer may have won; check if dst exists.
-		if _, statErr := os.Stat(dst); statErr == nil {
+		// On Windows/race a concurrent writer may have won; check if dst exists with expected size.
+		if st, statErr := os.Stat(dst); statErr == nil && st.Size() == int64(len(data)) {
 			return nil
 		}
 		return err
@@ -203,8 +209,15 @@ type Config struct {
 	MaxBlobBytes        int64
 }
 
+type blobFlight struct {
+	done chan struct{}
+	data []byte
+	err  error
+}
+
 // PeerReplicatedStore layers async peer replication + transparent Read-Through
-// over any Driver SPI, with bandwidth throttling and SHA-256 verification.
+// over any Driver SPI, with bandwidth throttling, singleflight fetch coalescing,
+// and SHA-256 verification.
 type PeerReplicatedStore struct {
 	driver    Driver
 	transport wire.Transport
@@ -215,7 +228,12 @@ type PeerReplicatedStore struct {
 	bwMu        sync.Mutex
 	bwNextAllow time.Time
 
+	flightMu sync.Mutex
+	flights  map[string]*blobFlight
+
 	asyncSem   chan struct{}
+	closeMu    sync.RWMutex
+	closed     bool
 	stopCtx    context.Context
 	stopCancel context.CancelFunc
 	wg         sync.WaitGroup
@@ -236,6 +254,7 @@ func NewPeerReplicatedStore(driver Driver, transport wire.Transport, index Repli
 		index:      index,
 		peers:      peers,
 		cfg:        cfg,
+		flights:    make(map[string]*blobFlight),
 		asyncSem:   make(chan struct{}, 8),
 		stopCtx:    stopCtx,
 		stopCancel: stopCancel,
@@ -247,13 +266,19 @@ func (s *PeerReplicatedStore) Close() {
 	if s == nil {
 		return
 	}
+	s.closeMu.Lock()
+	s.closed = true
 	if s.stopCancel != nil {
 		s.stopCancel()
 	}
+	s.closeMu.Unlock()
 	s.wg.Wait()
 }
 
 func (s *PeerReplicatedStore) throttle(ctx context.Context, n int64) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if s.cfg.MaxSyncBandwidthBPS <= 0 || n <= 0 {
 		return nil
 	}
@@ -297,37 +322,56 @@ func (s *PeerReplicatedStore) Put(ctx context.Context, namespace string, data []
 	if s.index != nil && s.cfg.SelfNodeID != "" {
 		_ = s.index.RecordReplica(ctx, namespace, hash, s.cfg.SelfNodeID, int64(len(data)))
 	}
-	if s.cfg.ReplicationFactor > 1 && s.transport != nil && s.peers != nil && s.stopCtx.Err() == nil {
-		cp := make([]byte, len(data))
-		copy(cp, data)
-		select {
-		case s.asyncSem <- struct{}{}:
-			s.wg.Add(1)
-			go func() {
-				defer s.wg.Done()
-				defer func() { <-s.asyncSem }()
-				repCtx, cancel := context.WithTimeout(s.stopCtx, 30*time.Second)
-				defer cancel()
-				_ = s.ReplicateSync(repCtx, namespace, hash, cp, s.cfg.ReplicationFactor-1)
-			}()
-		default:
-			// Backpressure: rely on Read-Through if async replication slots are full.
+	if s.cfg.ReplicationFactor > 1 && s.transport != nil && s.peers != nil {
+		s.closeMu.RLock()
+		if !s.closed {
+			select {
+			case s.asyncSem <- struct{}{}:
+				cp := make([]byte, len(data))
+				copy(cp, data)
+				s.wg.Add(1)
+				go func() {
+					defer s.wg.Done()
+					defer func() { <-s.asyncSem }()
+					repCtx, cancel := context.WithTimeout(s.stopCtx, 30*time.Second)
+					defer cancel()
+					_ = s.ReplicateSync(repCtx, namespace, hash, cp, s.cfg.ReplicationFactor-1)
+				}()
+			default:
+				// Backpressure: rely on Read-Through if async replication slots are full.
+			}
 		}
+		s.closeMu.RUnlock()
 	}
 	return hash, nil
 }
 
 // ReplicateSync synchronously pushes a blob to at least targetPeers healthy peers.
 func (s *PeerReplicatedStore) ReplicateSync(ctx context.Context, namespace string, hash [32]byte, data []byte, targetPeers int) error {
+	if err := validateNamespace(namespace); err != nil {
+		return err
+	}
+	if s.cfg.MaxBlobBytes > 0 && int64(len(data)) > s.cfg.MaxBlobBytes {
+		return fmt.Errorf("blob size %d exceeds max %d", len(data), s.cfg.MaxBlobBytes)
+	}
+	if sha256.Sum256(data) != hash {
+		return ErrIntegrityMismatch
+	}
 	if targetPeers <= 0 || s.transport == nil || s.peers == nil {
 		return nil
 	}
 	hexHash := hex.EncodeToString(hash[:])
 	path := "/api/internal/cluster/blob?ns=" + url.QueryEscape(namespace) + "&sha256=" + hexHash
 	replicated := 0
+	seenPeers := make(map[string]bool)
 	var lastErr error
 	for _, p := range s.peers() {
-		if p.NodeID == "" || p.NodeID == s.cfg.SelfNodeID || p.AdvertiseURL == "" {
+		if p.NodeID == "" || p.NodeID == s.cfg.SelfNodeID || p.AdvertiseURL == "" || seenPeers[p.NodeID] {
+			continue
+		}
+		seenPeers[p.NodeID] = true
+		if s.transport.CircuitState(p.NodeID) == wire.CircuitOpen {
+			lastErr = wire.ErrCircuitOpen
 			continue
 		}
 		if err := s.throttle(ctx, int64(len(data))); err != nil {
@@ -357,8 +401,8 @@ func (s *PeerReplicatedStore) ReplicateSync(ctx context.Context, namespace strin
 }
 
 // Get retrieves a blob locally; on miss or local corruption (ErrIntegrityMismatch),
-// performs transparent Read-Through from known holders (or active peers), verifies
-// SHA-256, and caches/heals locally.
+// performs singleflight-coalesced transparent Read-Through from known holders (or active
+// peers), verifies SHA-256, and caches/heals locally.
 func (s *PeerReplicatedStore) Get(ctx context.Context, namespace string, hash [32]byte) ([]byte, error) {
 	data, err := s.driver.GetBytes(ctx, namespace, hash)
 	if err == nil {
@@ -379,6 +423,67 @@ func (s *PeerReplicatedStore) Get(ctx context.Context, namespace string, hash [3
 		return nil, ErrNotFound
 	}
 
+	hexHash := hex.EncodeToString(hash[:])
+	flightKey := namespace + "\x00" + hexHash
+
+	s.flightMu.Lock()
+	if existing, ok := s.flights[flightKey]; ok {
+		s.flightMu.Unlock()
+		select {
+		case <-existing.done:
+			if existing.err != nil {
+				return nil, existing.err
+			}
+			return append([]byte(nil), existing.data...), nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	fl := &blobFlight{done: make(chan struct{})}
+	s.flights[flightKey] = fl
+	s.flightMu.Unlock()
+
+	s.closeMu.RLock()
+	if s.closed {
+		s.closeMu.RUnlock()
+		fl.err = context.Canceled
+		s.flightMu.Lock()
+		if s.flights[flightKey] == fl {
+			delete(s.flights, flightKey)
+		}
+		s.flightMu.Unlock()
+		close(fl.done)
+		return nil, context.Canceled
+	}
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		defer func() {
+			s.flightMu.Lock()
+			if s.flights[flightKey] == fl {
+				delete(s.flights, flightKey)
+			}
+			s.flightMu.Unlock()
+			close(fl.done)
+		}()
+		fetchCtx, cancel := context.WithTimeout(s.stopCtx, 30*time.Second)
+		defer cancel()
+		fl.data, fl.err = s.fetchFromPeers(fetchCtx, namespace, hash, hexHash, localCorrupt)
+	}()
+	s.closeMu.RUnlock()
+
+	select {
+	case <-fl.done:
+		if fl.err != nil {
+			return nil, fl.err
+		}
+		return append([]byte(nil), fl.data...), nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (s *PeerReplicatedStore) fetchFromPeers(ctx context.Context, namespace string, hash [32]byte, hexHash string, localCorrupt bool) ([]byte, error) {
 	// Prioritize peers known to hold the blob via ReplicaIndex.
 	peerMap := make(map[string]PeerEndpoint)
 	allPeers := s.peers()
@@ -406,7 +511,6 @@ func (s *PeerReplicatedStore) Get(ctx context.Context, namespace string, hash [3
 		}
 	}
 
-	hexHash := hex.EncodeToString(hash[:])
 	path := "/api/internal/cluster/blob?ns=" + url.QueryEscape(namespace) + "&sha256=" + hexHash
 	for _, p := range ordered {
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -455,6 +559,13 @@ func (s *PeerReplicatedStore) HandleHTTP(w http.ResponseWriter, r *http.Request)
 	switch r.Method {
 	case http.MethodGet:
 		data, err := s.driver.GetBytes(r.Context(), ns, hash)
+		if errors.Is(err, ErrIntegrityMismatch) {
+			// Evict corrupt local file and report 404 so the caller moves to the next
+			// healthy holder without falsely tripping our peer CircuitBreaker with 500.
+			_ = s.driver.Delete(r.Context(), ns, hash)
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
 		if errors.Is(err, ErrNotFound) {
 			http.Error(w, "not found", http.StatusNotFound)
 			return

@@ -813,8 +813,16 @@ func BootstrapWithOptions(cfg *config.Config, configPath string, opts BootstrapO
 		st.KnowledgeShares,
 		st.Tenants,
 	)
+	// Ensure Cross-Hub Message Bus (HubBus) tables are migrated BEFORE the Post-Bootstrap
+	// Cluster Barrier so Strict Coverage Gate and CDC triggers cover all HubBus tables
+	// on both first boot and warm restarts.
+	busStore := hubbus.NewStore(provider.Write, provider.Read)
+	if err := busStore.Migrate(context.Background()); err != nil {
+		return nil, fmt.Errorf("hubbus migrate: %w", err)
+	}
+
 	// Post-Bootstrap Cluster Barrier: all Hub SQLite tables (migrations, chat, security,
-	// industryexpert, content_audit_logs) are now initialized; attach unified CDC Engine
+	// industryexpert, content_audit_logs, hubbus) are now initialized; attach unified CDC Engine
 	// with Strict Coverage Gate when cfg.Cluster.Enabled is true (zero overhead when false).
 	var clusterBridge *clusterbridge.Bridge
 	if cfg.Cluster.Enabled {
@@ -824,6 +832,9 @@ func BootstrapWithOptions(cfg *config.Config, configPath string, opts BootstrapO
 		}
 		if cCfg.PrivateKeyPath == "" {
 			cCfg.PrivateKeyPath = filepath.Join(hubRuntimeDataDir(cfg, configPath), "cluster_node_key.pem")
+		}
+		if cCfg.PublicURL == "" {
+			cCfg.PublicURL = strings.TrimSpace(publicBaseURL)
 		}
 		var cbErr error
 		clusterBridge, cbErr = clusterbridge.NewBridge(context.Background(), provider.Write, provider.Read, cCfg, cluster.EngineOptions{
@@ -893,34 +904,41 @@ func BootstrapWithOptions(cfg *config.Config, configPath string, opts BootstrapO
 		}
 	}
 
-	var finalHandler http.Handler = router
+	onDrainWS := func() {
+		if deviceService != nil {
+			deviceService.GracefulCloseAll()
+		}
+	}
+	adminClusterMux := http.NewServeMux()
+	clusterAdminHandlers := httpapi.NewClusterAdminHandlers(cfg, configPath, centerService, clusterBridge, onDrainWS)
+	clusterAdminHandlers.MountRoutes(adminClusterMux, func(h http.HandlerFunc) http.HandlerFunc {
+		return httpapi.RequireAdmin(adminService, httpapi.RequireGlobalAdmin(h), st.Tenants)
+	})
+
+	var clusterMux *http.ServeMux
 	if clusterBridge != nil {
-		clusterMux := http.NewServeMux()
+		clusterMux = http.NewServeMux()
 		clusterBridge.RegisterHTTPRoutes(clusterMux, func(next http.Handler) http.Handler {
-			return httpapi.RequireAdmin(adminService, next.ServeHTTP)
-		}, func() {
-			if deviceService != nil {
-				deviceService.GracefulCloseAll()
-			}
-		})
-		finalHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			p := r.URL.Path
-			if strings.HasPrefix(p, "/api/internal/cluster/") ||
-				strings.HasPrefix(p, "/api/admin/cluster/") ||
-				p == "/api/client/quality" ||
-				p == "/api/client/endpoints" {
-				clusterMux.ServeHTTP(w, r)
-				return
-			}
-			router.ServeHTTP(w, r)
-		})
+			return httpapi.RequireAdmin(adminService, httpapi.RequireGlobalAdmin(next.ServeHTTP), st.Tenants)
+		}, onDrainWS)
 	}
 
-	// Cross-Hub Unified Message Bus (HubBus) local node.
-	busStore := hubbus.NewStore(provider.Write, provider.Read)
-	if err := busStore.Migrate(context.Background()); err != nil {
-		return nil, fmt.Errorf("hubbus migrate: %w", err)
-	}
+	var finalHandler http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
+		if strings.HasPrefix(p, "/api/admin/cluster/") {
+			adminClusterMux.ServeHTTP(w, r)
+			return
+		}
+		if clusterMux != nil && (strings.HasPrefix(p, "/api/internal/cluster/") ||
+			p == "/api/client/quality" ||
+			p == "/api/client/endpoints") {
+			clusterMux.ServeHTTP(w, r)
+			return
+		}
+		router.ServeHTTP(w, r)
+	})
+
+	// Cross-Hub Unified Message Bus (HubBus) local node (schema migrated prior to Cluster Barrier).
 	busCreds := &hubCenterCredsAdapter{centerSvc: centerService, system: st.System}
 	busTransport := hubbus.NewHTTPTransport(busCreds)
 	busDataClient := hubbus.NewDataClient(busCreds)

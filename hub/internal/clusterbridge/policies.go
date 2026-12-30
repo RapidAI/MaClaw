@@ -3,6 +3,7 @@ package clusterbridge
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -37,6 +38,8 @@ func EnsureHubSyncUIDColumns(ctx context.Context, db *sql.DB) error {
 			if _, err := db.ExecContext(ctx, fmt.Sprintf(`UPDATE "%s" SET sync_uid = randomblob(16) WHERE sync_uid IS NULL`, tbl)); err != nil {
 				return fmt.Errorf("backfill sync_uid on %s: %w", tbl, err)
 			}
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("check null sync_uid on %s: %w", tbl, err)
 		}
 		// Auto-populate sync_uid on future local inserts that omit the column (zero business SQL changes!)
 		// and emit the populated sync_uid directly into cluster_dirty_log.
@@ -50,7 +53,7 @@ func EnsureHubSyncUIDColumns(ctx context.Context, db *sql.DB) error {
 				UPDATE "%s" SET sync_uid = randomblob(16) WHERE id = NEW.id;
 				INSERT INTO cluster_dirty_log (table_name, sync_key_text, op_kind)
 				SELECT '%s', quote(sync_uid), 1 FROM "%s"
-				WHERE id = NEW.id AND (SELECT applying FROM cluster_apply_guard WHERE id = 1) = 0;
+				WHERE id = NEW.id AND sync_uid IS NOT NULL AND (SELECT applying FROM cluster_apply_guard WHERE id = 1) = 0;
 			END
 		`, tbl, tbl, tbl, tbl, tbl)); err != nil {
 			return fmt.Errorf("create sync_uid default trigger on %s: %w", tbl, err)
@@ -75,7 +78,7 @@ func tableHasColumn(ctx context.Context, db *sql.DB, table, col string) (tableEx
 		if err := rows.Scan(&cid, &name, &ctype, &notNull, &dflt, &pk); err != nil {
 			return false, false, err
 		}
-		if name == col {
+		if strings.EqualFold(name, col) {
 			hasCol = true
 		}
 	}
@@ -176,12 +179,31 @@ func HubMainDBPolicies() []cdc.TableSyncPolicy {
 		{Table: "llm_service_grants", Plane: cdc.PlaneShard, Mode: cdc.SyncLWW, Durability: cdc.DurabilityQuorumSync},
 		{Table: "llm_service_grant_usage_events", Plane: cdc.PlaneShard, Mode: cdc.SyncAppendOnly},
 		{Table: "llm_service_billing_reservations", Plane: cdc.PlaneShard, Mode: cdc.SyncLWW, Durability: cdc.DurabilityQuorumSync},
-		{Table: "llm_service_billing_ledger", Plane: cdc.PlaneShard, Mode: cdc.SyncAppendOnly, Durability: cdc.DurabilityQuorumSync},
+		{
+			Table:       "llm_service_billing_ledger",
+			Plane:       cdc.PlaneShard,
+			Mode:        cdc.SyncAppendOnly,
+			Durability:  cdc.DurabilityQuorumSync,
+			SyncKeyCols: []string{"tenant_id", "request_id"},
+			SkipColumns: []string{"seq"},
+		},
 		{Table: "llm_service_registry_imports", Plane: cdc.PlaneShard, Mode: cdc.SyncLWW},
 		{Table: "llm_usage_report_entries", Plane: cdc.PlaneShard, Mode: cdc.SyncLWW},
 		{Table: "llm_usage_report_sources", Plane: cdc.PlaneShard, Mode: cdc.SyncLWW},
-		{Table: "llm_usage_report_provider_multipliers", Plane: cdc.PlaneShard, Mode: cdc.SyncLWW},
-		{Table: "llm_usage_report_provider_pricing", Plane: cdc.PlaneShard, Mode: cdc.SyncLWW},
+		{
+			Table:       "llm_usage_report_provider_multipliers",
+			Plane:       cdc.PlaneShard,
+			Mode:        cdc.SyncAppendOnly,
+			SyncKeyCols: []string{"tenant_id", "day", "scope", "entity_key", "hour", "provider_id", "multiplier", "multiplier_source"},
+			SkipColumns: []string{"id"},
+		},
+		{
+			Table:       "llm_usage_report_provider_pricing",
+			Plane:       cdc.PlaneShard,
+			Mode:        cdc.SyncAppendOnly,
+			SyncKeyCols: []string{"tenant_id", "day", "scope", "entity_key", "hour", "provider_id", "input_credits_per_10k", "output_credits_per_10k", "cache_read_credits_per_10k", "cache_write_credits_per_10k", "input_rmb_per_10k", "output_rmb_per_10k", "cache_read_rmb_per_10k", "cache_write_rmb_per_10k"},
+			SkipColumns: []string{"id"},
+		},
 		{Table: "llm_usage_report_imports", Plane: cdc.PlaneShard, Mode: cdc.SyncLWW},
 		{
 			Table:        "llm_usage_records",
@@ -323,6 +345,33 @@ func HubMainDBPolicies() []cdc.TableSyncPolicy {
 		{Table: "expert_tombstones", Plane: cdc.PlaneGlobal, Mode: cdc.SyncLWW},
 		{Table: "agent_share_relations", Plane: cdc.PlaneGlobal, Mode: cdc.SyncLWW},
 		{Table: "agent_share_exposed_models", Plane: cdc.PlaneGlobal, Mode: cdc.SyncLWW},
+
+		// ── Cross-Hub Message Bus (HubBus) ─────────────────────────────────────────────
+		{Table: "hub_bus_policies", Plane: cdc.PlaneGlobal, Mode: cdc.SyncLWW},
+		{Table: "hub_bus_scopes", Plane: cdc.PlaneGlobal, Mode: cdc.SyncLWW},
+		{Table: "hub_bus_scope_members", Plane: cdc.PlaneGlobal, Mode: cdc.SyncLWW},
+		{Table: "hub_bus_outbox", Plane: cdc.PlaneGlobal, Mode: cdc.SyncLWW, Durability: cdc.DurabilityQuorumSync},
+		{Table: "hub_bus_collab_msgs", Plane: cdc.PlaneGlobal, Mode: cdc.SyncLWW},
+		{Table: "hub_bus_doc_group_events", Plane: cdc.PlaneGlobal, Mode: cdc.SyncLWW},
+		{Table: "hub_bus_rc_events", Plane: cdc.PlaneGlobal, Mode: cdc.SyncLWW},
+		{Table: "hub_bus_agent_share_events", Plane: cdc.PlaneGlobal, Mode: cdc.SyncLWW},
+		{Table: "hub_bus_agent_share_models", Plane: cdc.PlaneGlobal, Mode: cdc.SyncLWW},
+		{Table: "hub_bus_asset_share_events", Plane: cdc.PlaneGlobal, Mode: cdc.SyncLWW},
+		{Table: "hub_bus_authz_events", Plane: cdc.PlaneGlobal, Mode: cdc.SyncLWW},
+		{Table: "hub_bus_feature_events", Plane: cdc.PlaneGlobal, Mode: cdc.SyncLWW},
+		{Table: "hub_bus_notify_events", Plane: cdc.PlaneGlobal, Mode: cdc.SyncLWW},
+		{Table: "hub_bus_file_grants", Plane: cdc.PlaneGlobal, Mode: cdc.SyncLWW},
+		{Table: "hub_bus_delivery_failed", Plane: cdc.PlaneGlobal, Mode: cdc.SyncLWW},
+		{Table: "hub_bus_data_stream_open", Plane: cdc.PlaneGlobal, Mode: cdc.SyncLWW},
+		{Table: "hub_bus_audit_log", Plane: cdc.PlaneGlobal, Mode: cdc.SyncAppendOnly},
+		{Table: "hub_bus_meta", Plane: cdc.PlaneGlobal, Mode: cdc.SyncLWW},
+		{Table: "hub_bus_inbox_dedup", Plane: cdc.PlaneGlobal, Mode: cdc.SyncLWW},
+		{Table: "collab_remote_bots", Plane: cdc.PlaneGlobal, Mode: cdc.SyncLWW},
+
+		// ── Unified Cluster Control Metadata (replicated membership, blob index, shard routes) ─
+		{Table: "cluster_nodes", Plane: cdc.PlaneGlobal, Mode: cdc.SyncLWW},
+		{Table: "cluster_blob_replicas", Plane: cdc.PlaneShard, Mode: cdc.SyncLWW},
+		{Table: "cluster_shard_routes", Plane: cdc.PlaneGlobal, Mode: cdc.SyncLWW},
 
 		// ── Local-Only Tables (High-churn logs, local cache, local scheduler locks) ────
 		{Table: "machine_heartbeat_log", Plane: cdc.PlaneShard, Mode: cdc.SyncLocalOnly},

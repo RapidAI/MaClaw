@@ -78,18 +78,25 @@ func NewBridge(ctx context.Context, writeDB, readDB *sql.DB, cfg cluster.Config,
 	if !cfg.Enabled {
 		return nil, nil
 	}
-	if err := EnsureHubSyncUIDColumns(ctx, writeDB); err != nil {
-		return nil, err
-	}
 	eng, err := cluster.NewEngine(ctx, writeDB, readDB, cfg, opts)
 	if err != nil {
 		return nil, err
 	}
+	if err := cdc.InitClusterSchema(ctx, writeDB); err != nil {
+		eng.Stop()
+		return nil, fmt.Errorf("init hub cdc schema: %w", err)
+	}
+	if err := EnsureHubSyncUIDColumns(ctx, writeDB); err != nil {
+		eng.Stop()
+		return nil, err
+	}
 	policies, err := filterExistingHubPolicies(ctx, writeDB, HubMainDBPolicies())
 	if err != nil {
+		eng.Stop()
 		return nil, fmt.Errorf("inspect hub tables: %w", err)
 	}
 	if _, err := eng.RegisterDatabase(ctx, "main", writeDB, readDB, policies, true); err != nil {
+		eng.Stop()
 		return nil, fmt.Errorf("register hub main cdc domain: %w", err)
 	}
 	return &Bridge{engine: eng}, nil
@@ -219,7 +226,7 @@ func (b *Bridge) MarkMachineOnlineLocal(machineID string, connEpoch int64, llmCo
 	if llmConfigured {
 		flag = 1
 	}
-	b.engine.SoftState().SetLocal(PresenceNamespaceDevice, machineID, connEpoch, []byte{flag}, 45*time.Second)
+	b.engine.SoftState().SetLocal(PresenceNamespaceDevice, machineID, connEpoch, []byte{flag}, 90*time.Second)
 }
 
 // MarkMachineOfflineLocal clears local presence for machineID.
@@ -350,16 +357,25 @@ func (b *Bridge) RunManagedIMChannel(ctx context.Context, tenantID, platform str
 }
 
 // IsCenterReporter reports whether this node currently holds the cluster-wide center_reporter Lease
-// (protecting InventoryDigest, SyncUserUsage, and BackupDeviceCredentials from multi-node races).
+// (protecting InventoryDigest, SyncUserUsage, and BackupDeviceCredentials from multi-node races),
+// actively renewing the lease when held so leadership stays sticky instead of flapping on TTL expiry.
 func (b *Bridge) IsCenterReporter(ctx context.Context) bool {
 	if b == nil || b.engine == nil {
 		return true // single-node mode always reports
 	}
-	if held, _ := b.engine.Leases().IsHeld(LeaseCenterReporter); held {
-		return true
+	if !b.engine.Lifecycle().CanAcceptSensitiveWrite() {
+		return false
 	}
-	_, err := b.engine.Leases().AcquireOrRenew(ctx, LeaseCenterReporter)
-	return err == nil
+	if _, err := b.engine.Leases().AcquireOrRenew(ctx, LeaseCenterReporter); err == nil {
+		return true
+	} else if errors.Is(err, coord.ErrLeaseBusy) {
+		return false
+	}
+	if !b.engine.Lifecycle().CanAcceptSensitiveWrite() {
+		return false
+	}
+	held, _ := b.engine.Leases().IsHeld(LeaseCenterReporter)
+	return held
 }
 
 // ClusterDomainsForRegistration returns all unique domains configured for this Hub cluster
@@ -393,14 +409,5 @@ func (b *Bridge) ClusterDomainsForRegistration(ctx context.Context) []string {
 }
 
 func (b *Bridge) peerAdvertiseURL(ctx context.Context, nodeID string) string {
-	nodes, err := b.engine.Membership().ListNodes(ctx, b.engine.Config().ClusterID)
-	if err != nil {
-		return ""
-	}
-	for _, n := range nodes {
-		if n.NodeID == nodeID {
-			return n.AdvertiseURL
-		}
-	}
-	return ""
+	return b.engine.PeerAdvertiseURL(ctx, nodeID)
 }

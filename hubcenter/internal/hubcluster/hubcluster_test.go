@@ -209,6 +209,45 @@ func TestRecordNodeHeartbeatPreservesPriorityAndStandbyDefault(t *testing.T) {
 	if eps[0].Priority != 50 || eps[0].Weight != 200 {
 		t.Fatalf("expected preserved priority=50 weight=200 after heartbeat, got priority=%d weight=%d", eps[0].Priority, eps[0].Weight)
 	}
+
+	// Promoting standby -> active (omitting Priority=0) must promote default priority 50 -> 100
+	// while still preserving custom weight=200 and clamping negative ActiveConns to 0!
+	if err := st.RecordNodeHeartbeat(ctx, "hub_prio_1", NodeHeartbeatInput{
+		ClusterID:    "cls_prio_1",
+		NodeID:       "standby-1",
+		ShardID:      "shard-0",
+		Role:         "active",
+		BaseURL:      "https://standby1.example.com",
+		Status:       "online",
+		QualityScore: 95,
+		ActiveConns:  -7,
+	}); err != nil {
+		t.Fatalf("RecordNodeHeartbeat promote: %v", err)
+	}
+	eps, err = st.ListEndpoints(ctx, "hub_prio_1")
+	if err != nil || len(eps) != 1 {
+		t.Fatalf("ListEndpoints after promote: %+v err=%v", eps, err)
+	}
+	if eps[0].Priority != 100 || eps[0].Weight != 200 || eps[0].ActiveConns != 0 {
+		t.Fatalf("expected priority=100 weight=200 active_conns=0 after promote, got %+v", eps[0])
+	}
+
+	// Demoting active -> standby (omitting Priority=0) must drop default priority 100 -> 50.
+	if err := st.RecordNodeHeartbeat(ctx, "hub_prio_1", NodeHeartbeatInput{
+		ClusterID:    "cls_prio_1",
+		NodeID:       "standby-1",
+		ShardID:      "shard-0",
+		Role:         "standby",
+		BaseURL:      "https://standby1.example.com",
+		Status:       "online",
+		QualityScore: 95,
+	}); err != nil {
+		t.Fatalf("RecordNodeHeartbeat demote: %v", err)
+	}
+	eps, err = st.ListEndpoints(ctx, "hub_prio_1")
+	if err != nil || len(eps) != 1 || eps[0].Priority != 50 {
+		t.Fatalf("expected priority=50 after demote, got %+v err=%v", eps, err)
+	}
 }
 
 func TestBareHostPortDomainAndNonRoutableHeartbeatStatuses(t *testing.T) {
@@ -246,6 +285,24 @@ func TestBareHostPortDomainAndNonRoutableHeartbeatStatuses(t *testing.T) {
 		t.Fatalf("expected bare host:port domain to resolve hub_port_1, got %q err=%v", gotHubID, err)
 	}
 
+	// IPv6 literal origins (with explicit and default ports) must format with brackets cleanly.
+	if err := st.BindClusterRegistration(ctx, ClusterRegistrationBinding{
+		HubID:          "hub_ipv6_1",
+		ClusterID:      "cls_ipv6_1",
+		NodeID:         "n-v6",
+		BaseURL:        "https://[2001:db8::1]:8443",
+		ClusterDomains: []string{"https://[2001:db8::2]:443"},
+		Role:           "active",
+	}); err != nil {
+		t.Fatalf("BindClusterRegistration IPv6: %v", err)
+	}
+	if hid, err := st.ResolveHubIDByOrigin(ctx, "https://[2001:db8::1]:8443"); err != nil || hid != "hub_ipv6_1" {
+		t.Fatalf("expected IPv6 host:port origin to resolve hub_ipv6_1, got %q err=%v", hid, err)
+	}
+	if hid, err := st.ResolveHubIDByOrigin(ctx, "https://[2001:db8::2]"); err != nil || hid != "hub_ipv6_1" {
+		t.Fatalf("expected IPv6 default-443 origin to resolve hub_ipv6_1, got %q err=%v", hid, err)
+	}
+
 	// Isolated / joining / draining nodes reporting QualityScore=0 must NOT have score bumped to 100
 	// and MUST report Routable=false in ListEndpoints!
 	for _, tc := range []NodeHeartbeatInput{
@@ -279,4 +336,120 @@ func TestBareHostPortDomainAndNonRoutableHeartbeatStatuses(t *testing.T) {
 	}
 }
 
+func TestHubClusterNormalizationWitnessIsolationAndScoring(t *testing.T) {
+	ctx := context.Background()
+	clk := wire.NewFakeClock(1_700_000_000_000)
+	p, err := sqlitex.NewProvider(sqlitex.Config{
+		DSN: filepath.Join(t.TempDir(), "hc_p30.db"), WAL: true, BusyTimeoutMS: 5000,
+		MaxWriteOpenConns: 1, MaxWriteIdleConns: 1, MaxReadOpenConns: 4, MaxReadIdleConns: 2,
+		DisableCheckpointer: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+
+	st, err := NewStore(ctx, p.Write, p.Read, clk)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Bare host:port BaseURL in BindClusterRegistration & RecordNodeHeartbeat must normalize
+	//    to https://host:port with clean fqdn and bind into hub_cluster_domains.
+	if err := st.BindClusterRegistration(ctx, ClusterRegistrationBinding{
+		HubID:     "hub_norm",
+		ClusterID: "cls_norm",
+		NodeID:    "n1",
+		BaseURL:   "hub1.example.com:9443",
+		Role:      "active",
+		Priority:  100,
+	}); err != nil {
+		t.Fatalf("BindClusterRegistration bare host:port: %v", err)
+	}
+	if err := st.RecordNodeHeartbeat(ctx, "hub_norm", NodeHeartbeatInput{
+		ClusterID: "cls_norm",
+		NodeID:    "n2",
+		BaseURL:   "hub2.example.com:9443",
+		Role:      "standby",
+		Priority:  50,
+		Status:    "online",
+	}); err != nil {
+		t.Fatalf("RecordNodeHeartbeat bare host:port: %v", err)
+	}
+	// Witness node must NOT be added to hub_cluster_domains or returned by ClientEndpointsForHub.
+	if err := st.BindClusterRegistration(ctx, ClusterRegistrationBinding{
+		HubID:     "hub_norm",
+		ClusterID: "cls_norm",
+		NodeID:    "w1",
+		BaseURL:   "https://witness.example.com",
+		Role:      "witness",
+	}); err != nil {
+		t.Fatalf("BindClusterRegistration witness: %v", err)
+	}
+
+	if hid, err := st.ResolveHubIDByOrigin(ctx, "https://hub1.example.com:9443"); err != nil || hid != "hub_norm" {
+		t.Fatalf("expected hub1.example.com:9443 -> hub_norm, got %q err=%v", hid, err)
+	}
+	if hid, err := st.ResolveHubIDByOrigin(ctx, "https://hub2.example.com:9443"); err != nil || hid != "hub_norm" {
+		t.Fatalf("expected hub2.example.com:9443 -> hub_norm, got %q err=%v", hid, err)
+	}
+	if domains, err := st.ListDomains(ctx, "hub_norm"); err != nil || len(domains) != 2 {
+		t.Fatalf("expected exactly 2 domains (witness excluded), got %+v err=%v", domains, err)
+	}
+
+	// 2. Admin-drain n1 (priority=100) -> n2 (standby, priority=50) MUST sort first,
+	//    n1 MUST report QualityScore=0, and witness w1 MUST be excluded from ClientEndpointsForHub!
+	if err := st.SetNodeDraining(ctx, "hub_norm", "n1", true); err != nil {
+		t.Fatal(err)
+	}
+	_, best, clientEps, err := st.ClientEndpointsForHub(ctx, "hub_norm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if best != "https://hub2.example.com:9443" {
+		t.Fatalf("expected best=hub2, got %q", best)
+	}
+	if len(clientEps) != 2 {
+		t.Fatalf("expected 2 client endpoints (witness excluded), got %+v", clientEps)
+	}
+	if clientEps[0].NodeID != "n2" || !clientEps[0].Routable {
+		t.Fatalf("expected live routable n2 sorted first, got %+v", clientEps[0])
+	}
+	if clientEps[1].NodeID != "n1" || clientEps[1].Routable || clientEps[1].QualityScore != 0 {
+		t.Fatalf("expected drained n1 sorted second with QualityScore=0, got %+v", clientEps[1])
+	}
+
+	// 3. WitnessService.Vote must reject empty hubID or empty LeaseKey.
+	witness, err := NewWitnessService(ctx, p.Write, p.Read, clk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := witness.Vote(ctx, "", coord.LeaseVoteRequest{LeaseKey: "k", CandidateID: "n1", FencingToken: 1, TTLMs: 5000}); r.Granted {
+		t.Fatalf("expected WitnessService.Vote to reject empty hubID")
+	}
+	if r := witness.Vote(ctx, "hub_norm", coord.LeaseVoteRequest{LeaseKey: "  ", CandidateID: "n1", FencingToken: 1, TTLMs: 5000}); r.Granted {
+		t.Fatalf("expected WitnessService.Vote to reject empty LeaseKey")
+	}
+
+	// 4. Out-of-range heartbeat QualityScore > 100 is clamped to 100 and idx_hce_fqdn exists.
+	if err := st.RecordNodeHeartbeat(ctx, "hub_norm", NodeHeartbeatInput{
+		ClusterID: "cls_norm", NodeID: "n2", BaseURL: "https://hub2.example.com:9443",
+		Role: "standby", Status: "online", QualityScore: 999,
+	}); err != nil {
+		t.Fatalf("RecordNodeHeartbeat clamp: %v", err)
+	}
+	eps, err := st.ListEndpoints(ctx, "hub_norm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ep := range eps {
+		if ep.NodeID == "n2" && ep.QualityScore != 100 {
+			t.Fatalf("expected clamped QualityScore=100, got %d", ep.QualityScore)
+		}
+	}
+	var idxName string
+	if err := p.Read.QueryRow(`SELECT name FROM sqlite_master WHERE type='index' AND name='idx_hce_fqdn'`).Scan(&idxName); err != nil || idxName != "idx_hce_fqdn" {
+		t.Fatalf("expected idx_hce_fqdn index to exist, got %q err=%v", idxName, err)
+	}
+}
 

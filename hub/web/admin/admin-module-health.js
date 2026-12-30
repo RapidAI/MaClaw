@@ -20,7 +20,8 @@
     { name: 'LlmProviderTab', ok: function() { return (typeof global.openLlmProviderTab === 'function' && typeof global.loadLlmProviders === 'function' && typeof global.saveLLMProviders === 'function') || typeof global.loadAdminLazyModule === 'function'; } },
     { name: 'LlmServiceTabs', ok: function() { return (typeof global.openLlmServiceGroupTab === 'function' && typeof global.loadLlmServiceGroups === 'function' && typeof global.saveLLMServiceAdmin === 'function') || typeof global.loadAdminLazyModule === 'function'; } },
     { name: 'UsageStatsTab', ok: function() { return typeof global.loadUsageStats === 'function' || typeof global.renderUsageStatsCharts === 'function'; } },
-    { name: 'LinkHealthTab', ok: function() { return typeof global.loadLinkHealth === 'function'; } }
+    { name: 'LinkHealthTab', ok: function() { return typeof global.loadLinkHealth === 'function'; } },
+    { name: 'ClusterTab', ok: function() { return typeof global.loadClusterTab === 'function'; } }
   ];
 
   function runChecks() {

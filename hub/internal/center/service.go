@@ -25,6 +25,7 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/brand"
 	"github.com/RapidAI/CodeClaw/corelib/lograte"
 	"github.com/RapidAI/CodeClaw/corelib/remote"
+	"github.com/RapidAI/CodeClaw/hub/internal/buildinfo"
 	"github.com/RapidAI/CodeClaw/hub/internal/config"
 	"github.com/RapidAI/CodeClaw/hub/internal/device"
 	"github.com/RapidAI/CodeClaw/hub/internal/diagnostics"
@@ -162,6 +163,7 @@ type registerHubRequest struct {
 	ShardID               string         `json:"shard_id,omitempty"`
 	NodeFQDN              string         `json:"node_fqdn,omitempty"`
 	NodeRole              string         `json:"node_role,omitempty"`
+	NodePriority          int            `json:"node_priority,omitempty"`
 	CanonicalPublicURL    string         `json:"canonical_public_url,omitempty"`
 	ClusterDomains        []string       `json:"cluster_domains,omitempty"`
 }
@@ -812,7 +814,11 @@ func (s *Service) Register(ctx context.Context, ownerEmail string) (*Registratio
 		Capabilities:          s.registrationCapabilities(ctx),
 	}
 	if s.cfg != nil && s.cfg.Cluster.Enabled {
+		explicitPub := s.explicitClusterPublicURL()
 		cCfg := s.cfg.Cluster
+		if explicitPub == "" && strings.TrimSpace(reqBody.BaseURL) != "" {
+			cCfg.PublicURL = strings.TrimRight(strings.TrimSpace(reqBody.BaseURL), "/")
+		}
 		_ = cCfg.Normalize()
 		reqBody.ClusterID = cCfg.ClusterID
 		reqBody.NodeID = cCfg.NodeID
@@ -820,14 +826,23 @@ func (s *Service) Register(ctx context.Context, ownerEmail string) (*Registratio
 		reqBody.NodeFQDN = cCfg.SelfFQDN
 		reqBody.NodeRole = cCfg.Role
 		reqBody.CanonicalPublicURL = cCfg.CanonicalPublicURL
+		for _, nc := range cCfg.Nodes {
+			if strings.TrimSpace(nc.NodeID) == cCfg.NodeID && nc.Priority > 0 {
+				reqBody.NodePriority = nc.Priority
+				break
+			}
+		}
 		if reqBody.RecoverySecret == "" && strings.TrimSpace(record.HubSecret) != "" {
 			reqBody.RecoverySecret = strings.TrimSpace(record.HubSecret)
 		}
-		if nodePub := strings.TrimRight(strings.TrimSpace(cCfg.PublicURL), "/"); nodePub != "" {
-			reqBody.BaseURL = nodePub
+		if explicitPub != "" {
+			reqBody.BaseURL = explicitPub
 		}
-		if s.clusterDomainsProvider != nil {
-			reqBody.ClusterDomains = s.clusterDomainsProvider(ctx)
+		s.mu.Lock()
+		domainsFn := s.clusterDomainsProvider
+		s.mu.Unlock()
+		if domainsFn != nil {
+			reqBody.ClusterDomains = domainsFn(ctx)
 		} else {
 			reqBody.ClusterDomains = cCfg.PublicDomains
 		}
@@ -985,8 +1000,13 @@ func (s *Service) BackupDeviceCredentials(ctx context.Context, snapshot string) 
 	if s == nil || !s.cfg.Center.Enabled || strings.TrimSpace(snapshot) == "" {
 		return nil
 	}
-	if s.cfg.Cluster.Enabled && s.clusterReporterGuard != nil && !s.clusterReporterGuard(ctx) {
-		return nil
+	if s.cfg.Cluster.Enabled {
+		s.mu.Lock()
+		guard := s.clusterReporterGuard
+		s.mu.Unlock()
+		if guard != nil && !guard(ctx) {
+			return nil
+		}
 	}
 	if len(snapshot) > deviceCredentialBackupSnapshotMaxBytes {
 		return fmt.Errorf("device credential snapshot exceeds %d bytes", deviceCredentialBackupSnapshotMaxBytes)
@@ -2885,36 +2905,88 @@ func (s *Service) SetClusterHooks(
 	s.mu.Unlock()
 }
 
+func (s *Service) explicitClusterPublicURL() string {
+	if s == nil || s.cfg == nil {
+		return ""
+	}
+	if pub := strings.TrimRight(strings.TrimSpace(s.cfg.Cluster.PublicURL), "/"); pub != "" {
+		return pub
+	}
+	selfFQDN := strings.TrimSpace(s.cfg.Cluster.SelfFQDN)
+	if selfFQDN != "" {
+		for _, nc := range s.cfg.Cluster.Nodes {
+			if strings.EqualFold(strings.TrimSpace(nc.FQDN), selfFQDN) {
+				if pub := strings.TrimRight(strings.TrimSpace(nc.PublicURL), "/"); pub != "" {
+					return pub
+				}
+				break
+			}
+		}
+	}
+	return ""
+}
+
 func (s *Service) sendClusterNodeHeartbeat(ctx context.Context, baseURLs []string, record *registrationRecord) {
 	if s == nil || s.cfg == nil || !s.cfg.Cluster.Enabled || record == nil || record.HubID == "" || record.HubSecret == "" {
 		return
 	}
+	explicitPub := s.explicitClusterPublicURL()
 	cCfg := s.cfg.Cluster
-	_ = cCfg.Normalize()
-	qScore, activeConns, maxConns, draining, status := 100, 0, cCfg.MaxConnections, false, "online"
-	if s.clusterNodeStatusProvider != nil {
-		qScore, activeConns, maxConns, draining, status = s.clusterNodeStatusProvider()
+	if explicitPub == "" {
+		if pub := strings.TrimRight(strings.TrimSpace(s.GetPublicBaseURL(ctx)), "/"); pub != "" {
+			cCfg.PublicURL = pub
+		} else if advURL, _, _, advErr := s.advertisedEndpoint(); advErr == nil {
+			if pub := strings.TrimRight(strings.TrimSpace(advURL), "/"); pub != "" {
+				cCfg.PublicURL = pub
+			}
+		}
 	}
-	body, err := json.Marshal(map[string]any{
+	_ = cCfg.Normalize()
+	s.mu.Lock()
+	statusFn := s.clusterNodeStatusProvider
+	s.mu.Unlock()
+	qScore, activeConns, maxConns, draining, status := 100, 0, cCfg.MaxConnections, false, "online"
+	if statusFn != nil {
+		qScore, activeConns, maxConns, draining, status = statusFn()
+	}
+	nodeBaseURL := strings.TrimRight(strings.TrimSpace(cCfg.PublicURL), "/")
+	nodePriority := 0
+	for _, nc := range cCfg.Nodes {
+		if strings.TrimSpace(nc.NodeID) == cCfg.NodeID && nc.Priority > 0 {
+			nodePriority = nc.Priority
+			break
+		}
+	}
+	payload := map[string]any{
 		"hub_secret":    record.HubSecret,
 		"cluster_id":    cCfg.ClusterID,
 		"node_id":       cCfg.NodeID,
 		"shard_id":      cCfg.ShardID,
 		"fqdn":          cCfg.SelfFQDN,
-		"base_url":      cCfg.PublicURL,
+		"base_url":      nodeBaseURL,
 		"role":          cCfg.Role,
 		"status":        status,
 		"draining":      draining,
 		"quality_score": qScore,
 		"active_conns":  activeConns,
 		"max_conns":     maxConns,
-	})
+		"app_version":   buildinfo.Current().Version,
+	}
+	if nodePriority > 0 {
+		payload["priority"] = nodePriority
+	}
+	body, err := json.Marshal(payload)
 	if err != nil {
 		return
 	}
 	for _, baseURL := range baseURLs {
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(baseURL, "/")+"/api/hubs/"+url.PathEscape(record.HubID)+"/node-heartbeat", bytes.NewReader(body))
+		if ctx.Err() != nil {
+			return
+		}
+		attemptCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+		req, err := http.NewRequestWithContext(attemptCtx, http.MethodPost, strings.TrimRight(baseURL, "/")+"/api/hubs/"+url.PathEscape(record.HubID)+"/node-heartbeat", bytes.NewReader(body))
 		if err != nil {
+			cancel()
 			continue
 		}
 		req.Header.Set("Content-Type", "application/json")
@@ -2924,9 +2996,11 @@ func (s *Service) sendClusterNodeHeartbeat(ctx context.Context, baseURLs []strin
 			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 			_ = resp.Body.Close()
 			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+				cancel()
 				return
 			}
 		}
+		cancel()
 	}
 }
 
@@ -2955,7 +3029,10 @@ func (s *Service) sendHeartbeatWithUsers(ctx context.Context, preloadedUsers []*
 	// 2) Only the single Lease("cluster:center_reporter") holder sends aggregate inventory/usage heartbeats.
 	if s.cfg != nil && s.cfg.Cluster.Enabled {
 		s.sendClusterNodeHeartbeat(ctx, baseURLs, &record)
-		if s.clusterReporterGuard != nil && !s.clusterReporterGuard(ctx) {
+		s.mu.Lock()
+		reporterGuard := s.clusterReporterGuard
+		s.mu.Unlock()
+		if reporterGuard != nil && !reporterGuard(ctx) {
 			return nil
 		}
 	}

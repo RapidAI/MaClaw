@@ -234,4 +234,183 @@ func TestClusterEndpointSelectorProbeAllDeadActiveFailsOverToStandby(t *testing.
 	}
 }
 
+func TestClusterEndpointSelectorRecoverAfterAllOfflineOutage(t *testing.T) {
+	// Simulate local Wi-Fi outage: both endpoints fail direct ProbeAll -> both become Routable=false.
+	downA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "offline", http.StatusServiceUnavailable)
+	}))
+	downB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "offline", http.StatusServiceUnavailable)
+	}))
+	defer downA.Close()
+	defer downB.Close()
+
+	sel := NewClusterEndpointSelector(downA.Client(), []string{downA.URL, downB.URL})
+	sel.ProbeAll(context.Background())
+
+	tried := map[string]bool{downA.URL: true}
+	if _, ok := sel.SelectExcluding("", tried); ok {
+		t.Fatalf("expected SelectExcluding to return false while all endpoints unroutable")
+	}
+
+	// Fallback recovery must still yield untried sibling downB so reconnect can recover after Wi-Fi returns!
+	fb, ok := sel.SelectFallbackExcluding(tried)
+	if !ok || fb.BaseURL != downB.URL {
+		t.Fatalf("expected SelectFallbackExcluding to return %s, got %+v ok=%v", downB.URL, fb, ok)
+	}
+
+	// Once real dial succeeds on downB, RecordOutcome(true) MUST heal Routable=true & QualityScore>0!
+	sel.RecordOutcome(downB.URL, true)
+	got, ok := sel.Select("", "")
+	if !ok || got.BaseURL != downB.URL || !got.Routable || got.QualityScore <= 0 {
+		t.Fatalf("expected healed routable endpoint %s after RecordOutcome(true), got %+v ok=%v", downB.URL, got, ok)
+	}
+
+	// Fresh UpdateEndpoints reporting downA back online (Routable=true) MUST revive it even though
+	// a prior ProbeAll marked it unroutable, and witness/worker endpoints must never be selected.
+	sel.UpdateEndpoints([]ClusterEndpoint{
+		{NodeID: "a", BaseURL: downA.URL, Role: "active", Priority: 100, QualityScore: 95, Routable: true},
+		{NodeID: "w", BaseURL: "https://witness.example.com", Role: "witness", Priority: 200, QualityScore: 100, Routable: true},
+	})
+	if rev, ok := sel.SelectExcluding("", map[string]bool{downB.URL: true}); !ok || rev.BaseURL != downA.URL {
+		t.Fatalf("expected UpdateEndpoints to revive downA (and ignore witness), got %+v ok=%v", rev, ok)
+	}
+	if _, ok := sel.SelectFallbackExcluding(map[string]bool{downA.URL: true, downB.URL: true}); ok {
+		t.Fatalf("SelectFallbackExcluding must never return witness role")
+	}
+}
+
+func TestClusterEndpointSelectorCaseNormalizationAndFallbackRoleGuard(t *testing.T) {
+	// 1. Mixed-case scheme & host must deduplicate into one canonical endpoint key.
+	sel := NewClusterEndpointSelector(nil, []string{"HTTPS://Hub1.Example.COM/"})
+	sel.UpdateEndpoints([]ClusterEndpoint{
+		{NodeID: "n1", BaseURL: "https://hub1.example.com", Role: "active", Priority: 100, QualityScore: 95, Routable: true},
+	})
+	sel.mu.RLock()
+	nEntries := len(sel.endpoints)
+	sel.mu.RUnlock()
+	if nEntries != 1 {
+		t.Fatalf("expected mixed-case URLs to deduplicate to 1 entry, got %d", nEntries)
+	}
+
+	// 2. Last-resort Select(excludeURL=witness) must NEVER return a witness endpoint.
+	selW := NewClusterEndpointSelector(nil, nil)
+	selW.UpdateEndpoints([]ClusterEndpoint{
+		{NodeID: "w1", BaseURL: "https://witness.example.com", Role: "witness", Priority: 100, QualityScore: 100, Routable: true},
+	})
+	if ep, ok := selW.Select("", "https://witness.example.com"); ok {
+		t.Fatalf("Select last-resort fallback must never return witness endpoint, got %+v", ep)
+	}
+
+	// 3. ProbeAll must preserve reported QualityScore=0 (not inflate to 60 via RecordOutcome).
+	overloaded := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok": true, "node_id": "hot-1", "shard_id": "shard-0", "role": "active",
+			"quality_score": 0, "routable": true, "active_conns": 9999, "max_conns": 10000,
+		})
+	}))
+	defer overloaded.Close()
+	selP := NewClusterEndpointSelector(overloaded.Client(), []string{overloaded.URL})
+	selP.ProbeAll(context.Background())
+	ep, ok := selP.Select("", "")
+	if !ok || ep.QualityScore != 0 {
+		t.Fatalf("expected ProbeAll to preserve exact QualityScore=0, got %+v ok=%v", ep, ok)
+	}
+}
+
+func TestClusterEndpointSelectorProbeAllNoStaleReviveAndRolePromotion(t *testing.T) {
+	// 1. Dead node A fails direct ProbeAll, while healthy node B's /api/client/endpoints
+	//    still lists A as Routable=true. ProbeAll MUST keep A unroutable!
+	deadA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "down", http.StatusServiceUnavailable)
+	}))
+	defer deadA.Close()
+
+	roleB := "standby"
+	var healthyBURL string
+	healthyB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/client/quality":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok": true, "node_id": "n-b", "shard_id": "shard-0", "role": roleB,
+				"quality_score": 500, "routable": true, "active_conns": 1, "max_conns": 1000,
+			})
+		case "/api/client/endpoints":
+			prioB := 50
+			if roleB == "active" {
+				prioB = 0
+			}
+			_ = json.NewEncoder(w).Encode(clusterEndpointsWire{
+				OK: true, ClusterID: "cls",
+				Nodes: []ClusterEndpoint{
+					{NodeID: "n-a", BaseURL: deadA.URL, Role: "active", Priority: 100, QualityScore: 100, Routable: true},
+					{NodeID: "n-b", BaseURL: healthyBURL, Role: roleB, Priority: prioB, QualityScore: 95, Routable: true},
+				},
+			})
+		}
+	}))
+	defer healthyB.Close()
+	healthyBURL = healthyB.URL
+
+	sel := NewClusterEndpointSelector(healthyB.Client(), []string{deadA.URL, healthyBURL})
+	sel.ProbeAll(context.Background())
+
+	// Dead A must NOT have been revived by B's stale /api/client/endpoints!
+	if ep, ok := sel.SelectExcluding("", map[string]bool{healthyBURL: true}); ok {
+		t.Fatalf("stale peer discovery revived deadA inside same ProbeAll round: %+v", ep)
+	}
+	// B's QualityScore > 100 must be clamped to 100, and standby role starts at Priority=50.
+	epB, ok := sel.Select("", "")
+	if !ok || epB.BaseURL != healthyBURL || epB.QualityScore != 100 || epB.Priority != 50 {
+		t.Fatalf("expected healthyB clamped score=100 priority=50, got %+v ok=%v", epB, ok)
+	}
+
+	// 2. Promote B from standby -> active: next ProbeAll must restore Priority=100.
+	roleB = "active"
+	sel.ProbeAll(context.Background())
+	epB2, ok := sel.Select("", "")
+	if !ok || epB2.Priority != 100 {
+		t.Fatalf("expected standby->active promotion to restore Priority=100, got %+v ok=%v", epB2, ok)
+	}
+
+	// 3. UpdateEndpoints on an already-probed endpoint must also transition default priority
+	//    on active -> standby -> active (Priority: 0) and clamp QualityScore to [0, 100].
+	sel.UpdateEndpoints([]ClusterEndpoint{
+		{NodeID: "n-b", BaseURL: healthyBURL, Role: "standby", Priority: 0, QualityScore: 999, Routable: true},
+		{NodeID: "n-c", BaseURL: "https://hub-c.example.com", Role: "active", Priority: 100, QualityScore: 999, Routable: true},
+	})
+	epB3, ok := sel.SelectExcluding("", map[string]bool{"https://hub-c.example.com": true})
+	if !ok || epB3.Priority != 50 {
+		t.Fatalf("expected UpdateEndpoints active->standby to drop Priority=50, got %+v ok=%v", epB3, ok)
+	}
+	epC, ok := sel.SelectExcluding("", map[string]bool{healthyBURL: true})
+	if !ok || epC.QualityScore != 100 {
+		t.Fatalf("expected UpdateEndpoints to clamp QualityScore=999 to 100, got %+v ok=%v", epC, ok)
+	}
+	sel.UpdateEndpoints([]ClusterEndpoint{
+		{NodeID: "n-b", BaseURL: healthyBURL, Role: "active", Priority: 0, QualityScore: 90, Routable: true},
+	})
+	epB4, ok := sel.SelectExcluding("", map[string]bool{"https://hub-c.example.com": true})
+	if !ok || epB4.Priority != 100 {
+		t.Fatalf("expected UpdateEndpoints standby->active to restore Priority=100, got %+v ok=%v", epB4, ok)
+	}
+
+	// 4. ProbeAll against a minimal /api/client/quality omitting node_id/shard_id must preserve known metadata.
+	minimal := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "quality_score": 88, "routable": true})
+	}))
+	defer minimal.Close()
+	selMin := NewClusterEndpointSelector(minimal.Client(), nil)
+	selMin.UpdateEndpoints([]ClusterEndpoint{
+		{NodeID: "hub-min", ShardID: "shard-3", BaseURL: minimal.URL, Role: "active", Priority: 100, QualityScore: 80, Routable: true},
+	})
+	selMin.ProbeAll(context.Background())
+	epMin, ok := selMin.Select("shard-3", "")
+	if !ok || epMin.NodeID != "hub-min" || epMin.ShardID != "shard-3" || epMin.QualityScore != 88 {
+		t.Fatalf("expected ProbeAll to preserve NodeID/ShardID when omitted, got %+v ok=%v", epMin, ok)
+	}
+}
 

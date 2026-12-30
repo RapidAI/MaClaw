@@ -12,6 +12,8 @@ import (
 )
 
 type Config struct {
+	ConfigPath string `yaml:"-"`
+
 	Server struct {
 		ListenHost    string `yaml:"listen_host"`
 		ListenPort    int    `yaml:"listen_port"`

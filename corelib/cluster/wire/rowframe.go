@@ -210,6 +210,9 @@ func getZstdDecoder() *zstd.Decoder {
 // EncodeFrame encodes a single RowFrame into a compact binary BLOB (no compression header)
 // suitable for SQLite BLOB storage (cluster_change_log / cluster_pending_fk_queue / cluster_apply_dlq).
 func EncodeFrame(f *RowFrame) ([]byte, error) {
+	if f == nil {
+		return nil, errors.New("nil row frame")
+	}
 	return EncodeBatch(&BatchWireFrame{Frames: []RowFrame{*f}}, false)
 }
 
@@ -307,6 +310,9 @@ func EncodeBatch(batch *BatchWireFrame, compress bool) ([]byte, error) {
 				if len(col.Blob) != 32 {
 					return nil, fmt.Errorf("blob ref for column %q must be 32 bytes, got %d", col.Name, len(col.Blob))
 				}
+				if col.BlobRefOrig != TagText && col.BlobRefOrig != TagBlob {
+					return nil, fmt.Errorf("blob ref for column %q has invalid orig tag %d", col.Name, col.BlobRefOrig)
+				}
 				payload.WriteByte(byte(col.BlobRefOrig))
 				payload.Write(col.Blob)
 			default:
@@ -349,6 +355,9 @@ func DecodeBatch(data []byte) (*BatchWireFrame, error) {
 		return nil, fmt.Errorf("unsupported wire protocol version %d", data[2])
 	}
 	flags := data[3]
+	if flags&^flagCompressedZstd != 0 {
+		return nil, fmt.Errorf("unsupported wire batch flags 0x%02x", flags)
+	}
 	body := data[4:]
 	if flags&flagCompressedZstd != 0 {
 		dec := getZstdDecoder()
@@ -455,6 +464,9 @@ func DecodeBatch(data []byte) (*BatchWireFrame, error) {
 			return nil, err
 		}
 		fr.Op = OpKind(opByte)
+		if fr.Op != OpUpsert && fr.Op != OpDelete && fr.Op != OpDelta {
+			return nil, fmt.Errorf("invalid frame op kind %d", opByte)
+		}
 		if _, err := io.ReadFull(r, fr.OpUID[:]); err != nil {
 			return nil, err
 		}
@@ -467,6 +479,9 @@ func DecodeBatch(data []byte) (*BatchWireFrame, error) {
 		logic64, err := readVarint(r)
 		if err != nil {
 			return nil, err
+		}
+		if logic64 < 0 || logic64 > math.MaxInt32 {
+			return nil, fmt.Errorf("invalid HLC logical value %d", logic64)
 		}
 		fr.HLC.Logical = int32(logic64)
 		if idx, err = readUvarint(r); err != nil {
@@ -538,6 +553,9 @@ func DecodeBatch(data []byte) (*BatchWireFrame, error) {
 				return nil, fmt.Errorf("unknown column tag %d", col.Tag)
 			}
 		}
+	}
+	if r.Len() != 0 {
+		return nil, fmt.Errorf("unexpected %d trailing bytes in wire batch", r.Len())
 	}
 	return batch, nil
 }

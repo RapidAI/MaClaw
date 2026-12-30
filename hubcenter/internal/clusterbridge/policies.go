@@ -3,6 +3,7 @@ package clusterbridge
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -195,7 +196,12 @@ func HubCenterMainDBPolicies() []cdc.TableSyncPolicy {
 		gAppend("hub_bus_audit_log"),
 		gLWW("hub_bus_meta", "key"),
 
-		// ── 7. Local-Only & Legacy HA Metadata (never synced by unified CDC) ─
+		// ── 7. Unified Cluster Control Metadata (replicated membership, blob index, routes) ─
+		gLWW("cluster_nodes", "cluster_id", "node_id"),
+		gLWW("cluster_blob_replicas", "sha256", "namespace", "node_id"),
+		gLWW("cluster_shard_routes", "route_scope", "tenant_id", "bucket_id"),
+
+		// ── 8. Local-Only & Legacy HA Metadata (never synced by unified CDC) ─
 		local("local_maintenance_state"),
 		local("ha_sync_ops"),
 		local("ha_applied_ops"),
@@ -215,7 +221,10 @@ func HubCenterMainDBPolicies() []cdc.TableSyncPolicy {
 func EnsureHubCenterSyncUIDColumns(ctx context.Context, writeDB *sql.DB) error {
 	for _, table := range []string{"llm_usage_records", "token_bank_usage"} {
 		exists, err := tableExistsHC(ctx, writeDB, table)
-		if err != nil || !exists {
+		if err != nil {
+			return err
+		}
+		if !exists {
 			continue
 		}
 		hasCol, err := columnExistsHC(ctx, writeDB, table, "sync_uid")
@@ -235,6 +244,8 @@ func EnsureHubCenterSyncUIDColumns(ctx context.Context, writeDB *sql.DB) error {
 			if _, err := writeDB.ExecContext(ctx, fmt.Sprintf(`UPDATE "%s" SET sync_uid = randomblob(16) WHERE sync_uid IS NULL`, table)); err != nil {
 				return fmt.Errorf("backfill sync_uid on %s: %w", table, err)
 			}
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("check null sync_uid on %s: %w", table, err)
 		}
 		if _, err := writeDB.ExecContext(ctx, fmt.Sprintf(`DROP TRIGGER IF EXISTS "trg_syncuid_%s"`, table)); err != nil {
 			return fmt.Errorf("drop old sync_uid trigger on %s: %w", table, err)

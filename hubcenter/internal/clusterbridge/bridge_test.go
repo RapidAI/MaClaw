@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/cluster"
+	"github.com/RapidAI/CodeClaw/corelib/cluster/coord"
+	"github.com/RapidAI/CodeClaw/corelib/cluster/wire"
 	"github.com/RapidAI/CodeClaw/hubcenter/internal/hubcluster"
 	"github.com/RapidAI/CodeClaw/hubcenter/internal/notification"
 	"github.com/RapidAI/CodeClaw/hubcenter/internal/skillmarket"
@@ -188,4 +190,96 @@ func TestHubCenterUnifiedClusterSyncAndCacheHooks(t *testing.T) {
 	if llmInvalidations.Load() != 1 {
 		t.Fatalf("expected OnLLMRegistryChanged hook to fire once on Node B, got %d", llmInvalidations.Load())
 	}
+
+	// Verify cluster control metadata (cluster_shard_routes + cluster_nodes) replicates via CDC
+	// and immediately pins newly replicated peer Ed25519 public keys on Node B!
+	if err := brA.Engine().Membership().UpsertShardRoute(ctx, coord.ShardRoute{
+		RouteScope: "tenant", TenantID: "t-migrated", BucketID: -1, ShardID: "shard-2", State: "active", Version: 1,
+	}); err != nil {
+		t.Fatalf("UpsertShardRoute on A: %v", err)
+	}
+	kC, err := wire.GenerateEphemeralKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfgA := brA.Engine().Config()
+	if err := brA.Engine().Membership().UpsertNode(ctx, coord.NodeRecord{
+		ClusterID: cfgA.ClusterID, ShardID: "shard-0", NodeID: "hc-c", NodeName: "hc-c",
+		AdvertiseURL: "http://127.0.0.1:19991", PublicURL: "http://127.0.0.1:19991",
+		Role: coord.RoleActive, State: coord.StateActive, Priority: 100,
+		PublicKeyDER: kC.PublicKeyDER, Enabled: true,
+	}); err != nil {
+		t.Fatalf("UpsertNode hc-c on A: %v", err)
+	}
+	if err := brB.Engine().SyncOnce(ctx); err != nil {
+		t.Fatalf("SyncOnce B for cluster metadata: %v", err)
+	}
+	gotShard, err := brB.Engine().Membership().ResolveShard(ctx, "t-migrated", "", 0)
+	if err != nil || gotShard != "shard-2" {
+		t.Fatalf("expected replicated shard route shard-2 on B, got %q err=%v", gotShard, err)
+	}
+	// Verify Node B's Signer immediately trusts hc-c's replicated Ed25519 public key (allowUnknownPeerKey=false)!
+	signerC := wire.NewSigner(cfgA.ClusterID, "hc-c", cfgA.ClusterSecret, kC, nil)
+	probeReq := httptest.NewRequest(http.MethodGet, "http://hc-b/api/internal/cluster/cdc/pull", nil)
+	if err := signerC.SignRequest(probeReq, nil); err != nil {
+		t.Fatal(err)
+	}
+	if peerID, err := brB.Engine().Signer().VerifyRequest(probeReq, nil, false); err != nil || peerID != "hc-c" {
+		t.Fatalf("expected Node B Signer to trust CDC-replicated hc-c public key, got peer=%q err=%v", peerID, err)
+	}
 }
+
+func TestCoalescedTriggerRecoversAfterPanic(t *testing.T) {
+	var runs atomic.Int32
+	tr := newCoalescedTrigger(func() {
+		if runs.Add(1) == 1 {
+			panic("boom")
+		}
+	})
+	func() {
+		defer func() { _ = recover() }()
+		tr.Fire()
+	}()
+	tr.Fire()
+	if got := runs.Load(); got != 2 {
+		t.Fatalf("expected coalescedTrigger to recover after panic and run again, got %d runs", got)
+	}
+}
+
+func TestHubCenterNewBridgeInvalidConfigLeavesBusinessTablesClean(t *testing.T) {
+	ctx := context.Background()
+	prov, err := sqlite.NewProvider(sqlite.Config{
+		DSN:               filepath.Join(t.TempDir(), "hc-badcfg.db"),
+		WAL:               true,
+		BusyTimeoutMS:     5000,
+		MaxWriteOpenConns: 1,
+		MaxWriteIdleConns: 1,
+		MaxReadOpenConns:  4,
+		MaxReadIdleConns:  2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer prov.Close()
+	if err := sqlite.RunMigrations(prov.Write); err != nil {
+		t.Fatal(err)
+	}
+	if err := sqlite.EnsureLLMTables(prov.Write); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := NewBridge(ctx, prov.Write, prov.Read, cluster.Config{
+		Enabled: true, ClusterID: "cls", NodeID: "hc1", Role: "invalid-role",
+	}, cluster.EngineOptions{}, CacheHooks{}); err == nil {
+		t.Fatalf("expected NewBridge to fail for invalid role")
+	}
+
+	if _, err := prov.Write.ExecContext(ctx, `
+		INSERT INTO llm_usage_records (hub_id, tenant_id, request_id, model, provider_id, input_tokens, output_tokens, created_at)
+		VALUES ('hub-1', 't1', 'req-standalone', 'gpt-4o', 'p1', 10, 5, ?)
+	`, time.Now().UTC().Format(time.RFC3339)); err != nil {
+		t.Fatalf("standalone insert failed after failed HubCenter NewBridge: %v", err)
+	}
+}
+
+

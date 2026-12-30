@@ -164,8 +164,8 @@ func setupFullHubNode(t *testing.T, nodeID, clusterSecret, seedURL string) (*Bri
 // Node B delivers locally to desktop -> desktop replies with progress + final response on Node B ->
 // Node B relays progress and response back to Node A's MessageRouter -> IM caller gets reply!
 func TestHubCrossNodeIMToDesktopAndBack(t *testing.T) {
-	brA, _, stA, srvA := setupFullHubNode(t, "hub-a", "relay-secret-123", "")
-	brB, _, stB, _ := setupFullHubNode(t, "hub-b", "relay-secret-123", srvA.URL)
+	brA, provA, stA, srvA := setupFullHubNode(t, "hub-a", "relay-secret-123", "")
+	brB, provB, stB, _ := setupFullHubNode(t, "hub-b", "relay-secret-123", srvA.URL)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -209,8 +209,8 @@ func TestHubCrossNodeIMToDesktopAndBack(t *testing.T) {
 	}
 	brA.WireRelayHandlers(RelayHandlers{
 		DeliverLocalMachine:      devA.SendLocalOnlineMachine,
-		HandleLocalAgentResponse: respA.HandleAgentResponse,
-		HandleLocalAgentProgress: respA.HandleAgentProgress,
+		HandleLocalAgentResponse: respA.HandleLocalAgentResponse,
+		HandleLocalAgentProgress: respA.HandleLocalAgentProgress,
 	})
 
 	// Wire Node B subsystems (desktop m-remote-1 is connected locally on Node B).
@@ -232,15 +232,34 @@ func TestHubCrossNodeIMToDesktopAndBack(t *testing.T) {
 			deliveredToDesktop <- m
 			return nil
 		},
-		HandleLocalAgentResponse: respB.HandleAgentResponse,
-		HandleLocalAgentProgress: respB.HandleAgentProgress,
+		HandleLocalAgentResponse: respB.HandleLocalAgentResponse,
+		HandleLocalAgentProgress: respB.HandleLocalAgentProgress,
 	})
 	brB.MarkMachineOnlineLocal("m-remote-1", time.Now().UnixNano(), true)
 
-	// Run 2 sync rounds so membership, DB rows (users/machines), and SoftState presence converge.
+	// Concurrently insert into INTEGER PRIMARY KEY table llm_service_billing_ledger on BOTH
+	// nodes (both get local seq=1) and verify natural key (tenant_id, request_id) merges both rows!
+	if _, err := provA.Write.Exec(`INSERT INTO llm_service_billing_ledger (tenant_id, request_id, user_id, email) VALUES ('tenant_default', 'req-node-a', 'u1', 'a@b.com')`); err != nil {
+		t.Fatalf("insert ledger on A: %v", err)
+	}
+	if _, err := provB.Write.Exec(`INSERT INTO llm_service_billing_ledger (tenant_id, request_id, user_id, email) VALUES ('tenant_default', 'req-node-b', 'u2', 'b@b.com')`); err != nil {
+		t.Fatalf("insert ledger on B: %v", err)
+	}
+
+	// Run 2 sync rounds so membership, DB rows (users/machines/billing), and SoftState presence converge.
 	for i := 0; i < 2; i++ {
 		_ = brA.Engine().SyncOnce(ctx)
 		_ = brB.Engine().SyncOnce(ctx)
+	}
+
+	for _, tc := range []struct {
+		name string
+		db   *sqlite.Provider
+	}{{"A", provA}, {"B", provB}} {
+		var cnt int
+		if err := tc.db.Read.QueryRow(`SELECT COUNT(*) FROM llm_service_billing_ledger WHERE request_id IN ('req-node-a', 'req-node-b')`).Scan(&cnt); err != nil || cnt != 2 {
+			t.Fatalf("expected both billing ledger rows on Node %s (no seq=1 PK collision), got %d err=%v", tc.name, cnt, err)
+		}
 	}
 
 	if !devA.IsMachineOnline("m-remote-1") {
@@ -275,3 +294,40 @@ func TestHubCrossNodeIMToDesktopAndBack(t *testing.T) {
 		t.Fatalf("expected cross-node progress update on Node A, got %v", gotProg)
 	}
 }
+
+func TestNewBridgeInvalidConfigLeavesBusinessTablesClean(t *testing.T) {
+	ctx := context.Background()
+	prov, err := sqlite.NewProvider(sqlite.Config{
+		DSN:                 filepath.Join(t.TempDir(), "hub-badcfg.db"),
+		WAL:                 true,
+		BusyTimeoutMS:       5000,
+		MaxWriteOpenConns:   1,
+		MaxWriteIdleConns:   1,
+		MaxReadOpenConns:    4,
+		MaxReadIdleConns:    2,
+		DisableCheckpointer: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer prov.Close()
+	if err := sqlite.RunMigrations(prov.Write); err != nil {
+		t.Fatal(err)
+	}
+
+	// NewBridge with invalid role must fail BEFORE installing trg_syncuid_* on llm_usage_records!
+	if _, err := NewBridge(ctx, prov.Write, prov.Read, cluster.Config{
+		Enabled: true, ClusterID: "cls", NodeID: "n1", Role: "invalid-role",
+	}, cluster.EngineOptions{}); err == nil {
+		t.Fatalf("expected NewBridge to fail for invalid role")
+	}
+
+	// Standalone insert into llm_usage_records MUST still succeed (no dangling cluster_dirty_log trigger).
+	if _, err := prov.Write.ExecContext(ctx, `
+		INSERT INTO llm_usage_records (tenant_id, user_id, model, input_tokens, output_tokens, created_at)
+		VALUES ('t1', 'u1', 'gpt-4o', 10, 5, ?)
+	`, time.Now().UTC().Format(time.RFC3339)); err != nil {
+		t.Fatalf("standalone insert failed after failed NewBridge: %v", err)
+	}
+}
+

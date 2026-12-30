@@ -1016,6 +1016,545 @@ func TestWitnessNodeRoleIsolationAndHandlerHardening(t *testing.T) {
 	}
 }
 
+func TestConfigNormalizeShortLeaseTTL(t *testing.T) {
+	cfg := Config{
+		Enabled:       true,
+		ClusterID:     " cls-short ",
+		NodeID:        " n1 ",
+		Role:          " Active ",
+		ClusterSecret: " sec-1 ",
+		SeedURLs:      []string{" https://seed1.example.com/ ", "https://seed1.example.com", "  "},
+		PublicDomains: []string{" https://hub1.example.com/ ", "https://hub2.example.com/"},
+		Lease: LeaseConfig{
+			TTLMs:      2000,
+			WitnessURL: " https://center.example.com/api/hubs/h1/cluster/witness/vote/ ",
+		},
+	}
+	if err := cfg.Normalize(); err != nil {
+		t.Fatalf("expected short-TTL config to normalize cleanly, got %v", err)
+	}
+	if cfg.Role != "active" || cfg.ClusterSecret != "sec-1" {
+		t.Fatalf("expected normalized role='active' secret='sec-1', got role=%q secret=%q", cfg.Role, cfg.ClusterSecret)
+	}
+	if len(cfg.SeedURLs) != 1 || cfg.SeedURLs[0] != "https://seed1.example.com" {
+		t.Fatalf("expected trimmed/deduped SeedURLs, got %+v", cfg.SeedURLs)
+	}
+	if cfg.Lease.WitnessURL != "https://center.example.com/api/hubs/h1/cluster/witness/vote" {
+		t.Fatalf("expected trimmed WitnessURL, got %q", cfg.Lease.WitnessURL)
+	}
+	if cfg.Lease.GuardMs <= 0 || cfg.Lease.GuardMs >= cfg.Lease.TTLMs {
+		t.Fatalf("unexpected scaled GuardMs=%d for TTLMs=%d", cfg.Lease.GuardMs, cfg.Lease.TTLMs)
+	}
+	if cfg.Lease.RenewIntervalMs >= cfg.Lease.TTLMs-cfg.Lease.GuardMs {
+		t.Fatalf("RenewIntervalMs=%d must be < TTLMs-GuardMs=%d", cfg.Lease.RenewIntervalMs, cfg.Lease.TTLMs-cfg.Lease.GuardMs)
+	}
+}
 
+func TestWarmRestartPreservesDrainingPeerState(t *testing.T) {
+	ctx := context.Background()
+	clk := wire.NewFakeClock(1_700_000_000_000)
+	dir := t.TempDir()
+	p, err := sqlitex.NewProvider(sqlitex.Config{
+		DSN: filepath.Join(dir, "warm_restart.db"), WAL: true, BusyTimeoutMS: 5000,
+		MaxWriteOpenConns: 1, MaxWriteIdleConns: 1, MaxReadOpenConns: 4, MaxReadIdleConns: 2,
+		DisableCheckpointer: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = p.Close() })
+	initChaosBusinessSchema(t, p.Write)
+
+	kA, _ := wire.GenerateEphemeralKeyPair()
+	kB, _ := wire.GenerateEphemeralKeyPair()
+	cfg := Config{
+		Enabled: true, ClusterID: "cls-warm", ShardID: "shard-0", NodeID: "n1",
+		AdvertiseURL: "http://127.0.0.1:18001", PublicURL: "http://127.0.0.1:18001",
+		ClusterSecret: "warm-secret",
+		Blob:          BlobConfig{RootDir: filepath.Join(dir, "blobs")},
+		Nodes: []NodeConfig{
+			{NodeID: "n1", ShardID: "shard-0", Role: string(coord.RoleActive), AdvertiseURL: "http://127.0.0.1:18001", PublicURL: "http://127.0.0.1:18001", Enabled: true},
+			{NodeID: "n2", ShardID: "shard-0", Role: string(coord.RoleActive), AdvertiseURL: "http://127.0.0.1:18002", PublicURL: "http://127.0.0.1:18002", Enabled: true},
+		},
+	}
+
+	eng1, err := NewEngine(ctx, p.Write, p.Read, cfg, EngineOptions{Clock: clk, Keys: kA})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng1.RegisterDatabase(ctx, "main", p.Write, p.Read, chaosPolicies(), true); err != nil {
+		t.Fatal(err)
+	}
+	// Record n2's Ed25519 key and transition n2 to StateDraining (as if replicated via CDC before n1 restarted).
+	if err := eng1.Membership().UpsertNode(ctx, coord.NodeRecord{
+		ClusterID: "cls-warm", ShardID: "shard-0", NodeID: "n2", Role: coord.RoleActive,
+		AdvertiseURL: "http://127.0.0.1:18002", PublicURL: "http://127.0.0.1:18002",
+		State: coord.StateDraining, Draining: true, Enabled: true, Priority: 100, PublicKeyDER: kB.PublicKeyDER,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = eng1.Domain("main").PromoteDirty(ctx)
+	eng1.Stop()
+
+	// Warm restart n1 on the exact same DB with the static YAML cfg still listing n2!
+	eng2, err := NewEngine(ctx, p.Write, p.Read, cfg, EngineOptions{Clock: clk, Keys: kA})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng2.Stop()
+
+	nodes, err := eng2.Membership().ListNodes(ctx, "cls-warm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var foundN2 *coord.NodeRecord
+	for i := range nodes {
+		if nodes[i].NodeID == "n2" {
+			foundN2 = &nodes[i]
+		}
+	}
+	if foundN2 == nil || foundN2.State != coord.StateDraining || !foundN2.Draining || len(foundN2.PublicKeyDER) == 0 {
+		t.Fatalf("warm restart clobbered n2's replicated draining state or key: %+v", foundN2)
+	}
+}
+
+func TestColdSeedJoinStartsJoiningAndRefusesPromotionOnPullFailure(t *testing.T) {
+	ctx := context.Background()
+	clk := wire.NewFakeClock(1_700_000_000_000)
+
+	// 1. Seed node n1 with a real user row, wrapped behind a toggleable HTTP mux that can
+	//    return 503 on /api/internal/cluster/cdc/pull to simulate mid-join pull failure.
+	p1, err := sqlitex.NewProvider(sqlitex.Config{
+		DSN: filepath.Join(t.TempDir(), "seed.db"), WAL: true, BusyTimeoutMS: 5000,
+		MaxWriteOpenConns: 1, MaxWriteIdleConns: 1, MaxReadOpenConns: 4, MaxReadIdleConns: 2,
+		DisableCheckpointer: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = p1.Close() })
+	initChaosBusinessSchema(t, p1.Write)
+
+	var blockPull atomic.Bool
+	blockPull.Store(true)
+	innerMux := http.NewServeMux()
+	srv1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if blockPull.Load() && r.URL.Path == "/api/internal/cluster/cdc/pull" {
+			http.Error(w, "pull temporarily unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		innerMux.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv1.Close)
+
+	k1, _ := wire.GenerateEphemeralKeyPair()
+	e1, err := NewEngine(ctx, p1.Write, p1.Read, Config{
+		Enabled: true, ClusterID: "cls-join-gate", ShardID: "shard-0", NodeID: "n1",
+		AdvertiseURL: srv1.URL, PublicURL: srv1.URL, ClusterSecret: "join-gate-secret",
+		Blob: BlobConfig{RootDir: filepath.Join(t.TempDir(), "b1")},
+	}, EngineOptions{Clock: clk, Keys: k1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(e1.Stop)
+	if _, err := e1.RegisterDatabase(ctx, "main", p1.Write, p1.Read, chaosPolicies(), true); err != nil {
+		t.Fatal(err)
+	}
+	e1.RegisterRoutes(innerMux, nil, nil)
+	if _, err := p1.Write.Exec(`INSERT INTO users (id, tenant_id, email, name) VALUES ('u-seed', 't1', 'seed@x.com', 'SeedUser')`); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Cold joining node n2 configured with SeedURLs=[srv1.URL] MUST start in StateJoining
+	//    with Routable=false BEFORE JoinViaSeed runs!
+	p2, err := sqlitex.NewProvider(sqlitex.Config{
+		DSN: filepath.Join(t.TempDir(), "joiner.db"), WAL: true, BusyTimeoutMS: 5000,
+		MaxWriteOpenConns: 1, MaxWriteIdleConns: 1, MaxReadOpenConns: 4, MaxReadIdleConns: 2,
+		DisableCheckpointer: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = p2.Close() })
+	initChaosBusinessSchema(t, p2.Write)
+
+	k2, _ := wire.GenerateEphemeralKeyPair()
+	e2, err := NewEngine(ctx, p2.Write, p2.Read, Config{
+		Enabled: true, ClusterID: "cls-join-gate", ShardID: "shard-0", NodeID: "n2",
+		AdvertiseURL: "http://127.0.0.1:18999", PublicURL: "http://127.0.0.1:18999",
+		ClusterSecret: "join-gate-secret", SeedURLs: []string{srv1.URL},
+		Blob: BlobConfig{RootDir: filepath.Join(t.TempDir(), "b2")},
+	}, EngineOptions{Clock: clk, Keys: k2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(e2.Stop)
+	if _, err := e2.RegisterDatabase(ctx, "main", p2.Write, p2.Read, chaosPolicies(), true); err != nil {
+		t.Fatal(err)
+	}
+
+	if st := e2.Lifecycle().State(); st != coord.StateJoining {
+		t.Fatalf("cold Seed-Join node must start in StateJoining, got %s", st)
+	}
+	if q := e2.QualityView(); q.Routable {
+		t.Fatalf("cold Seed-Join node must not be routable before sync: %+v", q)
+	}
+
+	// 3. JoinViaSeed while /cdc/pull returns 503 MUST fail and keep n2 in StateJoining!
+	if _, err := e2.JoinViaSeed(ctx, srv1.URL); err == nil {
+		t.Fatalf("expected JoinViaSeed to fail when initial CDC pull fails")
+	}
+	if st := e2.Lifecycle().State(); st != coord.StateJoining {
+		t.Fatalf("n2 must remain StateJoining after failed initial pull, got %s", st)
+	}
+
+	// 4. Unblock /cdc/pull -> JoinViaSeed succeeds, replicates u-seed, and promotes to StateActive!
+	blockPull.Store(false)
+	if _, err := e2.JoinViaSeed(ctx, srv1.URL); err != nil {
+		t.Fatalf("expected JoinViaSeed to succeed once pull recovers: %v", err)
+	}
+	if st := e2.Lifecycle().State(); st != coord.StateActive || !e2.QualityView().Routable {
+		t.Fatalf("expected n2 promoted to StateActive & Routable, got state=%s q=%+v", st, e2.QualityView())
+	}
+	var gotName string
+	if err := p2.Read.QueryRow(`SELECT name FROM users WHERE id = 'u-seed'`).Scan(&gotName); err != nil || gotName != "SeedUser" {
+		t.Fatalf("expected replicated SeedUser on n2, got %q err=%v", gotName, err)
+	}
+}
+
+func TestEndpointsViewRanksRoutableFirstAndZeroesUnroutableScore(t *testing.T) {
+	ctx := context.Background()
+	clk := wire.NewFakeClock(1_700_000_000_000)
+
+	p, err := sqlitex.NewProvider(sqlitex.Config{
+		DSN: filepath.Join(t.TempDir(), "ep_view.db"), WAL: true, BusyTimeoutMS: 5000,
+		MaxWriteOpenConns: 1, MaxWriteIdleConns: 1, MaxReadOpenConns: 4, MaxReadIdleConns: 2,
+		DisableCheckpointer: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = p.Close() })
+	k1, _ := wire.GenerateEphemeralKeyPair()
+	e, err := NewEngine(ctx, p.Write, p.Read, Config{
+		Enabled: true, ClusterID: "cls-ep", ShardID: "shard-0", NodeID: "n1",
+		AdvertiseURL: "https://n1.internal:9388", PublicURL: "https://n1.example.com",
+		Role: "standby", ClusterSecret: "ep-secret",
+		Blob: BlobConfig{RootDir: filepath.Join(t.TempDir(), "b")},
+	}, EngineOptions{Clock: clk, Keys: k1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(e.Stop)
+
+	// Add a higher-priority draining active node and an empty-public-url active node.
+	if err := e.Membership().UpsertNode(ctx, coord.NodeRecord{
+		ClusterID: "cls-ep", ShardID: "shard-0", NodeID: "n-draining",
+		AdvertiseURL: "https://n2.internal:9388", PublicURL: "https://n2.example.com",
+		Role: coord.RoleActive, State: coord.StateDraining, Priority: 100, Enabled: true, Draining: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Membership().UpsertNode(ctx, coord.NodeRecord{
+		ClusterID: "cls-ep", ShardID: "shard-0", NodeID: "n-nopub",
+		AdvertiseURL: "https://n3.internal:9388", PublicURL: "",
+		Role: coord.RoleActive, State: coord.StateActive, Priority: 100, Enabled: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	view := e.EndpointsView(ctx)
+	if len(view.Nodes) != 3 {
+		t.Fatalf("expected 3 non-witness nodes, got %+v", view.Nodes)
+	}
+	if view.Nodes[0].NodeID != "n1" || !view.Nodes[0].Routable || view.Nodes[0].QualityScore <= 0 {
+		t.Fatalf("expected routable standby n1 sorted first, got %+v", view.Nodes)
+	}
+	for _, n := range view.Nodes[1:] {
+		if n.Routable || n.QualityScore != 0 {
+			t.Fatalf("expected unroutable node %s to have Routable=false and QualityScore=0, got %+v", n.NodeID, n)
+		}
+	}
+}
+
+func TestPullFromPeerTrailingSkipCursorAdvanceAndSyncGapReset(t *testing.T) {
+	ctx := context.Background()
+	clk := wire.NewFakeClock(1_700_000_000_000)
+
+	p, err := sqlitex.NewProvider(sqlitex.Config{
+		DSN: filepath.Join(t.TempDir(), "pull_cursor.db"), WAL: true, BusyTimeoutMS: 5000,
+		MaxWriteOpenConns: 1, MaxWriteIdleConns: 1, MaxReadOpenConns: 4, MaxReadIdleConns: 2,
+		DisableCheckpointer: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = p.Close() })
+	initChaosBusinessSchema(t, p.Write)
+
+	// Fake peer server serving synthetic BatchWireFrame pages.
+	var mu sync.Mutex
+	var nextBatch *wire.BatchWireFrame
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		b := nextBatch
+		mu.Unlock()
+		raw, err := wire.EncodeBatch(b, false)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, _ = w.Write(raw)
+	}))
+	defer srv.Close()
+
+	k1, _ := wire.GenerateEphemeralKeyPair()
+	e, err := NewEngine(ctx, p.Write, p.Read, Config{
+		Enabled: true, ClusterID: "cls-pull", ShardID: "shard-0", NodeID: "n1",
+		AdvertiseURL: "http://127.0.0.1:19901", PublicURL: "https://n1.example.com",
+		Role: "active", ClusterSecret: "pull-secret",
+		Blob: BlobConfig{RootDir: filepath.Join(t.TempDir(), "b")},
+	}, EngineOptions{Clock: clk, Keys: k1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(e.Stop)
+	dom, err := e.RegisterDatabase(ctx, "main", p.Write, p.Read, chaosPolicies(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	peer := coord.NodeRecord{NodeID: "n2", ShardID: "shard-0", AdvertiseURL: srv.URL, Role: coord.RoleActive, Enabled: true}
+
+	// 1. Page has 1 valid frame at LocalSeq=10 plus trailing skipped entries up to MaxSeq=15 (HasMore=false).
+	//    Cursor MUST advance straight to 15 in a single pull (no extra round-trip).
+	mu.Lock()
+	nextBatch = &wire.BatchWireFrame{
+		SourceNodeID:    "n2",
+		DBIncarnationID: 100,
+		MinSeq:          1,
+		MaxSeq:          15,
+		HasMore:         false,
+		Frames: []wire.RowFrame{{
+			DBID: "main", Plane: "global", ShardID: "shard-0", Table: "users",
+			SyncKey: "'u-trail'", Op: wire.OpUpsert, LocalSeq: 10,
+			HLC: wire.HLC{WallMs: clk.NowMilli(), Logical: 1, NodeID: "n2"},
+			Columns: []wire.ColumnValue{
+				{Name: "id", Tag: wire.TagText, Text: "u-trail"},
+				{Name: "tenant_id", Tag: wire.TagText, Text: "t1"},
+				{Name: "email", Tag: wire.TagText, Text: "trail@example.com"},
+				{Name: "name", Tag: wire.TagText, Text: "Trail"},
+			},
+		}},
+	}
+	mu.Unlock()
+	if err := e.pullFromPeer(ctx, dom, peer, cdc.PlaneGlobal, 5); err != nil {
+		t.Fatalf("pullFromPeer failed: %v", err)
+	}
+	_, seq, err := dom.GetPeerCursor(ctx, "n2", cdc.PlaneGlobal, "shard-0")
+	if err != nil || seq != 15 {
+		t.Fatalf("expected cursor advanced directly to MaxSeq=15, got seq=%d err=%v", seq, err)
+	}
+
+	// 2. Simulate pruned gap (after_seq=15 < peer MinSeq=50) -> PeerSyncGaps MUST record alert.
+	mu.Lock()
+	nextBatch = &wire.BatchWireFrame{
+		SourceNodeID:    "n2",
+		DBIncarnationID: 100,
+		MinSeq:          50,
+		MaxSeq:          55,
+		HasMore:         false,
+	}
+	mu.Unlock()
+	if err := e.pullFromPeer(ctx, dom, peer, cdc.PlaneGlobal, 5); err != nil {
+		t.Fatalf("pullFromPeer gap failed: %v", err)
+	}
+	st := e.AdminStatusView(ctx)
+	if len(st.PeerSyncGaps) == 0 {
+		t.Fatalf("expected PeerSyncGaps to report pruned gap")
+	}
+
+	// 3. Subsequent incremental pull (after_seq=55 >= MinSeq=50) MUST keep the gap alert visible
+	//    until an explicit reset/resync from after_seq=0 occurs.
+	if err := e.pullFromPeer(ctx, dom, peer, cdc.PlaneGlobal, 5); err != nil {
+		t.Fatalf("pullFromPeer post-gap failed: %v", err)
+	}
+	if len(e.AdminStatusView(ctx).PeerSyncGaps) == 0 {
+		t.Fatalf("expected PeerSyncGaps to remain visible across incremental pulls until resync")
+	}
+
+	// 4. Explicit cursor reset to 0 followed by clean pull clears the stale PeerSyncGaps alert.
+	if _, err := dom.UpdatePeerCursor(ctx, "n2", cdc.PlaneGlobal, "shard-0", 100, 0, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.pullFromPeer(ctx, dom, peer, cdc.PlaneGlobal, 5); err != nil {
+		t.Fatalf("pullFromPeer after cursor reset failed: %v", err)
+	}
+	if gaps := e.AdminStatusView(ctx).PeerSyncGaps; len(gaps) != 0 {
+		t.Fatalf("expected PeerSyncGaps cleared after clean full pull from seq=0, got %+v", gaps)
+	}
+}
+
+func TestJoinViaSeedPreservesLiveStateAndQuorumSyncRejectsMalformedAck(t *testing.T) {
+	ctx := context.Background()
+	clk := wire.NewFakeClock(1_700_000_000_000)
+
+	p, err := sqlitex.NewProvider(sqlitex.Config{
+		DSN: filepath.Join(t.TempDir(), "jvs_state.db"), WAL: true, BusyTimeoutMS: 5000,
+		MaxWriteOpenConns: 1, MaxWriteIdleConns: 1, MaxReadOpenConns: 4, MaxReadIdleConns: 2,
+		DisableCheckpointer: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	initChaosBusinessSchema(t, p.Write)
+
+	// Peer returning HTTP 200 with HTML proxy page (malformed JSON) on /cdc/push.
+	proxy200 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("<html>200 proxy maintenance</html>"))
+	}))
+	defer proxy200.Close()
+
+	k1, _ := wire.GenerateEphemeralKeyPair()
+	e, err := NewEngine(ctx, p.Write, p.Read, Config{
+		Enabled: true, ClusterID: "cls-jvs", ShardID: "shard-0", NodeID: "n1",
+		AdvertiseURL: "http://127.0.0.1:19911", PublicURL: "https://n1.example.com",
+		Role: "active", ClusterSecret: "jvs-secret",
+		Blob: BlobConfig{RootDir: filepath.Join(t.TempDir(), "b")},
+		Nodes: []NodeConfig{
+			{NodeID: "n1", ShardID: "shard-0", Role: "active", AdvertiseURL: "http://127.0.0.1:19911", PublicURL: "https://n1.example.com", Enabled: true},
+			{NodeID: "n2", ShardID: "shard-0", Role: "active", AdvertiseURL: proxy200.URL, PublicURL: proxy200.URL, Enabled: true},
+		},
+	}, EngineOptions{Clock: clk, Keys: k1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(e.Stop)
+	if _, err := e.RegisterDatabase(ctx, "main", p.Write, p.Read, chaosPolicies(), true); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. AdminStatusView always returns non-nil HeldLeases and Nodes slices (JSON [] not null).
+	st := e.AdminStatusView(ctx)
+	if st.HeldLeases == nil || st.Nodes == nil {
+		t.Fatalf("expected non-nil HeldLeases/Nodes slices in AdminStatusView, got held=%v nodes=%v", st.HeldLeases, st.Nodes)
+	}
+
+	// 2. QuorumSync MUST reject HTTP 200 with non-JSON body (e.g. WAF/proxy HTML page) without ghost commit!
+	qErr := e.CommitQuorumSync(ctx, "main", wire.RowFrame{
+		Table:   "users",
+		SyncKey: "'u-proxy'",
+		Op:      wire.OpUpsert,
+		Columns: []wire.ColumnValue{
+			{Name: "id", Tag: wire.TagText, Text: "u-proxy"},
+			{Name: "tenant_id", Tag: wire.TagText, Text: "t1"},
+			{Name: "email", Tag: wire.TagText, Text: "proxy@example.com"},
+			{Name: "name", Tag: wire.TagText, Text: "Proxy"},
+		},
+	})
+	if qErr == nil {
+		t.Fatalf("expected CommitQuorumSync to reject non-JSON 200 ack body")
+	}
+
+	// 3. A live StateDegraded node calling JoinViaSeed against an unreachable seed MUST stay
+	//    StateDegraded (routable) instead of wedging permanently in StateJoining!
+	e.Lifecycle().SetState(coord.StateDegraded)
+	if _, err := e.JoinViaSeed(ctx, "http://127.0.0.1:1"); err == nil {
+		t.Fatalf("expected JoinViaSeed to fail for unreachable seed")
+	}
+	if got := e.Lifecycle().State(); got != coord.StateDegraded {
+		t.Fatalf("expected failed JoinViaSeed on Degraded node to preserve StateDegraded, got %s", got)
+	}
+
+	// 4. A draining node MUST reject JoinViaSeed and remain StateDraining.
+	e.Lifecycle().SetState(coord.StateDraining)
+	if _, err := e.JoinViaSeed(ctx, proxy200.URL); err == nil {
+		t.Fatalf("expected JoinViaSeed to reject while node is draining")
+	}
+	if got := e.Lifecycle().State(); got != coord.StateDraining {
+		t.Fatalf("expected draining node to stay StateDraining, got %s", got)
+	}
+}
+
+func TestFQDNStaticCatalogSeedingAndHandlerHardening(t *testing.T) {
+	ctx := context.Background()
+	clk := wire.NewFakeClock(1_700_000_000_000)
+	p, err := sqlitex.NewProvider(sqlitex.Config{
+		DSN: filepath.Join(t.TempDir(), "fqdn-seed.db"), WAL: true, BusyTimeoutMS: 5000,
+		MaxWriteOpenConns: 1, MaxWriteIdleConns: 1, MaxReadOpenConns: 4, MaxReadIdleConns: 2,
+		DisableCheckpointer: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	initChaosBusinessSchema(t, p.Write)
+	k1, err := wire.GenerateEphemeralKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	e, err := NewEngine(ctx, p.Write, p.Read, Config{
+		Enabled:       true,
+		ClusterID:     "cls-fqdn",
+		SelfFQDN:      "hub1.example.com",
+		ClusterSecret: "sec-fqdn",
+		Blob:          BlobConfig{RootDir: filepath.Join(t.TempDir(), "b")},
+		Nodes: []NodeConfig{
+			{FQDN: "hub1.example.com", AdvertiseURL: "https://hub1.example.com/", Role: "active", Enabled: true},
+			{FQDN: "hub2.example.com", PublicURL: "https://hub2.example.com/", Role: "standby", Enabled: true},
+		},
+	}, EngineOptions{
+		Clock:       clk,
+		Keys:        k1,
+		ActiveConns: func() int { return -25 },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(e.Stop)
+	if _, err := e.RegisterDatabase(ctx, "main", p.Write, p.Read, chaosPolicies(), true); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. FQDN-only peer node MUST be seeded into cluster_nodes with AdvertiseURL inherited from PublicURL.
+	nodes, err := e.Membership().ListNodes(ctx, "cls-fqdn")
+	if err != nil || len(nodes) != 2 {
+		t.Fatalf("expected 2 seeded FQDN nodes, got %+v err=%v", nodes, err)
+	}
+	var peerFound bool
+	for _, n := range nodes {
+		if n.NodeID == "hub2.example.com" && n.AdvertiseURL == "https://hub2.example.com" && n.NodeName == "hub2.example.com" {
+			peerFound = true
+		}
+	}
+	if !peerFound {
+		t.Fatalf("expected hub2.example.com seeded with inherited AdvertiseURL & NodeName, got %+v", nodes)
+	}
+
+	// 2. Negative ActiveConnsFn output MUST clamp to 0 and keep QualityScore <= 100.
+	q := e.QualityView()
+	if q.ActiveConns != 0 || q.QualityScore != 100 {
+		t.Fatalf("expected clamped ActiveConns=0 QualityScore=100, got %+v", q)
+	}
+
+	// 3. Invalid CDC pull plane returns HTTP 400 and empty gossip ExportLocal encodes as JSON [] (not null).
+	mux := http.NewServeMux()
+	e.RegisterRoutes(mux, nil, nil)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	resp, err := e.transport.Do(ctx, "hub1.example.com", srv.URL, http.MethodGet, "/api/internal/cluster/cdc/pull?db_id=main&plane=bogus", nil, "")
+	if err != nil || resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid CDC pull plane, got %+v err=%v", resp, err)
+	}
+	gResp, err := e.transport.Do(ctx, "hub1.example.com", srv.URL, http.MethodPost, "/api/internal/cluster/mesh/gossip", []byte("[]"), "application/json")
+	if err != nil || gResp.StatusCode != http.StatusOK || strings.TrimSpace(string(gResp.Body)) != "[]" {
+		t.Fatalf("expected non-null [] JSON from empty mesh gossip, got status=%v body=%q err=%v", gResp, string(gResp.Body), err)
+	}
+}
 
 

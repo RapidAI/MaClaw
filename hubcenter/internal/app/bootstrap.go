@@ -466,7 +466,7 @@ func Bootstrap(cfg *config.Config) (*App, error) {
 	// Attach corelib/cluster Engine when cfg.Cluster.Enabled is true (coexists
 	// cleanly with legacy cfg.HA.Enabled for zero-downtime migration).
 	var clusterBridge *clusterbridge.Bridge
-	var finalHandler http.Handler = busMux
+	var clusterMux *http.ServeMux
 	if cfg.Cluster.Enabled {
 		cCfg := cfg.Cluster
 		if cCfg.Blob.RootDir == "" {
@@ -499,23 +499,36 @@ func Bootstrap(cfg *config.Config) (*App, error) {
 		if cbErr != nil {
 			return nil, fmt.Errorf("init hubcenter cluster bridge: %w", cbErr)
 		}
-		clusterMux := http.NewServeMux()
+		clusterMux = http.NewServeMux()
 		clusterBridge.RegisterHTTPRoutes(clusterMux, func(next http.Handler) http.Handler {
 			return httpapi.RequireAdmin(adminService, next.ServeHTTP)
 		})
-		finalHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			p := r.URL.Path
-			if strings.HasPrefix(p, "/api/internal/cluster/") ||
-				strings.HasPrefix(p, "/api/admin/cluster/") ||
-				p == "/api/client/quality" ||
-				p == "/api/client/endpoints" {
-				clusterMux.ServeHTTP(w, r)
-				return
-			}
-			router.ServeHTTP(w, r)
-		})
 		clusterBridge.Start(appCtx)
 	}
+
+	// Always mount /api/admin/cluster/* management & onboarding endpoints so
+	// operators can configure or join a brand-new HubCenter machine from the UI
+	// even when cluster.enabled is still false.
+	adminClusterMux := http.NewServeMux()
+	clusterAdminHandlers := httpapi.NewClusterAdminHandlers(cfg, cfg.ConfigPath, clusterBridge)
+	clusterAdminHandlers.MountRoutes(adminClusterMux, func(next http.HandlerFunc) http.HandlerFunc {
+		return httpapi.RequireAdmin(adminService, next)
+	})
+
+	finalHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
+		if strings.HasPrefix(p, "/api/admin/cluster/") {
+			adminClusterMux.ServeHTTP(w, r)
+			return
+		}
+		if clusterMux != nil && (strings.HasPrefix(p, "/api/internal/cluster/") ||
+			p == "/api/client/quality" ||
+			p == "/api/client/endpoints") {
+			clusterMux.ServeHTTP(w, r)
+			return
+		}
+		busMux.ServeHTTP(w, r)
+	})
 
 	app.ClusterBridge = clusterBridge
 	app.Store = st

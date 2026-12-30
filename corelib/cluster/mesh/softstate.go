@@ -51,6 +51,9 @@ func NewSoftStateStore(selfNodeID string, clk wire.Clock) *SoftStateStore {
 
 // SetLocal sets or refreshes a locally-owned soft-state entry with a TTL.
 func (s *SoftStateStore) SetLocal(namespace, key string, epoch int64, payload []byte, ttl time.Duration) {
+	if namespace == "" || key == "" {
+		return
+	}
 	if ttl <= 0 {
 		ttl = 30 * time.Second
 	}
@@ -66,7 +69,7 @@ func (s *SoftStateStore) SetLocal(namespace, key string, epoch int64, payload []
 		nsMap = make(map[string]*SoftEntry)
 		s.entries[namespace] = nsMap
 	}
-	if cur := nsMap[key]; cur != nil && cur.OwnerNodeID == s.selfID && cur.Deleted && epoch <= cur.Epoch {
+	if cur := nsMap[key]; cur != nil && nowMono < cur.ExpiresMono && epoch <= cur.Epoch {
 		epoch = cur.Epoch + 1
 	}
 	nsMap[key] = &SoftEntry{
@@ -141,7 +144,7 @@ func (s *SoftStateStore) ExportLocal() []SoftEntry {
 	nowMono := s.clock.MonoMilli()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	var out []SoftEntry
+	out := make([]SoftEntry, 0)
 	for _, nsMap := range s.entries {
 		for _, e := range nsMap {
 			if e.OwnerNodeID == s.selfID && nowMono < e.ExpiresMono {
@@ -182,8 +185,11 @@ func (s *SoftStateStore) MergeRemote(remoteEntries []SoftEntry) int {
 		}
 		nsMap := s.entries[re.Namespace]
 		if nsMap == nil {
-			if re.Deleted {
-				continue
+			if totalEntries >= maxSoftEntries {
+				totalEntries -= s.sweepExpiredLocked(nowMono)
+				if totalEntries >= maxSoftEntries {
+					continue
+				}
 			}
 			nsMap = make(map[string]*SoftEntry)
 			s.entries[re.Namespace] = nsMap
@@ -201,11 +207,37 @@ func (s *SoftStateStore) MergeRemote(remoteEntries []SoftEntry) int {
 			}
 		}
 		if re.Deleted {
-			// Only clear if the key was owned by the sender (or already absent), so an old
-			// node's disconnect tombstone never wipes a newer reconnect on another node.
-			if cur != nil && cur.OwnerNodeID == re.OwnerNodeID {
-				delete(nsMap, re.Key)
-				totalEntries--
+			// Retain a short-lived tombstone both when clearing an existing entry from the sender
+			// and when the tombstone arrives before a delayed older live packet from that sender,
+			// while any live reconnect on another node (or higher epoch) supersedes immediately.
+			if cur == nil || nowMono >= cur.ExpiresMono || cur.OwnerNodeID == re.OwnerNodeID {
+				if cur == nil {
+					if totalEntries >= maxSoftEntries {
+						totalEntries -= s.sweepExpiredLocked(nowMono)
+						if totalEntries >= maxSoftEntries {
+							continue
+						}
+						nsMap = s.entries[re.Namespace]
+						if nsMap == nil {
+							nsMap = make(map[string]*SoftEntry)
+							s.entries[re.Namespace] = nsMap
+						}
+					}
+					totalEntries++
+				}
+				tombTTL := re.TTLMs
+				if tombTTL <= 0 || tombTTL > softDeleteTombstoneTTL.Milliseconds() {
+					tombTTL = softDeleteTombstoneTTL.Milliseconds()
+				}
+				nsMap[re.Key] = &SoftEntry{
+					Namespace:   re.Namespace,
+					Key:         re.Key,
+					OwnerNodeID: re.OwnerNodeID,
+					Epoch:       re.Epoch,
+					TTLMs:       tombTTL,
+					Deleted:     true,
+					ExpiresMono: nowMono + tombTTL,
+				}
 				merged++
 			}
 			continue

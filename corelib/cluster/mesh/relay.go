@@ -78,7 +78,8 @@ func NewTopicRelay(selfNodeID string, tr wire.Transport, clk wire.Clock) *TopicR
 
 // HandleRPC registers a handler for topic.
 func (r *TopicRelay) HandleRPC(topic string, fn RPCHandler) {
-	if strings.TrimSpace(topic) == "" || fn == nil {
+	topic = strings.TrimSpace(topic)
+	if topic == "" || fn == nil {
 		return
 	}
 	r.mu.Lock()
@@ -88,6 +89,10 @@ func (r *TopicRelay) HandleRPC(topic string, fn RPCHandler) {
 
 // CallNode invokes topic on peerID via Transport (inheriting V2 signing & Per-Peer CircuitBreaker).
 func (r *TopicRelay) CallNode(ctx context.Context, peerID, advertiseURL string, req RelayRequest) ([]byte, error) {
+	peerID = strings.TrimSpace(peerID)
+	if peerID == "" {
+		return nil, errors.New("relay peer_id is required")
+	}
 	if req.OriginNodeID == "" {
 		req.OriginNodeID = r.selfNodeID
 	}
@@ -109,6 +114,13 @@ func (r *TopicRelay) CallNode(ctx context.Context, peerID, advertiseURL string, 
 	if err != nil {
 		return nil, err
 	}
+	if httpResp.StatusCode != http.StatusOK {
+		msg := strings.TrimSpace(string(httpResp.Body))
+		if len(msg) > 256 {
+			msg = msg[:256]
+		}
+		return nil, fmt.Errorf("relay http status %d: %s", httpResp.StatusCode, msg)
+	}
 	var rr RelayResponse
 	if err := json.Unmarshal(httpResp.Body, &rr); err != nil {
 		return nil, fmt.Errorf("decode relay response (status %d): %w", httpResp.StatusCode, err)
@@ -120,6 +132,7 @@ func (r *TopicRelay) CallNode(ctx context.Context, peerID, advertiseURL string, 
 }
 
 func (r *TopicRelay) dispatchLocal(ctx context.Context, req RelayRequest) RelayResponse {
+	req.Topic = strings.TrimSpace(req.Topic)
 	// Idempotency deduplication with in-flight singleflight coalescing for L3 retries
 	// so concurrent retries with the same (topic, idempotency_key) never double-execute.
 	cacheKey := ""
@@ -130,8 +143,12 @@ func (r *TopicRelay) dispatchLocal(ctx context.Context, req RelayRequest) RelayR
 			nowMono := r.clock.MonoMilli()
 			r.idempMu.Lock()
 			if cached, ok := r.idempCache[cacheKey]; ok && nowMono < cached.expiresMono {
+				respCopy := cached.resp
+				if len(cached.resp.Payload) > 0 {
+					respCopy.Payload = append([]byte(nil), cached.resp.Payload...)
+				}
 				r.idempMu.Unlock()
-				return cached.resp
+				return respCopy
 			}
 			if waitCh, busy := r.idempInFlight[cacheKey]; busy {
 				r.idempMu.Unlock()
@@ -173,6 +190,10 @@ func (r *TopicRelay) dispatchLocal(ctx context.Context, req RelayRequest) RelayR
 	}
 
 	if cacheKey != "" && resp.OK {
+		stored := resp
+		if len(resp.Payload) > 0 {
+			stored.Payload = append([]byte(nil), resp.Payload...)
+		}
 		nowMono := r.clock.MonoMilli()
 		r.idempMu.Lock()
 		const maxIdempEntries = 16384
@@ -195,7 +216,7 @@ func (r *TopicRelay) dispatchLocal(ctx context.Context, req RelayRequest) RelayR
 			}
 		}
 		r.idempCache[cacheKey] = cachedIdempResult{
-			resp:        resp,
+			resp:        stored,
 			expiresMono: nowMono + r.idempTTLMs,
 		}
 		r.idempMu.Unlock()
@@ -213,6 +234,9 @@ func (r *TopicRelay) HandleHTTP(w http.ResponseWriter, req *http.Request) {
 	if err := json.NewDecoder(http.MaxBytesReader(w, req.Body, 16<<20)).Decode(&rr); err != nil {
 		http.Error(w, "invalid relay request", http.StatusBadRequest)
 		return
+	}
+	if strings.TrimSpace(rr.OriginNodeID) == "" {
+		rr.OriginNodeID = strings.TrimSpace(req.Header.Get(wire.HeaderNodeID))
 	}
 	resp := r.dispatchLocal(req.Context(), rr)
 	w.Header().Set("Content-Type", "application/json")

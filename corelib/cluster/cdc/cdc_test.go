@@ -765,3 +765,679 @@ func TestRowFilterOutTombstoneAndEmptyPageSkip(t *testing.T) {
 	}
 }
 
+func TestInstallTriggersReEnablesAfterSyncLocalOnlyToggle(t *testing.T) {
+	ctx := context.Background()
+	clk := wire.NewFakeClock(1_700_000_000_000)
+	p := openTestProvider(t, filepath.Join(t.TempDir(), "toggle_trg.db"))
+	initTestBusinessSchema(t, p.Write, false)
+
+	// 1. Start with users as SyncLWW.
+	if _, err := NewDomain(ctx, p.Write, p.Read, DomainConfig{
+		DBID: "main", NodeID: "n1", ShardID: "shard-0", Policies: testPolicies(), Clock: clk, StrictCoverage: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Switch users to SyncLocalOnly -> triggers dropped AND registry entry cleared.
+	localPolicies := testPolicies()
+	for i := range localPolicies {
+		if localPolicies[i].Table == "users" {
+			localPolicies[i].Mode = SyncLocalOnly
+		}
+	}
+	if _, err := NewDomain(ctx, p.Write, p.Read, DomainConfig{
+		DBID: "main", NodeID: "n1", ShardID: "shard-0", Policies: localPolicies, Clock: clk, StrictCoverage: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Switch users BACK to SyncLWW -> triggers MUST be reinstalled and capture new writes!
+	d3, err := NewDomain(ctx, p.Write, p.Read, DomainConfig{
+		DBID: "main", NodeID: "n1", ShardID: "shard-0", Policies: testPolicies(), Clock: clk, StrictCoverage: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Write.Exec(`INSERT INTO users (id, tenant_id, email, display_name) VALUES ('u-reenabled', 't1', 're@x.com', 'Re')`); err != nil {
+		t.Fatal(err)
+	}
+	n, err := d3.PromoteDirty(ctx)
+	if err != nil || n != 1 {
+		t.Fatalf("expected reinstalled trigger to capture insert after SyncLocalOnly toggle, got n=%d err=%v", n, err)
+	}
+}
+
+func TestReadPullBatchLargeTxGroupNotSplitAndLiveLWWHLC(t *testing.T) {
+	ctx := context.Background()
+	clk := wire.NewFakeClock(1_700_000_000_000)
+	p := openTestProvider(t, filepath.Join(t.TempDir(), "txgrp.db"))
+	initTestBusinessSchema(t, p.Write, false)
+	d, err := NewDomain(ctx, p.Write, p.Read, DomainConfig{
+		DBID: "main", NodeID: "n1", ShardID: "shard-0", Policies: testPolicies(), Clock: clk, StrictCoverage: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Insert 12 users and promote them in ONE PromoteDirty call -> all 12 share one tx_group_id.
+	for i := 0; i < 12; i++ {
+		if _, err := p.Write.Exec(`INSERT INTO users (id, tenant_id, email, display_name) VALUES (?, 't1', ?, ?)`,
+			fmt.Sprintf("txu-%02d", i), fmt.Sprintf("txu%02d@x.com", i), "V1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, err := d.PromoteDirty(ctx); err != nil || n != 12 {
+		t.Fatalf("expected 12 promoted, got %d err=%v", n, err)
+	}
+
+	// 2. Apply a remote update from n3 to txu-00 at T+500ms (updates live row + cluster_row_clocks
+	// WITHOUT adding a new cluster_change_log entry on n1).
+	clk.Advance(500 * time.Millisecond)
+	n3HLC := wire.HLC{WallMs: clk.NowMilli(), Logical: 3, NodeID: "n3"}
+	remoteBatch := &wire.BatchWireFrame{
+		SourceNodeID: "n3",
+		Frames: []wire.RowFrame{{
+			DBID: "main", Plane: "global", ShardID: "shard-0", Table: "users",
+			SyncKey: "'txu-00'", Op: wire.OpUpsert, HLC: n3HLC,
+			Columns: []wire.ColumnValue{
+				{Name: "id", Tag: wire.TagText, Text: "txu-00"},
+				{Name: "tenant_id", Tag: wire.TagText, Text: "t1"},
+				{Name: "email", Tag: wire.TagText, Text: "txu00@x.com"},
+				{Name: "display_name", Tag: wire.TagText, Text: "FromN3"},
+			},
+		}},
+	}
+	if res, err := d.ApplyBatch(ctx, remoteBatch, P2IncrementalApply); err != nil || res.Applied != 1 {
+		t.Fatalf("apply n3 update: res=%+v err=%v", res, err)
+	}
+
+	// 3. Pull with limit=5 (< 12): ReadPullBatch MUST extend to include all 12 rows of the single
+	// tx_group_id (never splitting mid-tx) and HasMore must be false.
+	batch, err := d.ReadPullBatch(ctx, PlaneGlobal, "shard-0", 0, 5)
+	if err != nil {
+		t.Fatalf("ReadPullBatch: %v", err)
+	}
+	if len(batch.Frames) != 12 || batch.HasMore {
+		t.Fatalf("expected full atomic tx_group_id (12 frames, HasMore=false), got len=%d HasMore=%v", len(batch.Frames), batch.HasMore)
+	}
+	// Verify hydrated txu-00 carries live content 'FromN3' AND live clock n3HLC (not stale seq=1 HLC)!
+	found := false
+	for _, fr := range batch.Frames {
+		if fr.SyncKey == "'txu-00'" {
+			found = true
+			if fr.HLC != n3HLC {
+				t.Fatalf("expected hydrated txu-00 HLC=%s to match live cluster_row_clocks, got %s", n3HLC, fr.HLC)
+			}
+			for _, c := range fr.Columns {
+				if c.Name == "display_name" && c.Text != "FromN3" {
+					t.Fatalf("expected hydrated display_name=FromN3, got %q", c.Text)
+				}
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("txu-00 not found in pulled batch")
+	}
+}
+
+func TestCausalDirtyVsApplyPreservesNewerLocalWrite(t *testing.T) {
+	ctx := context.Background()
+	clk := wire.NewFakeClock(1_700_000_000_000)
+	p := openTestProvider(t, filepath.Join(t.TempDir(), "dirtyguard.db"))
+	initTestBusinessSchema(t, p.Write, false)
+	d, err := NewDomain(ctx, p.Write, p.Read, DomainConfig{
+		DBID: "main", NodeID: "n1", ShardID: "shard-0", Policies: testPolicies(), Clock: clk, StrictCoverage: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// T=0: initial insert and promotion.
+	if _, err := p.Write.Exec(`INSERT INTO users (id, tenant_id, email, display_name) VALUES ('u-guard', 't1', 'g@x.com', 'Init')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.PromoteDirty(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// T=200ms: local write updates u-guard to 'LocalNew' (unpromoted, sitting in cluster_dirty_log).
+	clk.Advance(200 * time.Millisecond)
+	if _, err := p.Write.Exec(`UPDATE users SET display_name = 'LocalNew' WHERE id = 'u-guard'`); err != nil {
+		t.Fatal(err)
+	}
+
+	// Delayed remote frame from n2 with OLDER timestamp T=150ms arrives via ApplyBatch BEFORE PromoteDirty!
+	olderRemote := &wire.BatchWireFrame{
+		SourceNodeID: "n2",
+		Frames: []wire.RowFrame{{
+			DBID: "main", Plane: "global", ShardID: "shard-0", Table: "users",
+			SyncKey: "'u-guard'", Op: wire.OpUpsert,
+			HLC: wire.HLC{WallMs: 1_700_000_000_150, Logical: 0, NodeID: "n2"},
+			Columns: []wire.ColumnValue{
+				{Name: "id", Tag: wire.TagText, Text: "u-guard"},
+				{Name: "tenant_id", Tag: wire.TagText, Text: "t1"},
+				{Name: "email", Tag: wire.TagText, Text: "g@x.com"},
+				{Name: "display_name", Tag: wire.TagText, Text: "RemoteOlder"},
+			},
+		}},
+	}
+	res, err := d.ApplyBatch(ctx, olderRemote, P2IncrementalApply)
+	if err != nil {
+		t.Fatalf("ApplyBatch older remote: %v", err)
+	}
+	if res.Applied != 0 || res.Skipped != 1 {
+		t.Fatalf("expected older remote frame skipped to protect unpromoted local write, got %+v", res)
+	}
+	var name string
+	if err := p.Read.QueryRow(`SELECT display_name FROM users WHERE id = 'u-guard'`).Scan(&name); err != nil || name != "LocalNew" {
+		t.Fatalf("newer unpromoted local write was clobbered! got %q err=%v", name, err)
+	}
+
+	// A genuinely NEWER remote frame at T=300ms still wins cleanly.
+	newerRemote := &wire.BatchWireFrame{
+		SourceNodeID: "n2",
+		Frames: []wire.RowFrame{{
+			DBID: "main", Plane: "global", ShardID: "shard-0", Table: "users",
+			SyncKey: "'u-guard'", Op: wire.OpUpsert,
+			HLC: wire.HLC{WallMs: 1_700_000_000_300, Logical: 0, NodeID: "n2"},
+			Columns: []wire.ColumnValue{
+				{Name: "id", Tag: wire.TagText, Text: "u-guard"},
+				{Name: "tenant_id", Tag: wire.TagText, Text: "t1"},
+				{Name: "email", Tag: wire.TagText, Text: "g@x.com"},
+				{Name: "display_name", Tag: wire.TagText, Text: "RemoteNewer"},
+			},
+		}},
+	}
+	res2, err := d.ApplyBatch(ctx, newerRemote, P2IncrementalApply)
+	if err != nil || res2.Applied != 1 {
+		t.Fatalf("expected newer remote frame applied, got res=%+v err=%v", res2, err)
+	}
+	if err := p.Read.QueryRow(`SELECT display_name FROM users WHERE id = 'u-guard'`).Scan(&name); err != nil || name != "RemoteNewer" {
+		t.Fatalf("expected RemoteNewer, got %q err=%v", name, err)
+	}
+}
+
+func TestPruneChangeLogReleasesNeverAckedPeerAfterLagGrace(t *testing.T) {
+	ctx := context.Background()
+	clk := wire.NewFakeClock(1_700_000_000_000)
+	p := openTestProvider(t, filepath.Join(t.TempDir(), "prune_grace.db"))
+	initTestBusinessSchema(t, p.Write, false)
+	d, err := NewDomain(ctx, p.Write, p.Read, DomainConfig{
+		DBID: "main", NodeID: "n1", ShardID: "shard-0", Policies: testPolicies(), Clock: clk, StrictCoverage: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for i := 0; i < 10; i++ {
+		if _, err := p.Write.Exec(`INSERT INTO users (id, tenant_id, email, display_name) VALUES (?, 't1', ?, ?)`,
+			fmt.Sprintf("pg-%d", i), fmt.Sprintf("pg%d@x.com", i), "V1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := d.PromoteDirty(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// Within lagGrace (10m), never-acked peer "n-ghost" conservatively holds retention (deletedOps == 0).
+	graceMs := int64((10 * time.Minute) / time.Millisecond)
+	del1, _, err := d.PruneChangeLog(ctx, PlaneGlobal, "shard-0", []string{"n-ghost"}, 3, graceMs, DefaultTombstoneRetentionMs)
+	if err != nil {
+		t.Fatalf("PruneChangeLog within grace: %v", err)
+	}
+	if del1 != 0 {
+		t.Fatalf("expected 0 deleted ops while never-acked peer is within lag grace, got %d", del1)
+	}
+
+	// After lagGrace elapses (11m), n-ghost must stop pinning cluster_change_log so tail trims to retainedWindow=3!
+	clk.Advance(11 * time.Minute)
+	del2, _, err := d.PruneChangeLog(ctx, PlaneGlobal, "shard-0", []string{"n-ghost"}, 3, graceMs, DefaultTombstoneRetentionMs)
+	if err != nil {
+		t.Fatalf("PruneChangeLog past grace: %v", err)
+	}
+	if del2 != 7 {
+		t.Fatalf("expected 7 deleted ops after lagGrace elapsed for never-acked peer, got %d", del2)
+	}
+}
+
+func TestReplayPendingFKSortsParentsFirstAndRespectsCancel(t *testing.T) {
+	ctx := context.Background()
+	clk := wire.NewFakeClock(1_700_000_000_000)
+	p := openTestProvider(t, filepath.Join(t.TempDir(), "fk_order.db"))
+	initTestBusinessSchema(t, p.Write, false)
+	d, err := NewDomain(ctx, p.Write, p.Read, DomainConfig{
+		DBID: "main", NodeID: "n1", ShardID: "shard-0", Policies: testPolicies(), Clock: clk, StrictCoverage: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	childFrame := wire.RowFrame{
+		DBID: "main", Plane: "shard", ShardID: "shard-0", Table: "workflow_runs",
+		SyncKey: "'run-1'", Op: wire.OpUpsert,
+		HLC: wire.HLC{WallMs: clk.NowMilli(), Logical: 1, NodeID: "n2"},
+		Columns: []wire.ColumnValue{
+			{Name: "id", Tag: wire.TagText, Text: "run-1"},
+			{Name: "def_id", Tag: wire.TagText, Text: "def-1"},
+			{Name: "status", Tag: wire.TagText, Text: "running"},
+		},
+	}
+	parentFrame := wire.RowFrame{
+		DBID: "main", Plane: "shard", ShardID: "shard-0", Table: "workflow_defs",
+		SyncKey: "'def-1'", Op: wire.OpUpsert,
+		HLC: wire.HLC{WallMs: clk.NowMilli(), Logical: 2, NodeID: "n2"},
+		Columns: []wire.ColumnValue{
+			{Name: "id", Tag: wire.TagText, Text: "def-1"},
+			{Name: "name", Tag: wire.TagText, Text: "Deploy"},
+		},
+	}
+
+	// Enqueue child BEFORE parent (child.id < parent.id).
+	if err := d.enqueuePendingFK(ctx, &childFrame, "fk_missing", clk.NowMilli()); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.enqueuePendingFK(ctx, &parentFrame, "fk_missing", clk.NowMilli()); err != nil {
+		t.Fatal(err)
+	}
+
+	// Canceled ctx must abort without incrementing retry_count on queued items.
+	canceledCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, _, err := d.ReplayPendingFK(canceledCtx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled from ReplayPendingFK, got %v", err)
+	}
+	var retries int
+	if err := p.Read.QueryRow(`SELECT MAX(retry_count) FROM cluster_pending_fk_queue`).Scan(&retries); err != nil || retries != 0 {
+		t.Fatalf("canceled ReplayPendingFK must not burn retry_count, got %d err=%v", retries, err)
+	}
+
+	// One active ReplayPendingFK pass must sort parent before child and resolve BOTH rows in a single pass!
+	replayed, remaining, err := d.ReplayPendingFK(ctx)
+	if err != nil || replayed != 2 || remaining != 0 {
+		t.Fatalf("expected single-pass FK resolution (replayed=2, remaining=0), got replayed=%d remaining=%d err=%v", replayed, remaining, err)
+	}
+}
+
+type countingOffloader struct {
+	inner    *testOffloader
+	putCalls int
+	getCalls int
+}
+
+func (c *countingOffloader) PutOffload(ns string, data []byte) ([32]byte, error) {
+	c.putCalls++
+	return c.inner.PutOffload(ns, data)
+}
+
+func (c *countingOffloader) GetOffload(ns string, hash [32]byte) ([]byte, error) {
+	c.getCalls++
+	return c.inner.GetOffload(ns, hash)
+}
+
+func TestQuorumSyncAtomicCommitAndRejectsFKAndLocalOnly(t *testing.T) {
+	ctx := context.Background()
+	clk := wire.NewFakeClock(1_700_000_000_000)
+	p := openTestProvider(t, filepath.Join(t.TempDir(), "quorum_atomic.db"))
+	initTestBusinessSchema(t, p.Write, false)
+	drv, err := blob.NewLocalFSDriver(filepath.Join(t.TempDir(), "blobs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	off := &countingOffloader{inner: &testOffloader{drv: drv}}
+	d, err := NewDomain(ctx, p.Write, p.Read, DomainConfig{
+		DBID:             "main",
+		NodeID:           "n1",
+		ShardID:          "shard-0",
+		Policies:         testPolicies(),
+		Clock:            clk,
+		Offloader:        off,
+		OffloadThreshold: 64,
+		StrictCoverage:   true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	hookFired := 0
+	d.OnTableApplied("users", func(_ AppliedEvent) { hookFired++ })
+
+	// 1. SyncLocalOnly table MUST be rejected before touching replicateQuorumFn.
+	quorumCalled := false
+	localErr := d.PrepareAndCommitQuorumSync(ctx, wire.RowFrame{
+		Table: "local_cache", SyncKey: "'k1'", Op: wire.OpUpsert,
+		Columns: []wire.ColumnValue{{Name: "k", Tag: wire.TagText, Text: "k1"}, {Name: "v", Tag: wire.TagText, Text: "v1"}},
+	}, func(_ context.Context, _ *wire.BatchWireFrame) error {
+		quorumCalled = true
+		return nil
+	})
+	if localErr == nil || quorumCalled {
+		t.Fatalf("expected SyncLocalOnly rejection before quorum call, err=%v called=%v", localErr, quorumCalled)
+	}
+
+	// 2. Large-column QuorumSync commits row + cluster_change_log atomically, fires hook,
+	//    persists HLC watermark, and does NOT redundantly re-read the freshly offloaded blob!
+	bigName := strings.Repeat("Q", 128)
+	if err := d.PrepareAndCommitQuorumSync(ctx, wire.RowFrame{
+		Table: "users", SyncKey: "'u-qbig'", Op: wire.OpUpsert,
+		Columns: []wire.ColumnValue{
+			{Name: "id", Tag: wire.TagText, Text: "u-qbig"},
+			{Name: "tenant_id", Tag: wire.TagText, Text: "t1"},
+			{Name: "email", Tag: wire.TagText, Text: "qbig@example.com"},
+			{Name: "display_name", Tag: wire.TagText, Text: bigName},
+		},
+	}, func(_ context.Context, batch *wire.BatchWireFrame) error {
+		// Wire batch sent to peers must carry the offloaded TagBlobRef.
+		foundRef := false
+		for _, c := range batch.Frames[0].Columns {
+			if c.Name == "display_name" && c.Tag == wire.TagBlobRef {
+				foundRef = true
+			}
+		}
+		if !foundRef {
+			t.Errorf("expected offloaded TagBlobRef on wire batch")
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("QuorumSync large column failed: %v", err)
+	}
+	if off.putCalls != 1 || off.getCalls != 0 {
+		t.Fatalf("expected 1 PutOffload and 0 redundant GetOffload on originator, got put=%d get=%d", off.putCalls, off.getCalls)
+	}
+	if hookFired != 1 {
+		t.Fatalf("expected OnTableApplied hook once, got %d", hookFired)
+	}
+	var gotName string
+	if err := p.Read.QueryRow(`SELECT display_name FROM users WHERE id = 'u-qbig'`).Scan(&gotName); err != nil || gotName != bigName {
+		t.Fatalf("expected hydrated display_name in local users table, got len=%d err=%v", len(gotName), err)
+	}
+	var logCnt int
+	if err := p.Read.QueryRow(`SELECT COUNT(*) FROM cluster_change_log WHERE table_name = 'users' AND sync_key_text = '''u-qbig'''`).Scan(&logCnt); err != nil || logCnt != 1 {
+		t.Fatalf("expected 1 atomic cluster_change_log entry, got %d err=%v", logCnt, err)
+	}
+
+	// 3. Local FK violation MUST reject QuorumSync cleanly with ZERO change_log & ZERO pending_fk rows.
+	fkErr := d.PrepareAndCommitQuorumSync(ctx, wire.RowFrame{
+		Table: "workflow_runs", SyncKey: "'run-orphan'", Op: wire.OpUpsert,
+		Columns: []wire.ColumnValue{
+			{Name: "id", Tag: wire.TagText, Text: "run-orphan"},
+			{Name: "def_id", Tag: wire.TagText, Text: "missing-def"},
+			{Name: "status", Tag: wire.TagText, Text: "pending"},
+		},
+	}, func(_ context.Context, _ *wire.BatchWireFrame) error { return nil })
+	if fkErr == nil {
+		t.Fatalf("expected FK violation error on QuorumSync orphan child")
+	}
+	var fkLogCnt, fkQueueCnt int
+	_ = p.Read.QueryRow(`SELECT COUNT(*) FROM cluster_change_log WHERE table_name = 'workflow_runs'`).Scan(&fkLogCnt)
+	_ = p.Read.QueryRow(`SELECT COUNT(*) FROM cluster_pending_fk_queue WHERE table_name = 'workflow_runs'`).Scan(&fkQueueCnt)
+	if fkLogCnt != 0 || fkQueueCnt != 0 {
+		t.Fatalf("rejected QuorumSync FK must write 0 change_log and 0 pending_fk rows, got log=%d queue=%d", fkLogCnt, fkQueueCnt)
+	}
+}
+
+func TestApplyRowByRowFallbackPersistsHLCAndRestoresApplyGuard(t *testing.T) {
+	ctx := context.Background()
+	clk := wire.NewFakeClock(1_700_000_000_000)
+	p := openTestProvider(t, filepath.Join(t.TempDir(), "fallback_hlc.db"))
+	initTestBusinessSchema(t, p.Write, false)
+	d, err := NewDomain(ctx, p.Write, p.Read, DomainConfig{
+		DBID: "main", NodeID: "n1", ShardID: "shard-0", Policies: testPolicies(), Clock: clk, StrictCoverage: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	remoteWall := clk.NowMilli() + 5000
+	batch := &wire.BatchWireFrame{
+		SourceNodeID: "n2",
+		Frames: []wire.RowFrame{
+			{
+				DBID: "main", Plane: "global", ShardID: "shard-0", Table: "users",
+				SyncKey: "'u-fb'", Op: wire.OpUpsert,
+				HLC: wire.HLC{WallMs: remoteWall, Logical: 3, NodeID: "n2"},
+				Columns: []wire.ColumnValue{
+					{Name: "id", Tag: wire.TagText, Text: "u-fb"},
+					{Name: "tenant_id", Tag: wire.TagText, Text: "t1"},
+					{Name: "email", Tag: wire.TagText, Text: "fb@example.com"},
+					{Name: "display_name", Tag: wire.TagText, Text: "FallbackOK"},
+				},
+			},
+			{
+				DBID: "main", Plane: "shard", ShardID: "shard-0", Table: "workflow_runs",
+				SyncKey: "'run-fb-orphan'", Op: wire.OpUpsert,
+				HLC: wire.HLC{WallMs: remoteWall, Logical: 4, NodeID: "n2"},
+				Columns: []wire.ColumnValue{
+					{Name: "id", Tag: wire.TagText, Text: "run-fb-orphan"},
+					{Name: "def_id", Tag: wire.TagText, Text: "no-such-def"},
+					{Name: "status", Tag: wire.TagText, Text: "running"},
+				},
+			},
+		},
+	}
+
+	res, err := d.ApplyBatch(ctx, batch, P2IncrementalApply)
+	if err != nil {
+		t.Fatalf("ApplyBatch fallback failed: %v", err)
+	}
+	if res.Applied != 1 || res.DeferredFK != 1 {
+		t.Fatalf("expected Applied=1 DeferredFK=1 via row-by-row fallback, got %+v", res)
+	}
+	var guard int
+	if err := p.Read.QueryRow(`SELECT applying FROM cluster_apply_guard WHERE id = 1`).Scan(&guard); err != nil || guard != 0 {
+		t.Fatalf("expected cluster_apply_guard=0 after fallback, got %d err=%v", guard, err)
+	}
+	var persistedWall int64
+	if err := p.Read.QueryRow(`SELECT int_val FROM cluster_local_meta WHERE key = ?`, metaKeyLastHLCWall).Scan(&persistedWall); err != nil || persistedWall < remoteWall {
+		t.Fatalf("expected persisted HLC wall >= %d after fallback, got %d err=%v", remoteWall, persistedWall, err)
+	}
+}
+
+func TestPruneAndMinUnackedSeqImmuneToCrossPlaneSeqGaps(t *testing.T) {
+	ctx := context.Background()
+	clk := wire.NewFakeClock(1_700_000_000_000)
+	p := openTestProvider(t, filepath.Join(t.TempDir(), "cross_plane_prune.db"))
+	initTestBusinessSchema(t, p.Write, false)
+	d, err := NewDomain(ctx, p.Write, p.Read, DomainConfig{
+		DBID: "main", NodeID: "n1", ShardID: "shard-0", Policies: testPolicies(), Clock: clk, StrictCoverage: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Create 3 PlaneGlobal writes (users), then 50 PlaneShard writes (workflow_defs),
+	//    then 1 more PlaneGlobal write so PlaneGlobal's maxSeq jumps far beyond its own row count.
+	for i := 1; i <= 3; i++ {
+		if _, err := p.Write.Exec(fmt.Sprintf(`INSERT INTO users (id, tenant_id, email, display_name) VALUES ('ug-%d', 't1', 'ug%d@x.com', 'U%d')`, i, i, i)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.PromoteDirty(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 1; i <= 50; i++ {
+		if _, err := p.Write.Exec(fmt.Sprintf(`INSERT INTO workflow_defs (id, name) VALUES ('wd-%d', 'Def%d')`, i, i)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.PromoteDirty(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := p.Write.Exec(`INSERT INTO users (id, tenant_id, email, display_name) VALUES ('ug-4', 't1', 'ug4@x.com', 'U4')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.PromoteDirty(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. PlaneGlobal has only 4 rows total -> retainedWindow=5 MUST delete 0 rows!
+	del0, _, err := d.PruneChangeLog(ctx, PlaneGlobal, "shard-0", nil, 5, 0, DefaultTombstoneRetentionMs)
+	if err != nil {
+		t.Fatalf("PruneChangeLog(window=5): %v", err)
+	}
+	if del0 != 0 {
+		t.Fatalf("cross-plane seq gap caused over-pruning: expected 0 deleted global ops, got %d", del0)
+	}
+
+	// 3. MinUnackedSeq(PlaneGlobal, fallbackWindow=5) MUST return 0 (retain all 4 global rows for Drain)!
+	if floor := d.MinUnackedSeq(ctx, PlaneGlobal, "shard-0", nil, 5); floor != 0 {
+		t.Fatalf("expected MinUnackedSeq=0 when global plane has <=5 ops, got %d", floor)
+	}
+
+	// 4. With retainedWindow=3, PruneChangeLog MUST delete exactly 1 oldest global op (leaving 3 newest).
+	del1, _, err := d.PruneChangeLog(ctx, PlaneGlobal, "shard-0", nil, 3, 0, DefaultTombstoneRetentionMs)
+	if err != nil {
+		t.Fatalf("PruneChangeLog(window=3): %v", err)
+	}
+	if del1 != 1 {
+		t.Fatalf("expected exactly 1 pruned global op with retainedWindow=3, got %d", del1)
+	}
+	var remainingGlobal int
+	if err := p.Read.QueryRow(`SELECT COUNT(*) FROM cluster_change_log WHERE plane = 'global'`).Scan(&remainingGlobal); err != nil || remainingGlobal != 3 {
+		t.Fatalf("expected 3 remaining global ops, got %d err=%v", remainingGlobal, err)
+	}
+}
+
+func TestRowFilterNullTransitionEmitsTombstoneAndPolicyValidation(t *testing.T) {
+	ctx := context.Background()
+	clk := wire.NewFakeClock(1_700_000_000_000)
+	p := openTestProvider(t, filepath.Join(t.TempDir(), "filter_null.db"))
+	if _, err := p.Write.Exec(`CREATE TABLE filtered_items (id TEXT PRIMARY KEY, scope TEXT)`); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Policy validation: SyncKeyCol in SkipColumns and SyncDelta with empty DeltaColumns must fail fast.
+	if _, err := InspectTableSchema(ctx, p.Write, TableSyncPolicy{
+		Table: "filtered_items", Plane: PlaneGlobal, Mode: SyncLWW,
+		SyncKeyCols: []string{"id"}, SkipColumns: []string{"id"},
+	}); err == nil {
+		t.Fatalf("expected error when SyncKeyCol is also in SkipColumns")
+	}
+	if _, err := InspectTableSchema(ctx, p.Write, TableSyncPolicy{
+		Table: "filtered_items", Plane: PlaneGlobal, Mode: SyncLWW,
+		SyncKeyCols: []string{"id"}, IgnoreColumns: []string{"id"},
+	}); err == nil {
+		t.Fatalf("expected error when SyncKeyCol is also in IgnoreColumns")
+	}
+	if _, err := InspectTableSchema(ctx, p.Write, TableSyncPolicy{
+		Table: "filtered_items", Plane: PlaneShard, Mode: SyncDelta,
+	}); err == nil {
+		t.Fatalf("expected error when SyncDelta has no DeltaColumns")
+	}
+	if _, err := InspectTableSchema(ctx, p.Write, TableSyncPolicy{
+		Table: "filtered_items", Plane: PlaneShard, Mode: SyncDelta,
+		DeltaColumns: []string{"scope"}, SkipColumns: []string{"scope"},
+	}); err == nil {
+		t.Fatalf("expected error when DeltaColumn is also in SkipColumns")
+	}
+
+	d, err := NewDomain(ctx, p.Write, p.Read, DomainConfig{
+		DBID: "main", NodeID: "n1", ShardID: "shard-0", Clock: clk, StrictCoverage: true,
+		Policies: []TableSyncPolicy{{
+			Table: "filtered_items", Plane: PlaneGlobal, Mode: SyncLWW,
+			RowFilterSQL: `new.scope = 'shared'`,
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Idle PromoteDirty fast-path returns (0, nil).
+	if n, err := d.PromoteDirty(ctx); err != nil || n != 0 {
+		t.Fatalf("idle PromoteDirty expected (0, nil), got (%d, %v)", n, err)
+	}
+
+	// 3. Insert matching row, promote, verify ReadPullBatch & TableMerkleChecksum handle lowercase new.,
+	//    then UPDATE scope -> NULL (SQL 3-valued logic edge case).
+	if _, err := p.Write.Exec(`INSERT INTO filtered_items (id, scope) VALUES ('item-1', 'shared')`); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := d.PromoteDirty(ctx); err != nil || n != 1 {
+		t.Fatalf("expected 1 promoted upsert, got %d err=%v", n, err)
+	}
+	upBatch, err := d.ReadPullBatch(ctx, PlaneGlobal, "shard-0", 0, 50)
+	if err != nil || len(upBatch.Frames) != 1 || upBatch.Frames[0].Op != wire.OpUpsert {
+		t.Fatalf("ReadPullBatch with lowercase new. filter failed: %+v err=%v", upBatch, err)
+	}
+	if _, cnt, err := d.TableMerkleChecksum(ctx, "filtered_items"); err != nil || cnt != 1 {
+		t.Fatalf("TableMerkleChecksum with lowercase new. filter failed: cnt=%d err=%v", cnt, err)
+	}
+	if _, err := p.Write.Exec(`UPDATE filtered_items SET scope = NULL WHERE id = 'item-1'`); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := d.PromoteDirty(ctx); err != nil || n != 1 {
+		t.Fatalf("expected NULL filter transition to emit 1 tombstone, got %d err=%v", n, err)
+	}
+	batch, err := d.ReadPullBatch(ctx, PlaneGlobal, "shard-0", 0, 50)
+	if err != nil || len(batch.Frames) != 1 || batch.Frames[0].Op != wire.OpDelete {
+		t.Fatalf("expected coalesced OpDelete tombstone after NULL transition, got %+v err=%v", batch, err)
+	}
+
+	// 4. Verify idx_cpfk_table_key exists on cluster_pending_fk_queue.
+	var idxName string
+	if err := p.Read.QueryRow(`SELECT name FROM sqlite_master WHERE type='index' AND name='idx_cpfk_table_key'`).Scan(&idxName); err != nil || idxName != "idx_cpfk_table_key" {
+		t.Fatalf("expected idx_cpfk_table_key index, got %q err=%v", idxName, err)
+	}
+}
+
+func TestPruneChangeLogHorizonMatchesDeletedBatchMax(t *testing.T) {
+	ctx := context.Background()
+	baseWall := int64(1_700_000_000_000)
+	clk := wire.NewFakeClock(baseWall)
+	p := openTestProvider(t, filepath.Join(t.TempDir(), "tomb-horizon.db"))
+	initTestBusinessSchema(t, p.Write, false)
+	d, err := NewDomain(ctx, p.Write, p.Read, DomainConfig{
+		DBID: "main", NodeID: "n1", ShardID: "shard-0", Policies: testPolicies(), Clock: clk, StrictCoverage: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Insert a tombstone at T=baseWall, then advance clock well past retention (e.g. +10d with 1d retention).
+	// The deleted tombstone's deleted_at_ms is baseWall, while tombCutoff is baseWall + 9d.
+	// PruneChangeLog must advance tombstone_horizon_ms to baseWall (the actual deleted max), NOT tombCutoff!
+	if _, err := p.Write.Exec(`INSERT INTO users (id, tenant_id, email, display_name) VALUES ('u-del', 't1', 'd@x.com', 'D')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.PromoteDirty(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Write.Exec(`DELETE FROM users WHERE id = 'u-del'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.PromoteDirty(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	retentionMs := int64(24 * time.Hour / time.Millisecond)
+	clk.Advance(10 * 24 * time.Hour)
+	_, deletedTombs, err := d.PruneChangeLog(ctx, PlaneGlobal, "shard-0", nil, 100, 0, retentionMs)
+	if err != nil {
+		t.Fatalf("PruneChangeLog: %v", err)
+	}
+	if deletedTombs != 1 {
+		t.Fatalf("expected 1 deleted tombstone, got %d", deletedTombs)
+	}
+	horizon, err := GetTombstoneHorizonMs(ctx, p.Read)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if horizon != baseWall {
+		t.Fatalf("expected tombstone_horizon_ms=%d (actual deleted max), got %d", baseWall, horizon)
+	}
+	// A peer that synced at baseWall+1h (after the deleted tombstone, before tombCutoff) MUST NOT be flagged stale!
+	stale, _, err := d.CheckStalePeerBeyondHorizon(ctx, baseWall+int64(time.Hour/time.Millisecond))
+	if err != nil || stale {
+		t.Fatalf("expected peer synced after deleted tombstone not to be stale, got stale=%v err=%v", stale, err)
+	}
+
+	// LoadPersistedHLC must propagate DB/context errors instead of returning (0, 0, nil).
+	canceledCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, _, err := LoadPersistedHLC(canceledCtx, p.Read); err == nil {
+		t.Fatalf("expected LoadPersistedHLC to propagate canceled context error")
+	}
+}
+
+
+
+

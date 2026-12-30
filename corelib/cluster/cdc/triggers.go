@@ -93,10 +93,28 @@ func InspectTableSchema(ctx context.Context, db *sql.DB, policy TableSyncPolicy)
 	for _, c := range policy.SkipColumns {
 		skipSet[c] = true
 	}
+	ignoreSet := make(map[string]bool, len(policy.IgnoreColumns))
+	for _, c := range policy.IgnoreColumns {
+		ignoreSet[c] = true
+	}
+	for _, k := range syncKeyCols {
+		if skipSet[k] {
+			return nil, fmt.Errorf("table %q SyncKeyCol %q cannot also be in SkipColumns", policy.Table, k)
+		}
+		if ignoreSet[k] {
+			return nil, fmt.Errorf("table %q SyncKeyCol %q cannot also be in IgnoreColumns", policy.Table, k)
+		}
+	}
+	if policy.Mode == SyncDelta && len(policy.DeltaColumns) == 0 {
+		return nil, fmt.Errorf("table %q SyncDelta policy requires at least one DeltaColumn", policy.Table)
+	}
 	deltaSet := make(map[string]bool, len(policy.DeltaColumns))
 	for _, c := range policy.DeltaColumns {
 		if _, ok := colSet[c]; !ok {
 			return nil, fmt.Errorf("table %q DeltaColumn %q does not exist", policy.Table, c)
+		}
+		if skipSet[c] {
+			return nil, fmt.Errorf("table %q DeltaColumn %q cannot also be in SkipColumns", policy.Table, c)
 		}
 		deltaSet[c] = true
 	}
@@ -221,8 +239,12 @@ func InstallTriggers(ctx context.Context, db *sql.DB, metas map[string]*TableMet
 	for _, name := range names {
 		meta := metas[name]
 		if meta.Policy.Mode == SyncLocalOnly {
-			// Ensure any previously installed triggers are removed if policy switched to LocalOnly.
+			// Ensure any previously installed triggers and registry hash are removed if policy switched to LocalOnly,
+			// so a subsequent switch back to a replicated mode will cleanly reinstall triggers.
 			if err := dropTableTriggersTx(ctx, tx, name); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `DELETE FROM cluster_trigger_registry WHERE table_name = ?`, name); err != nil {
 				return err
 			}
 			continue
@@ -293,7 +315,7 @@ func buildTriggerSQL(meta *TableMeta) []string {
 	whenOld := guard
 	if strings.TrimSpace(meta.Policy.RowFilterSQL) != "" {
 		fNew := strings.TrimSpace(meta.Policy.RowFilterSQL)
-		fOld := strings.ReplaceAll(fNew, "NEW.", "OLD.")
+		fOld := rowFilterNewPrefixRe.ReplaceAllString(fNew, "OLD.")
 		whenNew = guard + " AND (" + fNew + ")"
 		whenOld = guard + " AND (" + fOld + ")"
 	}
@@ -348,12 +370,12 @@ func buildTriggerSQL(meta *TableMeta) []string {
 		))
 
 		// If RowFilterSQL is configured and an UPDATE moves a row from matching (OLD) to
-		// non-matching (NEW), emit a tombstone so peers remove the filtered-out row.
+		// non-matching (NEW, including SQL NULL), emit a tombstone so peers remove the filtered-out row.
 		if fNew := strings.TrimSpace(meta.Policy.RowFilterSQL); fNew != "" {
-			fOld := strings.ReplaceAll(fNew, "NEW.", "OLD.")
+			fOld := rowFilterNewPrefixRe.ReplaceAllString(fNew, "OLD.")
 			filterOutTrg := fmt.Sprintf(`trg_c_%s_upd_filterout`, sanitizeIdent(tbl))
 			stmts = append(stmts, fmt.Sprintf(
-				`CREATE TRIGGER "%s" AFTER UPDATE ON "%s" FOR EACH ROW WHEN %s AND (%s) AND NOT (%s) BEGIN `+
+				`CREATE TRIGGER "%s" AFTER UPDATE ON "%s" FOR EACH ROW WHEN %s AND (%s) AND NOT COALESCE((%s), 0) BEGIN `+
 					`INSERT INTO cluster_dirty_log (table_name, sync_key_text, op_kind) VALUES ('%s', %s, %d); END`,
 				filterOutTrg, escapedTbl, guard, fOld, fNew, escapedTblLit, oldKey, wire.OpDelete,
 			))
@@ -421,10 +443,10 @@ func buildTriggerSQL(meta *TableMeta) []string {
 		))
 
 		if fNew := strings.TrimSpace(meta.Policy.RowFilterSQL); fNew != "" {
-			fOld := strings.ReplaceAll(fNew, "NEW.", "OLD.")
+			fOld := rowFilterNewPrefixRe.ReplaceAllString(fNew, "OLD.")
 			filterOutTrg := fmt.Sprintf(`trg_c_%s_upd_filterout`, sanitizeIdent(tbl))
 			stmts = append(stmts, fmt.Sprintf(
-				`CREATE TRIGGER "%s" AFTER UPDATE ON "%s" FOR EACH ROW WHEN %s AND (%s) AND NOT (%s) BEGIN `+
+				`CREATE TRIGGER "%s" AFTER UPDATE ON "%s" FOR EACH ROW WHEN %s AND (%s) AND NOT COALESCE((%s), 0) BEGIN `+
 					`INSERT INTO cluster_dirty_log (table_name, sync_key_text, op_kind) VALUES ('%s', %s, %d); END`,
 				filterOutTrg, escapedTbl, guard, fOld, fNew, escapedTblLit, oldKey, wire.OpDelete,
 			))

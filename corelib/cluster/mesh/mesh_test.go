@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -94,13 +95,14 @@ func TestSoftStateDeleteTombstonePropagation(t *testing.T) {
 
 	// 1. Desktop connects to n1; gossip propagates presence to n2.
 	ss1.SetLocal("device_presence", "mach-9", 10, []byte{1}, 45*time.Second)
-	ss2.MergeRemote(ss1.ExportLocal())
+	staleLiveFromN1 := ss1.ExportLocal()
+	ss2.MergeRemote(staleLiveFromN1)
 	if owner := ss2.OwnerNode("device_presence", "mach-9"); owner != "n1" {
 		t.Fatalf("expected n2 to see mach-9 on n1, got %q", owner)
 	}
 
 	// 2. Desktop disconnects from n1; DeleteLocal emits a tombstone that clears n2 immediately
-	// without waiting for the 45s TTL.
+	// without waiting for the 45s TTL, and blocks out-of-order stale gossip resurrection.
 	ss1.DeleteLocal("device_presence", "mach-9")
 	if owner := ss1.OwnerNode("device_presence", "mach-9"); owner != "" {
 		t.Fatalf("expected n1 local presence cleared immediately, got %q", owner)
@@ -108,6 +110,10 @@ func TestSoftStateDeleteTombstonePropagation(t *testing.T) {
 	ss2.MergeRemote(ss1.ExportLocal())
 	if owner := ss2.OwnerNode("device_presence", "mach-9"); owner != "" {
 		t.Fatalf("expected n2 presence cleared immediately via tombstone, got %q", owner)
+	}
+	ss2.MergeRemote(staleLiveFromN1)
+	if owner := ss2.OwnerNode("device_presence", "mach-9"); owner != "" {
+		t.Fatalf("out-of-order stale gossip from n1 resurrected deleted mach-9: owner=%q", owner)
 	}
 
 	// 3. Desktop reconnects to n3; a stale tombstone from n1 must NEVER wipe n3's ownership.
@@ -178,3 +184,128 @@ func TestTopicRelayConcurrentIdempotencySingleflight(t *testing.T) {
 		t.Fatalf("expected concurrent L3 retries to execute handler ONCE, ran %d times", execs.Load())
 	}
 }
+
+func TestSoftStateSetLocalSupersedesPriorOwnerUnderClockSkew(t *testing.T) {
+	clkA := wire.NewFakeClock(1_700_000_010_000)
+	clkB := wire.NewFakeClock(1_700_000_000_000) // 10s behind Node A
+	storeA := NewSoftStateStore("node-a", clkA)
+	storeB := NewSoftStateStore("node-b", clkB)
+
+	// 1. Device connects to Node A (faster wall clock -> epoch=1000) and gossips to Node B.
+	storeA.SetLocal("device_presence", "m-skew", 1000, []byte{1}, 45*time.Second)
+	storeB.MergeRemote(storeA.ExportLocal())
+	if got := storeB.OwnerNode("device_presence", "m-skew"); got != "node-a" {
+		t.Fatalf("expected node-a on storeB before failover, got %q", got)
+	}
+
+	// 2. Device fails over to Node B BEFORE Node A's stale TCP socket closes.
+	// Node B's raw wall clock proposes a LOWER epoch (500), yet SetLocal MUST bump above 1000!
+	storeB.SetLocal("device_presence", "m-skew", 500, []byte{1}, 45*time.Second)
+	entryB, ok := storeB.Get("device_presence", "m-skew")
+	if !ok || entryB.Epoch <= 1000 {
+		t.Fatalf("expected storeB SetLocal to bump epoch > 1000, got %+v ok=%v", entryB, ok)
+	}
+
+	// 3. Node B gossips to Node A -> Node A MUST immediately switch ownership to node-b!
+	storeA.MergeRemote(storeB.ExportLocal())
+	if got := storeA.OwnerNode("device_presence", "m-skew"); got != "node-b" {
+		t.Fatalf("expected node-a to adopt node-b under clock skew, got %q", got)
+	}
+}
+
+func TestSoftStateRetainsRemoteTombstoneBeforeDelayedLivePacket(t *testing.T) {
+	clk := wire.NewFakeClock(1_700_000_000_000)
+	storeB := NewSoftStateStore("node-b", clk)
+
+	// Guard empty namespace/key in SetLocal.
+	storeB.SetLocal("", "k", 1, []byte{1}, 10*time.Second)
+	storeB.SetLocal("ns", "", 1, []byte{1}, 10*time.Second)
+
+	// Fresh node-b receives node-a's deletion tombstone (Epoch=11) BEFORE a delayed older live packet (Epoch=10).
+	storeB.MergeRemote([]SoftEntry{{
+		Namespace: "device_presence", Key: "m-ooo", OwnerNodeID: "node-a",
+		Epoch: 11, TTLMs: 10000, Deleted: true,
+	}})
+	storeB.MergeRemote([]SoftEntry{{
+		Namespace: "device_presence", Key: "m-ooo", OwnerNodeID: "node-a",
+		Epoch: 10, TTLMs: 30000, Deleted: false, Payload: []byte{1},
+	}})
+	if _, ok := storeB.Get("device_presence", "m-ooo"); ok {
+		t.Fatalf("delayed older live packet resurrected deleted key on freshly booted node")
+	}
+
+	// A genuine reconnect on node-c supersedes the remote tombstone immediately.
+	storeB.MergeRemote([]SoftEntry{{
+		Namespace: "device_presence", Key: "m-ooo", OwnerNodeID: "node-c",
+		Epoch: 1, TTLMs: 30000, Deleted: false, Payload: []byte{1},
+	}})
+	if got := storeB.OwnerNode("device_presence", "m-ooo"); got != "node-c" {
+		t.Fatalf("expected reconnect on node-c to supersede tombstone, got %q", got)
+	}
+}
+
+func TestTopicRelayCallNodeNon200AndOriginHeaderFallback(t *testing.T) {
+	clk := wire.NewFakeClock(1_700_000_000_000)
+
+	// 1. Non-200 HTTP status from peer must return clear HTTP status error (not JSON decode error).
+	errSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "unauthorized peer", http.StatusUnauthorized)
+	}))
+	defer errSrv.Close()
+
+	k1, _ := wire.GenerateEphemeralKeyPair()
+	s1 := wire.NewSigner("cls-m", "n1", "sec", k1, clk)
+	tr1 := wire.NewHTTPTransport(s1, nil, clk)
+	r1 := NewTopicRelay("n1", tr1, clk)
+	_, err := r1.CallNode(context.Background(), "n2", errSrv.URL, RelayRequest{Topic: "ping"})
+	if err == nil || !strings.Contains(err.Error(), "relay http status 401") {
+		t.Fatalf("expected clear 'relay http status 401' error, got %v", err)
+	}
+
+	// 2. HandleHTTP defaults empty OriginNodeID from authenticated X-Cluster-Node-ID header.
+	var seenOrigin string
+	r2 := NewTopicRelay("n2", nil, clk)
+	r2.HandleRPC("echo.origin", func(_ context.Context, req RelayRequest) ([]byte, error) {
+		seenOrigin = req.OriginNodeID
+		return []byte(req.OriginNodeID), nil
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/internal/cluster/relay/rpc", strings.NewReader(`{"topic":"echo.origin"}`))
+	req.Header.Set(wire.HeaderNodeID, "n-auth-peer")
+	rec := httptest.NewRecorder()
+	r2.HandleHTTP(rec, req)
+	if rec.Code != http.StatusOK || seenOrigin != "n-auth-peer" {
+		t.Fatalf("expected OriginNodeID defaulted from header 'n-auth-peer', code=%d origin=%q", rec.Code, seenOrigin)
+	}
+
+	// 3. Mutating a locally returned idempotency-cached payload slice MUST NOT corrupt subsequent hits.
+	r2.HandleRPC("idemp.copy", func(_ context.Context, _ RelayRequest) ([]byte, error) {
+		return []byte("original-result"), nil
+	})
+	first, err := r2.CallNode(context.Background(), "n2", "", RelayRequest{Topic: "idemp.copy", IdempotencyKey: "k-copy-1"})
+	if err != nil || string(first) != "original-result" {
+		t.Fatalf("first local call failed: %q err=%v", first, err)
+	}
+	first[0] = 'X' // mutate caller's returned slice
+	second, err := r2.CallNode(context.Background(), "n2", "", RelayRequest{Topic: "idemp.copy", IdempotencyKey: "k-copy-1"})
+	if err != nil || string(second) != "original-result" {
+		t.Fatalf("cached idempotency payload corrupted by caller mutation: got %q err=%v", second, err)
+	}
+
+	// 4. Empty peerID must be rejected even when selfNodeID is empty, and padded topic names trim cleanly.
+	rEmpty := NewTopicRelay("", nil, clk)
+	rEmpty.HandleRPC("  padded.topic  ", func(_ context.Context, _ RelayRequest) ([]byte, error) {
+		return []byte("ok"), nil
+	})
+	if _, err := rEmpty.CallNode(context.Background(), "  ", "", RelayRequest{Topic: "padded.topic"}); err == nil {
+		t.Fatalf("expected CallNode to reject empty peerID")
+	}
+	r2.HandleRPC("  padded.topic  ", func(_ context.Context, _ RelayRequest) ([]byte, error) {
+		return []byte("trimmed"), nil
+	})
+	out, err := r2.CallNode(context.Background(), "n2", "", RelayRequest{Topic: " padded.topic "})
+	if err != nil || string(out) != "trimmed" {
+		t.Fatalf("expected trimmed topic dispatch to succeed, got %q err=%v", out, err)
+	}
+}
+
+

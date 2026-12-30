@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -922,9 +923,9 @@ func TestSendHeartbeatStoresGenericAuthorizationPayloads(t *testing.T) {
 }
 
 func TestStartBackgroundSyncStartsHeartbeatForRegisteredHub(t *testing.T) {
-	var calls int
+	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls++
+		calls.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"ok":true,"status":"online"}`))
 	}))
@@ -948,13 +949,13 @@ func TestStartBackgroundSyncStartsHeartbeatForRegisteredHub(t *testing.T) {
 
 	deadline := time.Now().Add(1500 * time.Millisecond)
 	for time.Now().Before(deadline) {
-		if calls > 0 {
+		if calls.Load() > 0 {
 			return
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
 
-	t.Fatalf("expected heartbeat to be sent, calls=%d", calls)
+	t.Fatalf("expected heartbeat to be sent, calls=%d", calls.Load())
 }
 
 func TestStartBackgroundSyncTriggersDeviceCredentialRecoveryForRegisteredHub(t *testing.T) {

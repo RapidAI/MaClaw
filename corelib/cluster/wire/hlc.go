@@ -3,6 +3,7 @@ package wire
 import (
 	"errors"
 	"fmt"
+	"math"
 	"sync"
 )
 
@@ -94,6 +95,9 @@ func (c *HLCClock) Next() HLC {
 	if pt > c.lastWallMs {
 		c.lastWallMs = pt
 		c.lastLogic = 0
+	} else if c.lastLogic == math.MaxInt32 {
+		c.lastWallMs++
+		c.lastLogic = 0
 	} else {
 		c.lastLogic++
 	}
@@ -107,6 +111,9 @@ func (c *HLCClock) Next() HLC {
 // Observe advances the local HLC upon receiving a remote timestamp so future
 // local events are causally ordered after remote.
 func (c *HLCClock) Observe(remote HLC) (HLC, error) {
+	if remote.WallMs < 0 || remote.Logical < 0 {
+		return HLC{}, fmt.Errorf("invalid negative remote HLC: %s", remote.String())
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -130,17 +137,37 @@ func (c *HLCClock) Observe(remote HLC) (HLC, error) {
 	var nextLogic int32
 	switch {
 	case maxWall == prevWall && maxWall == remote.WallMs:
-		if prevLogic >= remote.Logical {
+		base := prevLogic
+		if remote.Logical > base {
+			base = remote.Logical
+		}
+		if base == math.MaxInt32 {
+			maxWall++
+			nextLogic = 0
+		} else {
+			nextLogic = base + 1
+		}
+	case maxWall == prevWall:
+		if prevLogic == math.MaxInt32 {
+			maxWall++
+			nextLogic = 0
+		} else {
 			nextLogic = prevLogic + 1
+		}
+	case maxWall == remote.WallMs:
+		if remote.Logical == math.MaxInt32 {
+			maxWall++
+			nextLogic = 0
 		} else {
 			nextLogic = remote.Logical + 1
 		}
-	case maxWall == prevWall:
-		nextLogic = prevLogic + 1
-	case maxWall == remote.WallMs:
-		nextLogic = remote.Logical + 1
 	default:
 		nextLogic = 0
+	}
+
+	if c.maxDriftMs > 0 && maxWall > pt+c.maxDriftMs {
+		return HLC{}, fmt.Errorf("%w: computed=%d local=%d max_drift=%dms",
+			ErrClockDriftExceeded, maxWall, pt, c.maxDriftMs)
 	}
 
 	c.lastWallMs = maxWall

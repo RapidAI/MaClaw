@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"sort"
 
@@ -160,6 +161,40 @@ func (m *MembershipStore) UpsertNode(ctx context.Context, n NodeRecord) error {
 	return err
 }
 
+// SeedNodeIfAbsent inserts a static catalog node ONLY if (cluster_id, node_id) does not
+// already exist in cluster_nodes, preventing warm restarts from clobbering replicated
+// peer states (e.g. draining/disabled/rotated keys) or firing spurious CDC updates.
+func (m *MembershipStore) SeedNodeIfAbsent(ctx context.Context, n NodeRecord) error {
+	if n.UpdatedAtMs == 0 {
+		n.UpdatedAtMs = m.clock.NowMilli()
+	}
+	if n.State == "" {
+		n.State = StateActive
+	}
+	if n.Role == "" {
+		n.Role = RoleActive
+	}
+	if n.ShardID == "" {
+		n.ShardID = "shard-0"
+	}
+	en := 0
+	if n.Enabled {
+		en = 1
+	}
+	dr := 0
+	if n.Draining {
+		dr = 1
+	}
+	_, err := m.writeDB.ExecContext(ctx, `
+		INSERT OR IGNORE INTO cluster_nodes (
+			cluster_id, shard_id, node_id, node_name, fqdn, advertise_url, public_url,
+			role, state, priority, public_key_der, enabled, draining, updated_at_ms
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, n.ClusterID, n.ShardID, n.NodeID, n.NodeName, n.FQDN, n.AdvertiseURL, n.PublicURL,
+		string(n.Role), string(n.State), n.Priority, n.PublicKeyDER, en, dr, n.UpdatedAtMs)
+	return err
+}
+
 // ListNodes returns all enabled nodes in clusterID.
 func (m *MembershipStore) ListNodes(ctx context.Context, clusterID string) ([]NodeRecord, error) {
 	rows, err := m.readDB.QueryContext(ctx, `
@@ -213,8 +248,14 @@ func (m *MembershipStore) UpsertShardRoute(ctx context.Context, r ShardRoute) er
 	if r.RouteScope == "" {
 		r.RouteScope = "tenant"
 	}
+	if r.RouteScope == "tenant" {
+		r.BucketID = -1
+	}
 	if r.State == "" {
 		r.State = "active"
+	}
+	if r.Version <= 0 {
+		r.Version = 1
 	}
 	if r.UpdatedAtMs == 0 {
 		r.UpdatedAtMs = m.clock.NowMilli()
@@ -243,6 +284,9 @@ func (m *MembershipStore) ResolveShard(ctx context.Context, tenantID, userID str
 		if err == nil && shardID != "" {
 			return shardID, nil
 		}
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return "", err
+		}
 	}
 	var shardID string
 	err := m.readDB.QueryRowContext(ctx, `
@@ -251,6 +295,9 @@ func (m *MembershipStore) ResolveShard(ctx context.Context, tenantID, userID str
 	`, tenantID).Scan(&shardID)
 	if err == nil && shardID != "" {
 		return shardID, nil
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", err
 	}
 	return "shard-0", nil
 }
@@ -270,14 +317,24 @@ func RendezvousOwner(leaseKey string, candidateNodeIDs []string) string {
 	if len(candidateNodeIDs) == 0 {
 		return ""
 	}
-	sorted := append([]string(nil), candidateNodeIDs...)
+	sorted := make([]string, 0, len(candidateNodeIDs))
+	for _, id := range candidateNodeIDs {
+		if id != "" {
+			sorted = append(sorted, id)
+		}
+	}
+	if len(sorted) == 0 {
+		return ""
+	}
 	sort.Strings(sorted)
 	var bestNode string
 	var bestScore uint64
-	for i, id := range sorted {
+	hasBest := false
+	for _, id := range sorted {
 		sum := sha256.Sum256([]byte(leaseKey + "\x00" + id))
 		score := binary.LittleEndian.Uint64(sum[:8])
-		if i == 0 || score > bestScore {
+		if !hasBest || score > bestScore {
+			hasBest = true
 			bestScore = score
 			bestNode = id
 		}

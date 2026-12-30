@@ -2,6 +2,7 @@ package coord
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -419,5 +420,380 @@ func TestLeaseHandleHTTPRejectsSpoofedCandidateID(t *testing.T) {
 	}
 }
 
+func TestLeaseReleasePreservesFencingMonotonicityAcrossRestart(t *testing.T) {
+	ctx := context.Background()
+	clk := wire.NewFakeClock(1_700_000_000_000)
+
+	// 1. Short-TTL default GuardWindow must scale below TTL so leases are immediately valid.
+	pShort := openCoordDB(t, "short_ttl.db")
+	lmShort := NewLeaseManager(pShort.Write, pShort.Read, LeaseConfig{
+		ClusterID: "c1", SelfNodeID: "n1", TTL: 1500 * time.Millisecond, Clock: clk,
+	})
+	hlShort, err := lmShort.AcquireOrRenew(ctx, "k:short")
+	if err != nil {
+		t.Fatalf("short TTL acquire failed: %v", err)
+	}
+	if held, _ := lmShort.IsHeld("k:short"); !held || hlShort.SafeUntilMonoMs <= hlShort.AcquiredMonoMs {
+		t.Fatalf("expected short-TTL lease held with positive safe window, got %+v", hlShort)
+	}
+
+	// 2. Acquire token=7 on voter n3, explicitly Release, then cold-restart n3 AND let a cold
+	// candidate n2 (maxToken=0) acquire: fencing token MUST stay strictly > 7 (never regress to 1)!
+	p3 := openCoordDB(t, "v3_mono.db")
+	lm3 := NewLeaseManager(p3.Write, p3.Read, LeaseConfig{
+		ClusterID: "c1", SelfNodeID: "n3", TTL: 15 * time.Second, Clock: clk,
+	})
+	if r := lm3.HandleVote(ctx, LeaseVoteRequest{
+		ClusterID: "c1", LeaseKey: "im:t1:qq", CandidateID: "n1", FencingToken: 7, TTLMs: 15000,
+	}); !r.Granted {
+		t.Fatalf("expected grant token=7: %+v", r)
+	}
+	if r := lm3.HandleVote(ctx, LeaseVoteRequest{
+		ClusterID: "c1", LeaseKey: "im:t1:qq", CandidateID: "n1", FencingToken: 7, Release: true,
+	}); !r.Granted {
+		t.Fatalf("expected release token=7: %+v", r)
+	}
+
+	// Simulate cold restart of voter n3 on the same SQLite DB.
+	clk.Advance(100 * time.Millisecond)
+	lm3Restarted := NewLeaseManager(p3.Write, p3.Read, LeaseConfig{
+		ClusterID: "c1", SelfNodeID: "n3", TTL: 15 * time.Second, Clock: clk,
+	})
+	// Stale token=1 MUST be rejected by restarted voter n3 even though lease was explicitly released!
+	if r := lm3Restarted.HandleVote(ctx, LeaseVoteRequest{
+		ClusterID: "c1", LeaseKey: "im:t1:qq", CandidateID: "n2", FencingToken: 1, TTLMs: 15000,
+	}); r.Granted || r.FencingToken != 7 || r.RemainingMs != 0 {
+		t.Fatalf("expected stale token=1 rejected with persisted fencing_token=7 remaining=0, got %+v", r)
+	}
+
+	// Cold candidate n2 (maxToken=0) against restarted voter n3 must immediately auto-bump to token=8 and win!
+	mux3 := http.NewServeMux()
+	mux3.HandleFunc("/api/internal/cluster/lease/vote", lm3Restarted.HandleHTTP)
+	srv3 := httptest.NewServer(mux3)
+	defer srv3.Close()
+
+	p2 := openCoordDB(t, "n2_cold_rel.db")
+	lm2 := NewLeaseManager(p2.Write, p2.Read, LeaseConfig{
+		ClusterID: "c1", SelfNodeID: "n2", TTL: 15 * time.Second, Clock: clk,
+		Transport: wire.NewHTTPTransport(nil, srv3.Client(), clk),
+		Voters: func() []VoterEndpoint {
+			return []VoterEndpoint{
+				{NodeID: "n1", AdvertiseURL: "http://127.0.0.1:1"}, // offline
+				{NodeID: "n2"},
+				{NodeID: "n3", AdvertiseURL: srv3.URL},
+			}
+		},
+	})
+	hl, err := lm2.AcquireOrRenew(ctx, "im:t1:qq")
+	if err != nil {
+		t.Fatalf("expected cold candidate immediate handoff after release, got err=%v", err)
+	}
+	if hl.FencingToken <= 7 {
+		t.Fatalf("expected strictly monotonic fencing token > 7 after release+restart, got %d", hl.FencingToken)
+	}
+}
+
+func TestDropAllLocalLeasesConcurrentAndFastWhenIsolated(t *testing.T) {
+	ctx := context.Background()
+	clk := wire.NewFakeClock(1_700_000_000_000)
+
+	// Blackholed voter that hangs for 2s per call.
+	blackhole := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(2 * time.Second):
+		}
+	}))
+	defer blackhole.Close()
+
+	// Fast healthy voter.
+	pPeer := openCoordDB(t, "drop_peer.db")
+	lmPeer := NewLeaseManager(pPeer.Write, pPeer.Read, LeaseConfig{
+		ClusterID: "c1", SelfNodeID: "n2", TTL: 15 * time.Second, Clock: clk,
+	})
+	muxPeer := http.NewServeMux()
+	muxPeer.HandleFunc("/api/internal/cluster/lease/vote", lmPeer.HandleHTTP)
+	srvPeer := httptest.NewServer(muxPeer)
+	defer srvPeer.Close()
+
+	p1 := openCoordDB(t, "drop_n1.db")
+	lc := NewLifecycleController()
+	lc.SetState(StateActive)
+	lm1 := NewLeaseManager(p1.Write, p1.Read, LeaseConfig{
+		ClusterID:   "c1",
+		SelfNodeID:  "n1",
+		TTL:         15 * time.Second,
+		VoteTimeout: 400 * time.Millisecond,
+		Clock:       clk,
+		Lifecycle:   lc,
+		Transport:   wire.NewHTTPTransport(nil, srvPeer.Client(), clk),
+		Voters: func() []VoterEndpoint {
+			return []VoterEndpoint{
+				{NodeID: "n1"},
+				{NodeID: "n2", AdvertiseURL: srvPeer.URL},
+				{NodeID: "n3", AdvertiseURL: blackhole.URL},
+			}
+		},
+	})
+
+	// Acquire 5 leases on n1 (quorum achieved via n1+n2 while n3 is blackholed).
+	for i := 0; i < 5; i++ {
+		key := fmt.Sprintf("im:t1:bot-%d", i)
+		if _, err := lm1.AcquireOrRenew(ctx, key); err != nil {
+			t.Fatalf("acquire %s failed: %v", key, err)
+		}
+	}
+
+	// Transitioning to StateIsolated triggers OnIsolated -> DropAllLocalLeases:
+	// MUST skip remote RPCs to blackhole and finish in <150ms (NOT 5 * 400ms = 2s)!
+	start := time.Now()
+	lc.SetState(StateIsolated)
+	if elapsed := time.Since(start); elapsed >= 150*time.Millisecond {
+		t.Fatalf("OnIsolated DropAllLocalLeases stalled %v (expected <150ms)", elapsed)
+	}
+	if len(lm1.SnapshotHeld()) != 0 {
+		t.Fatalf("expected 0 held leases after isolation")
+	}
+
+	// Now test healthy graceful drain drop across 5 leases with blackhole n3:
+	// concurrent release under single 400ms VoteTimeout MUST finish in <700ms (not 5*400ms=2s)
+	// AND immediately release all 5 leases on healthy peer n2!
+	lc.SetState(StateActive)
+	clk.Advance(16 * time.Second)
+	for i := 0; i < 5; i++ {
+		key := fmt.Sprintf("im:t2:bot-%d", i)
+		if _, err := lm1.AcquireOrRenew(ctx, key); err != nil {
+			t.Fatalf("acquire %s failed: %v", key, err)
+		}
+	}
+	start = time.Now()
+	lm1.DropAllLocalLeases()
+	if elapsed := time.Since(start); elapsed >= 900*time.Millisecond {
+		t.Fatalf("concurrent DropAllLocalLeases stalled %v (expected bounded by single 400ms VoteTimeout)", elapsed)
+	}
+	// Verify peer n2 released all 5 keys (remaining_ms == 0).
+	for i := 0; i < 5; i++ {
+		key := fmt.Sprintf("im:t2:bot-%d", i)
+		r := lmPeer.HandleVote(ctx, LeaseVoteRequest{
+			ClusterID: "c1", LeaseKey: key, CandidateID: "n2", FencingToken: 100, TTLMs: 15000,
+		})
+		if !r.Granted {
+			t.Fatalf("expected peer n2 to immediately grant %s after n1 DropAllLocalLeases, got %+v", key, r)
+		}
+	}
+}
+
+func TestAcquireOrRenewRefusesOwnershipIfDrainingMidVote(t *testing.T) {
+	ctx := context.Background()
+	clk := wire.NewFakeClock(1_700_000_000_000)
+
+	p1 := openCoordDB(t, "mid_n1.db")
+	p2 := openCoordDB(t, "mid_n2.db")
+	lc := NewLifecycleController()
+	lc.SetState(StateActive)
+
+	lmPeer := NewLeaseManager(p2.Write, p2.Read, LeaseConfig{ClusterID: "c1", SelfNodeID: "n2", Clock: clk})
+	srvPeer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Transition candidate n1 into StateDraining WHILE its remote vote RPC is in flight!
+		lc.SetState(StateDraining)
+		lmPeer.HandleHTTP(w, r)
+	}))
+	defer srvPeer.Close()
+
+	tr := wire.NewHTTPTransport(nil, srvPeer.Client(), clk)
+	lm1 := NewLeaseManager(p1.Write, p1.Read, LeaseConfig{
+		ClusterID: "c1", SelfNodeID: "n1", Clock: clk, Transport: tr, Lifecycle: lc,
+		Voters: func() []VoterEndpoint {
+			return []VoterEndpoint{
+				{NodeID: "n1"},
+				{NodeID: "n2", AdvertiseURL: srvPeer.URL},
+			}
+		},
+	})
+
+	if hl, err := lm1.AcquireOrRenew(ctx, "im:t1:mid-drain"); err == nil {
+		t.Fatalf("expected AcquireOrRenew to refuse ownership when node drained mid-vote, got %+v", hl)
+	}
+	if held, _ := lm1.IsHeld("im:t1:mid-drain"); held {
+		t.Fatalf("drained node must NOT hold lease after mid-vote transition")
+	}
+}
+
+func TestLifecycleEvaluateQuorumDoesNotOverrideDraining(t *testing.T) {
+	lc := NewLifecycleController()
+	lc.SetState(StateActive)
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 500; i++ {
+			lc.EvaluateQuorum(3, 3)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		lc.SetState(StateDraining)
+	}()
+	wg.Wait()
+
+	if st := lc.State(); st != StateDraining {
+		t.Fatalf("EvaluateQuorum raced with SetState(StateDraining) and overwrote state to %s", st)
+	}
+	if st := lc.EvaluateQuorum(3, 3); st != StateDraining {
+		t.Fatalf("subsequent EvaluateQuorum must preserve StateDraining, got %s", st)
+	}
+}
+
+func TestUpsertShardRouteNormalizesTenantBucketID(t *testing.T) {
+	ctx := context.Background()
+	p := openCoordDB(t, "shard_route.db")
+	ms := NewMembershipStore(p.Write, p.Read, wire.NewFakeClock(1_700_000_000_000))
+
+	// Zero-value RouteScope ("") and BucketID (0) must normalize to RouteScope="tenant", BucketID=-1.
+	if err := ms.UpsertShardRoute(ctx, ShardRoute{
+		TenantID: "tenant-enterprise",
+		ShardID:  "shard-2",
+	}); err != nil {
+		t.Fatalf("UpsertShardRoute: %v", err)
+	}
+	got, err := ms.ResolveShard(ctx, "tenant-enterprise", "", 0)
+	if err != nil {
+		t.Fatalf("ResolveShard: %v", err)
+	}
+	if got != "shard-2" {
+		t.Fatalf("expected shard-2, got %q", got)
+	}
+
+	// Missing tenant route falls back to shard-0 cleanly.
+	defShard, err := ms.ResolveShard(ctx, "tenant-unassigned", "user-1", 4)
+	if err != nil || defShard != "shard-0" {
+		t.Fatalf("expected missing tenant to default to shard-0, got %q err=%v", defShard, err)
+	}
+
+	// Real DB/context errors MUST propagate instead of silently misrouting to shard-0.
+	canceledCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	if sh, err := ms.ResolveShard(canceledCtx, "tenant-enterprise", "user-1", 4); err == nil {
+		t.Fatalf("expected ResolveShard with canceled ctx to fail, got shard=%q nil err", sh)
+	}
+
+	// RendezvousOwner ignores empty node IDs.
+	if owner := RendezvousOwner("im:t1:feishu", []string{"", "node-b", ""}); owner != "node-b" {
+		t.Fatalf("expected node-b, got %q", owner)
+	}
+}
+
+func TestRunManagedRestartsCallbackOnFencingTokenChange(t *testing.T) {
+	p := openCoordDB(t, "run_managed_tok.db")
+	clk := wire.NewRealClock()
+	lm := NewLeaseManager(p.Write, p.Read, LeaseConfig{
+		ClusterID:     "c1",
+		SelfNodeID:    "n1",
+		TTL:           600 * time.Millisecond,
+		RenewInterval: 60 * time.Millisecond,
+		GuardWindow:   100 * time.Millisecond,
+		Clock:         clk,
+	})
+
+	runCtx, runCancel := context.WithCancel(context.Background())
+	defer runCancel()
+
+	started := make(chan int64, 8)
+	exited := make(chan int64, 8)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		lm.RunManaged(runCtx, "im:t1:feishu", func(leaseCtx context.Context, tok int64) {
+			started <- tok
+			<-leaseCtx.Done()
+			exited <- tok
+		})
+	}()
+
+	var firstTok int64
+	select {
+	case firstTok = <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for first RunManaged callback")
+	}
+
+	// Simulate an out-of-band lease loss where lm.held is cleared (e.g. concurrent reset)
+	// WITHOUT canceling leaseCtx directly: the next renewal mints a new fencing token,
+	// and RunManaged MUST stop the old callback rather than letting it keep running on a stale token!
+	lm.heldMu.Lock()
+	delete(lm.held, "im:t1:feishu")
+	lm.heldMu.Unlock()
+	lm.HandleVote(context.Background(), LeaseVoteRequest{
+		ClusterID: "c1", LeaseKey: "im:t1:feishu", CandidateID: "n1", FencingToken: firstTok, Release: true,
+	})
+
+	select {
+	case ex := <-exited:
+		if ex != firstTok {
+			t.Fatalf("expected first token %d to exit, got %d", firstTok, ex)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("stale callback with token=%d was NOT canceled when fencing token changed on renewal", firstTok)
+	}
+
+	select {
+	case secondTok := <-started:
+		if secondTok <= firstTok {
+			t.Fatalf("expected fresh callback with token > %d, got %d", firstTok, secondTok)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for replacement RunManaged callback")
+	}
+
+	runCancel()
+	<-done
+}
+
+func TestLeaseSnapshotHeldSortedAndHandleVoteTrimsWhitespace(t *testing.T) {
+	ctx := context.Background()
+	clk := wire.NewFakeClock(1_700_000_000_000)
+	p := openCoordDB(t, "lease-sort.db")
+	lm := NewLeaseManager(p.Write, p.Read, LeaseConfig{
+		ClusterID:  "c1",
+		SelfNodeID: "n1",
+		TTL:        15 * time.Second,
+		Clock:      clk,
+	})
+
+	// Acquire multiple leases in unsorted order and confirm SnapshotHeld is deterministically sorted.
+	for _, key := range []string{"z:task", "a:task", "m:task"} {
+		if _, err := lm.AcquireOrRenew(ctx, key); err != nil {
+			t.Fatalf("acquire %q failed: %v", key, err)
+		}
+	}
+	held := lm.SnapshotHeld()
+	if len(held) != 3 || held[0].LeaseKey != "a:task" || held[1].LeaseKey != "m:task" || held[2].LeaseKey != "z:task" {
+		t.Fatalf("expected sorted held leases [a:task m:task z:task], got %+v", held)
+	}
+
+	// Whitespace-padded vote requests must normalize before persisting so subsequent exact-key lookups see the lock.
+	resp := lm.HandleVote(ctx, LeaseVoteRequest{
+		ClusterID:    "  c1  ",
+		LeaseKey:     "  pad:lease  ",
+		CandidateID:  "  n2  ",
+		FencingToken: 5,
+		TTLMs:        15000,
+	})
+	if !resp.Granted || resp.OwnerNodeID != "n2" {
+		t.Fatalf("expected trimmed vote to be granted to n2, got %+v", resp)
+	}
+	conflict := lm.HandleVote(ctx, LeaseVoteRequest{
+		ClusterID:    "c1",
+		LeaseKey:     "pad:lease",
+		CandidateID:  "n3",
+		FencingToken: 6,
+		TTLMs:        15000,
+	})
+	if conflict.Granted || conflict.OwnerNodeID != "n2" {
+		t.Fatalf("expected unpadded conflict against trimmed owner n2, got %+v", conflict)
+	}
+}
 
 

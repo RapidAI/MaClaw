@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -117,6 +118,9 @@ type Engine struct {
 	peerHealthy  map[string]bool
 	peerSyncGaps map[string]string
 
+	peerURLMu sync.RWMutex
+	peerURLs  map[string]string
+
 	runMu     sync.Mutex
 	runCancel context.CancelFunc
 	wg        sync.WaitGroup
@@ -215,6 +219,7 @@ func NewEngine(ctx context.Context, coordWriteDB, coordReadDB *sql.DB, cfg Confi
 
 	// Seed static nodes from config into cluster_nodes table.
 	selfPriority := defaultRolePriority(coord.NodeRole(cfg.Role))
+	initialState := coord.StateActive
 	if cfg.Enabled {
 		for _, nc := range cfg.Nodes {
 			if !nc.Enabled {
@@ -245,6 +250,12 @@ func NewEngine(ctx context.Context, coordWriteDB, coordReadDB *sql.DB, cfg Confi
 				Priority:     prio,
 				Enabled:      true,
 			}
+			if rec.NodeID == "" {
+				rec.NodeID = rec.FQDN
+			}
+			if rec.NodeName == "" {
+				rec.NodeName = rec.NodeID
+			}
 			if rec.NodeID == cfg.NodeID {
 				rec.PublicKeyDER = keys.PublicKeyDER
 				selfPriority = prio
@@ -252,8 +263,30 @@ func NewEngine(ctx context.Context, coordWriteDB, coordReadDB *sql.DB, cfg Confi
 			if rec.PublicURL == "" {
 				rec.PublicURL = rec.AdvertiseURL
 			}
+			if rec.AdvertiseURL == "" {
+				rec.AdvertiseURL = rec.PublicURL
+			}
 			if rec.NodeID != "" {
-				_ = ms.UpsertNode(ctx, rec)
+				if rec.NodeID == cfg.NodeID {
+					_ = ms.UpsertNode(ctx, rec)
+				} else {
+					_ = ms.SeedNodeIfAbsent(ctx, rec)
+				}
+			}
+		}
+		// Cold Seed-Join nodes without any persisted remote peers stay in StateJoining
+		// (non-routable, non-voting) until JoinViaSeed completes initial backlog sync.
+		if len(cfg.SeedURLs) > 0 {
+			existingNodes, _ := ms.ListNodes(ctx, cfg.ClusterID)
+			hasRemotePeer := false
+			for _, n := range existingNodes {
+				if n.NodeID != cfg.NodeID && n.AdvertiseURL != "" {
+					hasRemotePeer = true
+					break
+				}
+			}
+			if !hasRemotePeer {
+				initialState = coord.StateJoining
 			}
 		}
 		// Ensure self is always registered in cluster_nodes (preserving configured Priority).
@@ -266,7 +299,7 @@ func NewEngine(ctx context.Context, coordWriteDB, coordReadDB *sql.DB, cfg Confi
 			AdvertiseURL: cfg.AdvertiseURL,
 			PublicURL:    cfg.PublicURL,
 			Role:         coord.NodeRole(cfg.Role),
-			State:        coord.StateActive,
+			State:        initialState,
 			Priority:     selfPriority,
 			PublicKeyDER: keys.PublicKeyDER,
 			Enabled:      true,
@@ -289,6 +322,7 @@ func NewEngine(ctx context.Context, coordWriteDB, coordReadDB *sql.DB, cfg Confi
 		domains:       make(map[string]*cdc.Domain),
 		peerHealthy:   make(map[string]bool),
 		peerSyncGaps:  make(map[string]string),
+		peerURLs:      make(map[string]string),
 	}
 
 	// Wire Quorum LeaseManager with shard voters + optional 2-node Witness.
@@ -332,7 +366,7 @@ func NewEngine(ctx context.Context, coordWriteDB, coordReadDB *sql.DB, cfg Confi
 
 	// Load known peer public keys into Signer.
 	e.refreshPeerKeys(ctx)
-	lc.SetState(coord.StateActive)
+	lc.SetState(initialState)
 	return e, nil
 }
 
@@ -352,6 +386,9 @@ func (e *Engine) RegisterDatabase(ctx context.Context, dbID string, writeDB, rea
 	if err != nil {
 		return nil, err
 	}
+	dom.OnTableApplied("cluster_nodes", func(_ cdc.AppliedEvent) {
+		e.refreshPeerKeys(context.Background())
+	})
 	e.domMu.Lock()
 	e.domains[dbID] = dom
 	e.domMu.Unlock()
@@ -376,30 +413,49 @@ func (e *Engine) Relay() *mesh.TopicRelay               { return e.relay }
 func (e *Engine) Blobs() *blob.PeerReplicatedStore      { return e.blobs }
 func (e *Engine) Signer() *wire.Signer                  { return e.signer }
 
+// PeerAdvertiseURL returns the cached advertise URL for an enabled peer nodeID in O(1),
+// refreshing from membership storage only on cache miss (hot-path safe for WS/IM relays).
+func (e *Engine) PeerAdvertiseURL(ctx context.Context, nodeID string) string {
+	if e == nil || nodeID == "" {
+		return ""
+	}
+	e.peerURLMu.RLock()
+	u := e.peerURLs[nodeID]
+	e.peerURLMu.RUnlock()
+	if u != "" {
+		return u
+	}
+	e.refreshPeerKeys(ctx)
+	e.peerURLMu.RLock()
+	u = e.peerURLs[nodeID]
+	e.peerURLMu.RUnlock()
+	return u
+}
+
 func (e *Engine) refreshPeerKeys(ctx context.Context) {
 	nodes, err := e.membership.ListNodes(ctx, e.cfg.ClusterID)
 	if err != nil {
 		return
 	}
+	urls := make(map[string]string, len(nodes))
 	for _, n := range nodes {
+		if n.Enabled && n.AdvertiseURL != "" {
+			urls[n.NodeID] = n.AdvertiseURL
+		}
 		if len(n.PublicKeyDER) > 0 {
 			if pub, err := wire.ParsePublicKeyDER(n.PublicKeyDER); err == nil {
 				e.signer.SetPeerPublicKey(n.NodeID, pub)
 			}
 		}
 	}
+	e.peerURLMu.Lock()
+	e.peerURLs = urls
+	e.peerURLMu.Unlock()
 }
 
 func (e *Engine) exchangeKeyWithPeer(ctx context.Context, peer coord.NodeRecord) {
 	if peer.AdvertiseURL == "" || peer.NodeID == "" || peer.NodeID == e.cfg.NodeID {
 		return
-	}
-	prio := defaultRolePriority(coord.NodeRole(e.cfg.Role))
-	for _, nc := range e.cfg.Nodes {
-		if strings.TrimSpace(nc.NodeID) == e.cfg.NodeID && nc.Priority > 0 {
-			prio = nc.Priority
-			break
-		}
 	}
 	selfRec := coord.NodeRecord{
 		ClusterID:    e.cfg.ClusterID,
@@ -411,7 +467,7 @@ func (e *Engine) exchangeKeyWithPeer(ctx context.Context, peer coord.NodeRecord)
 		PublicURL:    e.cfg.PublicURL,
 		Role:         coord.NodeRole(e.cfg.Role),
 		State:        e.lifecycle.State(),
-		Priority:     prio,
+		Priority:     e.selfPriority(),
 		PublicKeyDER: e.keys.PublicKeyDER,
 		Enabled:      true,
 	}
@@ -448,8 +504,8 @@ func splitWitnessURL(raw string) (origin string, votePath string) {
 		return raw, ""
 	}
 	origin = u.Scheme + "://" + u.Host
-	if u.Path != "" && u.Path != "/" {
-		votePath = u.Path
+	if (u.Path != "" && u.Path != "/") || u.RawQuery != "" {
+		votePath = u.RequestURI()
 	}
 	return origin, votePath
 }
@@ -642,12 +698,14 @@ func (e *Engine) pullFromPeer(ctx context.Context, dom *cdc.Domain, peer coord.N
 		}
 		// Detect peer backup/restore incarnation reset: rewind cursor to 0 and continue loop!
 		gapKey := dom.DBID() + ":" + peer.NodeID + ":" + string(plane)
-		if prevInc > 0 && batch.DBIncarnationID > 0 && prevInc != batch.DBIncarnationID && afterSeq > 0 {
+		if prevInc > 0 && batch.DBIncarnationID > 0 && prevInc != batch.DBIncarnationID {
 			e.peerHealthMu.Lock()
 			delete(e.peerSyncGaps, gapKey)
 			e.peerHealthMu.Unlock()
-			_, _ = dom.UpdatePeerCursor(ctx, peer.NodeID, plane, peer.ShardID, batch.DBIncarnationID, 0, "")
-			continue
+			if afterSeq > 0 {
+				_, _ = dom.UpdatePeerCursor(ctx, peer.NodeID, plane, peer.ShardID, batch.DBIncarnationID, 0, "")
+				continue
+			}
 		}
 		gapMsg := ""
 		if afterSeq > 0 && batch.MinSeq > afterSeq+1 {
@@ -665,12 +723,19 @@ func (e *Engine) pullFromPeer(ctx context.Context, dom *cdc.Domain, peer coord.N
 			if lastSeq > newAfterSeq {
 				newAfterSeq = lastSeq
 			}
-		} else if !batch.HasMore && batch.MaxSeq > newAfterSeq {
+		}
+		if !batch.HasMore && batch.MaxSeq > newAfterSeq {
 			// Trailing skipped entries (e.g. retired tables) reached EOF: advance cursor cleanly.
 			newAfterSeq = batch.MaxSeq
 		}
 		if _, err := dom.UpdatePeerCursor(ctx, peer.NodeID, plane, peer.ShardID, batch.DBIncarnationID, newAfterSeq, gapMsg); err != nil {
 			return err
+		}
+		if afterSeq == 0 && gapMsg == "" {
+			// Full catch-up / cursor reset from 0 succeeded cleanly: clear any prior gap alert.
+			e.peerHealthMu.Lock()
+			delete(e.peerSyncGaps, gapKey)
+			e.peerHealthMu.Unlock()
 		}
 		if !batch.HasMore || newAfterSeq == afterSeq {
 			return nil
@@ -734,12 +799,14 @@ func (e *Engine) replicateBatchToShardQuorum(ctx context.Context, dbID string, b
 	if err != nil {
 		return err
 	}
-	path := "/api/internal/cluster/cdc/push?db_id=" + url.QueryEscape(dbID)
+	path := "/api/internal/cluster/cdc/push?db_id=" + url.QueryEscape(dbID) + "&priority=p1"
+	pushCtx, cancelPush := context.WithCancel(ctx)
+	defer cancelPush()
 	ackCh := make(chan error, len(shardPeers))
 	for _, p := range shardPeers {
 		p := p
 		go func() {
-			resp, err := e.transport.Do(ctx, p.NodeID, p.AdvertiseURL, http.MethodPost, path, raw, "application/octet-stream")
+			resp, err := e.transport.Do(pushCtx, p.NodeID, p.AdvertiseURL, http.MethodPost, path, raw, "application/octet-stream")
 			if err != nil {
 				ackCh <- err
 				return
@@ -750,11 +817,13 @@ func (e *Engine) replicateBatchToShardQuorum(ctx context.Context, dbID string, b
 			}
 			if len(resp.Body) > 0 {
 				var applyRes cdc.ApplyResult
-				if err := json.Unmarshal(resp.Body, &applyRes); err == nil {
-					if applyRes.DLQ > 0 || applyRes.Quarantined > 0 {
-						ackCh <- fmt.Errorf("peer %s rejected quorum frame (dlq=%d quarantined=%d)", p.NodeID, applyRes.DLQ, applyRes.Quarantined)
-						return
-					}
+				if err := json.Unmarshal(resp.Body, &applyRes); err != nil {
+					ackCh <- fmt.Errorf("peer %s invalid quorum ack body: %w", p.NodeID, err)
+					return
+				}
+				if applyRes.DLQ > 0 || applyRes.Quarantined > 0 {
+					ackCh <- fmt.Errorf("peer %s rejected quorum frame (dlq=%d quarantined=%d)", p.NodeID, applyRes.DLQ, applyRes.Quarantined)
+					return
 				}
 			}
 			ackCh <- nil
@@ -772,6 +841,10 @@ func (e *Engine) replicateBatchToShardQuorum(ctx context.Context, dbID string, b
 		} else {
 			lastErr = err
 		}
+		remaining := len(shardPeers) - 1 - i
+		if acks+remaining < neededPeers {
+			break
+		}
 	}
 	return fmt.Errorf("quorum acks %d/%d insufficient (last=%v)", acks+1, quorum, lastErr)
 }
@@ -783,10 +856,26 @@ func defaultRolePriority(role coord.NodeRole) int {
 	return 100
 }
 
+func (e *Engine) selfPriority() int {
+	prio := defaultRolePriority(coord.NodeRole(e.cfg.Role))
+	for _, nc := range e.cfg.Nodes {
+		if strings.TrimSpace(nc.NodeID) == e.cfg.NodeID && nc.Priority > 0 {
+			return nc.Priority
+		}
+	}
+	return prio
+}
+
 // JoinViaSeed dynamically joins this node into a running cluster via any healthy seed URL
 // (zero cluster-wide YAML edits or restarts required).
 func (e *Engine) JoinViaSeed(ctx context.Context, seedURL string) ([]coord.NodeRecord, error) {
-	if e.lifecycle.State() != coord.StateActive {
+	prevState := e.lifecycle.State()
+	if prevState == coord.StateDraining {
+		return nil, errors.New("cannot join cluster while node is draining")
+	}
+	initialState := prevState
+	if prevState == coord.StateBootstrapping || prevState == coord.StateJoining {
+		initialState = coord.StateJoining
 		e.lifecycle.SetState(coord.StateJoining)
 	}
 	reqRec := coord.NodeRecord{
@@ -798,8 +887,8 @@ func (e *Engine) JoinViaSeed(ctx context.Context, seedURL string) ([]coord.NodeR
 		AdvertiseURL: e.cfg.AdvertiseURL,
 		PublicURL:    e.cfg.PublicURL,
 		Role:         coord.NodeRole(e.cfg.Role),
-		State:        coord.StateJoining,
-		Priority:     defaultRolePriority(coord.NodeRole(e.cfg.Role)),
+		State:        initialState,
+		Priority:     e.selfPriority(),
 		PublicKeyDER: e.keys.PublicKeyDER,
 		Enabled:      true,
 	}
@@ -828,12 +917,38 @@ func (e *Engine) JoinViaSeed(ctx context.Context, seedURL string) ([]coord.NodeR
 	if err := e.syncWithPageBudget(ctx, 1000); err != nil {
 		return nodes, err
 	}
-	e.lifecycle.SetState(coord.StateActive)
-	_ = e.membership.SetNodeState(ctx, e.cfg.ClusterID, e.cfg.NodeID, coord.StateActive, false, true)
+	// If this node owns CDC domains and remote data peers exist, require at least one
+	// remote data peer to have synced cleanly before promoting Joining -> Active so a
+	// failed initial pull never advertises an empty node as StateActive.
+	e.domMu.RLock()
+	hasDomains := len(e.domains) > 0
+	e.domMu.RUnlock()
+	if hasDomains && coord.NodeRole(e.cfg.Role) != coord.RoleWitness {
+		remoteDataPeers := 0
+		syncedDataPeers := 0
+		e.peerHealthMu.RLock()
+		for _, n := range nodes {
+			if n.NodeID != "" && n.NodeID != e.cfg.NodeID && n.AdvertiseURL != "" && n.Role != coord.RoleWitness {
+				remoteDataPeers++
+				if e.peerHealthy[n.NodeID] {
+					syncedDataPeers++
+				}
+			}
+		}
+		e.peerHealthMu.RUnlock()
+		if remoteDataPeers > 0 && syncedDataPeers == 0 {
+			return nodes, fmt.Errorf("initial backlog sync failed across all %d remote data peers", remoteDataPeers)
+		}
+	}
+	if initialState == coord.StateJoining {
+		e.lifecycle.SetState(coord.StateActive)
+	}
+	finalState := e.lifecycle.State()
+	_ = e.membership.SetNodeState(ctx, e.cfg.ClusterID, e.cfg.NodeID, finalState, finalState == coord.StateDraining, true)
 
-	// Announce Active promotion back to the seed and all discovered peers so they
+	// Announce current healthy state back to the seed and all discovered peers so they
 	// immediately upgrade this node from joining -> active for quorum voting & client routing.
-	reqRec.State = coord.StateActive
+	reqRec.State = finalState
 	if activeBody, mErr := json.Marshal(reqRec); mErr == nil {
 		announced := make(map[string]bool)
 		normSeed := strings.TrimRight(strings.TrimSpace(seedURL), "/")
@@ -1066,8 +1181,9 @@ func (e *Engine) Start(ctx context.Context) {
 	}()
 }
 
-// Stop cancels all in-flight background sync/seed-join workers immediately, waits for
-// them to exit cleanly, and closes async blob replicators. Safe to call multiple times.
+// Stop cancels all in-flight background sync/seed-join workers immediately, releases any
+// held Quorum Leases for fast sibling handoff, and closes async blob replicators.
+// Safe to call multiple times.
 func (e *Engine) Stop() {
 	e.runMu.Lock()
 	cancel := e.runCancel
@@ -1076,6 +1192,9 @@ func (e *Engine) Stop() {
 	if cancel != nil {
 		cancel()
 		e.wg.Wait()
+	}
+	if e.leases != nil {
+		e.leases.DropAllLocalLeases()
 	}
 	if e.blobs != nil {
 		e.blobs.Close()
@@ -1087,6 +1206,9 @@ func (e *Engine) QualityView() ClientQualityView {
 	activeConns := 0
 	if e.activeConnsFn != nil {
 		activeConns = e.activeConnsFn()
+	}
+	if activeConns < 0 {
+		activeConns = 0
 	}
 	maxConns := e.cfg.MaxConnections
 	if maxConns <= 0 {
@@ -1137,30 +1259,48 @@ func (e *Engine) EndpointsView(ctx context.Context) ClientEndpointsView {
 		if n.Role == coord.RoleWitness || n.Role == coord.RoleWorker {
 			continue
 		}
-		routable := n.Enabled && !n.Draining && (n.State == coord.StateActive || n.State == coord.StateDegraded)
+		baseURL := strings.TrimRight(strings.TrimSpace(n.PublicURL), "/")
+		routable := baseURL != "" && n.Enabled && !n.Draining && (n.State == coord.StateActive || n.State == coord.StateDegraded)
 		score := 90
 		if n.NodeID == e.cfg.NodeID {
-			routable = selfQ.Routable
+			routable = baseURL != "" && selfQ.Routable
 			score = selfQ.QualityScore
 		} else {
 			e.peerHealthMu.RLock()
 			if ok, known := e.peerHealthy[n.NodeID]; known && !ok {
 				routable = false
-				score = 0
 			}
 			e.peerHealthMu.RUnlock()
+			if routable && e.transport != nil && e.transport.CircuitState(n.NodeID) == wire.CircuitOpen {
+				routable = false
+			}
+		}
+		if !routable {
+			score = 0
 		}
 		items = append(items, ClientEndpointItem{
 			NodeID:       n.NodeID,
 			NodeName:     n.NodeName,
 			ShardID:      n.ShardID,
 			Role:         string(n.Role),
-			BaseURL:      n.PublicURL,
+			BaseURL:      baseURL,
 			Priority:     n.Priority,
 			QualityScore: score,
 			Routable:     routable,
 		})
 	}
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].Routable != items[j].Routable {
+			return items[i].Routable
+		}
+		if items[i].Priority != items[j].Priority {
+			return items[i].Priority > items[j].Priority
+		}
+		if items[i].QualityScore != items[j].QualityScore {
+			return items[i].QualityScore > items[j].QualityScore
+		}
+		return items[i].NodeID < items[j].NodeID
+	})
 	return ClientEndpointsView{
 		OK:                 true,
 		ClusterID:          e.cfg.ClusterID,
@@ -1174,10 +1314,13 @@ func (e *Engine) EndpointsView(ctx context.Context) ClientEndpointsView {
 // AdminStatusView builds the unified cluster control-plane diagnostics snapshot.
 func (e *Engine) AdminStatusView(ctx context.Context) AdminStatusView {
 	nodes, _ := e.membership.ListNodes(ctx, e.cfg.ClusterID)
+	if nodes == nil {
+		nodes = []coord.NodeRecord{}
+	}
 	q := e.QualityView()
 	circuits := make(map[string]string, len(nodes))
 	for _, n := range nodes {
-		if n.NodeID != e.cfg.NodeID {
+		if n.NodeID != e.cfg.NodeID && e.transport != nil {
 			circuits[n.NodeID] = e.transport.CircuitState(n.NodeID).String()
 		}
 	}
@@ -1198,6 +1341,11 @@ func (e *Engine) AdminStatusView(ctx context.Context) AdminStatusView {
 	}
 	e.peerHealthMu.RUnlock()
 
+	held := e.leases.SnapshotHeld()
+	if held == nil {
+		held = []coord.HeldLease{}
+	}
+
 	return AdminStatusView{
 		Enabled:        e.cfg.Enabled,
 		ClusterID:      e.cfg.ClusterID,
@@ -1208,7 +1356,7 @@ func (e *Engine) AdminStatusView(ctx context.Context) AdminStatusView {
 		Routable:       q.Routable,
 		QualityScore:   q.QualityScore,
 		ActiveConns:    q.ActiveConns,
-		HeldLeases:     e.leases.SnapshotHeld(),
+		HeldLeases:     held,
 		Nodes:          nodes,
 		PeerCircuits:   circuits,
 		PeerSyncGaps:   syncGaps,

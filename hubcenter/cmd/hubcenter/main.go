@@ -11,6 +11,7 @@ import (
 	"net/http/pprof"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -415,8 +416,12 @@ func runServer(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	resolvedConfigPath := resolveConfigPath(*configPath)
+	if *configPath == "" && resolvedConfigPath != "" {
+		log.Printf("[hubcenter] auto-detected config file: %s", resolvedConfigPath)
+	}
 
-	cfg, err := config.Load(*configPath)
+	cfg, err := config.Load(resolvedConfigPath)
 	if err != nil {
 		return err
 	}
@@ -876,4 +881,17 @@ func printRestoreUsage() {
 	fmt.Fprintln(os.Stdout, "  hubcenter backup inspect --file ./maclaw-hubcenter-backup-2026-04-28-153012.tar.gz --json")
 	fmt.Fprintln(os.Stdout, "  hubcenter restore --file ./maclaw-hubcenter-backup-2026-04-28-153012.tar.gz --target-root . --dry-run --json")
 	fmt.Fprintln(os.Stdout, "  hubcenter restore --file ./maclaw-hubcenter-backup-2026-04-28-153012.tar.gz --target-root . --force --json")
+}
+
+func resolveConfigPath(configPath string) string {
+	if strings.TrimSpace(configPath) != "" {
+		return configPath
+	}
+	if exe, err := os.Executable(); err == nil {
+		candidate := filepath.Join(filepath.Dir(exe), "config.yaml")
+		if _, err := os.Stat(candidate); err == nil {
+			return candidate
+		}
+	}
+	return ""
 }

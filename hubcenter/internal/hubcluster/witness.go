@@ -34,8 +34,13 @@ func NewWitnessService(ctx context.Context, writeDB, readDB *sql.DB, clk wire.Cl
 // Vote namespaces leaseKey by hubID so multiple independent Hub clusters sharing the
 // same Hub Center can safely use the Witness concurrently without key collisions.
 func (w *WitnessService) Vote(ctx context.Context, hubID string, req coord.LeaseVoteRequest) coord.LeaseVoteResponse {
+	hid := strings.TrimSpace(hubID)
+	key := strings.TrimSpace(req.LeaseKey)
+	if hid == "" || key == "" {
+		return coord.LeaseVoteResponse{Granted: false, Reason: "hub_id and lease_key are required"}
+	}
 	scoped := req
-	scoped.LeaseKey = strings.TrimSpace(hubID) + "::" + strings.TrimSpace(req.LeaseKey)
+	scoped.LeaseKey = hid + "::" + key
 	return w.leases.HandleVote(ctx, scoped)
 }
 

@@ -75,6 +75,12 @@ func HubClusterEndpointsHandler(clusterStore *hubcluster.Store) http.HandlerFunc
 			writeError(w, http.StatusInternalServerError, "LIST_DOMAINS_FAILED", err.Error())
 			return
 		}
+		if endpoints == nil {
+			endpoints = []hubcluster.EndpointRecord{}
+		}
+		if domains == nil {
+			domains = []hubcluster.DomainRecord{}
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":        true,
 			"hub_id":    hubID,

@@ -302,6 +302,7 @@
         </div>
         <div class="nav-group" data-nav-group="ops" role="group" aria-labelledby="nav-group-label-ops">
           <div class="nav-group-label" id="nav-group-label-ops" data-i18n="navGroupOps">Ops & Settings</div>
+          <button data-tab="cluster" onclick="openTab('cluster')"><div class="nav-row"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="6" cy="6" r="3"></circle><circle cx="18" cy="6" r="3"></circle><circle cx="12" cy="18" r="3"></circle><path d="M8.6 7.5 15.4 7.5"></path><path d="M7.5 8.6 10.7 15.4"></path><path d="M16.5 8.6 13.3 15.4"></path></svg></span><div class="nav-copy"><span id="navCluster">Cluster</span><small id="navClusterDesc">HA & new-node join</small></div></div></button>
           <button data-tab="linkhealth" onclick="openTab('linkhealth')"><div class="nav-row"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 12h3.5l2.5-6 3 12 2.5-6H21"></path></svg></span><div class="nav-copy"><span id="navLinkHealth"></span><small id="navLinkHealthDesc"></small></div></div></button>
           <button data-tab="failurelogs" onclick="openTab('failurelogs')"><div class="nav-row"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M7 4h8l4 4v12H7z"></path><path d="M15 4v4h4"></path><path d="M10 12h4"></path><path d="M10 16h4"></path></svg></span><div class="nav-copy"><span data-i18n="navFailureLogs"></span><small data-i18n="navFailureLogsDesc"></small></div></div></button>
           <button data-tab="console" onclick="openTab('console')"><div class="nav-row"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m8 9 3 3-3 3"></path><path d="M13 15h3"></path><rect x="4" y="5" width="16" height="14" rx="2"></rect></svg></span><div class="nav-copy"><span data-i18n="navConsole"></span><small data-i18n="navConsoleDesc"></small></div></div></button>
@@ -1729,6 +1730,12 @@
         <div class="head"><div><h3 id="usageStatsTabTitle" data-i18n="usageStatsTabTitle"></h3><div class="desc" id="usageStatsTabSubtitle" data-i18n="usageStatsTabSubtitle"></div></div><button class="btn-ghost" onclick="loadUsageStats()" id="usageStatsReloadBtn" data-i18n="reload"></button></div>
       </section>
 
+      <!-- Tab: Cluster Management -->
+      <section id="tab-cluster" class="panel card">
+        <div class="head"><div><h3 id="clusterTabTitle"></h3><div class="desc" id="clusterTabSubtitle"></div></div><button class="btn-ghost" type="button" id="clusterRefreshBtn" onclick="loadClusterTab()"></button></div>
+        <div id="clusterTabBody"></div>
+      </section>
+
       <!-- Tab: Link Health -->
       <section id="tab-linkhealth" class="panel card">
         <div class="head"><div><h3 id="linkHealthTitle"></h3><div class="desc" id="linkHealthSubtitle"></div></div><button class="btn-ghost" type="button" id="linkHealthRefresh" onclick="loadLinkHealth()"></button></div>
@@ -1875,6 +1882,7 @@
 <script defer src="/admin/card-store-tab.js"></script>
 <script defer src="/admin/usage-stats-tab.js?v=feature-icons-20260828-4"></script>
 <script defer src="/admin/failure-logs-tab.js"></script>
+<script defer src="/admin/cluster-tab.js"></script>
 <script defer src="/admin/link-health-tab.js?v=n03-1"></script>
 <script defer src="/admin/knowledge-management-tab.js"></script>
 <script defer src="/admin/create-task-nav.js?v=notif-nav-20261130-2"></script>

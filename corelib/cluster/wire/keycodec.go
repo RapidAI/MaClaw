@@ -3,6 +3,7 @@ package wire
 import (
 	"encoding/hex"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -49,6 +50,9 @@ func writeSQLiteQuoted(b *strings.Builder, v any) error {
 	case uint64:
 		b.WriteString(strconv.FormatUint(x, 10))
 	case float64:
+		if math.IsNaN(x) || math.IsInf(x, 0) {
+			return fmt.Errorf("non-finite float64 %v not allowed in sync key", x)
+		}
 		b.WriteString(strconv.FormatFloat(x, 'g', -1, 64))
 	case bool:
 		if x {
@@ -147,7 +151,7 @@ func DecodeSyncKey(encoded string) ([]any, error) {
 				out = append(out, nil)
 			} else if iv, err := strconv.ParseInt(tok, 10, 64); err == nil {
 				out = append(out, iv)
-			} else if fv, err := strconv.ParseFloat(tok, 64); err == nil {
+			} else if fv, err := strconv.ParseFloat(tok, 64); err == nil && !math.IsNaN(fv) && !math.IsInf(fv, 0) {
 				out = append(out, fv)
 			} else {
 				return nil, fmt.Errorf("invalid token %q in sync key", tok)

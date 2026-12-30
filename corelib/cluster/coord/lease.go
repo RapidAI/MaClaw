@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -110,7 +111,11 @@ func NewLeaseManager(writeDB, readDB *sql.DB, cfg LeaseConfig) *LeaseManager {
 		cfg.RenewInterval = cfg.TTL / 3
 	}
 	if cfg.GuardWindow <= 0 {
-		cfg.GuardWindow = 2 * time.Second
+		guard := 2 * time.Second
+		if sixth := cfg.TTL / 6; sixth > 0 && sixth < guard {
+			guard = sixth
+		}
+		cfg.GuardWindow = guard
 	}
 	if cfg.VoteTimeout <= 0 {
 		cfg.VoteTimeout = 1500 * time.Millisecond
@@ -152,7 +157,10 @@ func NewLeaseManager(writeDB, readDB *sql.DB, cfg LeaseConfig) *LeaseManager {
 // Safe across restarts: persisted votes from a previous boot_epoch are conservatively
 // treated as unexpired until ttl_ms elapses after bootMono!
 func (lm *LeaseManager) HandleVote(ctx context.Context, req LeaseVoteRequest) LeaseVoteResponse {
-	if strings.TrimSpace(req.LeaseKey) == "" || strings.TrimSpace(req.CandidateID) == "" {
+	req.ClusterID = strings.TrimSpace(req.ClusterID)
+	req.LeaseKey = strings.TrimSpace(req.LeaseKey)
+	req.CandidateID = strings.TrimSpace(req.CandidateID)
+	if req.LeaseKey == "" || req.CandidateID == "" {
 		return LeaseVoteResponse{Granted: false, Reason: "invalid request"}
 	}
 	lm.voteMu.Lock()
@@ -173,7 +181,7 @@ func (lm *LeaseManager) HandleVote(ctx context.Context, req LeaseVoteRequest) Le
 	hasExisting := err == nil
 
 	var remainingMs int64
-	if hasExisting {
+	if hasExisting && curTTL > 0 {
 		var elapsed int64
 		if curEpoch == lm.bootEpoch {
 			elapsed = nowMono - curGrantedMono
@@ -187,9 +195,18 @@ func (lm *LeaseManager) HandleVote(ctx context.Context, req LeaseVoteRequest) Le
 	}
 
 	// Explicit release from current holder (used by Graceful Drain for <100ms handoff).
+	// Keep the row with owner_node_id='' and ttl_ms=0 so fencing_token monotonicity is
+	// strictly preserved on disk across restarts (never regresses back to token=1).
 	if req.Release {
 		if hasExisting && curOwner == req.CandidateID && req.FencingToken >= curToken {
-			_, _ = lm.writeDB.ExecContext(ctx, `DELETE FROM cluster_lease_votes WHERE lease_key = ?`, req.LeaseKey)
+			if _, updErr := lm.writeDB.ExecContext(ctx, `
+				UPDATE cluster_lease_votes
+				SET owner_node_id = '', fencing_token = MAX(fencing_token, ?), ttl_ms = 0
+				WHERE lease_key = ?
+			`, req.FencingToken, req.LeaseKey); updErr != nil {
+				return LeaseVoteResponse{Granted: false, Reason: updErr.Error()}
+			}
+			lm.noteMaxToken(req.LeaseKey, req.FencingToken)
 			return LeaseVoteResponse{Granted: true, FencingToken: req.FencingToken}
 		}
 		return LeaseVoteResponse{Granted: false, OwnerNodeID: curOwner, FencingToken: curToken, RemainingMs: remainingMs, Reason: "not current owner"}
@@ -393,12 +410,10 @@ func (lm *LeaseManager) AcquireOrRenew(ctx context.Context, leaseKey string) (*H
 			if localResp.Granted {
 				granted++
 				localGranted = true
-			} else if localResp.OwnerNodeID != "" && localResp.OwnerNodeID != lm.cfg.SelfNodeID {
-				if localResp.RemainingMs > 0 {
-					busySeen = true
-				} else if localResp.FencingToken >= token {
-					staleTokenSeen = true
-				}
+			} else if localResp.OwnerNodeID != "" && localResp.OwnerNodeID != lm.cfg.SelfNodeID && localResp.RemainingMs > 0 {
+				busySeen = true
+			} else if localResp.RemainingMs <= 0 && localResp.FencingToken >= token {
+				staleTokenSeen = true
 			}
 		}
 
@@ -431,12 +446,10 @@ func (lm *LeaseManager) AcquireOrRenew(ctx context.Context, leaseKey string) (*H
 					}
 					if out.resp.Granted {
 						granted++
-					} else if out.resp.OwnerNodeID != "" && out.resp.OwnerNodeID != lm.cfg.SelfNodeID {
-						if out.resp.RemainingMs > 0 {
-							busySeen = true
-						} else if out.resp.FencingToken >= token {
-							staleTokenSeen = true
-						}
+					} else if out.resp.OwnerNodeID != "" && out.resp.OwnerNodeID != lm.cfg.SelfNodeID && out.resp.RemainingMs > 0 {
+						busySeen = true
+					} else if out.resp.RemainingMs <= 0 && out.resp.FencingToken >= token {
+						staleTokenSeen = true
 					}
 				}
 				// Short-circuit as soon as quorum is achieved OR mathematically unreachable so
@@ -477,6 +490,17 @@ func (lm *LeaseManager) AcquireOrRenew(ctx context.Context, leaseKey string) (*H
 		// Safe deadline is anchored at startMono (BEFORE RPCs started) minus GuardWindow!
 		// This guarantees mathematically that this holder stops BEFORE any voter's TTL can expire.
 		safeUntil := startMono + ttlMs - lm.cfg.GuardWindow.Milliseconds()
+		// Re-check lifecycle state right before recording ownership: if the node transitioned
+		// to Isolated or Draining while remote vote RPCs were in flight, refuse ownership so
+		// DropAllLocalLeases (which already ran) cannot be bypassed!
+		if lm.cfg.Lifecycle != nil && !lm.cfg.Lifecycle.CanAcceptSensitiveWrite() {
+			if localGranted && !isRenewal {
+				lm.HandleVote(context.Background(), LeaseVoteRequest{
+					ClusterID: lm.cfg.ClusterID, LeaseKey: leaseKey, CandidateID: lm.cfg.SelfNodeID, FencingToken: token, Release: true,
+				})
+			}
+			return nil, fmt.Errorf("%w: node state=%s", ErrQuorumNotReached, lm.cfg.Lifecycle.State())
+		}
 		hl := &HeldLease{
 			LeaseKey:        leaseKey,
 			FencingToken:    token,
@@ -521,10 +545,15 @@ func (lm *LeaseManager) Release(ctx context.Context, leaseKey string) {
 	relCtx, cancel := context.WithTimeout(ctx, lm.cfg.VoteTimeout)
 	defer cancel()
 	var wg sync.WaitGroup
+	seenVoters := make(map[string]struct{})
 	for _, v := range lm.cfg.Voters() {
-		if v.NodeID == lm.cfg.SelfNodeID || v.AdvertiseURL == "" {
+		if v.NodeID == "" || v.NodeID == lm.cfg.SelfNodeID || v.AdvertiseURL == "" {
 			continue
 		}
+		if _, dup := seenVoters[v.NodeID]; dup {
+			continue
+		}
+		seenVoters[v.NodeID] = struct{}{}
 		v := v
 		wg.Add(1)
 		go func() {
@@ -535,12 +564,17 @@ func (lm *LeaseManager) Release(ctx context.Context, leaseKey string) {
 	wg.Wait()
 }
 
-// DropAllLocalLeases cancels all managed lease contexts immediately (called on Isolated/Draining).
+// DropAllLocalLeases cancels all managed lease contexts immediately (called on Isolated/Draining/Stop)
+// and releases held leases concurrently under a single bounded timeout so N leases never stall N*VoteTimeout.
 func (lm *LeaseManager) DropAllLocalLeases() {
 	lm.heldMu.Lock()
-	keys := make([]string, 0, len(lm.held))
-	for k := range lm.held {
-		keys = append(keys, k)
+	heldCopy := make([]*HeldLease, 0, len(lm.held))
+	for k, hl := range lm.held {
+		if hl != nil {
+			cp := *hl
+			heldCopy = append(heldCopy, &cp)
+		}
+		delete(lm.held, k)
 	}
 	for k, fn := range lm.cancel {
 		if fn != nil {
@@ -550,9 +584,53 @@ func (lm *LeaseManager) DropAllLocalLeases() {
 	}
 	lm.heldMu.Unlock()
 
-	for _, k := range keys {
-		lm.Release(context.Background(), k)
+	if len(heldCopy) == 0 {
+		return
 	}
+
+	skipRemote := lm.cfg.Lifecycle != nil && lm.cfg.Lifecycle.State() == StateIsolated
+	var voters []VoterEndpoint
+	if !skipRemote && lm.cfg.Voters != nil {
+		seenVoters := make(map[string]struct{})
+		for _, v := range lm.cfg.Voters() {
+			if v.NodeID == "" || v.NodeID == lm.cfg.SelfNodeID || v.AdvertiseURL == "" {
+				continue
+			}
+			if _, dup := seenVoters[v.NodeID]; dup {
+				continue
+			}
+			seenVoters[v.NodeID] = struct{}{}
+			voters = append(voters, v)
+		}
+	}
+
+	relCtx, cancel := context.WithTimeout(context.Background(), lm.cfg.VoteTimeout)
+	defer cancel()
+
+	var wg sync.WaitGroup
+	for _, hl := range heldCopy {
+		req := LeaseVoteRequest{
+			ClusterID:    lm.cfg.ClusterID,
+			LeaseKey:     hl.LeaseKey,
+			CandidateID:  lm.cfg.SelfNodeID,
+			FencingToken: hl.FencingToken,
+			Release:      true,
+		}
+		lm.HandleVote(relCtx, req)
+		if len(voters) == 0 {
+			continue
+		}
+		body, _ := json.Marshal(req)
+		for _, v := range voters {
+			v := v
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				_, _ = lm.callVoter(relCtx, v, body)
+			}()
+		}
+	}
+	wg.Wait()
 }
 
 // IsHeld reports whether this node currently holds a safe unexpired lease for leaseKey.
@@ -569,17 +647,18 @@ func (lm *LeaseManager) IsHeld(leaseKey string) (bool, int64) {
 	return true, hl.FencingToken
 }
 
-// SnapshotHeld returns a copy of all leases currently held by this node.
+// SnapshotHeld returns a deterministic sorted copy of all leases currently held by this node.
 func (lm *LeaseManager) SnapshotHeld() []HeldLease {
 	now := lm.cfg.Clock.MonoMilli()
 	lm.heldMu.RLock()
-	defer lm.heldMu.RUnlock()
 	out := make([]HeldLease, 0, len(lm.held))
 	for _, hl := range lm.held {
 		if now < hl.SafeUntilMonoMs {
 			out = append(out, *hl)
 		}
 	}
+	lm.heldMu.RUnlock()
+	sort.Slice(out, func(i, j int) bool { return out[i].LeaseKey < out[j].LeaseKey })
 	return out
 }
 
@@ -609,6 +688,17 @@ func (lm *LeaseManager) RunManaged(ctx context.Context, leaseKey string, fn func
 
 		leaseCtx, leaseCancel := context.WithCancel(ctx)
 		lm.heldMu.Lock()
+		cur := lm.held[leaseKey]
+		if cur == nil || cur.FencingToken != hl.FencingToken || lm.cfg.Clock.MonoMilli() >= cur.SafeUntilMonoMs {
+			lm.heldMu.Unlock()
+			leaseCancel()
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				continue
+			}
+		}
 		lm.cancel[leaseKey] = leaseCancel
 		lm.heldMu.Unlock()
 
@@ -653,7 +743,10 @@ func (lm *LeaseManager) RunManaged(ctx context.Context, leaseKey string, fn func
 				running = false
 			case <-ticker.C:
 				renewed, err := lm.AcquireOrRenew(ctx, leaseKey)
-				if err != nil {
+				// If renewal failed, or leaseCtx was concurrently canceled (e.g. DropAllLocalLeases),
+				// or a new fencing token was minted (lease continuity broke), stop fn cleanly so it
+				// never keeps running with a stale fencing token or an untracked cancel func.
+				if err != nil || leaseCtx.Err() != nil || renewed.FencingToken != hl.FencingToken {
 					safeTimer.Stop()
 					leaseCancel()
 					<-doneCh
@@ -690,6 +783,7 @@ func (lm *LeaseManager) HandleHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid lease vote request", http.StatusBadRequest)
 		return
 	}
+	req.CandidateID = strings.TrimSpace(req.CandidateID)
 	if authNode := strings.TrimSpace(r.Header.Get(wire.HeaderNodeID)); authNode != "" && authNode != req.CandidateID {
 		http.Error(w, "candidate_id does not match authenticated sender", http.StatusForbidden)
 		return
