@@ -101,7 +101,8 @@ func HandleHubBusAgentShareEvent(ctx context.Context, _ cb.AuthzContext, env cb.
 	idSvc := httpHubBus.agentShareID
 	httpHubBus.RUnlock()
 	if svc == nil {
-		return cb.BusResponse{OK: true}, nil
+		err := cb.NewBusError(cb.ErrCodeNoExecutor, "agent_share service unavailable")
+		return cb.BusResponse{OK: false, ErrorCode: cb.ErrCodeNoExecutor, ErrorMsg: err.Error()}, err
 	}
 	p, ok := env.Payload.(cb.AgentShareEventPayload)
 	if !ok {
@@ -196,7 +197,8 @@ func HandleHubBusRemoteControlEvent(ctx context.Context, _ cb.AuthzContext, env 
 	idSvc := httpHubBus.remoteControlID
 	httpHubBus.RUnlock()
 	if svc == nil || idSvc == nil {
-		return cb.BusResponse{OK: true}, nil
+		err := cb.NewBusError(cb.ErrCodeNoExecutor, "remote_control service unavailable")
+		return cb.BusResponse{OK: false, ErrorCode: cb.ErrCodeNoExecutor, ErrorMsg: err.Error()}, err
 	}
 	p, ok := env.Payload.(cb.RemoteControlEventPayload)
 	if !ok {
@@ -329,8 +331,8 @@ func HandleHubBusCollabEvent(ctx context.Context, _ cb.AuthzContext, env cb.BusE
 		return cb.BusResponse{OK: true}, nil
 	}
 	if svc == nil {
-		log.Printf("[hubbus-collab] kind=%s scope=%s from=%s/%s to=%s/%s text_len=%d", env.Kind, env.ScopeID, env.From.HubID, env.From.UserID, env.To.HubID, env.To.UserID, len(p.Text))
-		return cb.BusResponse{OK: true}, nil
+		err := cb.NewBusError(cb.ErrCodeNoExecutor, "collab service unavailable")
+		return cb.BusResponse{OK: false, ErrorCode: cb.ErrCodeNoExecutor, ErrorMsg: err.Error()}, err
 	}
 	tenantID := store.NormalizeTenantID(env.To.TenantID)
 	toUserID := strings.TrimSpace(env.To.UserID)
