@@ -92,6 +92,7 @@ import {
     type PdfTranslationSize,
 } from "../filecompanion/pdfTranslations";
 import { subscribeCompanionReaderState } from "../filecompanion/companionReaderState";
+import { useCompanionTouchZoom, COMPANION_MIN_ZOOM, COMPANION_MAX_ZOOM, formatCompanionZoomPercent } from "../filecompanion/useCompanionTouchZoom";
 import { normalizeLang } from "../../i18n/langSelect";
 import { tailText } from "../../i18n/mnTail";
 import { DocumentFindBar } from "./DocumentFindBar";
@@ -1550,6 +1551,8 @@ const PdfPageView = React.memo(function PdfPageView({
     pdf,
     pageNumber,
     width,
+    zoom = 1,
+    renderZoom = 1,
     marks,
     drawings,
     drawActive,
@@ -1573,6 +1576,8 @@ const PdfPageView = React.memo(function PdfPageView({
     pdf: PdfDocument;
     pageNumber: number;
     width: number;
+    zoom?: number;
+    renderZoom?: number;
     marks: PdfMark[];
     drawings: PdfDrawing[];
     drawActive: boolean;
@@ -1626,7 +1631,9 @@ const PdfPageView = React.memo(function PdfPageView({
         return () => { cancel = true; };
     }, [pdf, pageNumber, active]);
 
-    const scale = natural.width > 0 && width > 48 ? Math.min(2.5, Math.max(0.4, (width - 24) / natural.width)) : 1;
+    const baseScale = natural.width > 0 && width > 48 ? Math.min(2.5, Math.max(0.4, (width - 24) / natural.width)) : 1;
+    const scale = baseScale * zoom;
+    const renderScale = Math.min(5, baseScale * renderZoom);
     const viewport = page ? page.getViewport({ scale }) : { width: natural.width * scale, height: natural.height * scale, scale, transform: [scale, 0, 0, -scale, 0, natural.height * scale] };
 
     useEffect(() => {
@@ -1634,12 +1641,12 @@ const PdfPageView = React.memo(function PdfPageView({
         if (!page || !canvas) return undefined;
         const context = canvas.getContext("2d");
         if (!context) return undefined;
-        const view = page.getViewport({ scale });
+        const view = page.getViewport({ scale: renderScale });
         canvas.width = Math.max(1, Math.floor(view.width));
         canvas.height = Math.max(1, Math.floor(view.height));
         const task = page.render({ canvasContext: context, viewport: view });
         return () => { task.cancel(); };
-    }, [page, scale]);
+    }, [page, renderScale]);
 
     const pageMarks = marks;
     const noteOpen = notes.some((note) => note.id === openNoteId && note.parts[0]?.page === pageNumber);
@@ -2048,6 +2055,8 @@ const PdfPageView = React.memo(function PdfPageView({
     && previous.pdf === next.pdf
     && previous.pageNumber === next.pageNumber
     && previous.width === next.width
+    && previous.zoom === next.zoom
+    && previous.renderZoom === next.renderZoom
     && samePdfPageRows(previous.marks, next.marks)
     && samePdfPageRows(previous.drawings, next.drawings)
     && previous.drawActive === next.drawActive
@@ -3102,6 +3111,7 @@ function PdfReaderRail({
  */
 export function CompanionPdfReader({ absPath, dataUrl, previewUrl, revision = "", theme, lang, onPdfSelection, onExportSelection }: CompanionPdfReaderProps) {
     const isZh = lang.startsWith("zh");
+    const readerRef = useRef<HTMLDivElement>(null);
     const scrollerRef = useRef<HTMLDivElement>(null);
     const onPdfSelectionRef = useRef(onPdfSelection);
     onPdfSelectionRef.current = onPdfSelection;
@@ -3127,6 +3137,17 @@ export function CompanionPdfReader({ absPath, dataUrl, previewUrl, revision = ""
     const [width, setWidth] = useState(0);
     const [seen, setSeen] = useState<Record<number, boolean>>({ 1: true });
     const pagesBoxRef = useRef<HTMLDivElement>(null);
+    const {
+        zoom,
+        renderZoom,
+        zoomIn,
+        zoomOut,
+        resetZoom,
+    } = useCompanionTouchZoom({
+        scrollerRef,
+        keyTargetRef: readerRef,
+        enabled: !loading && Boolean(pdf),
+    });
     const [marks, setMarks] = useState<PdfMark[]>(() => loadPdfMarks(absPath));
     const [outline, setOutline] = useState<PdfOutlineItem[]>([]);
     const [railCollapsed, setRailCollapsed] = useState(false);
@@ -3224,7 +3245,8 @@ export function CompanionPdfReader({ absPath, dataUrl, previewUrl, revision = ""
         setFindActive(-1);
         setFindBusy(false);
         findCacheRef.current = null;
-    }, [absPath, applyStoredTranslations]);
+        resetZoom();
+    }, [absPath, applyStoredTranslations, resetZoom]);
 
     useEffect(() => subscribePdfTranslations((key) => {
         if (key !== pdfMarkPathKey(pathRef.current)) return;
@@ -3556,9 +3578,11 @@ export function CompanionPdfReader({ absPath, dataUrl, previewUrl, revision = ""
         };
         window.addEventListener("keydown", onKey, true);
         window.addEventListener("mousedown", onPointer);
+        window.addEventListener("touchstart", onPointer, { passive: true });
         return () => {
             window.removeEventListener("keydown", onKey, true);
             window.removeEventListener("mousedown", onPointer);
+            window.removeEventListener("touchstart", onPointer);
         };
     }, [menu]);
 
@@ -3581,9 +3605,11 @@ export function CompanionPdfReader({ absPath, dataUrl, previewUrl, revision = ""
         };
         window.addEventListener("keydown", onKey, true);
         window.addEventListener("mousedown", onPointer);
+        window.addEventListener("touchstart", onPointer, { passive: true });
         return () => {
             window.removeEventListener("keydown", onKey, true);
             window.removeEventListener("mousedown", onPointer);
+            window.removeEventListener("touchstart", onPointer);
         };
     }, [openNoteId]);
 
@@ -4021,6 +4047,90 @@ export function CompanionPdfReader({ absPath, dataUrl, previewUrl, revision = ""
         if (target.kind === "annotation") notifyPdfAnnotationsChanged(pathRef.current);
     }, []);
 
+    const openMenuAt = (clientX: number, clientY: number, target: HTMLElement | null) => {
+        const root = scrollerRef.current;
+        if (!root) return false;
+        const pageEl = target?.closest?.("[data-pdf-page]") as HTMLElement | null;
+        let hitId = "";
+        let hitMark: PdfMark | null = null;
+        let hitNoteId = target?.closest?.("[data-pdf-translation-id]")?.getAttribute("data-pdf-translation-id")?.trim() ?? "";
+        let hitNoteKind: "" | "annotation" | "translation" = "";
+        let anchor: { page: number; x: number; y: number } | null = null;
+        if (hitNoteId) {
+            // A click on the card's icon carries the id, not the kind; read the
+            // kind back so the menu offers 删除批注 and not 取消翻译.
+            const direct = translationsRef.current.find((item) => item.id === hitNoteId);
+            hitNoteKind = direct?.kind === "annotation" ? "annotation" : "translation";
+        }
+        if (pageEl) {
+            const box = pageEl.getBoundingClientRect();
+            const page = Number(pageEl.dataset.pdfPage);
+            if (box.width > 0 && box.height > 0 && page >= 1) {
+                const x = Math.min(1, Math.max(0, (clientX - box.left) / box.width));
+                const y = Math.min(1, Math.max(0, (clientY - box.top) / box.height));
+                anchor = { page, x, y };
+                const hit = markAt(marksRef.current, page, x, y);
+                if (hit) {
+                    hitId = hit.id;
+                    hitMark = hit;
+                }
+                if (!hitNoteId) {
+                    const note = noteAt(translationsRef.current, page, x, y);
+                    if (note) {
+                        hitNoteId = note.id;
+                        hitNoteKind = note.kind === "annotation" ? "annotation" : "translation";
+                    }
+                }
+            }
+        }
+        const parts = selectionParts(root);
+        if (!anchor && parts.length === 0 && !hitId && !hitNoteId) {
+            setMenu(null);
+            return false;
+        }
+        setMenu({ x: clientX, y: clientY, hitId, hitMark, hitNoteId, hitNoteKind, hitBookmarkId: "", anchor, parts });
+        return true;
+    };
+
+    const longPressTimerRef = useRef<number>(0);
+    const longPressOriginRef = useRef<{ x: number; y: number } | null>(null);
+    const clearLongPress = useCallback(() => {
+        if (longPressTimerRef.current) {
+            window.clearTimeout(longPressTimerRef.current);
+            longPressTimerRef.current = 0;
+        }
+        longPressOriginRef.current = null;
+    }, []);
+    useEffect(() => clearLongPress, [clearLongPress]);
+
+    const onScrollTouchStart = (event: React.TouchEvent<HTMLDivElement>) => {
+        clearLongPress();
+        if (drawMode || event.touches.length !== 1) return;
+        const touch = event.touches[0];
+        const target = event.target as HTMLElement | null;
+        if (target?.closest?.("input, textarea, button, [data-testid='pdf-highlight-menu'], [data-pdf-translation-pop]")) return;
+        const startX = touch.clientX;
+        const startY = touch.clientY;
+        longPressOriginRef.current = { x: startX, y: startY };
+        longPressTimerRef.current = window.setTimeout(() => {
+            longPressTimerRef.current = 0;
+            longPressOriginRef.current = null;
+            openMenuAt(startX, startY, target);
+        }, 500);
+    };
+
+    const onScrollTouchMove = (event: React.TouchEvent<HTMLDivElement>) => {
+        if (!longPressOriginRef.current) return;
+        if (event.touches.length !== 1) {
+            clearLongPress();
+            return;
+        }
+        const touch = event.touches[0];
+        if (Math.hypot(touch.clientX - longPressOriginRef.current.x, touch.clientY - longPressOriginRef.current.y) > 10) {
+            clearLongPress();
+        }
+    };
+
     const onContextMenu = (event: React.MouseEvent) => {
         const target = event.target as HTMLElement | null;
         // The Chinese popover is ordinary text. The page menu must not take
@@ -4061,47 +4171,7 @@ export function CompanionPdfReader({ absPath, dataUrl, previewUrl, revision = ""
             return;
         }
         event.preventDefault();
-        const root = scrollerRef.current;
-        if (!root) return;
-        const pageEl = target?.closest?.("[data-pdf-page]") as HTMLElement | null;
-        let hitId = "";
-        let hitMark: PdfMark | null = null;
-        let hitNoteId = target?.closest?.("[data-pdf-translation-id]")?.getAttribute("data-pdf-translation-id")?.trim() ?? "";
-        let hitNoteKind: "" | "annotation" | "translation" = "";
-        let anchor: { page: number; x: number; y: number } | null = null;
-        if (hitNoteId) {
-            // A click on the card's icon carries the id, not the kind; read the
-            // kind back so the menu offers 删除批注 and not 取消翻译.
-            const direct = translationsRef.current.find((item) => item.id === hitNoteId);
-            hitNoteKind = direct?.kind === "annotation" ? "annotation" : "translation";
-        }
-        if (pageEl) {
-            const box = pageEl.getBoundingClientRect();
-            const page = Number(pageEl.dataset.pdfPage);
-            if (box.width > 0 && box.height > 0 && page >= 1) {
-                const x = Math.min(1, Math.max(0, (event.clientX - box.left) / box.width));
-                const y = Math.min(1, Math.max(0, (event.clientY - box.top) / box.height));
-                anchor = { page, x, y };
-                const hit = markAt(marksRef.current, page, x, y);
-                if (hit) {
-                    hitId = hit.id;
-                    hitMark = hit;
-                }
-                if (!hitNoteId) {
-                    const note = noteAt(translationsRef.current, page, x, y);
-                    if (note) {
-                        hitNoteId = note.id;
-                        hitNoteKind = note.kind === "annotation" ? "annotation" : "translation";
-                    }
-                }
-            }
-        }
-        const parts = selectionParts(root);
-        if (!anchor && parts.length === 0 && !hitId && !hitNoteId) {
-            setMenu(null);
-            return;
-        }
-        setMenu({ x: event.clientX, y: event.clientY, hitId, hitMark, hitNoteId, hitNoteKind, hitBookmarkId: "", anchor, parts });
+        openMenuAt(event.clientX, event.clientY, target);
     };
 
     const findByPage = useMemo(() => {
@@ -4148,7 +4218,7 @@ export function CompanionPdfReader({ absPath, dataUrl, previewUrl, revision = ""
     };
 
     return (
-        <div className="companion-pdf-reader" data-testid="companion-pdf-reader" style={fill} onContextMenu={onContextMenu}>
+        <div ref={readerRef} className="companion-pdf-reader" data-testid="companion-pdf-reader" style={fill} onContextMenu={onContextMenu}>
             <div className="companion-doc-toolbar">
             {outline.length > 0 ? (
                 <button
@@ -4175,6 +4245,47 @@ export function CompanionPdfReader({ absPath, dataUrl, previewUrl, revision = ""
                 pagesBoxRef={pagesBoxRef}
                 onReveal={revealPage}
             />
+            <div
+                className="companion-pdf-zoom"
+                data-testid="companion-pdf-zoom"
+                role="group"
+                aria-label={pdfReaderText(lang, "Zoom", "缩放", "Томруулах")}
+            >
+                <button
+                    type="button"
+                    data-testid="companion-pdf-zoom-out"
+                    aria-label={pdfReaderText(lang, "Zoom out", "缩小", "Жижигрүүлэх")}
+                    title={pdfReaderText(lang, "Zoom out", "缩小", "Жижигрүүлэх")}
+                    disabled={zoom <= COMPANION_MIN_ZOOM + 0.001}
+                    onClick={zoomOut}
+                >
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" aria-hidden="true">
+                        <path d="M5 12h14" />
+                    </svg>
+                </button>
+                <button
+                    type="button"
+                    className="companion-pdf-zoom-value"
+                    data-testid="companion-pdf-zoom-reset"
+                    aria-label={pdfReaderText(lang, `Reset zoom (${formatCompanionZoomPercent(zoom)})`, `重置缩放（${formatCompanionZoomPercent(zoom)}）`, `Хэмжээг сэргээх (${formatCompanionZoomPercent(zoom)})`)}
+                    title={pdfReaderText(lang, "Reset zoom (fit width)", "重置缩放（适合宽度）", "Хэмжээг сэргээх")}
+                    onClick={resetZoom}
+                >
+                    {formatCompanionZoomPercent(zoom)}
+                </button>
+                <button
+                    type="button"
+                    data-testid="companion-pdf-zoom-in"
+                    aria-label={pdfReaderText(lang, "Zoom in", "放大", "Томруулах")}
+                    title={pdfReaderText(lang, "Zoom in", "放大", "Томруулах")}
+                    disabled={zoom >= COMPANION_MAX_ZOOM - 0.001}
+                    onClick={zoomIn}
+                >
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" aria-hidden="true">
+                        <path d="M12 5v14M5 12h14" />
+                    </svg>
+                </button>
+            </div>
             <DocumentFindBar
                 lang={lang}
                 query={findQuery}
@@ -4318,7 +4429,17 @@ export function CompanionPdfReader({ absPath, dataUrl, previewUrl, revision = ""
                     </div>
                 ) : null}
             </div>
-            <div className="companion-pdf-scroll" ref={scrollerRef} data-testid="companion-pdf-scroll">
+            <div
+                className="companion-pdf-scroll"
+                ref={scrollerRef}
+                data-testid="companion-pdf-scroll"
+                tabIndex={-1}
+                onScroll={clearLongPress}
+                onTouchStart={onScrollTouchStart}
+                onTouchMove={onScrollTouchMove}
+                onTouchEnd={clearLongPress}
+                onTouchCancel={clearLongPress}
+            >
                 <div ref={pagesBoxRef}>
                 {pages.map((page) => {
                     const pageNotes = notesByPage.get(page) ?? NO_PDF_PAGE_ROWS;
@@ -4330,6 +4451,8 @@ export function CompanionPdfReader({ absPath, dataUrl, previewUrl, revision = ""
                         pdf={pdf}
                         pageNumber={page}
                         width={width}
+                        zoom={zoom}
+                        renderZoom={renderZoom}
                         marks={marksByPage.get(page) ?? NO_PDF_PAGE_ROWS}
                         drawings={drawingsByPage.get(page) ?? NO_PDF_PAGE_ROWS}
                         drawActive={drawMode}

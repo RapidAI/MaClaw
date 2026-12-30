@@ -11687,6 +11687,50 @@ input.cwshare-url {
   flex: 0 1 auto;
   overflow: visible;
 }
+.companion-pdf-zoom {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+  --wails-draggable: no-drag;
+}
+.companion-pdf-zoom button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  flex: 0 0 auto;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid var(--theme-border, #d5e0ef);
+  border-radius: var(--radius-sm);
+  background: var(--theme-surface, #fff);
+  color: var(--theme-text-secondary, #46586f);
+  cursor: pointer;
+  font: inherit;
+}
+.companion-pdf-zoom button.companion-pdf-zoom-value {
+  width: auto;
+  min-width: 46px;
+  padding: 0 6px;
+  font-variant-numeric: tabular-nums;
+}
+.companion-pdf-zoom button svg {
+  display: block;
+  width: 14px;
+  height: 14px;
+}
+.companion-pdf-zoom button:hover:not(:disabled),
+.companion-pdf-zoom button:focus-visible {
+  border-color: var(--theme-primary, #2e75cb);
+  color: var(--theme-primary, #2e75cb);
+  outline: none;
+}
+.companion-pdf-zoom button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
 .companion-doc-find {
   display: inline-flex;
   align-items: center;
@@ -12303,6 +12347,9 @@ input.cwshare-url {
   min-height: 0;
   overflow: auto;
   padding: 12px 0 24px;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-x pan-y;
+  overscroll-behavior: contain;
 }
 .companion-pdf-page {
   position: relative;
@@ -12348,6 +12395,9 @@ mark.companion-preview-find[data-find-active="true"] {
 .companion-pdf-text {
   position: absolute;
   inset: 0;
+  user-select: text;
+  -webkit-user-select: text;
+  -webkit-touch-callout: none;
 }
 .companion-pdf-text span::selection {
   background: rgba(80, 120, 220, 0.35);

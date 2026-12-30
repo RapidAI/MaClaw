@@ -11,6 +11,7 @@ import type { CodePreviewTheme } from '../ai/FileTabBar';
 import { LatexPreviewPanel } from '../ai/LatexPreviewPanel';
 import { CompanionPdfReader } from '../ai/CompanionPdfReader';
 import { CompanionDocAnnotator } from '../filecompanion/CompanionDocAnnotator';
+import { useCompanionTouchZoom } from '../filecompanion/useCompanionTouchZoom';
 import { PdfPreviewPanel } from '../ai/PdfPreviewPanel';
 import { DocxPreviewPanel } from '../ai/DocxPreviewPanel';
 import { PptxPreviewPanel } from '../ai/PptxPreviewPanel';
@@ -220,6 +221,8 @@ function ImagePreviewPanel({
     const [src, setSrc] = useState(remote);
     const [error, setError] = useState('');
     const [loading, setLoading] = useState(!remote);
+    const scrollRef = useRef<HTMLDivElement>(null);
+    const { zoom } = useCompanionTouchZoom({ scrollerRef: scrollRef, enabled: !loading && !error, settleMs: 0 });
 
     useEffect(() => {
         let cancelled = false;
@@ -290,13 +293,33 @@ function ImagePreviewPanel({
         );
     }
     return (
-        <div data-testid="image-preview-panel" style={{ ...fillStyle(theme), alignItems: 'center', justifyContent: 'center', overflow: 'auto', padding: 16 }}>
+        <div
+            ref={scrollRef}
+            data-testid="image-preview-panel"
+            tabIndex={-1}
+            style={{
+                ...fillStyle(theme),
+                alignItems: zoom > 1 ? 'flex-start' : 'center',
+                justifyContent: zoom > 1 ? 'flex-start' : 'center',
+                overflow: 'auto',
+                padding: 16,
+                WebkitOverflowScrolling: 'touch',
+                touchAction: 'pan-x pan-y',
+            }}
+        >
             <img
                 src={src}
                 alt=""
                 referrerPolicy="no-referrer"
                 draggable={false}
-                style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain', borderRadius: 8 }}
+                style={{
+                    maxWidth: zoom > 1 ? 'none' : zoom < 1 ? `${Math.round(zoom * 100)}%` : '100%',
+                    maxHeight: zoom > 1 ? 'none' : zoom < 1 ? `${Math.round(zoom * 100)}%` : '100%',
+                    width: zoom > 1 ? `${Math.round(zoom * 100)}%` : undefined,
+                    objectFit: 'contain',
+                    borderRadius: 8,
+                    margin: zoom > 1 ? 'auto' : undefined,
+                }}
             />
         </div>
     );

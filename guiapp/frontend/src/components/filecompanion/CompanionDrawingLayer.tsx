@@ -58,6 +58,7 @@ export function CompanionDrawingLayer({
     drawingsRef.current = drawings;
     const stopRef = useRef<(() => void) | null>(null);
     const cleanupRef = useRef<(() => void) | null>(null);
+    const lastTouchTimeRef = useRef(0);
 
     // The pointer handlers live on window for the duration of one stroke. An
     // unmount leaving them behind would keep acting on a canvas that is gone.
@@ -102,13 +103,14 @@ export function CompanionDrawingLayer({
     // The eraser is a marquee: drag a box and every local stroke or frame it
     // touches goes away. Host drawings received from a share carry `shared`
     // and stay, matching the undo guard.
-    const beginErase = (start: PdfDrawingPoint) => {
+    const beginErase = (start: PdfDrawingPoint, touchMode = false) => {
         eraseStartRef.current = start;
         const initial = { x: start.x, y: start.y, w: 0, h: 0 };
         eraseRectRef.current = initial;
         setEraseRect(initial);
         let frame = 0;
         let finish: () => void = () => undefined;
+        let cancel: () => void = () => undefined;
         const paintRect = () => {
             frame = 0;
             setEraseRect(eraseRectRef.current);
@@ -126,10 +128,10 @@ export function CompanionDrawingLayer({
             if (typeof window.cancelAnimationFrame === "function") window.cancelAnimationFrame(frame);
             frame = 0;
         };
-        const move = (moveEvent: MouseEvent) => {
+        const updateErase = (clientX: number, clientY: number) => {
             const from = eraseStartRef.current;
             if (!from) return;
-            const next = pointAt(moveEvent.clientX, moveEvent.clientY);
+            const next = pointAt(clientX, clientY);
             if (!next) return;
             eraseRectRef.current = {
                 x: Math.min(from.x, next.x),
@@ -139,14 +141,37 @@ export function CompanionDrawingLayer({
             };
             schedulePaint();
         };
+        const move = (moveEvent: MouseEvent) => {
+            updateErase(moveEvent.clientX, moveEvent.clientY);
+        };
+        const touchMove = (moveEvent: TouchEvent) => {
+            if (moveEvent.touches.length !== 1) {
+                cancel();
+                return;
+            }
+            moveEvent.preventDefault();
+            const touch = moveEvent.touches[0];
+            updateErase(touch.clientX, touch.clientY);
+        };
         const removeListeners = () => {
             cancelPaint();
             window.removeEventListener("mousemove", move, true);
             window.removeEventListener("mouseup", finish, true);
+            window.removeEventListener("touchmove", touchMove, true);
+            window.removeEventListener("touchend", finish, true);
+            window.removeEventListener("touchcancel", cancel, true);
             window.removeEventListener("blur", finish);
             if (cleanupRef.current === removeListeners) cleanupRef.current = null;
         };
+        cancel = () => {
+            removeListeners();
+            stopRef.current = null;
+            eraseStartRef.current = null;
+            eraseRectRef.current = null;
+            setEraseRect(null);
+        };
         finish = () => {
+            if (touchMode) lastTouchTimeRef.current = Date.now();
             removeListeners();
             stopRef.current = null;
             const rect = eraseRectRef.current;
@@ -162,19 +187,21 @@ export function CompanionDrawingLayer({
         };
         cleanupRef.current = removeListeners;
         stopRef.current = finish;
-        window.addEventListener("mousemove", move, true);
-        window.addEventListener("mouseup", finish, true);
+        if (touchMode) {
+            window.addEventListener("touchmove", touchMove, { capture: true, passive: false });
+            window.addEventListener("touchend", finish, true);
+            window.addEventListener("touchcancel", cancel, true);
+        } else {
+            window.addEventListener("mousemove", move, true);
+            window.addEventListener("mouseup", finish, true);
+        }
         window.addEventListener("blur", finish);
     };
 
-    const startDrawing = (event: React.MouseEvent) => {
-        if (!active || event.button !== 0) return;
-        event.preventDefault();
-        const point = pointAt(event.clientX, event.clientY);
-        if (!point) return;
+    const beginShape = (point: PdfDrawingPoint, touchMode: boolean) => {
         stopRef.current?.();
         if (tool === "eraser") {
-            beginErase(point);
+            beginErase(point, touchMode);
             return;
         }
         const shapeTool: PdfDrawingTool = tool === "box" ? "box" : "line";
@@ -189,6 +216,7 @@ export function CompanionDrawingLayer({
         setDraft(drawing);
         let frame = 0;
         let finish: () => void = () => undefined;
+        let cancel: () => void = () => undefined;
         const paintDraft = () => {
             frame = 0;
             setDraft(draftRef.current);
@@ -208,11 +236,11 @@ export function CompanionDrawingLayer({
             if (typeof window.cancelAnimationFrame === "function") window.cancelAnimationFrame(frame);
             frame = 0;
         };
-        const move = (moveEvent: MouseEvent) => {
+        const updateDraft = (clientX: number, clientY: number) => {
             const current = draftRef.current;
             const box = surfaceRef.current?.getBoundingClientRect();
             if (!current || !box || box.width < 1 || box.height < 1) return;
-            const next = pointAt(moveEvent.clientX, moveEvent.clientY);
+            const next = pointAt(clientX, clientY);
             if (!next) return;
             if (current.tool === "line") {
                 const last = current.points[current.points.length - 1];
@@ -225,14 +253,37 @@ export function CompanionDrawingLayer({
             draftRef.current = { ...current, points: [current.points[0], next] };
             schedulePaint();
         };
+        const move = (moveEvent: MouseEvent) => {
+            updateDraft(moveEvent.clientX, moveEvent.clientY);
+        };
+        const touchMove = (moveEvent: TouchEvent) => {
+            // Two fingers belong to pinch-to-zoom, not freehand drawing.
+            if (moveEvent.touches.length !== 1) {
+                cancel();
+                return;
+            }
+            moveEvent.preventDefault();
+            const touch = moveEvent.touches[0];
+            updateDraft(touch.clientX, touch.clientY);
+        };
         const removeListeners = () => {
             cancelPaint();
             window.removeEventListener("mousemove", move, true);
             window.removeEventListener("mouseup", finish, true);
+            window.removeEventListener("touchmove", touchMove, true);
+            window.removeEventListener("touchend", finish, true);
+            window.removeEventListener("touchcancel", cancel, true);
             window.removeEventListener("blur", finish);
             if (cleanupRef.current === removeListeners) cleanupRef.current = null;
         };
+        cancel = () => {
+            removeListeners();
+            stopRef.current = null;
+            draftRef.current = null;
+            setDraft(null);
+        };
         finish = () => {
+            if (touchMode) lastTouchTimeRef.current = Date.now();
             removeListeners();
             stopRef.current = null;
             const finished = draftRef.current;
@@ -250,9 +301,47 @@ export function CompanionDrawingLayer({
         };
         cleanupRef.current = removeListeners;
         stopRef.current = finish;
-        window.addEventListener("mousemove", move, true);
-        window.addEventListener("mouseup", finish, true);
+        if (touchMode) {
+            window.addEventListener("touchmove", touchMove, { capture: true, passive: false });
+            window.addEventListener("touchend", finish, true);
+            window.addEventListener("touchcancel", cancel, true);
+        } else {
+            window.addEventListener("mousemove", move, true);
+            window.addEventListener("mouseup", finish, true);
+        }
         window.addEventListener("blur", finish);
+    };
+
+    const startDrawing = (event: React.MouseEvent) => {
+        if (!active || event.button !== 0) return;
+        // Ignore compatibility mousedown synthesized after a touch stroke.
+        if (lastTouchTimeRef.current > 0 && Date.now() - lastTouchTimeRef.current < 500) return;
+        event.preventDefault();
+        const point = pointAt(event.clientX, event.clientY);
+        if (!point) return;
+        beginShape(point, false);
+    };
+
+    const startTouchDrawing = (event: React.TouchEvent) => {
+        if (!active) return;
+        lastTouchTimeRef.current = Date.now();
+        // Let two-finger pinch gestures pass through to the reader scroller.
+        if (event.touches.length !== 1) {
+            cleanupRef.current?.();
+            stopRef.current = null;
+            draftRef.current = null;
+            eraseStartRef.current = null;
+            eraseRectRef.current = null;
+            setDraft(null);
+            setEraseRect(null);
+            return;
+        }
+        const touch = event.touches[0];
+        const point = pointAt(touch.clientX, touch.clientY);
+        if (!point) return;
+        // Do not call preventDefault() in React 18's passive onTouchStart;
+        // `.companion-pdf-drawings--active` sets `touch-action: none` in CSS.
+        beginShape(point, true);
     };
 
     const shapes = draft ? [...drawings, draft] : drawings;
@@ -280,6 +369,7 @@ export function CompanionDrawingLayer({
             preserveAspectRatio="none"
             aria-hidden="true"
             onMouseDown={startDrawing}
+            onTouchStart={startTouchDrawing}
         >
             {shapes.map((drawing) => {
                 const marked = doomed?.has(drawing.id) === true;
