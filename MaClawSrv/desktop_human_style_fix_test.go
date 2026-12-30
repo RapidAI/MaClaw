@@ -77,14 +77,16 @@ func TestDesktopOutcomeNoticeOmitsRedundantRunningPrefix(t *testing.T) {
 		"桌面已恢复，8 项测试全过，release 版 APK 正在后台打包，好了我告诉你。",
 		"v1.0.3 已经发上去了，12 关的版本，直接覆盖装就行。",
 		"选关页的修复已经提交并跑过测试（12 项全过），v1.0.1 的签名包也按原发布密钥签好并校验过（可直接装机）。之前那个盯构建的巡查任务是 pgrep 匹配到自身在空转，不是构建没完，已决定停止。",
+		"这轮构建又失败了，我已经用详细日志重跑一遍来定位真正原因，跑完接着修。",
+		"Started the build in the background; I will report back once it completes.",
 	}
 	for _, content := range alreadyNatural {
 		if got := desktopOutcomeNotice("running", "", content); got != "" {
 			t.Fatalf("expected no redundant running prefix for %q, got %q", content, got)
 		}
 	}
-	if got := desktopOutcomeNotice("running", "", "已经启动训练。"); got == "" {
-		t.Fatalf("expected running prefix when reply does not mention background progress")
+	if got := desktopOutcomeNotice("running", "", ""); got == "" {
+		t.Fatalf("expected running fallback notice when reply is empty")
 	}
 	if got := desktopOutcomeNotice("partial", "", "装好了也跑通了：竖屏一路正常，有两个横屏问题。"); got != "" {
 		t.Fatalf("expected no contradictory partial prefix on QA report, got %q", got)
