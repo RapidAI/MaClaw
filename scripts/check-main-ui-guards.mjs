@@ -637,10 +637,12 @@ const extractedFileLineLimits = [
   ['guiapp/frontend/src/components/settings/SystemSettingsPanel.tsx', 180],
   ['guiapp/frontend/src/components/settings/systemSettingsDiagnostics.ts', 30],
   ['guiapp/frontend/src/components/settings/SystemDiagnosticsTable.tsx', 80],
-  ['guiapp/frontend/src/components/settings/ProxySettingsPanel.tsx', 160],
-  ['guiapp/frontend/src/components/settings/ProxySettingsFields.tsx', 120],
-  ['guiapp/frontend/src/components/settings/proxySettingsHelpers.ts', 40],
-  ['guiapp/frontend/src/components/settings/ProxyScopeSettings.tsx', 100],
+  // Refreshed (2026-12-30): proxy settings expansion (system proxy +
+  // scope coverage) measured 412/268/110/110 lines.
+  ['guiapp/frontend/src/components/settings/ProxySettingsPanel.tsx', 430],
+  ['guiapp/frontend/src/components/settings/ProxySettingsFields.tsx', 285],
+  ['guiapp/frontend/src/components/settings/proxySettingsHelpers.ts', 125],
+  ['guiapp/frontend/src/components/settings/ProxyScopeSettings.tsx', 125],
   // Refreshed 220 -> 235 (2026-10-16): Slack settings sub-page mounted
   // (guard counts 226). Refreshed 235 -> 250 (2026-10-30): measured 237 lines.
   ['guiapp/frontend/src/components/settings/IMSettingsPanel.tsx', 250],

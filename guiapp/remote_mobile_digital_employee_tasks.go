@@ -63,7 +63,7 @@ type mobileDigitalEmployeeTaskClaimResponse struct {
 var mobileDigitalEmployeeHTTPClient = &http.Client{
 	Timeout: mobileDigitalEmployeeHTTPTimeout,
 	Transport: &http.Transport{
-		Proxy:                 http.ProxyFromEnvironment,
+		Proxy:                 serverOrEnvProxy,
 		MaxIdleConns:          8,
 		MaxIdleConnsPerHost:   4,
 		IdleConnTimeout:       90 * time.Second,

@@ -142,3 +142,25 @@ func TestShouldBypassPatterns(t *testing.T) {
 		}
 	}
 }
+
+func TestApplyEnvStripsMixedCaseProxyKeys(t *testing.T) {
+	cfg := Config{Enabled: true, Protocol: "http", Host: "127.0.0.1", Port: "7890"}
+	base := []string{"PATH=/usr/bin", "Http_Proxy=http://stale:1111", "No_Proxy=old.local"}
+	applied := ApplyEnv(base, cfg)
+	for _, kv := range applied {
+		if strings.HasPrefix(kv, "Http_Proxy=") || strings.HasPrefix(kv, "No_Proxy=") {
+			t.Fatalf("mixed-case stale proxy env was not stripped: %v", applied)
+		}
+	}
+}
+
+func TestApplyToTransportSOCKS5UsesDialContext(t *testing.T) {
+	tr := &http.Transport{}
+	cfg := Config{Enabled: true, Protocol: "socks5", Host: "127.0.0.1", Port: "1080"}
+	if err := ApplyToTransport(tr, cfg); err != nil {
+		t.Fatalf("ApplyToTransport: %v", err)
+	}
+	if tr.DialContext == nil || tr.Dial != nil || tr.Proxy != nil {
+		t.Fatalf("expected DialContext!=nil, Dial==nil, Proxy==nil; got DialContext=%v Dial=%v Proxy=%v", tr.DialContext != nil, tr.Dial != nil, tr.Proxy != nil)
+	}
+}

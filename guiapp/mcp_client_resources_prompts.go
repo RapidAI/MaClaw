@@ -23,6 +23,70 @@ func cloneSlice[T any](in []T) []T {
 	return out
 }
 
+// paginateMCPList follows MCP nextCursor pagination with deduplication,
+// repeated-cursor protection, page limits, and graceful -32601 degradation.
+func paginateMCPList[T any](
+	method string,
+	fetch func(cursor string, page int) (json.RawMessage, error),
+	parse func(json.RawMessage) ([]T, error),
+	keyFn func(T) string,
+) ([]T, error) {
+	var all []T
+	seenKeys := map[string]bool{}
+	seenCursors := map[string]bool{}
+	cursor := ""
+	for page := 0; ; page++ {
+		raw, err := fetch(cursor, page)
+		if err != nil {
+			if mcputil.IsMethodNotFound(err) {
+				return nil, nil
+			}
+			return nil, err
+		}
+		items, err := parse(raw)
+		if err != nil {
+			return nil, err
+		}
+		for _, item := range items {
+			k := keyFn(item)
+			if seenKeys[k] {
+				continue
+			}
+			seenKeys[k] = true
+			all = append(all, item)
+		}
+		next := mcputil.NextCursor(raw)
+		if next == "" {
+			break
+		}
+		if next == cursor || seenCursors[next] {
+			return nil, fmt.Errorf("MCP %s returned repeated cursor %q", method, next)
+		}
+		if page+1 >= mcputil.DefaultClientMaxToolPages {
+			return nil, fmt.Errorf("MCP %s exceeded %d page limit", method, mcputil.DefaultClientMaxToolPages)
+		}
+		seenCursors[next] = true
+		cursor = next
+	}
+	return all, nil
+}
+
+func (r *MCPRegistry) fetchRemotePage(ctx context.Context, target *corelib.MCPServerEntry, reqID int, method, cursor string) (json.RawMessage, error) {
+	params := map[string]interface{}{}
+	if cursor != "" {
+		params["cursor"] = cursor
+	}
+	reqBody := mcputil.NewJSONRPCRequest(reqID, method, params)
+	payload, err := r.doMCPRoundTripContext(ctx, target, reqBody)
+	if err != nil {
+		return nil, err
+	}
+	if rpcErr := remoteJSONRPCError(payload); rpcErr != nil {
+		return nil, rpcErr
+	}
+	return payload, nil
+}
+
 // MCPServerCapabilitiesView is the Wails-facing summary of an MCP server's
 // advertised capabilities from the initialize handshake.
 type MCPServerCapabilitiesView struct {
@@ -305,45 +369,15 @@ func (c *LocalMCPClient) DiscoverResourcesContext(ctx context.Context) ([]MCPRes
 	if !supported {
 		return nil, nil
 	}
-	var all []mcputil.Resource
-	seenURIs := map[string]bool{}
-	seenCursors := map[string]bool{}
-	cursor := ""
-	for page := 0; ; page++ {
+	all, err := paginateMCPList("resources/list", func(cursor string, _ int) (json.RawMessage, error) {
 		params := map[string]interface{}{}
 		if cursor != "" {
 			params["cursor"] = cursor
 		}
-		raw, err := c.sendRequestContext(ctx, "resources/list", params)
-		if err != nil {
-			if mcputil.IsMethodNotFound(err) {
-				return nil, nil
-			}
-			return nil, err
-		}
-		items, err := mcputil.ParseResourcesList(raw)
-		if err != nil {
-			return nil, err
-		}
-		for _, item := range items {
-			if seenURIs[item.URI] {
-				continue
-			}
-			seenURIs[item.URI] = true
-			all = append(all, item)
-		}
-		next := mcputil.NextCursor(raw)
-		if next == "" {
-			break
-		}
-		if next == cursor || seenCursors[next] {
-			return nil, fmt.Errorf("MCP resources/list returned repeated cursor %q", next)
-		}
-		if page+1 >= mcputil.DefaultClientMaxToolPages {
-			return nil, fmt.Errorf("MCP resources/list exceeded %d page limit", mcputil.DefaultClientMaxToolPages)
-		}
-		seenCursors[next] = true
-		cursor = next
+		return c.sendRequestContext(ctx, "resources/list", params)
+	}, mcputil.ParseResourcesList, func(r mcputil.Resource) string { return r.URI })
+	if err != nil {
+		return nil, err
 	}
 	views := mcpResourcesToViews(all)
 	c.stateMu.Lock()
@@ -361,45 +395,15 @@ func (c *LocalMCPClient) DiscoverResourceTemplatesContext(ctx context.Context) (
 	if !supported {
 		return nil, nil
 	}
-	var all []mcputil.ResourceTemplate
-	seen := map[string]bool{}
-	seenCursors := map[string]bool{}
-	cursor := ""
-	for page := 0; ; page++ {
+	all, err := paginateMCPList("resources/templates/list", func(cursor string, _ int) (json.RawMessage, error) {
 		params := map[string]interface{}{}
 		if cursor != "" {
 			params["cursor"] = cursor
 		}
-		raw, err := c.sendRequestContext(ctx, "resources/templates/list", params)
-		if err != nil {
-			if mcputil.IsMethodNotFound(err) {
-				return nil, nil
-			}
-			return nil, err
-		}
-		items, err := mcputil.ParseResourceTemplatesList(raw)
-		if err != nil {
-			return nil, err
-		}
-		for _, item := range items {
-			if seen[item.URITemplate] {
-				continue
-			}
-			seen[item.URITemplate] = true
-			all = append(all, item)
-		}
-		next := mcputil.NextCursor(raw)
-		if next == "" {
-			break
-		}
-		if next == cursor || seenCursors[next] {
-			return nil, fmt.Errorf("MCP resources/templates/list returned repeated cursor %q", next)
-		}
-		if page+1 >= mcputil.DefaultClientMaxToolPages {
-			return nil, fmt.Errorf("MCP resources/templates/list exceeded %d page limit", mcputil.DefaultClientMaxToolPages)
-		}
-		seenCursors[next] = true
-		cursor = next
+		return c.sendRequestContext(ctx, "resources/templates/list", params)
+	}, mcputil.ParseResourceTemplatesList, func(rt mcputil.ResourceTemplate) string { return rt.URITemplate })
+	if err != nil {
+		return nil, err
 	}
 	views := mcpResourceTemplatesToViews(all)
 	c.stateMu.Lock()
@@ -434,45 +438,15 @@ func (c *LocalMCPClient) DiscoverPromptsContext(ctx context.Context) ([]MCPPromp
 	if !supported {
 		return nil, nil
 	}
-	var all []mcputil.Prompt
-	seenNames := map[string]bool{}
-	seenCursors := map[string]bool{}
-	cursor := ""
-	for page := 0; ; page++ {
+	all, err := paginateMCPList("prompts/list", func(cursor string, _ int) (json.RawMessage, error) {
 		params := map[string]interface{}{}
 		if cursor != "" {
 			params["cursor"] = cursor
 		}
-		raw, err := c.sendRequestContext(ctx, "prompts/list", params)
-		if err != nil {
-			if mcputil.IsMethodNotFound(err) {
-				return nil, nil
-			}
-			return nil, err
-		}
-		items, err := mcputil.ParsePromptsList(raw)
-		if err != nil {
-			return nil, err
-		}
-		for _, item := range items {
-			if seenNames[item.Name] {
-				continue
-			}
-			seenNames[item.Name] = true
-			all = append(all, item)
-		}
-		next := mcputil.NextCursor(raw)
-		if next == "" {
-			break
-		}
-		if next == cursor || seenCursors[next] {
-			return nil, fmt.Errorf("MCP prompts/list returned repeated cursor %q", next)
-		}
-		if page+1 >= mcputil.DefaultClientMaxToolPages {
-			return nil, fmt.Errorf("MCP prompts/list exceeded %d page limit", mcputil.DefaultClientMaxToolPages)
-		}
-		seenCursors[next] = true
-		cursor = next
+		return c.sendRequestContext(ctx, "prompts/list", params)
+	}, mcputil.ParsePromptsList, func(p mcputil.Prompt) string { return p.Name })
+	if err != nil {
+		return nil, err
 	}
 	views := mcpPromptsToViews(all)
 	c.stateMu.Lock()
@@ -686,154 +660,31 @@ func remoteJSONRPCError(payload []byte) error {
 }
 
 func (r *MCPRegistry) fetchRemoteResources(ctx context.Context, target *corelib.MCPServerEntry) ([]MCPResourceView, error) {
-	var all []mcputil.Resource
-	seenURIs := map[string]bool{}
-	seenCursors := map[string]bool{}
-	cursor := ""
-	for page := 0; ; page++ {
-		params := map[string]interface{}{}
-		if cursor != "" {
-			params["cursor"] = cursor
-		}
-		reqBody := mcputil.NewJSONRPCRequest(page+10, "resources/list", params)
-		payload, err := r.doMCPRoundTripContext(ctx, target, reqBody)
-		if err != nil {
-			if mcputil.IsMethodNotFound(err) {
-				return nil, nil
-			}
-			return nil, err
-		}
-		if rpcErr := remoteJSONRPCError(payload); rpcErr != nil {
-			if mcputil.IsMethodNotFound(rpcErr) {
-				return nil, nil
-			}
-			return nil, rpcErr
-		}
-		items, err := mcputil.ParseResourcesList(payload)
-		if err != nil {
-			return nil, err
-		}
-		for _, item := range items {
-			if seenURIs[item.URI] {
-				continue
-			}
-			seenURIs[item.URI] = true
-			all = append(all, item)
-		}
-		next := mcputil.NextCursor(payload)
-		if next == "" {
-			break
-		}
-		if next == cursor || seenCursors[next] {
-			return nil, fmt.Errorf("MCP resources/list returned repeated cursor %q", next)
-		}
-		if page+1 >= mcputil.DefaultClientMaxToolPages {
-			return nil, fmt.Errorf("MCP resources/list exceeded %d page limit", mcputil.DefaultClientMaxToolPages)
-		}
-		seenCursors[next] = true
-		cursor = next
+	all, err := paginateMCPList("resources/list", func(cursor string, page int) (json.RawMessage, error) {
+		return r.fetchRemotePage(ctx, target, page+10, "resources/list", cursor)
+	}, mcputil.ParseResourcesList, func(res mcputil.Resource) string { return res.URI })
+	if err != nil {
+		return nil, err
 	}
 	return mcpResourcesToViews(all), nil
 }
 
 func (r *MCPRegistry) fetchRemoteResourceTemplates(ctx context.Context, target *corelib.MCPServerEntry) ([]MCPResourceTemplateView, error) {
-	var all []mcputil.ResourceTemplate
-	seen := map[string]bool{}
-	seenCursors := map[string]bool{}
-	cursor := ""
-	for page := 0; ; page++ {
-		params := map[string]interface{}{}
-		if cursor != "" {
-			params["cursor"] = cursor
-		}
-		reqBody := mcputil.NewJSONRPCRequest(page+30, "resources/templates/list", params)
-		payload, err := r.doMCPRoundTripContext(ctx, target, reqBody)
-		if err != nil {
-			if mcputil.IsMethodNotFound(err) {
-				return nil, nil
-			}
-			return nil, err
-		}
-		if rpcErr := remoteJSONRPCError(payload); rpcErr != nil {
-			if mcputil.IsMethodNotFound(rpcErr) {
-				return nil, nil
-			}
-			return nil, rpcErr
-		}
-		items, err := mcputil.ParseResourceTemplatesList(payload)
-		if err != nil {
-			return nil, err
-		}
-		for _, item := range items {
-			if seen[item.URITemplate] {
-				continue
-			}
-			seen[item.URITemplate] = true
-			all = append(all, item)
-		}
-		next := mcputil.NextCursor(payload)
-		if next == "" {
-			break
-		}
-		if next == cursor || seenCursors[next] {
-			return nil, fmt.Errorf("MCP resources/templates/list returned repeated cursor %q", next)
-		}
-		if page+1 >= mcputil.DefaultClientMaxToolPages {
-			return nil, fmt.Errorf("MCP resources/templates/list exceeded %d page limit", mcputil.DefaultClientMaxToolPages)
-		}
-		seenCursors[next] = true
-		cursor = next
+	all, err := paginateMCPList("resources/templates/list", func(cursor string, page int) (json.RawMessage, error) {
+		return r.fetchRemotePage(ctx, target, page+30, "resources/templates/list", cursor)
+	}, mcputil.ParseResourceTemplatesList, func(rt mcputil.ResourceTemplate) string { return rt.URITemplate })
+	if err != nil {
+		return nil, err
 	}
 	return mcpResourceTemplatesToViews(all), nil
 }
 
 func (r *MCPRegistry) fetchRemotePrompts(ctx context.Context, target *corelib.MCPServerEntry) ([]MCPPromptView, error) {
-	var all []mcputil.Prompt
-	seenNames := map[string]bool{}
-	seenCursors := map[string]bool{}
-	cursor := ""
-	for page := 0; ; page++ {
-		params := map[string]interface{}{}
-		if cursor != "" {
-			params["cursor"] = cursor
-		}
-		reqBody := mcputil.NewJSONRPCRequest(page+50, "prompts/list", params)
-		payload, err := r.doMCPRoundTripContext(ctx, target, reqBody)
-		if err != nil {
-			if mcputil.IsMethodNotFound(err) {
-				return nil, nil
-			}
-			return nil, err
-		}
-		if rpcErr := remoteJSONRPCError(payload); rpcErr != nil {
-			if mcputil.IsMethodNotFound(rpcErr) {
-				return nil, nil
-			}
-			return nil, rpcErr
-		}
-		items, err := mcputil.ParsePromptsList(payload)
-		if err != nil {
-			return nil, err
-		}
-		for _, item := range items {
-			if seenNames[item.Name] {
-				continue
-			}
-			seenNames[item.Name] = true
-			all = append(all, item)
-		}
-		next := mcputil.NextCursor(payload)
-		if next == "" {
-			break
-		}
-		if next == cursor || seenCursors[next] {
-			return nil, fmt.Errorf("MCP prompts/list returned repeated cursor %q", next)
-		}
-		if page+1 >= mcputil.DefaultClientMaxToolPages {
-			return nil, fmt.Errorf("MCP prompts/list exceeded %d page limit", mcputil.DefaultClientMaxToolPages)
-		}
-		seenCursors[next] = true
-		cursor = next
+	all, err := paginateMCPList("prompts/list", func(cursor string, page int) (json.RawMessage, error) {
+		return r.fetchRemotePage(ctx, target, page+50, "prompts/list", cursor)
+	}, mcputil.ParsePromptsList, func(p mcputil.Prompt) string { return p.Name })
+	if err != nil {
+		return nil, err
 	}
 	return mcpPromptsToViews(all), nil
 }

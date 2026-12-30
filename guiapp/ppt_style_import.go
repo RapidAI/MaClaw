@@ -30,8 +30,9 @@ func newPPTStyleImportHTTPClient() *http.Client {
 	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
 		transport = base.Clone()
 	} else {
-		transport = &http.Transport{Proxy: http.ProxyFromEnvironment}
+		transport = &http.Transport{}
 	}
+	transport.Proxy = llmOrEnvProxy
 	transport.ResponseHeaderTimeout = 2 * time.Minute
 	return &http.Client{Transport: transport}
 }

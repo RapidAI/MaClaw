@@ -269,6 +269,9 @@ func (a *App) applyConfiguredProxies(cfg corelib.AppConfig) {
 	if computerUseCaptionHTTP != nil {
 		computerUseCaptionHTTP.CloseIdleConnections()
 	}
+	if pptStyleImportHTTPClient != nil {
+		pptStyleImportHTTPClient.CloseIdleConnections()
+	}
 
 	serverPC := serverProxyConfig(cfg)
 	serverChanged := setServerNetProxy(serverPC)
@@ -286,6 +289,9 @@ func (a *App) applyConfiguredProxies(cfg corelib.AppConfig) {
 	}
 	if veFileRelayHTTPClient != nil {
 		veFileRelayHTTPClient.CloseIdleConnections()
+	}
+	if mobileDigitalEmployeeHTTPClient != nil {
+		mobileDigitalEmployeeHTTPClient.CloseIdleConnections()
 	}
 	if serverChanged && a != nil && a.remoteSessions != nil && a.remoteSessions.hubClient != nil {
 		a.remoteSessions.hubClient.ReconnectForProxyChange()

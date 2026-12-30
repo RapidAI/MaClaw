@@ -2398,7 +2398,7 @@ func (a *App) doHubJSONWithTimeout(hubURL, token, method, path string, body any,
 			req.Header.Set("X-Machine-ID", machineID)
 		}
 
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := serverHTTPClient(0).Do(req)
 		if err != nil {
 			cancel()
 			lastErr = err

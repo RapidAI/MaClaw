@@ -2777,7 +2777,7 @@ func (a *App) userDataMigrationHubBytesLimited(ctx context.Context, cfg userData
 	if body != nil && method != http.MethodGet && strings.TrimSpace(contentType) != "" {
 		req.Header.Set("Content-Type", strings.TrimSpace(contentType))
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := serverHTTPClient(0).Do(req)
 	if err != nil {
 		return nil, err
 	}

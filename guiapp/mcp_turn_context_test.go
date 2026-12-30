@@ -32,8 +32,8 @@ func TestBuildMCPResourceTurnContextBudgetAndFallback(t *testing.T) {
 	if !strings.Contains(out, "MCP Resource: Docs / Spec") {
 		t.Fatalf("missing Docs / Spec header: %q", out)
 	}
-	if !strings.Contains(out, "...[truncated]") {
-		t.Fatalf("expected truncated body under tight budget: %q", out)
+	if strings.Count(out, "...[truncated]") != 1 || strings.Contains(out, "...(truncated)") {
+		t.Fatalf("expected exactly one canonical truncation marker, got: %q", out)
 	}
 	if !strings.Contains(out, "failed to read MCP resource: connection refused") {
 		t.Fatalf("expected graceful error note for srv2: %q", out)

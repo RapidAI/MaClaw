@@ -136,7 +136,7 @@ func (h *WorkflowInitiationHandler) fetchPublishedWorkflows(ctx context.Context)
 	req, _ := http.NewRequestWithContext(reqCtx, http.MethodGet, hubURL+"/api/v1/workflows/published", nil)
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/json")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := serverHTTPClient(0).Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -358,7 +358,7 @@ func (h *WorkflowInitiationHandler) submitToHub(ctx context.Context, session *in
 	req, _ := http.NewRequestWithContext(reqCtx, http.MethodPost, fmt.Sprintf("%s/api/v1/workflows/%s/initiate", hubURL, session.WorkflowID), bytes.NewReader(body))
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := serverHTTPClient(0).Do(req)
 	if err != nil {
 		return &IMAgentResponse{Text: i18n.T(i18n.MsgWorkflowInitiationNetworkError, h.lang())}, err
 	}

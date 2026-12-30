@@ -207,6 +207,7 @@ func (a *App) downloadFileSingle(destPath string, url string) error {
 	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; MaClaw/1.0)")
 
 	transport := &http.Transport{
+		Proxy:                 serverOrEnvProxy,
 		TLSHandshakeTimeout:   30 * time.Second,
 		ResponseHeaderTimeout: 30 * time.Second,
 		DisableKeepAlives:     true,

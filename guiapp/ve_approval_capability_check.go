@@ -115,7 +115,7 @@ func (a *App) checkRemoteVEApprovalCapability(veID string) (bool, error) {
 		req.Header.Set("Authorization", "Bearer "+cfg.RemoteMachineToken)
 	}
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := serverHTTPClient(0).Do(req)
 	if err != nil {
 		return false, fmt.Errorf("failed to query hub: %w", err)
 	}

@@ -8,7 +8,6 @@ package guiapp
 import (
 	"fmt"
 	"log"
-	"net/http"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -294,7 +293,7 @@ func (a *App) profileEvidenceSummarizer(ownerID string) func(string) (string, er
 		if !a.profileModelCallAllowed(ownerID) {
 			return "", fmt.Errorf("profile model call budget exhausted for %q", ownerID)
 		}
-		client := http.DefaultClient
+		client := maclawLLMSharedClient(0)
 		if a.imHandler != nil && a.imHandler.client != nil {
 			client = a.imHandler.client
 		}
@@ -334,7 +333,7 @@ func (h *IMMessageHandler) profileEvidenceSummarizer(ownerID string) func(string
 		}
 		client := h.client
 		if client == nil {
-			client = http.DefaultClient
+			client = maclawLLMSharedClient(0)
 		}
 		messages := []interface{}{
 			map[string]string{"role": "system", "content": profileExtractionSystemPrompt},

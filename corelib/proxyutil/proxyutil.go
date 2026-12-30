@@ -257,9 +257,16 @@ var proxyEnvOrder = []string{
 	"NO_PROXY", "no_proxy",
 }
 
+var proxyEnvKeysUpper = map[string]struct{}{
+	"HTTP_PROXY":  {},
+	"HTTPS_PROXY": {},
+	"ALL_PROXY":   {},
+	"NO_PROXY":    {},
+}
+
 // ApplyEnv returns a copy of base with proxy environment variables set (or
-// replaced) when c is enabled. If c is disabled or incomplete, base is returned
-// unchanged.
+// replaced, matching case-insensitively for Windows compatibility) when c is
+// enabled. If c is disabled or incomplete, base is returned unchanged.
 func ApplyEnv(base []string, c Config) []string {
 	vars := c.EnvVars()
 	if len(vars) == 0 {
@@ -268,7 +275,7 @@ func ApplyEnv(base []string, c Config) []string {
 	out := make([]string, 0, len(base)+len(vars))
 	for _, entry := range base {
 		if idx := strings.IndexByte(entry, '='); idx > 0 {
-			if _, override := vars[entry[:idx]]; override {
+			if _, override := proxyEnvKeysUpper[strings.ToUpper(entry[:idx])]; override {
 				continue
 			}
 		}
@@ -284,17 +291,27 @@ func ApplyEnv(base []string, c Config) []string {
 
 // DynamicProxy holds a mutable Config for long-lived HTTP/WebSocket transports.
 type DynamicProxy struct {
-	mu  sync.RWMutex
-	cfg Config
+	mu        sync.RWMutex
+	cfg       Config
+	parsedURL *url.URL
 }
 
 // Set replaces the active proxy configuration (normalized; disabled configs zero out).
 // Returns true if the effective configuration changed.
 func (d *DynamicProxy) Set(c Config) bool {
 	c = EnabledNormalized(c)
+	var parsed *url.URL
+	if c.Enabled {
+		if rawURL := c.ProxyURL(); rawURL != "" {
+			if u, err := url.Parse(rawURL); err == nil {
+				parsed = u
+			}
+		}
+	}
 	d.mu.Lock()
 	changed := d.cfg != c
 	d.cfg = c
+	d.parsedURL = parsed
 	d.mu.Unlock()
 	return changed
 }
@@ -309,13 +326,18 @@ func (d *DynamicProxy) Get() Config {
 // ProxyFunc resolves the proxy URL for req using the active config, falling back
 // to http.ProxyFromEnvironment when disabled.
 func (d *DynamicProxy) ProxyFunc(req *http.Request) (*url.URL, error) {
-	if req == nil {
+	if req == nil || req.URL == nil {
 		return nil, nil
 	}
-	if pc := d.Get(); pc.Enabled {
-		if fn := pc.ProxyFunc(); fn != nil {
-			return fn(req)
+	d.mu.RLock()
+	pc := d.cfg
+	parsed := d.parsedURL
+	d.mu.RUnlock()
+	if pc.Enabled && parsed != nil {
+		if pc.ShouldBypass(req.URL.Host) {
+			return nil, nil
 		}
+		return parsed, nil
 	}
 	return http.ProxyFromEnvironment(req)
 }
@@ -340,7 +362,8 @@ func (d *DynamicProxy) WebSocketProxyConfig() (
 }
 
 // WrapTransport sets the Proxy field on an existing *http.Transport.
-// For SOCKS5, it also sets Dial via golang.org/x/net/proxy for full compatibility.
+// For SOCKS5, it configures DialContext via golang.org/x/net/proxy so context
+// timeouts and cancellations are honored.
 func WrapTransport(t *http.Transport, c Config) {
 	_ = ApplyToTransport(t, c)
 }
@@ -354,26 +377,17 @@ func ApplyToTransport(t *http.Transport, c Config) error {
 		return nil
 	}
 	c = c.Normalized()
-	hostPort := c.HostPort()
-	if hostPort == "" {
+	if c.HostPort() == "" {
 		return fmt.Errorf("proxy host and port are required")
 	}
 
 	if c.Protocol == "socks5" {
-		var auth *proxy.Auth
-		if c.Username != "" || c.Password != "" {
-			auth = &proxy.Auth{User: c.Username, Password: c.Password}
-		}
-		dialer, err := proxy.SOCKS5("tcp", hostPort, auth, proxy.Direct)
+		dialFn, err := c.SOCKS5DialContext()
 		if err != nil {
 			return err
 		}
-		t.Dial = func(network, addr string) (net.Conn, error) {
-			if c.ShouldBypass(addr) {
-				return net.Dial(network, addr)
-			}
-			return dialer.Dial(network, addr)
-		}
+		t.DialContext = dialFn
+		t.Dial = nil
 		t.Proxy = nil
 		return nil
 	}

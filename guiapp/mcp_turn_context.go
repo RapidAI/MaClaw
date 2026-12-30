@@ -138,8 +138,8 @@ func buildMCPResourceTurnContextWithReader(
 			body = "(empty resource content)"
 		}
 		b.WriteString(body)
-		if cut || res.Truncated {
-			b.WriteString("\n...(truncated)")
+		if res.Truncated && !cut {
+			b.WriteString("\n...[truncated]")
 		}
 		b.WriteByte('\n')
 		remaining -= len(body)

@@ -34,7 +34,7 @@ export const AssistantMCPResourceChips = memo(function AssistantMCPResourceChips
                         className="ai-attachment-row"
                         role="listitem"
                         data-testid="mcp-resource-chip"
-                        title={`${ref.server_id} · ${ref.uri}`}
+                        title={`${ref.server_name || ref.server_id} · ${ref.uri}`}
                         style={rowStyle}
                     >
                         <span
