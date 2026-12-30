@@ -27,16 +27,20 @@ func SetLegacyFederationEnabled(enabled bool) {
 	legacyFederationOverride.Store(&v)
 }
 
+func ResetLegacyFederationOverride() {
+	legacyFederationOverride.Store(nil)
+}
+
 func legacyFederationEnabled() bool {
 	if p := legacyFederationOverride.Load(); p != nil {
 		return *p
 	}
 	raw := strings.ToLower(strings.TrimSpace(os.Getenv("MACLAW_HUB_LEGACY_FEDERATION")))
 	switch raw {
-	case "0", "false", "off", "disabled":
-		return false
-	default:
+	case "1", "true", "on", "enabled":
 		return true
+	default:
+		return false
 	}
 }
 

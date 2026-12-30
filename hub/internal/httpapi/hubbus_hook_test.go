@@ -132,8 +132,13 @@ func TestTrySendCrossHubCollabInviteSingleAndAmbiguous(t *testing.T) {
 }
 
 func TestLegacyFederationDisabledReturns410(t *testing.T) {
+	t.Setenv("MACLAW_HUB_LEGACY_FEDERATION", "")
+	ResetLegacyFederationOverride()
+	if legacyFederationEnabled() {
+		t.Fatalf("expected legacyFederationEnabled() default to be false")
+	}
 	SetLegacyFederationEnabled(false)
-	defer SetLegacyFederationEnabled(true)
+	defer ResetLegacyFederationOverride()
 
 	// Agent share inbound request returns 410 Gone.
 	rec := httptest.NewRecorder()

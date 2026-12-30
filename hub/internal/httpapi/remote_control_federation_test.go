@@ -60,7 +60,10 @@ func newRemoteControlFederationHandler(t *testing.T, userID, machineID, machineN
 	return remoteControlHandler{svc: svc, devices: devices}, sender
 }
 
-func remoteControlFederationServer(h remoteControlHandler) *httptest.Server {
+func remoteControlFederationServer(t *testing.T, h remoteControlHandler) *httptest.Server {
+	t.Helper()
+	SetLegacyFederationEnabled(true)
+	t.Cleanup(ResetLegacyFederationOverride)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/remote-control/federation/proof", h.federationProof)
 	mux.HandleFunc("/api/remote-control/federation/grants/", func(w http.ResponseWriter, r *http.Request) {
@@ -84,9 +87,9 @@ func TestRemoteControlFederationAcceptOperateAndEnd(t *testing.T) {
 	t.Cleanup(func() { companionOriginTrusted = oldTrust })
 	controller, _ := newRemoteControlFederationHandler(t, "user-a", "mac-a", "OFFICE-A")
 	target, targetSender := newRemoteControlFederationHandler(t, "user-b", "mac-c", "HOME-C")
-	controllerServer := remoteControlFederationServer(controller)
+	controllerServer := remoteControlFederationServer(t, controller)
 	defer controllerServer.Close()
-	targetServer := remoteControlFederationServer(target)
+	targetServer := remoteControlFederationServer(t, target)
 	defer targetServer.Close()
 	ctx := context.Background()
 	secret := "cd_0123456789abcdef0123456789abcdef"
@@ -179,7 +182,7 @@ func TestRemoteControlFederationRejectsWrongSecret(t *testing.T) {
 	companionOriginTrusted = func(context.Context, string) bool { return true }
 	t.Cleanup(func() { companionOriginTrusted = oldTrust })
 	h, _ := newRemoteControlFederationHandler(t, "user-a", "mac-a", "OFFICE-A")
-	server := remoteControlFederationServer(h)
+	server := remoteControlFederationServer(t, h)
 	defer server.Close()
 	grant, err := h.svc.InviteFederated(context.Background(), "tenant-a", "user-a", "mac-a", "bob@example.com", remotecontrol.PermView, server.URL, "https://hub-b.example.com", "cd_0123456789abcdef0123456789abcdef")
 	if err != nil {
@@ -309,7 +312,7 @@ func TestRemoteControlFederationInviteDeliversNotificationAndRejectsMismatch(t *
 		companionLocalOriginFn = oldOrigin
 	})
 	controller, _ := newRemoteControlFederationHandler(t, "user-a", "mac-a", "OFFICE-A")
-	controllerServer := remoteControlFederationServer(controller)
+	controllerServer := remoteControlFederationServer(t, controller)
 	defer controllerServer.Close()
 	identity, targetDevices, _ := newHTTPAPITestServices(t)
 	_, enrollment := issueViewerToken(t, identity, "invited@example.com")
@@ -388,9 +391,9 @@ func TestRemoteControlStaleFederatedGrantHealsOnNotFound(t *testing.T) {
 	t.Cleanup(func() { companionOriginTrusted = oldTrust })
 	controller, _ := newRemoteControlFederationHandler(t, "user-a", "mac-a", "OFFICE-A")
 	target, _ := newRemoteControlFederationHandler(t, "user-b", "mac-c", "HOME-C")
-	controllerServer := remoteControlFederationServer(controller)
+	controllerServer := remoteControlFederationServer(t, controller)
 	defer controllerServer.Close()
-	targetServer := remoteControlFederationServer(target)
+	targetServer := remoteControlFederationServer(t, target)
 	defer targetServer.Close()
 	ctx := context.Background()
 	secret := "cd_0123456789abcdef0123456789abcdef"
