@@ -102,7 +102,10 @@ func NewDomain(ctx context.Context, writeDB, readDB *sql.DB, cfg DomainConfig) (
 		return nil, err
 	}
 	if cfg.HLC == nil {
-		wall, logi, _ := LoadPersistedHLC(ctx, writeDB)
+		wall, logi, err := LoadPersistedHLC(ctx, writeDB)
+		if err != nil {
+			return nil, fmt.Errorf("load persisted HLC: %w", err)
+		}
 		cfg.HLC = wire.NewHLCClock(cfg.NodeID, cfg.Clock, wall, logi)
 	}
 	if cfg.StrictCoverage {
@@ -611,7 +614,9 @@ func (d *Domain) ReadPullBatch(ctx context.Context, plane Plane, shardID string,
 	}
 
 	var minSeq, maxSeq sql.NullInt64
-	_ = d.readDB.QueryRowContext(ctx, `SELECT MIN(seq), MAX(seq) FROM cluster_change_log WHERE plane = ? AND shard_id = ?`, string(plane), shardID).Scan(&minSeq, &maxSeq)
+	if err := d.readDB.QueryRowContext(ctx, `SELECT MIN(seq), MAX(seq) FROM cluster_change_log WHERE plane = ? AND shard_id = ?`, string(plane), shardID).Scan(&minSeq, &maxSeq); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
 
 	type logEntry struct {
 		seq       int64
@@ -772,11 +777,14 @@ func (d *Domain) ReadPullBatch(ctx context.Context, plane Plane, shardID string,
 			var liveDeleted int
 			hasLiveClock := false
 			if meta.Policy.Mode == SyncLWW {
-				if scanErr := d.readDB.QueryRowContext(ctx, `
+				scanErr := d.readDB.QueryRowContext(ctx, `
 					SELECT hlc_wall_ms, hlc_logical, source_node_id, deleted
 					FROM cluster_row_clocks WHERE table_name = ? AND sync_key_text = ?
-				`, e.table, e.syncKey).Scan(&liveClock.WallMs, &liveClock.Logical, &liveClock.NodeID, &liveDeleted); scanErr == nil {
+				`, e.table, e.syncKey).Scan(&liveClock.WallMs, &liveClock.Logical, &liveClock.NodeID, &liveDeleted)
+				if scanErr == nil {
 					hasLiveClock = true
+				} else if !errors.Is(scanErr, sql.ErrNoRows) {
+					return nil, scanErr
 				}
 			}
 			if e.op == wire.OpUpsert {
@@ -1097,6 +1105,8 @@ func (d *Domain) applyOneFrameTx(ctx context.Context, tx *sql.Tx, meta *TableMet
 		var exists int
 		if err := tx.QueryRowContext(ctx, `SELECT 1 FROM cluster_applied_op_uids WHERE op_uid = ?`, fr.OpUID[:]).Scan(&exists); err == nil {
 			return false, false, nil
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return false, false, err
 		}
 		if err := d.execUpsertFrame(ctx, tx, meta, fr, true); err != nil {
 			return d.handleApplyError(ctx, tx, fr, err, nowMs, res)
@@ -1109,11 +1119,14 @@ func (d *Domain) applyOneFrameTx(ctx context.Context, tx *sql.Tx, meta *TableMet
 		var curLogic int32
 		var curNode string
 		var hasClock bool
-		if scanErr := tx.QueryRowContext(ctx, `
+		scanErr := tx.QueryRowContext(ctx, `
 			SELECT hlc_wall_ms, hlc_logical, source_node_id
 			FROM cluster_row_clocks WHERE table_name = ? AND sync_key_text = ?
-		`, fr.Table, fr.SyncKey).Scan(&curWall, &curLogic, &curNode); scanErr == nil {
+		`, fr.Table, fr.SyncKey).Scan(&curWall, &curLogic, &curNode)
+		if scanErr == nil {
 			hasClock = true
+		} else if !errors.Is(scanErr, sql.ErrNoRows) {
+			return false, false, scanErr
 		}
 		localHLC := wire.HLC{WallMs: curWall, Logical: curLogic, NodeID: curNode}
 		if fr.Op == wire.OpDelete {
@@ -1125,6 +1138,8 @@ func (d *Domain) applyOneFrameTx(ctx context.Context, tx *sql.Tx, meta *TableMet
 		var exists int
 		if err := tx.QueryRowContext(ctx, `SELECT 1 FROM cluster_applied_op_uids WHERE op_uid = ?`, fr.OpUID[:]).Scan(&exists); err == nil {
 			return false, false, nil
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return false, false, err
 		}
 		if err := d.execDeltaFrame(ctx, tx, meta, fr); err != nil {
 			return d.handleApplyError(ctx, tx, fr, err, nowMs, res)
@@ -1151,11 +1166,14 @@ func (d *Domain) applyOneFrameTx(ctx context.Context, tx *sql.Tx, meta *TableMet
 		var curLogic int32
 		var curNode string
 		var hasClock bool
-		if scanErr := tx.QueryRowContext(ctx, `
+		scanErr := tx.QueryRowContext(ctx, `
 			SELECT hlc_wall_ms, hlc_logical, source_node_id
 			FROM cluster_row_clocks WHERE table_name = ? AND sync_key_text = ?
-		`, fr.Table, fr.SyncKey).Scan(&curWall, &curLogic, &curNode); scanErr == nil {
+		`, fr.Table, fr.SyncKey).Scan(&curWall, &curLogic, &curNode)
+		if scanErr == nil {
 			hasClock = true
+		} else if !errors.Is(scanErr, sql.ErrNoRows) {
+			return false, false, scanErr
 		}
 		if hasClock {
 			localHLC := wire.HLC{WallMs: curWall, Logical: curLogic, NodeID: curNode}
@@ -1170,12 +1188,15 @@ func (d *Domain) applyOneFrameTx(ctx context.Context, tx *sql.Tx, meta *TableMet
 		// the newer local dirty write intact for promotion.
 		if fr.HLC.NodeID != d.nodeID {
 			var hasDirty int
-			if scanErr := tx.QueryRowContext(ctx, `SELECT 1 FROM cluster_dirty_log WHERE table_name = ? AND sync_key_text = ? LIMIT 1`, fr.Table, fr.SyncKey).Scan(&hasDirty); scanErr == nil {
+			scanErr := tx.QueryRowContext(ctx, `SELECT 1 FROM cluster_dirty_log WHERE table_name = ? AND sync_key_text = ? LIMIT 1`, fr.Table, fr.SyncKey).Scan(&hasDirty)
+			if scanErr == nil {
 				localNow := wire.HLC{WallMs: nowMs, Logical: 0, NodeID: d.nodeID}
 				if fr.HLC.Compare(localNow) <= 0 {
 					return false, false, nil
 				}
 				_, _ = tx.ExecContext(ctx, `DELETE FROM cluster_dirty_log WHERE table_name = ? AND sync_key_text = ?`, fr.Table, fr.SyncKey)
+			} else if !errors.Is(scanErr, sql.ErrNoRows) {
+				return false, false, scanErr
 			}
 		} else {
 			_, _ = tx.ExecContext(ctx, `DELETE FROM cluster_dirty_log WHERE table_name = ? AND sync_key_text = ?`, fr.Table, fr.SyncKey)

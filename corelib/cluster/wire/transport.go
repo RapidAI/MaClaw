@@ -73,10 +73,14 @@ func NewCircuitBreaker(clk Clock, cfg CircuitBreakerConfig) *CircuitBreaker {
 	if cfg.OpenDuration <= 0 {
 		cfg.OpenDuration = DefaultCircuitBreakerConfig.OpenDuration
 	}
+	openMs := cfg.OpenDuration.Milliseconds()
+	if openMs <= 0 {
+		openMs = 1
+	}
 	return &CircuitBreaker{
 		clock:            clk,
 		failureThreshold: cfg.FailureThreshold,
-		openDurationMs:   cfg.OpenDuration.Milliseconds(),
+		openDurationMs:   openMs,
 		state:            CircuitClosed,
 	}
 }
@@ -248,6 +252,7 @@ func (t *HTTPTransport) CircuitState(peerID string) CircuitState {
 	if t == nil {
 		return CircuitClosed
 	}
+	peerID = strings.TrimSpace(peerID)
 	t.mu.Lock()
 	cb := t.breakers[peerID]
 	t.mu.Unlock()
@@ -264,6 +269,7 @@ func (t *HTTPTransport) Do(ctx context.Context, peerID, baseURL, method, path st
 	if t.Client == nil {
 		return nil, errors.New("nil http client")
 	}
+	peerID = strings.TrimSpace(peerID)
 	baseURL = strings.TrimSpace(baseURL)
 	if baseURL == "" {
 		return nil, fmt.Errorf("empty baseURL for peer %q", peerID)

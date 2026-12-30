@@ -172,6 +172,10 @@ func (b *Bridge) WireRelayHandlers(h RelayHandlers) {
 			if err := json.Unmarshal(req.Payload, &p); err != nil {
 				return nil, fmt.Errorf("decode machine send payload: %w", err)
 			}
+			p.MachineID = strings.TrimSpace(p.MachineID)
+			if p.MachineID == "" {
+				return nil, errors.New("machine_id is required")
+			}
 			var decoded any
 			if err := json.Unmarshal(p.Message, &decoded); err != nil {
 				return nil, fmt.Errorf("decode ws message: %w", err)
@@ -401,7 +405,7 @@ func (b *Bridge) ClusterDomainsForRegistration(ctx context.Context) []string {
 	}
 	nodes, _ := b.engine.Membership().ListNodes(ctx, cfg.ClusterID)
 	for _, n := range nodes {
-		if n.Enabled && n.Role != coord.RoleWitness && n.Role != coord.RoleWorker {
+		if n.Enabled && !n.Draining && n.Role != coord.RoleWitness && n.Role != coord.RoleWorker {
 			add(n.PublicURL)
 		}
 	}

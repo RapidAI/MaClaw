@@ -371,7 +371,7 @@ func (e *Engine) handleMembershipJoin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	if len(parsedPub) > 0 {
+	if len(parsedPub) > 0 && e.signer != nil {
 		e.signer.SetPeerPublicKey(rec.NodeID, parsedPub)
 	}
 	e.refreshPeerKeys(r.Context())
@@ -379,6 +379,9 @@ func (e *Engine) handleMembershipJoin(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
+	}
+	if nodes == nil {
+		nodes = []coord.NodeRecord{}
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(nodes)

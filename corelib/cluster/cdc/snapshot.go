@@ -143,6 +143,11 @@ func (d *Domain) TableMerkleChecksum(ctx context.Context, table string) ([32]byt
 
 // RecordPeerAck stores the latest applied seq reported by a peer (monotonic forward).
 func (d *Domain) RecordPeerAck(ctx context.Context, peerID string, plane Plane, shardID string, ackedSeq int64, protoVer int) error {
+	peerID = strings.TrimSpace(peerID)
+	if peerID == "" {
+		return errors.New("peerID is required")
+	}
+	shardID = strings.TrimSpace(shardID)
 	if shardID == "" {
 		shardID = d.shardID
 	}
@@ -162,6 +167,11 @@ func (d *Domain) RecordPeerAck(ctx context.Context, peerID string, plane Plane, 
 
 // UpdatePeerCursor records our pull cursor for peerID, resetting cleanly if peerIncarnation changed!
 func (d *Domain) UpdatePeerCursor(ctx context.Context, peerID string, plane Plane, shardID string, peerIncarnation, pulledSeq int64, lastErr string) (incarnationChanged bool, err error) {
+	peerID = strings.TrimSpace(peerID)
+	if peerID == "" {
+		return false, errors.New("peerID is required")
+	}
+	shardID = strings.TrimSpace(shardID)
 	if shardID == "" {
 		shardID = d.shardID
 	}
@@ -190,6 +200,11 @@ func (d *Domain) UpdatePeerCursor(ctx context.Context, peerID string, plane Plan
 
 // GetPeerCursor returns the saved (peerIncarnation, lastPulledSeq) for a peer.
 func (d *Domain) GetPeerCursor(ctx context.Context, peerID string, plane Plane, shardID string) (incarnation int64, lastSeq int64, err error) {
+	peerID = strings.TrimSpace(peerID)
+	if peerID == "" {
+		return 0, 0, nil
+	}
+	shardID = strings.TrimSpace(shardID)
 	if shardID == "" {
 		shardID = d.shardID
 	}
@@ -230,7 +245,11 @@ func (d *Domain) PruneChangeLog(ctx context.Context, plane Plane, shardID string
 	var ackFloor int64 = maxSeq.Int64
 	if len(peerIDs) > 0 {
 		freshCount := 0
-		for _, pid := range peerIDs {
+		for _, rawPID := range peerIDs {
+			pid := strings.TrimSpace(rawPID)
+			if pid == "" {
+				continue
+			}
 			var ackSeq, updMs int64
 			scanErr := d.readDB.QueryRowContext(ctx, `
 				SELECT acked_seq, updated_at_ms FROM cluster_peer_acks
@@ -320,7 +339,9 @@ func (d *Domain) PruneChangeLog(ctx context.Context, plane Plane, shardID string
 			}
 			deletedTombstones, _ = res.RowsAffected()
 			if deletedTombstones > 0 {
-				_ = SetTombstoneHorizonMs(ctx, d.writeDB, batchMax.Int64)
+				if err := SetTombstoneHorizonMs(ctx, d.writeDB, batchMax.Int64); err != nil {
+					return deletedOps, deletedTombstones, err
+				}
 			}
 		}
 		_, _ = d.writeDB.ExecContext(ctx, `
@@ -350,6 +371,7 @@ func (d *Domain) CheckStalePeerBeyondHorizon(ctx context.Context, peerLastSyncMs
 // unacknowledged change-log entries so every healthy peer catches up to MaxSeq
 // without an ancient dead peer starving the drain page budget.
 func (d *Domain) MinUnackedSeq(ctx context.Context, plane Plane, shardID string, peerIDs []string, fallbackWindow int64) int64 {
+	shardID = strings.TrimSpace(shardID)
 	if shardID == "" {
 		shardID = d.shardID
 	}
@@ -374,7 +396,11 @@ func (d *Domain) MinUnackedSeq(ctx context.Context, plane Plane, shardID string,
 	var bestAck int64 = -1
 	minRecentAck := maxSeq.Int64
 	foundRecent := false
-	for _, pid := range peerIDs {
+	for _, rawPID := range peerIDs {
+		pid := strings.TrimSpace(rawPID)
+		if pid == "" {
+			continue
+		}
 		var ack int64
 		if err := d.readDB.QueryRowContext(ctx, `
 			SELECT acked_seq FROM cluster_peer_acks WHERE peer_node_id = ? AND plane = ? AND shard_id = ?

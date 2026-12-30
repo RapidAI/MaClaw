@@ -1438,6 +1438,61 @@ func TestPruneChangeLogHorizonMatchesDeletedBatchMax(t *testing.T) {
 	}
 }
 
+func TestPeerCursorAckTrimAndBlankPeerIDGuard(t *testing.T) {
+	ctx := context.Background()
+	p := openTestProvider(t, filepath.Join(t.TempDir(), "peer_cursor_trim.db"))
+	clk := wire.NewFakeClock(1_700_000_000_000)
+	if _, err := p.Write.Exec(`CREATE TABLE items (id TEXT PRIMARY KEY, val TEXT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	d, err := NewDomain(ctx, p.Write, p.Read, DomainConfig{
+		DBID:    "main",
+		NodeID:  "n1",
+		ShardID: "shard-0",
+		Clock:   clk,
+		Policies: []TableSyncPolicy{
+			{Table: "items", Plane: PlaneGlobal, Mode: SyncLWW},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 
+	if err := d.RecordPeerAck(ctx, "  ", PlaneGlobal, "shard-0", 1, 1); err == nil {
+		t.Fatalf("expected RecordPeerAck to reject blank peerID")
+	}
+	if _, err := d.UpdatePeerCursor(ctx, "  ", PlaneGlobal, "shard-0", 1, 1, ""); err == nil {
+		t.Fatalf("expected UpdatePeerCursor to reject blank peerID")
+	}
+	if inc, seq, err := d.GetPeerCursor(ctx, "  ", PlaneGlobal, "shard-0"); err != nil || inc != 0 || seq != 0 {
+		t.Fatalf("expected blank GetPeerCursor to return 0,0,nil, got %d,%d,%v", inc, seq, err)
+	}
 
+	if err := d.RecordPeerAck(ctx, " n2 ", PlaneGlobal, " shard-0 ", 5, 1); err != nil {
+		t.Fatalf("RecordPeerAck trimmed: %v", err)
+	}
+	if _, err := d.UpdatePeerCursor(ctx, " n2 ", PlaneGlobal, " shard-0 ", 42, 7, ""); err != nil {
+		t.Fatalf("UpdatePeerCursor trimmed: %v", err)
+	}
+	inc, seq, err := d.GetPeerCursor(ctx, "n2", PlaneGlobal, "shard-0")
+	if err != nil || inc != 42 || seq != 7 {
+		t.Fatalf("expected trimmed cursor (42, 7), got (%d, %d) err=%v", inc, seq, err)
+	}
 
+	// Ensure blank peer ID in peerIDs does not pin PruneChangeLog.
+	for i := 0; i < 3; i++ {
+		if _, err := p.Write.Exec(`INSERT INTO items (id, val) VALUES (?, ?)`, fmt.Sprintf("k-%d", i), "v"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := d.PromoteDirty(ctx); err != nil {
+		t.Fatal(err)
+	}
+	deletedOps, _, err := d.PruneChangeLog(ctx, PlaneGlobal, "shard-0", []string{"", "   ", "n2"}, 1, 0, DefaultTombstoneRetentionMs)
+	if err != nil {
+		t.Fatalf("PruneChangeLog with blank peerIDs: %v", err)
+	}
+	if deletedOps == 0 {
+		t.Fatalf("expected blank peerIDs not to pin change log")
+	}
+}

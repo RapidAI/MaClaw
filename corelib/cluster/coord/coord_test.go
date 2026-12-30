@@ -796,4 +796,50 @@ func TestLeaseSnapshotHeldSortedAndHandleVoteTrimsWhitespace(t *testing.T) {
 	}
 }
 
+func TestMembershipStoreRejectsBlankAndTrimsIDs(t *testing.T) {
+	ctx := context.Background()
+	p := openCoordDB(t, "membership_trim.db")
+	ms := NewMembershipStore(p.Write, p.Read, wire.NewFakeClock(1_700_000_000_000))
 
+	if err := ms.UpsertNode(ctx, NodeRecord{ClusterID: "  ", NodeID: "n1"}); err == nil {
+		t.Fatalf("expected UpsertNode to reject blank cluster_id")
+	}
+	if err := ms.UpsertNode(ctx, NodeRecord{ClusterID: "c1", NodeID: "  "}); err == nil {
+		t.Fatalf("expected UpsertNode to reject blank node_id")
+	}
+	if err := ms.SeedNodeIfAbsent(ctx, NodeRecord{ClusterID: "c1", NodeID: ""}); err == nil {
+		t.Fatalf("expected SeedNodeIfAbsent to reject blank node_id")
+	}
+	if err := ms.SetNodeState(ctx, " ", "n1", StateDraining, true, true); err == nil {
+		t.Fatalf("expected SetNodeState to reject blank cluster_id")
+	}
+	if err := ms.UpsertShardRoute(ctx, ShardRoute{TenantID: " ", ShardID: "shard-0"}); err == nil {
+		t.Fatalf("expected UpsertShardRoute to reject blank tenant_id")
+	}
+	if err := ms.UpsertShardRoute(ctx, ShardRoute{TenantID: "t1", ShardID: " "}); err == nil {
+		t.Fatalf("expected UpsertShardRoute to reject blank shard_id")
+	}
+
+	if err := ms.UpsertNode(ctx, NodeRecord{
+		ClusterID:    " c1 ",
+		ShardID:      " shard-1 ",
+		NodeID:       " n1 ",
+		NodeName:     " Node 1 ",
+		FQDN:         " n1.example.com ",
+		AdvertiseURL: " http://10.0.0.1:8080 ",
+		PublicURL:    " https://n1.example.com ",
+		Enabled:      true,
+	}); err != nil {
+		t.Fatalf("UpsertNode trimmed: %v", err)
+	}
+	nodes, err := ms.ListNodes(ctx, " c1 ")
+	if err != nil {
+		t.Fatalf("ListNodes: %v", err)
+	}
+	if len(nodes) != 1 || nodes[0].ClusterID != "c1" || nodes[0].NodeID != "n1" || nodes[0].ShardID != "shard-1" || nodes[0].FQDN != "n1.example.com" {
+		t.Fatalf("unexpected trimmed node record: %+v", nodes)
+	}
+	if empty, err := ms.ListNodes(ctx, "   "); err != nil || len(empty) != 0 {
+		t.Fatalf("expected blank ListNodes to return empty slice with nil err, got %+v err=%v", empty, err)
+	}
+}

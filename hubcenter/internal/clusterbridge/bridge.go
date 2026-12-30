@@ -86,12 +86,14 @@ func NewBridge(ctx context.Context, writeDB, readDB *sql.DB, cfg cluster.Config,
 		for _, ev := range events {
 			if ev.Table == "hub_instances" && hooks.OnHubAuthChanged != nil {
 				hubID := unquoteSyncKey(ev.SyncKey)
-				if seenHubAuth == nil {
-					seenHubAuth = make(map[string]bool)
-				}
-				if !seenHubAuth[hubID] {
-					seenHubAuth[hubID] = true
-					hooks.OnHubAuthChanged(hubID)
+				if hubID != "" {
+					if seenHubAuth == nil {
+						seenHubAuth = make(map[string]bool)
+					}
+					if !seenHubAuth[hubID] {
+						seenHubAuth[hubID] = true
+						hooks.OnHubAuthChanged(hubID)
+					}
 				}
 			}
 			if routeTableSet[ev.Table] {

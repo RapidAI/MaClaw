@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 
 	"github.com/RapidAI/CodeClaw/corelib/cluster/wire"
 )
@@ -118,6 +119,16 @@ func NewMembershipStore(writeDB, readDB *sql.DB, clk wire.Clock) *MembershipStor
 
 // UpsertNode inserts or updates a node record in cluster_nodes.
 func (m *MembershipStore) UpsertNode(ctx context.Context, n NodeRecord) error {
+	n.ClusterID = strings.TrimSpace(n.ClusterID)
+	n.NodeID = strings.TrimSpace(n.NodeID)
+	if n.ClusterID == "" || n.NodeID == "" {
+		return errors.New("cluster_id and node_id are required")
+	}
+	n.ShardID = strings.TrimSpace(n.ShardID)
+	n.NodeName = strings.TrimSpace(n.NodeName)
+	n.FQDN = strings.TrimSpace(n.FQDN)
+	n.AdvertiseURL = strings.TrimSpace(n.AdvertiseURL)
+	n.PublicURL = strings.TrimSpace(n.PublicURL)
 	if n.UpdatedAtMs == 0 {
 		n.UpdatedAtMs = m.clock.NowMilli()
 	}
@@ -165,6 +176,16 @@ func (m *MembershipStore) UpsertNode(ctx context.Context, n NodeRecord) error {
 // already exist in cluster_nodes, preventing warm restarts from clobbering replicated
 // peer states (e.g. draining/disabled/rotated keys) or firing spurious CDC updates.
 func (m *MembershipStore) SeedNodeIfAbsent(ctx context.Context, n NodeRecord) error {
+	n.ClusterID = strings.TrimSpace(n.ClusterID)
+	n.NodeID = strings.TrimSpace(n.NodeID)
+	if n.ClusterID == "" || n.NodeID == "" {
+		return errors.New("cluster_id and node_id are required")
+	}
+	n.ShardID = strings.TrimSpace(n.ShardID)
+	n.NodeName = strings.TrimSpace(n.NodeName)
+	n.FQDN = strings.TrimSpace(n.FQDN)
+	n.AdvertiseURL = strings.TrimSpace(n.AdvertiseURL)
+	n.PublicURL = strings.TrimSpace(n.PublicURL)
 	if n.UpdatedAtMs == 0 {
 		n.UpdatedAtMs = m.clock.NowMilli()
 	}
@@ -197,6 +218,10 @@ func (m *MembershipStore) SeedNodeIfAbsent(ctx context.Context, n NodeRecord) er
 
 // ListNodes returns all enabled nodes in clusterID.
 func (m *MembershipStore) ListNodes(ctx context.Context, clusterID string) ([]NodeRecord, error) {
+	clusterID = strings.TrimSpace(clusterID)
+	if clusterID == "" {
+		return nil, nil
+	}
 	rows, err := m.readDB.QueryContext(ctx, `
 		SELECT cluster_id, shard_id, node_id, node_name, fqdn, advertise_url, public_url,
 		       role, state, priority, public_key_der, enabled, draining, updated_at_ms
@@ -229,6 +254,11 @@ func (m *MembershipStore) ListNodes(ctx context.Context, clusterID string) ([]No
 
 // SetNodeState updates a node's lifecycle state and draining flag (used by Seed-Join / Drain / Leave).
 func (m *MembershipStore) SetNodeState(ctx context.Context, clusterID, nodeID string, state NodeState, draining, enabled bool) error {
+	clusterID = strings.TrimSpace(clusterID)
+	nodeID = strings.TrimSpace(nodeID)
+	if clusterID == "" || nodeID == "" {
+		return errors.New("cluster_id and node_id are required")
+	}
 	en, dr := 0, 0
 	if enabled {
 		en = 1
@@ -245,6 +275,13 @@ func (m *MembershipStore) SetNodeState(ctx context.Context, clusterID, nodeID st
 
 // UpsertShardRoute updates a tenant or user-bucket shard routing entry (Online Tenant Migration FSM).
 func (m *MembershipStore) UpsertShardRoute(ctx context.Context, r ShardRoute) error {
+	r.RouteScope = strings.TrimSpace(r.RouteScope)
+	r.TenantID = strings.TrimSpace(r.TenantID)
+	r.ShardID = strings.TrimSpace(r.ShardID)
+	r.State = strings.TrimSpace(r.State)
+	if r.TenantID == "" || r.ShardID == "" {
+		return errors.New("tenant_id and shard_id are required")
+	}
 	if r.RouteScope == "" {
 		r.RouteScope = "tenant"
 	}

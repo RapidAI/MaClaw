@@ -70,6 +70,12 @@ func NewHLCClock(nodeID string, clk Clock, initialWallMs int64, initialLogical i
 	if clk == nil {
 		clk = NewRealClock()
 	}
+	if initialWallMs < 0 {
+		initialWallMs = 0
+	}
+	if initialLogical < 0 {
+		initialLogical = 0
+	}
 	return &HLCClock{
 		nodeID:     nodeID,
 		clock:      clk,
