@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/acpagent"
+	"github.com/RapidAI/CodeClaw/corelib/mcp"
 )
 
 // Server is the ACP stdio agent that forwards prompts to the Gemini for
@@ -152,7 +153,7 @@ func (s *Server) handle(ctx context.Context, req acpagent.Request) error {
 		rpcErr = acpagent.NewRPCError(acpagent.CodeMethodNotFound, "session/load is not supported")
 	case "authenticate":
 		rpcErr = acpagent.NewRPCError(acpagent.CodeMethodNotFound, "authenticate is not supported")
-	case "authenticated", "notifications/initialized", "initialized":
+	case "authenticated", mcp.MethodNotificationsInit, "initialized":
 		if !isNotif {
 			res = map[string]any{}
 		}

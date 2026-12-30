@@ -208,57 +208,14 @@ func ParsePromptGetResult(raw json.RawMessage, maxBytes int) (PromptResult, erro
 // ListPrompts returns the server's prompt templates, following nextCursor
 // until completion. If unsupported or -32601, returns nil, nil.
 func (c *Client) ListPrompts(ctx context.Context) ([]Prompt, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	caps, err := c.Capabilities(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if !caps.Prompts {
-		return nil, nil
-	}
-	var prompts []Prompt
-	seenNames := map[string]bool{}
-	seenCursors := map[string]bool{}
-	cursor := ""
-	for page := 0; ; page++ {
-		params := map[string]any{}
-		if cursor != "" {
-			params["cursor"] = cursor
-		}
-		resp, err := c.roundTrip(ctx, "prompts/list", params, true)
-		if err != nil {
-			if IsMethodNotFound(err) {
-				return nil, nil
-			}
-			return nil, err
-		}
-		items, err := ParsePromptsList(resp.Result)
-		if err != nil {
-			return nil, err
-		}
-		for _, item := range items {
-			if seenNames[item.Name] {
-				continue
-			}
-			seenNames[item.Name] = true
-			prompts = append(prompts, item)
-		}
-		next := NextCursor(resp.Result)
-		if next == "" {
-			break
-		}
-		if next == cursor || seenCursors[next] {
-			return nil, fmt.Errorf("MCP prompts/list returned repeated cursor %q", next)
-		}
-		if page+1 >= c.maxPages {
-			return nil, fmt.Errorf("MCP prompts/list exceeded %d page limit", c.maxPages)
-		}
-		seenCursors[next] = true
-		cursor = next
-	}
-	return prompts, nil
+	return paginateClientList(
+		ctx,
+		c,
+		"prompts/list",
+		func(caps ServerCapabilities) bool { return caps.Prompts },
+		ParsePromptsList,
+		func(p Prompt) string { return p.Name },
+	)
 }
 
 // GetPrompt resolves a named prompt template with optional string arguments.

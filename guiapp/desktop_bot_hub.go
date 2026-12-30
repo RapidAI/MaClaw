@@ -37,14 +37,14 @@ const desktopBotDisabledMessage = "服务器没有开通MBot功能"
 // times out at 2 minutes, which cancels a first open while adb connect is
 // still inside redroidBootWait. The per-call context remains the tighter bound
 // for polls and releases.
-var desktopBotHTTP = &http.Client{Timeout: desktop.RedroidOpenBudget}
+var desktopBotHTTP = serverHTTPClient(desktop.RedroidOpenBudget)
 
 // desktopBotUploadHTTP carries a material upload. Its last chunk waits for the
 // whole file to reach the bot's desktop, which legitimately outlives the
 // four-minute desktop-open timeout above (desktop.UploadBudget scales with the
 // file). The per-call request context is the only deadline that fits it; the
 // shared client keeps its open budget for every ordinary bot call.
-var desktopBotUploadHTTP = &http.Client{}
+var desktopBotUploadHTTP = serverHTTPClient(0)
 
 // desktopMaterialUploadRequest reports whether req is the one Hub call whose
 // lifetime is sized by a material file rather than by a desktop open.

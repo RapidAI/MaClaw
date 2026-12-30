@@ -54,12 +54,19 @@ func HTTPClientForRequestContext(ctx context.Context, client *http.Client) *http
 	if client == nil {
 		client = SharedHTTPClient
 	}
-	if !TransparentRequestRetriesDisabled(ctx) {
+	needsTransport := client.Transport == nil
+	needsNoRedirect := TransparentRequestRetriesDisabled(ctx)
+	if !needsTransport && !needsNoRedirect {
 		return client
 	}
 	clone := *client
-	clone.CheckRedirect = func(*http.Request, []*http.Request) error {
-		return http.ErrUseLastResponse
+	if needsTransport {
+		clone.Transport = sharedLLMTransport
+	}
+	if needsNoRedirect {
+		clone.CheckRedirect = func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}
 	}
 	return &clone
 }

@@ -2,12 +2,22 @@ package mcp
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"unicode/utf8"
+)
+
+// Canonical MCP protocol method names shared by clients and servers so
+// callers outside corelib/mcp reference these constants instead of spelling
+// protocol literals.
+const (
+	MethodToolsList         = "tools/list"
+	MethodToolsCall         = "tools/call"
+	MethodNotificationsInit = "notifications/initialized"
 )
 
 // ServerCapabilities captures the MCP server capabilities advertised in the
@@ -168,4 +178,66 @@ func NewInitializedNotification() map[string]interface{} {
 		"jsonrpc": "2.0",
 		"method":  "notifications/initialized",
 	}
+}
+
+func paginateClientList[T any](
+	ctx context.Context,
+	c *Client,
+	method string,
+	capEnabled func(ServerCapabilities) bool,
+	parse func(json.RawMessage) ([]T, error),
+	keyFn func(T) string,
+) ([]T, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	caps, err := c.Capabilities(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !capEnabled(caps) {
+		return nil, nil
+	}
+	var all []T
+	seenKeys := map[string]bool{}
+	seenCursors := map[string]bool{}
+	cursor := ""
+	for page := 0; ; page++ {
+		params := map[string]any{}
+		if cursor != "" {
+			params["cursor"] = cursor
+		}
+		resp, err := c.roundTrip(ctx, method, params, true)
+		if err != nil {
+			if IsMethodNotFound(err) {
+				return nil, nil
+			}
+			return nil, err
+		}
+		items, err := parse(resp.Result)
+		if err != nil {
+			return nil, err
+		}
+		for _, item := range items {
+			k := keyFn(item)
+			if seenKeys[k] {
+				continue
+			}
+			seenKeys[k] = true
+			all = append(all, item)
+		}
+		next := NextCursor(resp.Result)
+		if next == "" {
+			break
+		}
+		if next == cursor || seenCursors[next] {
+			return nil, fmt.Errorf("MCP %s returned repeated cursor %q", method, next)
+		}
+		if page+1 >= c.maxPages {
+			return nil, fmt.Errorf("MCP %s exceeded %d page limit", method, c.maxPages)
+		}
+		seenCursors[next] = true
+		cursor = next
+	}
+	return all, nil
 }

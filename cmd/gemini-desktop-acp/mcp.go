@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/acpagent"
+	"github.com/RapidAI/CodeClaw/corelib/mcp"
 )
 
 // MCP (Model Context Protocol) stdio server over the same TaskManager: any
@@ -166,9 +167,9 @@ func (s *MCPServer) dispatch(ctx context.Context, req acpagent.Request) (any, *a
 		return s.onInitialize(req.Params), nil
 	case "ping":
 		return map[string]any{}, nil
-	case "tools/list":
+	case mcp.MethodToolsList:
 		return map[string]any{"tools": mcpToolDefinitions()}, nil
-	case "tools/call":
+	case mcp.MethodToolsCall:
 		return s.onToolsCall(ctx, req.Params)
 	case "resources/list":
 		return map[string]any{"resources": []any{}}, nil

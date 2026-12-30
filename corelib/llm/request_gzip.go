@@ -189,7 +189,7 @@ func wrapGzipWireTransport(client *http.Client) *http.Client {
 		if _, nested := gate.ToolSurfaceNext().(*agentShareGzipTransport); !nested {
 			prev := gate.ToolSurfaceNext()
 			if prev == nil {
-				prev = http.DefaultTransport
+				prev = sharedLLMTransport
 			}
 			gate.SetToolSurfaceNext(&agentShareGzipTransport{next: prev})
 		}
@@ -198,7 +198,7 @@ func wrapGzipWireTransport(client *http.Client) *http.Client {
 	clone := *client
 	base := clone.Transport
 	if base == nil {
-		base = http.DefaultTransport
+		base = sharedLLMTransport
 	}
 	if _, wrapped := base.(*agentShareGzipTransport); wrapped {
 		clone.Transport = base

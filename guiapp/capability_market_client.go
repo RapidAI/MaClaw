@@ -130,7 +130,7 @@ func newCapabilityMarketClient(cfg corelib.AppConfig) (*capabilityMarketClient, 
 	if baseURL == "" || token == "" {
 		return nil, fmt.Errorf("hub marketplace client is not configured")
 	}
-	return &capabilityMarketClient{baseURL: baseURL, token: token, http: &http.Client{Timeout: 20 * time.Second}}, nil
+	return &capabilityMarketClient{baseURL: baseURL, token: token, http: serverHTTPClient(20 * time.Second)}, nil
 }
 
 func capabilityMarketBaseURL(cfg corelib.AppConfig) string {
@@ -175,7 +175,7 @@ func listHubCenterMCPCapabilities(ctx context.Context, httpClient *http.Client, 
 		return nil, nil
 	}
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 15 * time.Second}
+		httpClient = serverHTTPClient(15 * time.Second)
 	}
 	endpoint := baseURL + "/api/capability-market/mcp"
 	if strings.TrimSpace(query) != "" {

@@ -9,7 +9,6 @@ import (
 	_ "image/jpeg"
 	_ "image/png"
 	"log"
-	"net/http"
 	"strings"
 	"time"
 
@@ -21,7 +20,7 @@ import (
 // → 定位模型). Unset keeps computer_click on the planner's own ref or x,y.
 var computerUseGrounderFn = func() (corelib.MaclawLLMConfig, bool) { return corelib.MaclawLLMConfig{}, false }
 
-var computerUseGroundHTTP = &http.Client{Timeout: grounding.CallTimeout}
+var computerUseGroundHTTP = maclawLLMSharedClient(grounding.CallTimeout)
 
 func cuHasArg(args map[string]interface{}, key string) bool {
 	v, ok := args[key]

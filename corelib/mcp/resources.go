@@ -193,114 +193,28 @@ func ParseResourceReadResult(raw json.RawMessage, maxBytes int) (ResourceReadRes
 // until completion. If the server does not advertise resources capability or
 // returns -32601 (Method not found), it degrades gracefully to nil, nil.
 func (c *Client) ListResources(ctx context.Context) ([]Resource, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	caps, err := c.Capabilities(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if !caps.Resources {
-		return nil, nil
-	}
-	var resources []Resource
-	seenURIs := map[string]bool{}
-	seenCursors := map[string]bool{}
-	cursor := ""
-	for page := 0; ; page++ {
-		params := map[string]any{}
-		if cursor != "" {
-			params["cursor"] = cursor
-		}
-		resp, err := c.roundTrip(ctx, "resources/list", params, true)
-		if err != nil {
-			if IsMethodNotFound(err) {
-				return nil, nil
-			}
-			return nil, err
-		}
-		items, err := ParseResourcesList(resp.Result)
-		if err != nil {
-			return nil, err
-		}
-		for _, item := range items {
-			if seenURIs[item.URI] {
-				continue
-			}
-			seenURIs[item.URI] = true
-			resources = append(resources, item)
-		}
-		next := NextCursor(resp.Result)
-		if next == "" {
-			break
-		}
-		if next == cursor || seenCursors[next] {
-			return nil, fmt.Errorf("MCP resources/list returned repeated cursor %q", next)
-		}
-		if page+1 >= c.maxPages {
-			return nil, fmt.Errorf("MCP resources/list exceeded %d page limit", c.maxPages)
-		}
-		seenCursors[next] = true
-		cursor = next
-	}
-	return resources, nil
+	return paginateClientList(
+		ctx,
+		c,
+		"resources/list",
+		func(caps ServerCapabilities) bool { return caps.Resources },
+		ParseResourcesList,
+		func(r Resource) string { return r.URI },
+	)
 }
 
 // ListResourceTemplates returns the server's parameterized resource templates,
 // following nextCursor until completion. If unsupported or -32601, returns
 // nil, nil.
 func (c *Client) ListResourceTemplates(ctx context.Context) ([]ResourceTemplate, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	caps, err := c.Capabilities(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if !caps.Resources {
-		return nil, nil
-	}
-	var templates []ResourceTemplate
-	seen := map[string]bool{}
-	seenCursors := map[string]bool{}
-	cursor := ""
-	for page := 0; ; page++ {
-		params := map[string]any{}
-		if cursor != "" {
-			params["cursor"] = cursor
-		}
-		resp, err := c.roundTrip(ctx, "resources/templates/list", params, true)
-		if err != nil {
-			if IsMethodNotFound(err) {
-				return nil, nil
-			}
-			return nil, err
-		}
-		items, err := ParseResourceTemplatesList(resp.Result)
-		if err != nil {
-			return nil, err
-		}
-		for _, item := range items {
-			if seen[item.URITemplate] {
-				continue
-			}
-			seen[item.URITemplate] = true
-			templates = append(templates, item)
-		}
-		next := NextCursor(resp.Result)
-		if next == "" {
-			break
-		}
-		if next == cursor || seenCursors[next] {
-			return nil, fmt.Errorf("MCP resources/templates/list returned repeated cursor %q", next)
-		}
-		if page+1 >= c.maxPages {
-			return nil, fmt.Errorf("MCP resources/templates/list exceeded %d page limit", c.maxPages)
-		}
-		seenCursors[next] = true
-		cursor = next
-	}
-	return templates, nil
+	return paginateClientList(
+		ctx,
+		c,
+		"resources/templates/list",
+		func(caps ServerCapabilities) bool { return caps.Resources },
+		ParseResourceTemplatesList,
+		func(rt ResourceTemplate) string { return rt.URITemplate },
+	)
 }
 
 // ReadResource reads a single resource URI from the server and normalizes text

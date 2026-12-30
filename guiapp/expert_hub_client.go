@@ -64,7 +64,7 @@ func (a *App) newExpertHubClient() (*expertHubClient, error) {
 		baseURL:    hubURL,
 		machineID:  machineID,
 		token:      token,
-		httpClient: &http.Client{Timeout: 15 * time.Second},
+		httpClient: serverHTTPClient(15 * time.Second),
 	}, nil
 }
 

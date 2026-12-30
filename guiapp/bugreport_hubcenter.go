@@ -70,7 +70,7 @@ func (a *App) bugReportHubCenterCandidates(ctx context.Context, cfg corelib.AppC
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, bugReportHubCenterDiscoverTimeout)
 	defer cancel()
-	probeClient := &http.Client{Timeout: 4 * time.Second}
+	probeClient := serverHTTPClient(4 * time.Second)
 	discovered := remote.DiscoverHubCenterURLs(probeCtx, probeClient, seeds, preferred)
 	merged := remote.NormalizeHubCenterURLs(append(discovered, seeds...))
 	return remote.DeprioritizeRecentlyFailedHubCenters(merged)

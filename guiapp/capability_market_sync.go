@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
-	"net/http"
 	"os"
 	"reflect"
 	"strings"
@@ -358,7 +357,7 @@ func (a *App) listHubCenterMCPMarketplace(ctx context.Context, cfg corelib.AppCo
 	if len(bases) == 0 {
 		return nil, nil
 	}
-	client := &http.Client{Timeout: 15 * time.Second}
+	client := serverHTTPClient(15 * time.Second)
 	var lastErr error
 	for _, base := range bases {
 		items, err := listHubCenterMCPCapabilities(ctx, client, base, query)

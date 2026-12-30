@@ -86,7 +86,7 @@ func NewAutoPublishTrigger(client *GossipClient, enabledFn func() bool) *AutoPub
 		client:        client,
 		enabled:       enabledFn,
 		gossipAllowed: func() bool { return true }, // default: allowed
-		httpClient:    &http.Client{Timeout: 30 * time.Second},
+		httpClient:    serverHTTPClient(30 * time.Second),
 	}
 }
 

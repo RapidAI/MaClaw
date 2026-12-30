@@ -591,5 +591,5 @@ func (um *UIManager) SetWorkstationCancel(cancel interface{}) {
 }
 
 func (am *AppManagers) HTTPClient() *http.Client {
-	return &http.Client{Timeout: 30 * time.Second}
+	return serverHTTPClient(30 * time.Second)
 }
