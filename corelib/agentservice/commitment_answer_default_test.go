@@ -771,3 +771,83 @@ func TestCommitmentNotificationTextUsesOutcomeResultsAndSuppressesZeroInfoWaitin
 		t.Fatalf("empty manual_review got %q, want empty", got)
 	}
 }
+
+func TestRunHasVisibleAssistantReplyHandlesSilentTokenAndSendToUser(t *testing.T) {
+	store, svc, p, inst, sess := newMachineWaitFixture(t)
+	silentMsg := Message{
+		ID:         "msg_silent_token",
+		SessionID:  sess.ID,
+		TenantID:   p.TenantID,
+		UserID:     p.UserID,
+		InstanceID: inst.ID,
+		Role:       "assistant",
+		Content:    "NO_UPDATE",
+	}
+	if err := store.SaveMessage(silentMsg); err != nil {
+		t.Fatalf("SaveMessage silent: %v", err)
+	}
+	if svc.runHasVisibleAssistantReply(&Run{SessionID: sess.ID, AssistantMessageID: silentMsg.ID}) {
+		t.Fatalf("NO_UPDATE message must not count as a visible reply")
+	}
+
+	sendOnlyMsg := Message{
+		ID:         "msg_send_only",
+		SessionID:  sess.ID,
+		TenantID:   p.TenantID,
+		UserID:     p.UserID,
+		InstanceID: inst.ID,
+		Role:       "assistant",
+		Content:    "",
+		Metadata:   map[string]string{"send_to_user": "测试机已离线，稍后自动复查。"},
+	}
+	if err := store.SaveMessage(sendOnlyMsg); err != nil {
+		t.Fatalf("SaveMessage send_only: %v", err)
+	}
+	if !svc.runHasVisibleAssistantReply(&Run{SessionID: sess.ID, AssistantMessageID: sendOnlyMsg.ID}) {
+		t.Fatalf("non-empty send_to_user metadata must count as a visible reply")
+	}
+}
+
+func TestSyncCommitmentOpenQuestionSuppliesActionablePromptForPartialWithoutAsk(t *testing.T) {
+	ctx := context.Background()
+	store, svc, p, inst, sess := newMachineWaitFixture(t)
+	c := createMachineWaitCommitment(t, store, p, sess.ID)
+	epoch, err := store.BeginExecution(ctx, c.ID, "run_partial_no_ask", "maclawsrv", "worker-1", 5*time.Minute)
+	if err != nil {
+		t.Fatalf("BeginExecution: %v", err)
+	}
+	lease := WorkerLease{LeaseID: "lease_partial", CommitmentID: c.ID, RunID: "run_partial_no_ask", ExecutionEpoch: epoch, WorkerType: "maclawsrv"}
+	if err := store.SetCommitmentWait(ctx, c.ID, epoch, CommitmentWaitUserInput, "waiting for your answer", ""); err != nil {
+		t.Fatalf("SetCommitmentWait: %v", err)
+	}
+	msg := Message{
+		ID:         "msg_plain_report",
+		SessionID:  sess.ID,
+		TenantID:   p.TenantID,
+		UserID:     p.UserID,
+		InstanceID: inst.ID,
+		Role:       "assistant",
+		Content:    "已发布《Uspace 解读》链接：https://blog.csdn.net/znsoft/article/details/173235336",
+	}
+	if err := store.SaveMessage(msg); err != nil {
+		t.Fatalf("SaveMessage: %v", err)
+	}
+	run := &Run{
+		ID:                 "run_partial_no_ask",
+		TenantID:           p.TenantID,
+		UserID:             p.UserID,
+		InstanceID:         inst.ID,
+		SessionID:          sess.ID,
+		AssistantMessageID: msg.ID,
+		Status:             RunStatusPaused,
+		Metadata:           map[string]string{TaskOutcomeKey: TaskOutcomePartial},
+	}
+	svc.syncCommitmentOpenQuestion(store, lease, run)
+	got, err := store.GetCommitment(ctx, c.ID)
+	if err != nil {
+		t.Fatalf("GetCommitment: %v", err)
+	}
+	if strings.TrimSpace(got.OpenQuestion) == "" {
+		t.Fatalf("expected actionable prompt for partial waiting/user_input without explicit ask, got empty")
+	}
+}

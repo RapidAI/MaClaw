@@ -266,3 +266,109 @@ func TestBotNodePromptOmitsTheSrvSectionsWhenDesktopOnly(t *testing.T) {
 		t.Fatal(prompt)
 	}
 }
+
+func TestBotNodeUpgradePromptPreservesConfigAndUpdatesInstalledSoftware(t *testing.T) {
+	rec := BotNodeRecord{
+		ID:      "bn_upg",
+		Host:    "203.0.113.20",
+		Port:    22,
+		User:    "ubuntu",
+		WithSrv: true,
+		HubURL:  "https://hub.example.test",
+		NodeID:  "091b87794ad36187a8f1fe5cf35b1a13",
+	}
+	prompt := botNodeUpgradePrompt(rec, "ssh-secret", desktopNodePrivilege{sudo: true})
+	for _, phrase := range []string{
+		"这是更新，不是新安装，不要重新注册",
+		"https://hub.example.test/docs/botnode",
+		"HUB_URL=https://hub.example.test",
+		"NODE_ID=091b87794ad36187a8f1fe5cf35b1a13",
+		"WITH_SRV=1",
+		"NODE_ACCESS=private",
+		"./desktopd/cmd/desktopd",
+		"./cmd/botnode",
+		"./MaClawSrv",
+		"保留 /var/lib/maclaw/botnode.json",
+		"不要 docker rm",
+		"不要写入 BOTNODE_ENROLL_CODE",
+		"BOTNODE_UPGRADE: OK",
+		"ssh-secret",
+	} {
+		if !strings.Contains(prompt, phrase) {
+			t.Fatalf("upgrade prompt missing %q", phrase)
+		}
+	}
+	display := botNodeUpgradeDisplay(rec.User, rec.Host)
+	if strings.Contains(display, "ssh-secret") {
+		t.Fatal("upgrade display leaks secret")
+	}
+
+	desktopOnly := BotNodeRecord{
+		ID:      "bn_upg_nosrv",
+		Host:    "203.0.113.21",
+		Port:    22,
+		User:    "root",
+		WithSrv: false,
+		HubURL:  "https://hub.example.test",
+		NodeID:  "node-2",
+	}
+	noSrvPrompt := botNodeUpgradePrompt(desktopOnly, "pw", desktopNodePrivilege{root: true})
+	if !strings.Contains(noSrvPrompt, "WITH_SRV=0") || !strings.Contains(noSrvPrompt, "不要编译、不要安装、不要启动 MaClawSrv") {
+		t.Fatal(noSrvPrompt)
+	}
+	if strings.Contains(noSrvPrompt, "systemctl restart maclaw-srv") {
+		t.Fatal("desktop-only upgrade prompt should not restart maclaw-srv")
+	}
+}
+
+func TestBotNodeUpgradeValidationAndOrphanHandling(t *testing.T) {
+	a := &App{testHomeDir: t.TempDir()}
+	if err := a.saveBotNodes([]BotNodeRecord{
+		{ID: "bn_unreg", Host: "10.0.0.1", Port: 22, User: "root", HubURL: "https://hub.example.test", Status: botNodeStatusFailed},
+		{ID: "bn_ready", Host: "10.0.0.2", Port: 22, User: "root", HubURL: "https://hub.example.test", NodeID: "node-2", Status: botNodeStatusReady},
+		{ID: "bn_upg_orphan", Host: "10.0.0.3", Port: 22, User: "root", HubURL: "https://hub.example.test", NodeID: "node-3", Status: botNodeStatusUpgrading, JobStartedAt: "2026-12-29T00:00:00Z"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.UpgradeBotNode(BotNodeUpgradeRequest{ID: "bn_ready", Password: ""}); err == nil || !strings.Contains(err.Error(), "SSH 密码") {
+		t.Fatalf("expected password error, got %v", err)
+	}
+	if _, err := a.UpgradeBotNode(BotNodeUpgradeRequest{ID: "bn_unreg", Password: "pw"}); err == nil || !strings.Contains(err.Error(), "还没有注册") {
+		t.Fatalf("expected unregistered error, got %v", err)
+	}
+	if _, err := a.UpgradeBotNode(BotNodeUpgradeRequest{ID: "bn_missing", Password: "pw"}); err == nil || !strings.Contains(err.Error(), "找不到") {
+		t.Fatalf("expected not-found error, got %v", err)
+	}
+
+	if !botNodeBusy(botNodeStatusUpgrading) {
+		t.Fatal("upgrading status must be busy")
+	}
+	jobs, _ := botNodeJobsFrom([]BotNodeRecord{
+		{ID: "bn_live_upg", Host: "10.0.0.9", Port: 22, User: "ops", Status: botNodeStatusUpgrading, JobStartedAt: "2026-12-29T00:00:00Z"},
+	})
+	if len(jobs) != 1 || !strings.HasPrefix(jobs[0].Title, "更新 MBot 节点") {
+		t.Fatalf("unexpected upgrade job: %+v", jobs)
+	}
+
+	rows, err := a.ListBotNodes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range rows {
+		if row.ID == "bn_upg_orphan" {
+			if row.Status != botNodeStatusFailed || !strings.Contains(row.Message, "上次更新已中断") {
+				t.Fatalf("unexpected settled orphan upgrade row: %+v", row)
+			}
+		}
+	}
+
+	if err := botNodeUpgradeVerifyNodeID("node-1", "node-1"); err != nil {
+		t.Fatalf("same node id rejected: %v", err)
+	}
+	if err := botNodeUpgradeVerifyNodeID("node-1", "node-2"); err == nil || !strings.Contains(err.Error(), "节点 ID") {
+		t.Fatalf("expected node id drift error, got %v", err)
+	}
+	if !botNodeHostBusy([]BotNodeRecord{{ID: "bn_a", Host: "10.0.0.1", Port: 0, Status: botNodeStatusUpgrading}}, "bn_b", "10.0.0.1", 22) {
+		t.Fatal("default port 0 and explicit port 22 on same host should collide")
+	}
+}

@@ -42,7 +42,7 @@ func TestDesktopRepoConnectGivesALinkAndThenKeepsTheToken(t *testing.T) {
 	if err != nil || !strings.Contains(text, "https://github.com/login/device?user_code=ABCD-EFGH") || strings.Contains(text, "device-secret-value") || strings.Contains(text, token) {
 		t.Fatalf("connect: %s %v", text, err)
 	}
-	if !strings.Contains(text, "workflow") || !strings.Contains(text, "read:org") {
+	if !strings.Contains(text, "workflow") || !strings.Contains(text, "admin:org") {
 		t.Fatalf("scopes not shown: %s", text)
 	}
 	again, err := desktopRepoCall(context.Background(), call)

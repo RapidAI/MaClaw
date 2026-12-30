@@ -92,6 +92,62 @@ func TestLongJobOutcomeOneSummaryPerGoal(t *testing.T) {
 	}
 }
 
+func TestLongJobOutcomeDoesNotFoldIntoFinishedSiblingOutcomeRun(t *testing.T) {
+	d100Env(t)
+	svc, store, p, inst := longJobOwnerService(t)
+	prevSvc := desktopLongJobService
+	t.Cleanup(func() { desktopLongJobService = prevSvc })
+	desktopLongJobService = svc
+
+	// Save a historical finished outcome run for an earlier job in the same session.
+	if err := store.SaveRun(agentservice.Run{
+		ID: "run_old_finished", TenantID: p.TenantID, UserID: p.UserID, InstanceID: inst.ID,
+		SessionID: "sess", Status: agentservice.RunStatusSucceeded, StartedAt: time.Now().Add(-2 * time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	oldJob := &desktopLongJob{
+		ID: "job_old", InstanceID: inst.ID, SessionID: "sess", Status: "done", Alive: false,
+		PrincipalTenant: p.TenantID, PrincipalUser: p.UserID,
+		OutcomeState: "sent", OutcomeRun: "run_old_finished", Started: time.Now().Add(-2 * time.Hour),
+	}
+	if err := desktopLongJobSave(oldJob); err != nil {
+		t.Fatal(err)
+	}
+
+	var prompts []string
+	prevSend := desktopLongJobOutcomeSend
+	t.Cleanup(func() { desktopLongJobOutcomeSend = prevSend })
+	desktopLongJobOutcomeSend = func(_ context.Context, _ *desktopLongJob, prompt string) (string, error) {
+		prompts = append(prompts, prompt)
+		return "run_new_outcome", nil
+	}
+
+	newJob := &desktopLongJob{
+		ID: "job_new", InstanceID: inst.ID, SessionID: "sess", Status: "done", Alive: false,
+		PrincipalTenant: p.TenantID, PrincipalUser: p.UserID,
+		LastTail: "APK_BUILT_OK 1.0.4", Started: time.Now().Add(-10 * time.Minute),
+	}
+	if err := desktopLongJobSave(newJob); err != nil {
+		t.Fatal(err)
+	}
+	if err := desktopLongJobScheduleOutcome(context.Background(), newJob); err != nil {
+		t.Fatal(err)
+	}
+	if len(prompts) != 1 || !strings.Contains(prompts[0], "APK_BUILT_OK 1.0.4") {
+		t.Fatalf("expected new outcome turn for newJob, got prompts=%v", prompts)
+	}
+	got := desktopLongJobGet(newJob.ID)
+	if got.OutcomeRun != "run_new_outcome" || got.OutcomeState != "sent" {
+		t.Fatalf("newJob should have its own outcome run, got state=%q run=%q", got.OutcomeState, got.OutcomeRun)
+	}
+	// Historical sibling must remain untouched.
+	gotOld := desktopLongJobGet(oldJob.ID)
+	if gotOld.OutcomeState != "sent" || gotOld.OutcomeRun != "run_old_finished" {
+		t.Fatalf("oldJob mutated: state=%q run=%q", gotOld.OutcomeState, gotOld.OutcomeRun)
+	}
+}
+
 func TestLongJobOutcomeContinuesAfterTheBlockingRun(t *testing.T) {
 	d100Env(t)
 	svc, store, p, inst := longJobOwnerService(t)

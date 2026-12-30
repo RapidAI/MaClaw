@@ -4945,7 +4945,9 @@ fieldset.expert-editor__body {
 }
 
 .utilities-deploy-record__badge[data-status='deploying'],
-.utilities-deploy-record__badge[data-status='registering'] {
+.utilities-deploy-record__badge[data-status='registering'],
+.utilities-deploy-record__badge[data-status='initializing'],
+.utilities-deploy-record__badge[data-status='upgrading'] {
     background: color-mix(in srgb, var(--theme-primary, #2e75cb) 12%, var(--theme-surface, #ffffff));
     color: var(--theme-primary-strong, #235a9e);
 }
@@ -4972,6 +4974,8 @@ fieldset.expert-editor__body {
 
 .utilities-deploy-record__badge[data-status='deploying'] .utilities-deploy-record__badge-dot,
 .utilities-deploy-record__badge[data-status='registering'] .utilities-deploy-record__badge-dot,
+.utilities-deploy-record__badge[data-status='initializing'] .utilities-deploy-record__badge-dot,
+.utilities-deploy-record__badge[data-status='upgrading'] .utilities-deploy-record__badge-dot,
 .utilities-deploy-record__badge[data-status='pending'] .utilities-deploy-record__badge-dot {
     animation: utilities-deploy-pulse 1.4s ease-in-out infinite;
 }
@@ -5066,6 +5070,7 @@ fieldset.expert-editor__body {
 .utilities-deploy-record__footer {
     display: flex;
     justify-content: flex-end;
+    gap: 8px;
 }
 
 .utilities-deploy-record__remove {
@@ -5099,6 +5104,7 @@ fieldset.expert-editor__body {
 .utilities-deploy-record__retry-actions {
     display: flex;
     justify-content: flex-end;
+    gap: 8px;
 }
 
 .utilities-deploy-empty {
@@ -6106,6 +6112,10 @@ fieldset.expert-editor__body {
 @media (prefers-reduced-motion: reduce) {
     .utilities-repomaint-overlay,
     .utilities-repomaint-dialog,
+    .utilities-deploy-record__badge[data-status='deploying'] .utilities-deploy-record__badge-dot,
+    .utilities-deploy-record__badge[data-status='registering'] .utilities-deploy-record__badge-dot,
+    .utilities-deploy-record__badge[data-status='initializing'] .utilities-deploy-record__badge-dot,
+    .utilities-deploy-record__badge[data-status='upgrading'] .utilities-deploy-record__badge-dot,
     .utilities-deploy-record__badge[data-status='pending'] .utilities-deploy-record__badge-dot {
         animation: none;
     }

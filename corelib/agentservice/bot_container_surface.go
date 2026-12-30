@@ -304,7 +304,7 @@ func (c *coreAgentCallbacks) finishToolSurface(tools []map[string]interface{}) [
 			kept = append(kept, def)
 		}
 	}
-	return c.withRepoTool(kept)
+	return c.withProjectNoteTool(c.withRepoTool(kept))
 }
 
 // botControlPlaneTool reports a bot tool that finishToolSurface appends
@@ -313,7 +313,7 @@ func (c *coreAgentCallbacks) finishToolSurface(tools []map[string]interface{}) [
 // otherwise a tool the model can see is rejected as an unknown semantic tool.
 func botControlPlaneTool(name string) bool {
 	switch strings.TrimSpace(name) {
-	case "bot_schedule", "repo":
+	case "bot_schedule", "repo", "project_note":
 		return true
 	default:
 		return false

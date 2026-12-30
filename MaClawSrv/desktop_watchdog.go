@@ -2279,7 +2279,6 @@ func desktopOutcomeNotice(outcome, why, content string) string {
 		strings.Contains(content, "已做好") || strings.Contains(content, "已完成") || strings.Contains(content, "已签好") || strings.Contains(content, "可直接装机") ||
 		strings.Contains(content, "正在后台") || strings.Contains(content, "后台打包") || strings.Contains(content, "后台构建") || strings.Contains(content, "后台运行") || strings.Contains(content, "后台训练") ||
 		strings.Contains(content, "正在重新打包") || strings.Contains(content, "正在打包") || strings.Contains(content, "正在构建") || strings.Contains(content, "正在编译") ||
-		strings.Contains(content, "重新构建") || strings.Contains(content, "还在跑") || strings.Contains(content, "出结果") ||
 		strings.Contains(content, "好了我告诉你") || strings.Contains(content, "好了告诉你") || strings.Contains(content, "跑完告诉你") ||
 		strings.Contains(content, "请输入：")) {
 		return ""

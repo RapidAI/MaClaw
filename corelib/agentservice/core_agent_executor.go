@@ -2107,6 +2107,9 @@ func (c *coreAgentCallbacks) BuildSystemPrompt(userText string, isFirstTurn bool
 	if note := c.remoteRuntimeSessionContextNote(); note != "" {
 		bundle.SessionContext = strings.TrimSpace(bundle.SessionContext + "\n\n" + note)
 	}
+	if note := c.projectNotesPromptSection(); note != "" {
+		bundle.RetrievedContext = strings.TrimSpace(bundle.RetrievedContext + "\n\n" + note)
+	}
 	if !managedSemantic && c.imMessageHandler != nil && c.imFileHandler != nil {
 		bundle.SessionContext = strings.TrimSpace(bundle.SessionContext + `
 
@@ -4052,6 +4055,8 @@ func (c *coreAgentCallbacks) executeToolStructuredUnguarded(name, argsJSON strin
 		return toolTextResult(c.botScheduleHandler(args))
 	case "repo":
 		return toolTextResult(c.executeRepo(args))
+	case "project_note":
+		return toolTextResult(c.executeProjectNote(args))
 	case "im_message":
 		if c.imMessageHandler == nil {
 			return agent.ToolExecutionResult{Result: "IM message tool is not initialized", Outcome: agent.ToolExecutionOutcomeError}

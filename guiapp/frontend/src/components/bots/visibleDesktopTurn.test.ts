@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { visibleActivityPhrase } from './visibleDesktopTurn';
+import { isBareHostCompletionStamp, visibleActivityPhrase } from './visibleDesktopTurn';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../../wailsjs/go/main/App', () => ({
@@ -383,5 +383,26 @@ describe('step phrase with a site', () => {
         expect(visibleActivityPhrase('正在登录 CSDN')).toBe('正在登录 CSDN');
         expect(visibleActivityPhrase('正在登录 evil.com')).toBe('');
         expect(visibleActivityPhrase('browser_click')).toBe('');
+    });
+});
+
+describe('isBareHostCompletionStamp', () => {
+    it('recognizes bare host completion protocol stamps with zero body', () => {
+        expect(isBareHostCompletionStamp('做成了。')).toBe(true);
+        expect(isBareHostCompletionStamp('做成了')).toBe(true);
+        expect(isBareHostCompletionStamp('做完了。')).toBe(true);
+        expect(isBareHostCompletionStamp('Done.')).toBe(true);
+        expect(isBareHostCompletionStamp('  做成了。  ')).toBe(true);
+        expect(visibleDesktopTurn({ sendToUser: '做成了。' }).bubble).toBe(false);
+        expect(visibleDesktopTurn({ sendToUser: 'Done.' }).bubble).toBe(false);
+        expect(visibleDesktopTurn({ sendToUser: '做成了。\n已发布文章。' }).bubble).toBe(true);
+    });
+
+    it('preserves messages that carry actual content alongside or after the stamp', () => {
+        expect(isBareHostCompletionStamp('')).toBe(false);
+        expect(isBareHostCompletionStamp('   ')).toBe(false);
+        expect(isBareHostCompletionStamp('做成了。\n已发布文章。')).toBe(false);
+        expect(isBareHostCompletionStamp('Done. Uploaded v1.0.2')).toBe(false);
+        expect(isBareHostCompletionStamp('已处理完成')).toBe(false);
     });
 });

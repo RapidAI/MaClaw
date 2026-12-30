@@ -3938,6 +3938,69 @@ func TestRejectSilencedGitSelfCheckCommand(t *testing.T) {
 	if msg := rejectSilencedGitSelfCheckCommand("git grep pattern 2>/dev/null"); msg != "" {
 		t.Fatalf("silenced git grep is not a diff self-check and should remain allowed, got %q", msg)
 	}
+	// Redirections on unrelated commands in the same pipeline must not falsely
+	// trigger the silenced-git guard (regression for bug report 2026-12-30).
+	if msg := rejectSilencedGitSelfCheckCommand(`git status --porcelain; ls _tmp* 2>/dev/null; echo DONE`); msg != "" {
+		t.Fatalf("unrelated 2>/dev/null after git status must remain allowed, got %q", msg)
+	}
+	if msg := rejectSilencedGitSelfCheckCommand(`bash -c 'cd /e/workprj/mousika/ocr/QmStampRegV26; git status --porcelain | grep -i "_tmp" ; ls _tmp* 2>/dev/null; echo DONE'`); msg != "" {
+		t.Fatalf("unrelated 2>/dev/null inside bash -c pipeline must remain allowed, got %q", msg)
+	}
+	if msg := rejectSilencedGitSelfCheckCommand(`bash -c 'cd /e/workprj/mousika/ocr/QmStampRegV26; git status --porcelain 2>/dev/null; echo DONE'`); msg == "" {
+		t.Fatal("silenced git status inside bash -c must still be detected")
+	}
+	// A silenced-git policy rejection is a retryable tool redirect, never a
+	// shell_write or fatal task-failing guardrail violation.
+	rejection := rejectSilencedGitSelfCheckCommand("git status --short 2>/dev/null")
+	if got := classifyCodingGuardrailCategory("bash", "", "git status --short 2>/dev/null", rejection); got != codingSubAgentGuardrailCategoryToolRedirect {
+		t.Fatalf("silenced git self-check rejection category = %q, want %q", got, codingSubAgentGuardrailCategoryToolRedirect)
+	}
+	violation := CodingSubAgentGuardrailViolation{
+		Tool:     "bash",
+		Category: codingSubAgentGuardrailCategoryToolRedirect,
+		Command:  "git status --short 2>/dev/null",
+		Summary:  rejection,
+	}
+	if kept := guardrailViolationsForTaskOutcome([]CodingSubAgentGuardrailViolation{violation}, true); len(kept) != 0 {
+		t.Fatalf("silenced git self-check rejection must not fail task with quality gate on, got %#v", kept)
+	}
+	if kept := guardrailViolationsForTaskOutcome([]CodingSubAgentGuardrailViolation{violation}, false); len(kept) != 0 {
+		t.Fatalf("silenced git self-check rejection must not fail task with quality gate off, got %#v", kept)
+	}
+	// Non-git directories and their subdirectories must skip git checks.
+	gitRoot := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(gitRoot, ".git"), 0o755); err != nil {
+		t.Fatalf("mkdir .git: %v", err)
+	}
+	gitSub := filepath.Join(gitRoot, "pkg", "mod")
+	if err := os.MkdirAll(gitSub, 0o755); err != nil {
+		t.Fatalf("mkdir gitSub: %v", err)
+	}
+	if isExistingNonGitDir(gitRoot) || isExistingNonGitDir(gitSub) {
+		t.Fatal("git repo root and its subdirectories must not be treated as non-git")
+	}
+	nonGitRoot := t.TempDir()
+	nonGitSub := filepath.Join(nonGitRoot, "sub", "dir")
+	if err := os.MkdirAll(nonGitSub, 0o755); err != nil {
+		t.Fatalf("mkdir nonGitSub: %v", err)
+	}
+	if isExistingNonGitDir(nonGitRoot) {
+		if !isExistingNonGitDir(nonGitSub) {
+			t.Fatalf("expected %q to be detected as non-git subdir", nonGitSub)
+		}
+		nonGitPrompt := buildCodingSubAgentSystemPrompt(nil, nonGitSub, "", "", nil)
+		if strings.Contains(nonGitPrompt, "完成前调用 git_diff 自检") {
+			t.Fatal("non-git system prompt must not require git_diff self-check")
+		}
+		nonGitCB := &codingSubAgentCallbacks{
+			subagent: &CodingSubAgent{projectPath: nonGitSub},
+		}
+		if checked, summary := nonGitCB.ensureFinalGitDiff([]string{"a.go"}, nil); !checked || !strings.Contains(summary, "跳过 git diff") {
+			t.Fatalf("ensureFinalGitDiff on non-git dir should skip cleanly, got (%v, %q)", checked, summary)
+		}
+	} else {
+		t.Logf("skipping non-git TempDir assertions: an ancestor of %q contains .git", nonGitRoot)
+	}
 	// Remote hard-block path tracks and returns without approval bypass.
 	cb := &remoteCodingCallbacks{}
 	out := cb.sshBash(map[string]interface{}{

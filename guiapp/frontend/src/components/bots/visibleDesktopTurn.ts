@@ -15,6 +15,10 @@ const NAMED_FILLERS = new Set([
 
 const EMPTY_RUN_FILLER = /^run \S+ ended as \S+ without a result$/;
 const CANCEL_ERROR_TEXT = /^(?:(?:run\s+)?cancell?ed(?:\b.*)?|.*context canceled.*|cancellation requested)$/i;
+// Host-generated completion prefix stamps (never natural-language user phrases):
+// when a message consists solely of this protocol stamp with no body, it carries
+// zero information and must not render as an isolated chat bubble.
+const BARE_HOST_COMPLETION_STAMP = /^(?:做成了|做完了|Done)[。.!！]?$/;
 
 // Same working-row rule the desktop page already uses. Not a new verb list.
 // Same closed site list as corelib/desktopbot ActivitySites.
@@ -46,6 +50,12 @@ export function isDesktopBotCancellation(text: string): boolean {
     return CANCEL_ERROR_TEXT.test(value);
 }
 
+export function isBareHostCompletionStamp(text: string): boolean {
+    const value = (text || '').trim();
+    if (!value) return false;
+    return BARE_HOST_COMPLETION_STAMP.test(value);
+}
+
 export function isDesktopBotFiller(text: string): boolean {
     const value = (text || '').trim();
     if (!value) return false;
@@ -67,7 +77,7 @@ export function visibleActivityPhrase(raw: string): string {
 // is not a phone notification.
 export function visibleDesktopTurn(input: VisibleDesktopInput): VisibleDesktopView {
     const send = (input.sendToUser || '').trim();
-    const sentence = send && !isDesktopBotFiller(send) ? send : '';
+    const sentence = send && !isDesktopBotFiller(send) && !isBareHostCompletionStamp(send) ? send : '';
     const error = (input.error || '').trim();
     const failed = sentence === '' && error !== '' && !isDesktopBotFiller(error) && !isDesktopBotCancellation(error);
     return {

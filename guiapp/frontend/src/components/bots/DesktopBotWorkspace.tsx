@@ -3,6 +3,7 @@ import { DesktopBotOptionChips } from './DesktopBotOptionChips';
 import { DesktopBotInquiryCard, askUserAllowsMultiple } from './DesktopBotInquiryCard';
 import { DesktopBotOnboardingCard } from './DesktopBotOnboardingCard';
 import { DesktopBotMaterialChips, DesktopBotMaterialStrip } from './DesktopBotMaterialStrip';
+import { isBareHostCompletionStamp } from './visibleDesktopTurn';
 import { MATERIAL_HARD_MAX_BYTES, MATERIAL_MAX_BYTES, formatMaterialSize, isMaterialImage, materialLimitBytes, materialUploadId, splitMaterials, uploadMaterial, withMaterials, type MaterialItem } from './desktopBotMaterials';
 import { createPortal } from 'react-dom';
 import { Z } from '../ui/zIndex';
@@ -256,6 +257,7 @@ import { BotLocalAccessSettingsDialog } from './BotLocalAccessSettingsDialog';
 import { BotCapabilitySettingsDialog } from './BotCapabilitySettingsDialog';
 import { consumeBotCapabilityReturn } from '../../utils/botCapabilityNavigation';
 import { DesktopBotRelayFiles } from './DesktopBotRelayFiles';
+import { DesktopBotProjectNotes } from './DesktopBotProjectNotes';
 import { BotNetworkSettingsDialog, BotSettingsTabs, BotSubTabs, type BotSettingsTab, type BotNetworkRouteValue, type BotNetworkState, type DesktopProxyModeState, type DesktopProxyModeValue } from './BotNetworkSettingsDialog';
 import { BotVoiceSettingsDialog } from './BotVoiceSettingsDialog';
 import { BotMotionSettingsDialog } from './BotMotionSettingsDialog';
@@ -2536,6 +2538,7 @@ ${command}`,
             artifactSize: 'Size',
             artifactTime: 'Time',
             relayFiles: 'Relay files',
+            projectNotes: 'Project notes',
             relayFilesEmpty: 'No relay files yet.',
             relayFilesHint: 'Files the local relay moved between the cloud bot and this computer.',
             relayDirection: 'Direction',
@@ -2961,6 +2964,7 @@ ${command}`,
             artifactSize: '大小',
             artifactTime: '時間',
             relayFiles: '中繼檔案',
+            projectNotes: '專案筆記',
             relayFilesEmpty: '還沒有中繼檔案。',
             relayFilesHint: '本地中繼在雲端 bot 與這台電腦之間搬運過的檔案。',
             relayDirection: '方向',
@@ -3393,6 +3397,7 @@ ${command}`,
         artifactSize: '大小',
         artifactTime: '时间',
         relayFiles: '中继文件',
+        projectNotes: '项目笔记',
         relayFilesEmpty: '还没有中继文件。',
         relayFilesHint: '本地中继在云端 bot 与这台电脑之间搬运过的文件。',
         relayDirection: '方向',
@@ -4075,7 +4080,7 @@ export function setDesktopBotParallelRuns(n: number) {
 // so the stage stops flashing away, 'user' by the identity chip / 接管, and
 // 'off' by 收起 — an auto event never reopens a panel the person collapsed.
 type DesktopPanelState = 'auto' | 'user' | 'off' | undefined;
-type PanelSection = 'details' | 'computer' | 'schedules' | 'tasks' | 'artifacts' | 'relay';
+type PanelSection = 'details' | 'computer' | 'schedules' | 'tasks' | 'artifacts' | 'relay' | 'notes';
 
 function requestOwnsStoredMessage(userId: string, sessionKey: string, requestId: string): boolean {
     if (!requestId) return false;
@@ -5634,7 +5639,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
     const ownerDesktopMissing = screenPickNow === 'mine' && !!selected && screensForMode[selected.id]?.mode === 'isolated' && !holdBotId && bots.length > 0 && bots.every(bot => !!screenByBot[bot.id]) && mineScreenURL(bots, screensForMode) === '';
     const storedSection = selected ? sectionByBot[selected.id] : undefined;
     const selectedNoComputer = desktopModeOf(selected?.desktopMode) === 'none';
-    let panelSection: PanelSection = storedSection === 'details' || storedSection === 'schedules' || storedSection === 'tasks' || storedSection === 'artifacts' || storedSection === 'relay' ? storedSection : 'computer';
+    let panelSection: PanelSection = storedSection === 'details' || storedSection === 'schedules' || storedSection === 'tasks' || storedSection === 'artifacts' || storedSection === 'relay' || storedSection === 'notes' ? storedSection : 'computer';
     if (selectedNoComputer && panelSection === 'computer') panelSection = 'details';
     const retryForSelected = !!selected && retryByBot[selected.id] === true;
     // A phone or tablet bot shows its own device: the 电脑 tab reads 手机/平板
@@ -12527,14 +12532,10 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                                 const message = item.message;
                                 const sentMaterials = message.role === 'user' ? splitMaterials(message.content || '') : { text: message.content, paths: [] as string[] };
                                 const rawBody = desktopBotBubbleBody(sentMaterials.text, message.failed === true, message.askUser?.question || '', lang);
+                                const hasAttachments = !!(message.files?.length || message.localPaths?.length || message.images?.length || message.shotPaths?.length || message.attachmentIds?.length);
                                 const fullBody = message.role === 'assistant'
-                                    ? desktopBotCorrectAttachClaim(stripConfirmedOrderLead(rawBody), !!(message.files?.length || message.localPaths?.length || message.images?.length || message.shotPaths?.length || message.attachmentIds?.length), lang)
+                                    ? desktopBotCorrectAttachClaim(stripConfirmedOrderLead(rawBody), hasAttachments, lang)
                                     : rawBody;
-                                // Separate beats the bot split with a "---" line show as separate
-                                // short bubbles; attachments, options and cards stay on the last one.
-                                const beats = message.role === 'assistant' && !message.failed && !message.askUser ? splitBotBeats(fullBody) : [fullBody];
-                                const body = beats[beats.length - 1];
-                                const structured = message.role === 'assistant' && ((!message.failed && botMessageIsStructured(body)) || /maclaw:\/\/nav\/[a-z0-9-]+/i.test(body));
                                 const gatedDelegate = !!(message.crossNoteId && message.confirm === 'confirm');
                                 const feedLine = !gatedDelegate && message.role === 'assistant' && (message.chat || message.crossNoteId) && !message.askUser && !message.localPaths?.length && !message.files?.length
                                     ? botFeedLineOf(message.content || '', selected.title, { feed: message.feed, failed: message.failed, requestId: message.requestId, detail: message.workOrder })
@@ -12544,10 +12545,33 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                                         <BotFeedLine line={feedLine} onOpenFile={openFeedFile} />
                                     </div>
                                 );
+                                const hasNoticeBots = message.role === 'assistant' && !!(message.noticeBots && message.noticeBots.length > 0);
+                                const hasInteractive = message.role === 'assistant' && !!(
+                                    gatedDelegate
+                                    || (message.options && message.options.length >= 2 && !message.optionsUsed && running)
+                                    || (message.askUser?.options && message.askUser.options.length > 0 && !message.askResolved && !message.userControl)
+                                    || message.delivery === 'failed'
+                                    || (message.delivery === 'sent' && !message.failed)
+                                    || message.noReading
+                                    || (takeoverMessage && takeoverMessage.id === message.id)
+                                    || (secretForSelected && secretForSelected.messageId === message.id)
+                                );
+                                if (message.role === 'assistant' && !message.failed && !hasAttachments && !hasNoticeBots && !hasInteractive) {
+                                    const trimmedBody = fullBody.trim();
+                                    if (!trimmedBody || isBareHostCompletionStamp(trimmedBody)) {
+                                        return null;
+                                    }
+                                }
+                                // Separate beats the bot split with a "---" line show as separate
+                                // short bubbles; attachments, options and cards stay on the last one.
+                                const beats = message.role === 'assistant' && !message.failed && !message.askUser ? splitBotBeats(fullBody) : [fullBody];
+                                const body = beats[beats.length - 1];
+                                const structured = message.role === 'assistant' && ((!message.failed && botMessageIsStructured(body)) || /maclaw:\/\/nav\/[a-z0-9-]+/i.test(body));
+                                const hasBubbleContent = body.trim() !== '' || sentMaterials.paths.length > 0 || hasAttachments || hasNoticeBots;
                                 return (
                                 <BotMessageChipProvider key={message.id} botId={selected.id} localPaths={message.localPaths} shotPaths={message.shotPaths}>
                                 <Fragment>
-                                {beats.slice(0, -1).map((beat, beatIndex) => (
+                                {beats.slice(0, -1).filter(beat => beat.trim() !== '' && !isBareHostCompletionStamp(beat)).map((beat, beatIndex) => (
                                     <div key={`${message.id}:beat${beatIndex}`} className="desktop-bot-chat__entry desktop-bot-chat__entry--assistant" data-message-role="assistant" data-testid="desktop-bot-beat">
                                         <div className={`desktop-bot-chat__bubble desktop-bot-chat__bubble--assistant${botMessageIsStructured(beat) ? '' : ' is-plain'}`}>
                                             {botMessageIsStructured(beat) ? <BotMessageBody text={beat} /> : beat}
@@ -12555,6 +12579,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                                     </div>
                                 ))}
                                 <div className={`desktop-bot-chat__entry desktop-bot-chat__entry--${message.role}`} data-message-role={message.role}>
+                                    {hasBubbleContent ? (
                                     <div className={`desktop-bot-chat__bubble desktop-bot-chat__bubble--${message.role}${message.failed ? ' is-failed' : ''}${structured ? '' : ' is-plain'}`}>
                                         {structured ? <BotMessageBody text={body} /> : body}
                                         {sentMaterials.paths.length ? (
@@ -12620,6 +12645,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                                             </>
                                         ) : null}
                                     </div>
+                                    ) : null}
                                     {message.role === 'user' && message.routedTo && !message.routedUndone ? (
                                         <div className="desktop-bot-chat__routed" data-testid="desktop-bot-routed">
                                             <span>{routedLine(lang, message.routedTitle)}</span>
@@ -13076,6 +13102,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                         </button>
                         <button type="button" role="tab" id="desktop-bot-tab-artifacts" aria-selected={panelSection === 'artifacts'} aria-controls="desktop-bot-artifacts" data-testid="desktop-bot-tab-artifacts" onClick={() => setSectionByBot(prev => prev[selected.id] === 'artifacts' ? prev : { ...prev, [selected.id]: 'artifacts' })}>{text.artifacts}</button>
                         <button type="button" role="tab" id="desktop-bot-tab-relay" aria-selected={panelSection === 'relay'} aria-controls="desktop-bot-relay" data-testid="desktop-bot-tab-relay" onClick={() => setSectionByBot(prev => prev[selected.id] === 'relay' ? prev : { ...prev, [selected.id]: 'relay' })}>{text.relayFiles}</button>
+                        <button type="button" role="tab" id="desktop-bot-tab-notes" aria-selected={panelSection === 'notes'} aria-controls="desktop-bot-notes" data-testid="desktop-bot-tab-notes" onClick={() => setSectionByBot(prev => prev[selected.id] === 'notes' ? prev : { ...prev, [selected.id]: 'notes' })}>{text.projectNotes}</button>
                         {selectedNoComputer ? null : <button type="button" role="tab" id="desktop-bot-tab-computer" aria-selected={panelSection === 'computer'} aria-controls="desktop-bot-computer" data-testid="desktop-bot-tab-computer" onClick={() => showComputer(selected.id)}>{deviceTabLabel}</button>}
                     </div>
                     {panelSection === 'details' ? (
@@ -13519,6 +13546,8 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                                 missing: text.relayMissing,
                             }}
                         />
+                    ) : panelSection === 'notes' ? (
+                        <DesktopBotProjectNotes botId={selected.id} lang={lang} />
                     ) : (
                         <div className="desktop-bot-panel__computer" id="desktop-bot-computer" data-testid="desktop-bot-computer" role="tabpanel" aria-labelledby="desktop-bot-tab-computer">
                             {/* A phone or tablet only ever shows its own device frame; the pick chips would be dead controls. */}

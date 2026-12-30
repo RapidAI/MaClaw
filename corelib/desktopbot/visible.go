@@ -187,7 +187,7 @@ func Visible(turn Turn) View {
 		return view
 	}
 	errText := strings.TrimSpace(turn.Error)
-	if errText != "" && !Filler(errText) {
+	if errText != "" && !Filler(errText) && !IsCancellationText(errText) {
 		view.Sentence = errText
 		view.Bubble = true
 		view.Failed = true

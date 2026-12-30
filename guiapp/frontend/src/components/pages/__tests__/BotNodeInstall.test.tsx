@@ -210,6 +210,84 @@ describe('bot and MaClawSrv install', () => {
         fireEvent.click(screen.getByTestId('utilities-bot-node-card'));
         expect(await screen.findByText('正在初始化管理员')).toBeTruthy();
         expect(screen.queryByRole('button', { name: '初始化管理员' })).toBeNull();
+        expect(screen.queryByRole('button', { name: '更新' })).toBeNull();
         expect(screen.queryByRole('button', { name: '删除' })).toBeNull();
+    });
+
+    it('lets an installed private bot node trigger an agent update', async () => {
+        const app = (window as unknown as { go: { main: { App: Record<string, ReturnType<typeof vi.fn>> } } }).go.main.App;
+        app.ListBotNodes.mockResolvedValue([{
+            id: 'bn_ready',
+            name: '奇安信内网',
+            host: '10.58.34.75',
+            port: 22,
+            user: 'mayong',
+            hub_url: 'https://hub.maclaw.top',
+            node_id: '091b87794ad36187a8f1fe5cf35b1a13',
+            with_srv: true,
+            admin_user: 'admin',
+            admin_ready: true,
+            status: 'ready',
+            public: false,
+            message: '已安装并注册到 Hub，管理员账号已初始化',
+        }]);
+        app.UpgradeBotNode = vi.fn().mockResolvedValue({ id: 'bn_ready', status: 'upgrading' });
+        render(<UtilitiesPage lang="zh" mode="tools" active />);
+        fireEvent.click(screen.getByTestId('utilities-bot-node-card'));
+        const updateBtn = await screen.findByRole('button', { name: '更新' });
+        fireEvent.click(updateBtn);
+        const confirmBtn = await screen.findByRole('button', { name: '确认更新' });
+        const form = confirmBtn.closest('form');
+        if (!form) throw new Error('upgrade form missing');
+        const view = within(form);
+        fireEvent.change(view.getByLabelText('SSH 密码'), { target: { value: 'ssh-pass' } });
+        fireEvent.click(confirmBtn);
+        await waitFor(() => expect(app.UpgradeBotNode).toHaveBeenCalledWith({
+            id: 'bn_ready',
+            password: 'ssh-pass',
+        }));
+    });
+
+    it('shows upgrading status and hides footer actions while updating', async () => {
+        const app = (window as unknown as { go: { main: { App: Record<string, ReturnType<typeof vi.fn>> } } }).go.main.App;
+        app.ListBotNodes.mockResolvedValue([{
+            id: 'bn_upg',
+            name: '奇安信内网',
+            host: '10.58.34.75',
+            port: 22,
+            user: 'mayong',
+            node_id: '091b87794ad36187a8f1fe5cf35b1a13',
+            status: 'upgrading',
+            message: 'agent 正在更新节点软件',
+        }]);
+        render(<UtilitiesPage lang="zh" mode="tools" active />);
+        fireEvent.click(screen.getByTestId('utilities-bot-node-card'));
+        expect(await screen.findByText('正在更新')).toBeTruthy();
+        expect(screen.queryByRole('button', { name: '更新' })).toBeNull();
+        expect(screen.queryByRole('button', { name: '删除' })).toBeNull();
+    });
+
+    it('shows upgrade error inline inside the record upgrade form', async () => {
+        const app = (window as unknown as { go: { main: { App: Record<string, ReturnType<typeof vi.fn>> } } }).go.main.App;
+        app.ListBotNodes.mockResolvedValue([{
+            id: 'bn_err',
+            name: '奇安信内网',
+            host: '10.58.34.75',
+            port: 22,
+            user: 'mayong',
+            node_id: '091b87794ad36187a8f1fe5cf35b1a13',
+            status: 'ready',
+        }]);
+        app.UpgradeBotNode = vi.fn().mockRejectedValue(new Error('SSH 连接失败: auth failed'));
+        render(<UtilitiesPage lang="zh" mode="tools" active />);
+        fireEvent.click(screen.getByTestId('utilities-bot-node-card'));
+        fireEvent.click(await screen.findByRole('button', { name: '更新' }));
+        const confirmBtn = await screen.findByRole('button', { name: '确认更新' });
+        const form = confirmBtn.closest('form');
+        if (!form) throw new Error('upgrade form missing');
+        const view = within(form);
+        fireEvent.change(view.getByLabelText('SSH 密码'), { target: { value: 'wrong-pass' } });
+        fireEvent.click(confirmBtn);
+        expect(await view.findByRole('alert')).toHaveProperty('textContent', 'SSH 连接失败: auth failed');
     });
 });

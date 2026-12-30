@@ -33,6 +33,7 @@ const (
 	botNodeStatusDeploying    = "deploying"
 	botNodeStatusRegistering  = "registering"
 	botNodeStatusInitializing = "initializing"
+	botNodeStatusUpgrading    = "upgrading"
 	botNodeStatusReady        = "ready"
 	botNodeStatusFailed       = "failed"
 )
@@ -77,6 +78,14 @@ type BotNodeEnrollRequest struct {
 	AdminUser            string `json:"admin_user"`
 	AdminPassword        string `json:"admin_password"`
 	AdminPasswordConfirm string `json:"admin_password_confirm"`
+}
+
+// BotNodeUpgradeRequest updates desktopd, botnode, and (when installed)
+// MaClawSrv on an already-registered node without re-enrolling or resetting
+// secrets or admin accounts. Password is the SSH login and is not stored.
+type BotNodeUpgradeRequest struct {
+	ID       string `json:"id"`
+	Password string `json:"password"`
 }
 
 // BotNodeRecord is one private node this GUI asked an agent to install.
@@ -195,12 +204,19 @@ func (a *App) ClearBotNodeResult(id string) error {
 }
 
 func botNodeBusy(status string) bool {
-	return status == botNodeStatusDeploying || status == botNodeStatusRegistering || status == botNodeStatusInitializing
+	return status == botNodeStatusDeploying || status == botNodeStatusRegistering || status == botNodeStatusInitializing || status == botNodeStatusUpgrading
 }
 
 func botNodeHostBusy(records []BotNodeRecord, exceptID, host string, port int) bool {
+	if port <= 0 {
+		port = 22
+	}
 	for _, old := range records {
-		if old.ID != exceptID && old.Host == host && old.Port == port && botNodeBusy(old.Status) {
+		oldPort := old.Port
+		if oldPort <= 0 {
+			oldPort = 22
+		}
+		if old.ID != exceptID && old.Host == host && oldPort == port && botNodeBusy(old.Status) {
 			return true
 		}
 	}
@@ -212,9 +228,12 @@ func settleBotNodeJobs(records []BotNodeRecord) ([]BotNodeRecord, bool) {
 	now := time.Now().UTC().Format(time.RFC3339)
 	for i := range records {
 		if botNodeBusy(records[i].Status) && !botNodeJobLive(records[i].ID) {
-			if records[i].Status == botNodeStatusInitializing {
+			switch records[i].Status {
+			case botNodeStatusInitializing:
 				records[i].Message = "上次的管理员初始化已中断，请再初始化一次"
-			} else {
+			case botNodeStatusUpgrading:
+				records[i].Message = "上次更新已中断，请重新更新"
+			default:
 				records[i].Message = "上次部署已中断，请重新开始"
 			}
 			records[i].Status = botNodeStatusFailed
@@ -277,9 +296,13 @@ func botNodeJobsFrom(records []BotNodeRecord) ([]LocalDesktopJob, []string) {
 		if started == "" {
 			started = rec.UpdatedAt
 		}
+		titlePrefix := "部署 MBot 节点 · "
+		if rec.Status == botNodeStatusUpgrading {
+			titlePrefix = "更新 MBot 节点 · "
+		}
 		out = append(out, LocalDesktopJob{
 			ID:        rec.ID,
-			Title:     "部署 MBot 节点 · " + rec.User + "@" + rec.Host,
+			Title:     titlePrefix + rec.User + "@" + rec.Host,
 			Status:    rec.Status,
 			StartedAt: started,
 		})
@@ -511,6 +534,133 @@ func (a *App) RegisterBotNode(req BotNodeEnrollRequest) (*BotNodeRecord, error) 
 	}
 	a.emitEvent(botNodeEvent, "")
 	go a.runBotNode(rec, req.Password, privilege, code, true, adminUser, adminPassword)
+	out := rec
+	return &out, nil
+}
+
+// UpgradeBotNode launches an ops agent to rebuild and restart desktopd,
+// botnode, and (when configured) MaClawSrv on an already-registered node.
+// Existing Hub registration, tokens, env files, and admin accounts stay intact.
+func (a *App) UpgradeBotNode(req BotNodeUpgradeRequest) (*BotNodeRecord, error) {
+	id := strings.TrimSpace(req.ID)
+	if id == "" {
+		return nil, fmt.Errorf("找不到这台 Bot 节点")
+	}
+	if req.Password == "" {
+		return nil, fmt.Errorf("请填写 SSH 密码")
+	}
+	botNodeMu.Lock()
+	records, err := a.loadBotNodes()
+	if err != nil {
+		botNodeMu.Unlock()
+		return nil, err
+	}
+	var rec BotNodeRecord
+	found := false
+	for _, old := range records {
+		if old.ID == id {
+			rec = old
+			found = true
+			break
+		}
+	}
+	botNodeMu.Unlock()
+	if !found {
+		return nil, fmt.Errorf("找不到这台 Bot 节点")
+	}
+	if strings.TrimSpace(rec.NodeID) == "" {
+		return nil, fmt.Errorf("这台机器还没有注册到 Hub，请先完成安装和注册")
+	}
+	if botNodeBusy(rec.Status) && botNodeJobLive(rec.ID) {
+		return nil, fmt.Errorf("这台机器正在执行任务")
+	}
+	docHub, err := a.resolveBotNodeHub("", rec.HubURL)
+	if err != nil {
+		return nil, err
+	}
+	port := rec.Port
+	if port <= 0 {
+		port = 22
+	}
+	conn, err := dialDesktopNodeSSH(rec.Host, port, rec.User, req.Password, rec.HostKey)
+	if err != nil {
+		return nil, fmt.Errorf("SSH 连接失败: %v", err)
+	}
+	hostKey := conn.hostKey
+	privilege, privErr := chooseBotNodePrivilege(conn, rec.CanSudo)
+	conn.Close()
+	if privErr != nil {
+		return nil, privErr
+	}
+	if !claimBotNodeJob(rec.ID) {
+		return nil, fmt.Errorf("这台机器正在执行任务")
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	botNodeMu.Lock()
+	records, err = a.loadBotNodes()
+	if err != nil {
+		botNodeMu.Unlock()
+		releaseBotNodeJob(rec.ID)
+		return nil, err
+	}
+	records, settled := settleBotNodeJobs(records)
+	updated := false
+	for i := range records {
+		if records[i].ID != rec.ID {
+			continue
+		}
+		if strings.TrimSpace(records[i].NodeID) == "" {
+			if settled {
+				_ = a.saveBotNodes(records)
+			}
+			botNodeMu.Unlock()
+			releaseBotNodeJob(rec.ID)
+			if settled {
+				a.emitEvent(botNodeEvent, "")
+			}
+			return nil, fmt.Errorf("这台机器还没有注册到 Hub，请先完成安装和注册")
+		}
+		if botNodeHostBusy(records, rec.ID, rec.Host, port) {
+			if settled {
+				_ = a.saveBotNodes(records)
+			}
+			botNodeMu.Unlock()
+			releaseBotNodeJob(rec.ID)
+			if settled {
+				a.emitEvent(botNodeEvent, "")
+			}
+			return nil, fmt.Errorf("这台机器正在执行任务")
+		}
+		records[i].Status = botNodeStatusUpgrading
+		records[i].Message = "agent 正在更新节点软件"
+		if strings.TrimSpace(records[i].HubURL) == "" {
+			records[i].HubURL = docHub
+		}
+		if records[i].HostKey == "" && hostKey != "" {
+			records[i].HostKey = hostKey
+		}
+		if records[i].Port <= 0 {
+			records[i].Port = port
+		}
+		records[i].JobStartedAt = now
+		records[i].UpdatedAt = now
+		rec = records[i]
+		updated = true
+		break
+	}
+	if !updated {
+		botNodeMu.Unlock()
+		releaseBotNodeJob(rec.ID)
+		return nil, fmt.Errorf("找不到这台 Bot 节点")
+	}
+	err = a.saveBotNodes(records)
+	botNodeMu.Unlock()
+	if err != nil {
+		releaseBotNodeJob(rec.ID)
+		return nil, err
+	}
+	a.emitEvent(botNodeEvent, "")
+	go a.runBotNodeUpgrade(rec, req.Password, privilege)
 	out := rec
 	return &out, nil
 }
@@ -787,8 +937,86 @@ func (a *App) runBotNode(rec BotNodeRecord, password string, privilege desktopNo
 	})
 }
 
+func (a *App) runBotNodeUpgrade(rec BotNodeRecord, password string, privilege desktopNodePrivilege) {
+	defer releaseBotNodeJob(rec.ID)
+	label := "maclaw-botnode-" + strings.TrimPrefix(rec.ID, "bn_")
+	registerEphemeralSSHHost(corelib.SSHHostEntry{
+		Label: label, Host: rec.Host, Port: rec.Port, User: rec.User,
+		AuthMethod: "password", Password: password,
+	})
+	defer unregisterEphemeralSSHHost(label)
+	display := botNodeUpgradeDisplay(rec.User, rec.Host)
+	var verifiedID string
+	_, err := RunOpsAgent(a, OpsAgentJob{
+		Name:    "更新 MBot 节点 · " + rec.User + "@" + rec.Host,
+		Display: display,
+		Prompt:  botNodeUpgradePrompt(rec, password, privilege),
+		Marker:  "BOTNODE_UPGRADE",
+		Budget:  90 * time.Minute,
+		Every:   45 * time.Second,
+		Log:     func(step, detail string) { a.botNodeMessage(rec.ID, step+": "+detail) },
+		OnTask: func(projectPath string) {
+			a.updateBotNode(rec.ID, func(r *BotNodeRecord) { r.TaskPath = projectPath })
+		},
+		OnWaiting: func(string) {
+			a.updateBotNode(rec.ID, func(r *BotNodeRecord) {
+				r.Message = "agent 已结束，正在验证节点服务状态"
+			})
+		},
+		Probe: func(agentDone bool, verdict string) error {
+			if !agentDone {
+				return fmt.Errorf("Bot 节点正在更新")
+			}
+			if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(verdict)), "FAILED") {
+				return errors.New(strings.TrimSpace(verdict))
+			}
+			id, err := a.probeBotNode(rec, password, privilege, true)
+			if err != nil {
+				return err
+			}
+			if err := botNodeUpgradeVerifyNodeID(rec.NodeID, id); err != nil {
+				return err
+			}
+			verifiedID = id
+			return nil
+		},
+		Fatal: func(err error) bool {
+			return err != nil && !strings.Contains(err.Error(), "正在")
+		},
+	})
+	if err != nil {
+		a.updateBotNode(rec.ID, func(r *BotNodeRecord) {
+			r.Status = botNodeStatusFailed
+			r.Message = OpsScrub(err.Error())
+			r.JobStartedAt = ""
+		})
+		return
+	}
+	a.updateBotNode(rec.ID, func(r *BotNodeRecord) {
+		r.Status = botNodeStatusReady
+		if verifiedID != "" {
+			r.NodeID = verifiedID
+		}
+		r.Message = "已更新并运行正常"
+		r.JobStartedAt = ""
+	})
+}
+
 func botNodeDisplay(user, host string) string {
 	return fmt.Sprintf("〔Bot 节点〕在 %s@%s 上安装并注册到 Hub", user, host)
+}
+
+func botNodeUpgradeDisplay(user, host string) string {
+	return fmt.Sprintf("〔Bot 节点〕更新 %s@%s 上的节点软件", user, host)
+}
+
+func botNodeUpgradeVerifyNodeID(expected, got string) error {
+	expected = strings.TrimSpace(expected)
+	got = strings.TrimSpace(got)
+	if expected != "" && got != "" && expected != got {
+		return fmt.Errorf("更新失败: 节点 ID 从 %s 变成了 %s，请检查 /var/lib/maclaw/botnode.json", expected, got)
+	}
+	return nil
 }
 
 func (a *App) probeBotNode(rec BotNodeRecord, password string, privilege desktopNodePrivilege, agentDone bool) (string, error) {
@@ -1005,5 +1233,58 @@ func botNodePrompt(rec BotNodeRecord, password string, privilege desktopNodePriv
 	b.WriteString("不要用 /data/soft。不要打印注册码、node_secret 或 hub_token。\n")
 	b.WriteString("管理账号由安装程序在结束后初始化。不要调用 /admin/api/setup，也不要调用 MaClawSrv 的 bootstrap/initialize，不要生成或打印管理员密码。\n")
 	b.WriteString("完成后最后一行输出 `BOTNODE_INSTALL: OK`；失败则输出 `BOTNODE_INSTALL: FAILED <原因>`。\n")
+	return b.String()
+}
+
+func botNodeUpgradePrompt(rec BotNodeRecord, password string, privilege desktopNodePrivilege) string {
+	var b strings.Builder
+	b.WriteString("用 ssh 登录下面这台 Linux 服务器，更新这台已安装 Bot 节点上的相关软件到最新代码。这是更新，不是新安装，不要重新注册。\n\n")
+	b.WriteString("这不是安装 Hub，不要向 Hub Center 注册，也不要登记成某一个人的桌面。不要改去连别的 Hub。\n\n")
+	fmt.Fprintf(&b, "服务器：\n- 地址：%s\n- 端口：%d\n- 用户：%s\n- 密码：%s\n- 提权：%s\n\n",
+		rec.Host, rec.Port, rec.User, password, desktopNodePrivilegeLine(privilege, "更新"))
+	fmt.Fprintf(&b, "安装文档：%s/docs/botnode\n", rec.HubURL)
+	fmt.Fprintf(&b, "HUB_URL=%s\n", rec.HubURL)
+	if nodeID := strings.TrimSpace(rec.NodeID); nodeID != "" {
+		fmt.Fprintf(&b, "NODE_ID=%s\n", nodeID)
+	}
+	srvSource := botNodeSrvSourceOf(rec)
+	switch srvSource {
+	case botNodeSrvSourceExisting:
+		b.WriteString("WITH_SRV=existing\n")
+	case botNodeSrvSourceNone:
+		b.WriteString("WITH_SRV=0\n")
+	default:
+		b.WriteString("WITH_SRV=1\n")
+	}
+	if rec.Public {
+		b.WriteString("NODE_ACCESS=public\n")
+		fmt.Fprintf(&b, "PUBLIC_URL=%s\n", rec.PublicURL)
+		fmt.Fprintf(&b, "PUBLIC_HOST=%s\n", botNodePublicHost(rec.PublicURL))
+	} else {
+		b.WriteString("NODE_ACCESS=private\n")
+	}
+	b.WriteString("\n按下面步骤更新：\n")
+	b.WriteString("1. 更新源码：按文档第二部分第 3 节更新 /opt/maclaw-src（使用 git -c safe.directory=/opt/maclaw-src 浅拉取 origin main 并 reset --hard FETCH_HEAD）。不要换远程地址，不要用 /data/soft。\n")
+	b.WriteString("2. 重新编译二进制：按文档第二部分第 4 节（优先使用 /usr/local/go/bin/go 并确保 Go >= 1.26，设置 CGO_ENABLED=0 GOOS=linux GOTOOLCHAIN=local，加 -buildvcs=false -ldflags \"-s -w\"；模块先走 https://goproxy.cn,direct，失败再切 https://proxy.golang.org,direct）。先编译到临时文件（如 .new）再 mv -f 原子替换目标二进制，避免运行中进程报 text file busy：\n")
+	b.WriteString("   - 必须更新 desktopd（./desktopd/cmd/desktopd -> /opt/maclaw-node/desktopd）和 botnode（./cmd/botnode -> /opt/maclaw-node/botnode）。\n")
+	switch srvSource {
+	case botNodeSrvSourceExisting:
+		b.WriteString("   - 这次 WITH_SRV=existing：检查 maclaw-srv.service 的 ExecStart 实际二进制路径（如 /opt/maclaw-node/maclawsrv 或 /opt/maclaw-node/bin/maclawsrv），一并编译 ./MaClawSrv 并原子替换该二进制；不要改写 /etc/maclaw/maclawsrv.env 里的 MACLAW_ADMIN_SECRET、MACLAW_TOKEN_SECRET 和其他配置。\n")
+	case botNodeSrvSourceNone:
+		b.WriteString("   - 这次 WITH_SRV=0：不要编译、不要安装、不要启动 MaClawSrv。\n")
+	default:
+		b.WriteString("   - 这次 WITH_SRV=1：一并编译 ./MaClawSrv 并原子替换 /opt/maclaw-node/maclawsrv。\n")
+	}
+	b.WriteString("3. 桌面镜像 maclaw-gui:2：如果本机已有 maclaw-gui:2 镜像，可尝试 docker pull ghcr.io/rapidai/maclaw-gui:2 && docker tag ghcr.io/rapidai/maclaw-gui:2 maclaw-gui:2 拉取最新镜像；拉取失败时保留现有镜像即可，不要阻断更新。严禁删除或重建已有桌面容器和用户数据（不要 docker rm）。\n")
+	b.WriteString("4. 严格保留现有配置与注册状态：保留 /var/lib/maclaw/botnode.json（node_id、node_secret、hub_token）、/etc/maclaw/desktopd.env（DESKTOPD_TOKEN 与接入配置、DESKTOPD_HUB_LINK=off）、/etc/maclaw/botnode.env、/etc/maclaw/maclawsrv.env（若有）以及 /var/lib/maclaw/desktopd 和 /var/lib/maclaw/srv 数据。不要重新注册，不要调用发码接口，不要写入 BOTNODE_ENROLL_CODE，不要删除状态文件，也不要调用 /admin/api/setup 或 MaClawSrv 的 bootstrap/initialize。\n")
+	b.WriteString("5. 重启服务并验证：\n")
+	b.WriteString("   - systemctl reset-failed maclaw-desktopd maclaw-botnode || true\n")
+	b.WriteString("   - systemctl restart maclaw-desktopd，等待 http://127.0.0.1:18081/v1/health 返回 \"ok\":true（若开启了微隔离，同时等待 isolation.phase 为 ready 且 pending 为 0）。\n")
+	b.WriteString("   - systemctl restart maclaw-botnode，确认 maclaw-botnode 为 active，且 /var/lib/maclaw/botnode.json 里原有 node_id 未改变。\n")
+	if srvSource != botNodeSrvSourceNone {
+		b.WriteString("   - systemctl reset-failed maclaw-srv || true && systemctl restart maclaw-srv，确认 maclaw-srv 为 active 且 /etc/maclaw/maclawsrv.env 保留了 MACLAW_DESKTOP_API_TOKEN。\n")
+	}
+	b.WriteString("不要打印密码、DESKTOPD_TOKEN、MACLAW_ADMIN_SECRET、MACLAW_TOKEN_SECRET、node_secret 或 hub_token。\n")
+	b.WriteString("完成后最后一行输出 `BOTNODE_UPGRADE: OK`；失败则输出 `BOTNODE_UPGRADE: FAILED <原因>`。\n")
 	return b.String()
 }

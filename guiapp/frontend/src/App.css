@@ -43347,18 +43347,17 @@ body.stsm--dragging { user-select: none; cursor: grabbing; }
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.stsm-badge-pinned {
+.stsm-badge-pinned,
+.stsm-task-type-icon {
   display: inline-flex;
+  align-items: center;
+  justify-content: center;
   flex: 0 0 auto;
-  max-width: 4.5em;
-  padding: 0;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
+  width: 16px;
+  height: 16px;
   color: var(--theme-text-muted);
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 1.35;
+  opacity: 0.92;
+  align-self: center;
 }
 .stsm-row-title {
   display: block;

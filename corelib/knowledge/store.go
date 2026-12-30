@@ -374,6 +374,13 @@ func NewSQLiteStore(dbPath string) (*SQLiteStore, error) {
 	return store, nil
 }
 
+func (s *SQLiteStore) DB() *sql.DB {
+	if s == nil {
+		return nil
+	}
+	return s.db
+}
+
 func (s *SQLiteStore) SetCardDistiller(distiller CardDistiller) {
 	if s != nil {
 		s.distiller = distiller

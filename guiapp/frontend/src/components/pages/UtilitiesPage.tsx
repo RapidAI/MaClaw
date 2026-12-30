@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import './UtilitiesPage.css';
 import { EventsOn, BrowserOpenURL, ClipboardSetText } from '../../../wailsjs/runtime';
-import { ClearBotNodeResult, ClearHubDeployResult, DeployBotNode, DeployHub, InitBotNodeAdmin, ListBotNodes, ListHubDeploys, LoadConfig, ProbeBotNodeSrv, RegisterBotNode } from '../../../wailsjs/go/main/App';
+import { ClearBotNodeResult, ClearHubDeployResult, DeployBotNode, DeployHub, InitBotNodeAdmin, ListBotNodes, ListHubDeploys, LoadConfig, ProbeBotNodeSrv, RegisterBotNode, UpgradeBotNode } from '../../../wailsjs/go/main/App';
 import { EVENT_EXPERTS_CHANGED, EVENT_SURVEY_UPDATED } from '../../constants/events';
 import { ConfirmDialog } from '../modals/ConfirmDialog';
 import { useDialog } from '../CustomDialog';
@@ -136,13 +136,14 @@ function botNodeAdminClientError(password: string, confirm: string, withSrv: boo
     return '';
 }
 
-function botNodeStatusText(row: BotNodeRow): string {
+function botNodeStatusText(row: BotNodeRow, lang?: string): string {
     switch (row.status) {
-        case 'deploying': return '正在安装';
-        case 'registering': return '正在向 Hub 注册';
-        case 'initializing': return '正在初始化管理员';
-        case 'ready': return '已注册';
-        case 'failed': return '失败';
+        case 'deploying': return tailText(lang ?? '', 'Installing', '正在安装');
+        case 'registering': return tailText(lang ?? '', 'Registering', '正在向 Hub 注册');
+        case 'initializing': return tailText(lang ?? '', 'Initializing admin', '正在初始化管理员');
+        case 'upgrading': return tailText(lang ?? '', 'Updating', '正在更新');
+        case 'ready': return tailText(lang ?? '', 'Registered', '已注册');
+        case 'failed': return tailText(lang ?? '', 'Failed', '失败');
         default: return row.status;
     }
 }
@@ -630,6 +631,17 @@ export const UtilitiesPage = ({
     // has to be strong enough for that case too.
     const botNeedsSrvAdmin = botSrvSource !== 'none';
     const [botRetry, setBotRetry] = useState<Record<string, { password: string; code: string; hub?: string; access?: 'private' | 'public'; publicUrl?: string; adminUser?: string; adminPassword?: string; adminPasswordConfirm?: string }>>({});
+    const [botUpgradeOpenId, setBotUpgradeOpenId] = useState('');
+    const [botUpgradePassword, setBotUpgradePassword] = useState('');
+    const [botUpgradeError, setBotUpgradeError] = useState('');
+    // Clear sensitive inline upgrade state whenever the user leaves the bot-node view.
+    useEffect(() => {
+        if (view !== 'bot-node') {
+            setBotUpgradeOpenId('');
+            setBotUpgradePassword('');
+            setBotUpgradeError('');
+        }
+    }, [view]);
     // The tools and AI expert entries share the same lazy page instance. A
     // sub-page (for example, the survey editor) must never leak into the
     // other entry when the user switches the left rail button.
@@ -653,6 +665,9 @@ export const UtilitiesPage = ({
         setExpertFilter('all');
         setError('');
         setBrowserExtGuide('');
+        setBotUpgradeOpenId('');
+        setBotUpgradePassword('');
+        setBotUpgradeError('');
         expertsRequestRef.current += 1;
         expertMarketUploadsRequestRef.current += 1;
     }, [mode]);
@@ -1524,6 +1539,9 @@ export const UtilitiesPage = ({
         botNodeConfirm: tailText(lang ?? "", 'Install and register', '确认安装并注册'),
         botNodeWorking: tailText(lang ?? "", 'Installing…', '正在安装…'),
         botNodeEmpty: tailText(lang ?? "", 'No installs yet', '还没有安装记录'),
+        botNodeUpgrade: tailText(lang ?? "", 'Update', '更新'),
+        botNodeUpgradeConfirm: tailText(lang ?? "", 'Confirm update', '确认更新'),
+        botNodeUpgradeHint: tailText(lang ?? "", 'Ask the agent to update desktopd, botnode (and MaClawSrv if installed) on this machine while keeping its config and Hub registration.', '调用 agent 登录这台机器，更新 desktopd、botnode（及已安装的 MaClawSrv），保留现有配置与注册信息。'),
         botNodeRegister: tailText(lang ?? "", 'Register with a new code', '用新码注册'),
         botNodeRegisterHint: tailText(lang ?? "", 'The previous code was not reused. Ask the admin for a new one after desktopd is healthy.', '不会重试旧码。desktopd 已经健康时，向管理员要一张新码再注册。'),
         botNodeAdminUser: tailText(lang ?? "", 'Admin username', '管理员用户名'),
@@ -2760,6 +2778,31 @@ export const UtilitiesPage = ({
             if (mountedRef.current) setBotBusy(false);
         }
     };
+    const submitBotNodeUpgrade = async (id: string) => {
+        if (!botUpgradePassword) {
+            setBotUpgradeError(tailText(lang ?? '', 'Enter the SSH password first', '请填写 SSH 密码'));
+            return;
+        }
+        setBotError('');
+        setBotUpgradeError('');
+        setBotBusy(true);
+        try {
+            await UpgradeBotNode({
+                id,
+                password: botUpgradePassword,
+            });
+            if (mountedRef.current) {
+                setBotUpgradeOpenId('');
+                setBotUpgradePassword('');
+                setBotUpgradeError('');
+            }
+            await refreshBotNodes();
+        } catch (err) {
+            if (mountedRef.current) setBotUpgradeError(err instanceof Error ? err.message : String(err));
+        } finally {
+            if (mountedRef.current) setBotBusy(false);
+        }
+    };
     /** Key of the deploy-record value currently showing the copied feedback. */
     const [deployCopiedKey, setDeployCopiedKey] = useState('');
     const deployCopyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -2955,7 +2998,9 @@ export const UtilitiesPage = ({
                                 const retry = botRetry[row.id] ?? { password: '', code: '' };
                                 const canRetry = row.status === 'failed' && !row.node_id;
                                 const canInitAdmin = row.status === 'failed' && !!row.node_id && !row.admin_ready;
-                                const busyRow = row.status === 'deploying' || row.status === 'registering' || row.status === 'initializing';
+                                const busyRow = row.status === 'deploying' || row.status === 'registering' || row.status === 'initializing' || row.status === 'upgrading';
+                                const canUpgrade = !busyRow && !!row.node_id;
+                                const upgradeOpen = canUpgrade && botUpgradeOpenId === row.id;
                                 return (
                                     <li key={row.id} className="utilities-deploy-record" data-status={row.status}>
                                         <div className="utilities-deploy-record__head">
@@ -2974,7 +3019,7 @@ export const UtilitiesPage = ({
                                             </div>
                                             <span className="utilities-deploy-record__badge" data-status={row.status}>
                                                 <span className="utilities-deploy-record__badge-dot" aria-hidden="true" />
-                                                {botNodeStatusText(row)}
+                                                {botNodeStatusText(row, lang)}
                                             </span>
                                         </div>
                                         {row.hub_url || row.node_id || row.admin_user ? (
@@ -3062,7 +3107,7 @@ export const UtilitiesPage = ({
                                                 </div>
                                             </form>
                                         ) : null}
-                                        {canInitAdmin ? (
+                                        {canInitAdmin && !upgradeOpen ? (
                                             <form className="utilities-deploy-record__retry" onSubmit={(event) => { event.preventDefault(); void submitBotNodeAdmin(row.id, row); }}>
                                                 <p className="utilities-deploy-record__retry-note">{t.botNodeAdminInitHint}</p>
                                                 <div className="utilities-deploy-record__retry-grid">
@@ -3088,9 +3133,59 @@ export const UtilitiesPage = ({
                                                 </div>
                                             </form>
                                         ) : null}
+                                        {upgradeOpen ? (
+                                            <form className="utilities-deploy-record__retry" onSubmit={(event) => { event.preventDefault(); void submitBotNodeUpgrade(row.id); }}>
+                                                <p className="utilities-deploy-record__retry-note">{t.botNodeUpgradeHint}</p>
+                                                {botUpgradeError ? <p className="utilities-error" role="alert">{botUpgradeError}</p> : null}
+                                                <div className="utilities-deploy-record__retry-grid">
+                                                    <label className="utilities-deploy-field utilities-deploy-field--full">
+                                                        <span>{tailText(lang ?? '', 'SSH password', 'SSH 密码')}</span>
+                                                        <input className="utilities-input" type="password" value={botUpgradePassword} autoComplete="off" autoFocus onChange={(event) => { setBotUpgradePassword(event.target.value); if (botUpgradeError) setBotUpgradeError(''); }} required />
+                                                    </label>
+                                                </div>
+                                                <div className="utilities-deploy-record__retry-actions">
+                                                    <button type="button" className="utilities-btn utilities-btn--ghost" disabled={botBusy} onClick={() => { setBotUpgradeOpenId(''); setBotUpgradePassword(''); setBotUpgradeError(''); }}>{t.cancel}</button>
+                                                    <button type="submit" aria-busy={botBusy || undefined} className="utilities-btn utilities-btn--primary utilities-deploy-card__submit" disabled={botBusy}>{t.botNodeUpgradeConfirm}</button>
+                                                </div>
+                                            </form>
+                                        ) : null}
                                         {!busyRow ? (
                                             <div className="utilities-deploy-record__footer">
-                                                <button type="button" className="utilities-btn utilities-btn--quiet-danger utilities-deploy-record__remove" onClick={() => { void ClearBotNodeResult(row.id).then(() => refreshBotNodes()); }}>{t.delete}</button>
+                                                {canUpgrade ? (
+                                                    <button
+                                                        type="button"
+                                                        className="utilities-btn utilities-btn--ghost utilities-deploy-record__remove"
+                                                        aria-expanded={upgradeOpen}
+                                                        disabled={botBusy}
+                                                        onClick={() => {
+                                                            setBotError('');
+                                                            setBotUpgradeError('');
+                                                            if (botUpgradeOpenId === row.id) {
+                                                                setBotUpgradeOpenId('');
+                                                                setBotUpgradePassword('');
+                                                            } else {
+                                                                setBotUpgradeOpenId(row.id);
+                                                                setBotUpgradePassword('');
+                                                            }
+                                                        }}
+                                                    >
+                                                        {t.botNodeUpgrade}
+                                                    </button>
+                                                ) : null}
+                                                <button
+                                                    type="button"
+                                                    className="utilities-btn utilities-btn--quiet-danger utilities-deploy-record__remove"
+                                                    onClick={() => {
+                                                        if (botUpgradeOpenId === row.id) {
+                                                            setBotUpgradeOpenId('');
+                                                            setBotUpgradePassword('');
+                                                            setBotUpgradeError('');
+                                                        }
+                                                        void ClearBotNodeResult(row.id).then(() => refreshBotNodes());
+                                                    }}
+                                                >
+                                                    {t.delete}
+                                                </button>
                                             </div>
                                         ) : null}
                                     </li>

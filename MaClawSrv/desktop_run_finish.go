@@ -1254,6 +1254,9 @@ func desktopRunContinueSendDefault(ctx context.Context, svc *agentservice.Servic
 			if botID := strings.TrimSpace(parent.Metadata["bot_id"]); botID != "" {
 				meta["bot_id"] = botID
 			}
+			if commitmentID := strings.TrimSpace(parent.Metadata["commitment_id"]); commitmentID != "" {
+				meta["commitment_id"] = commitmentID
+			}
 		}
 	}
 	_, run, err := svc.SendMessageAsync(ctx, p, instanceID, agentservice.SendMessageInput{

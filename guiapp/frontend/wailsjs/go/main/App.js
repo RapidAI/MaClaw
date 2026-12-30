@@ -6015,6 +6015,10 @@ export function InitBotNodeAdmin(arg1) {
   return window['go']['main']['App']['InitBotNodeAdmin'](arg1);
 }
 
+export function UpgradeBotNode(arg1) {
+  return window['go']['main']['App']['UpgradeBotNode'](arg1);
+}
+
 export function ListBotNodes() {
   return window['go']['main']['App']['ListBotNodes']();
 }
@@ -8161,4 +8165,29 @@ export function GetChatCardShot(arg1, arg2, arg3) {
 // MANUAL SYNC: mirrors guiapp/app_user_data.go SetUserProfileMode.
 export function SetUserProfileMode(arg1) {
   return window['go']['main']['App']['SetUserProfileMode'](arg1);
+}
+
+// MANUAL SYNC: mirrors guiapp/desktop_bot_project_notes.go.
+export function ListDesktopBotProjectNotes(arg1, arg2, arg3) {
+  return window['go']['main']['App']['ListDesktopBotProjectNotes'](arg1, arg2, arg3);
+}
+
+export function CreateDesktopBotProjectNote(arg1) {
+  return window['go']['main']['App']['CreateDesktopBotProjectNote'](arg1);
+}
+
+export function UpdateDesktopBotProjectNote(arg1, arg2) {
+  return window['go']['main']['App']['UpdateDesktopBotProjectNote'](arg1, arg2);
+}
+
+export function DeleteDesktopBotProjectNote(arg1, arg2) {
+  return window['go']['main']['App']['DeleteDesktopBotProjectNote'](arg1, arg2);
+}
+
+export function RestoreDesktopBotProjectNote(arg1, arg2) {
+  return window['go']['main']['App']['RestoreDesktopBotProjectNote'](arg1, arg2);
+}
+
+export function MergeDesktopBotProjects(arg1, arg2, arg3) {
+  return window['go']['main']['App']['MergeDesktopBotProjects'](arg1, arg2, arg3);
 }

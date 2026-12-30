@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -209,23 +210,16 @@ func desktopLongJobScheduleOutcome(ctx context.Context, j *desktopLongJob) error
 	}
 	_ = desktopLongJobSave(j)
 	siblings := desktopLongJobGoalJobs(goal)
-	var sentRun, waitRun string
+	if desktopLongJobTryFoldIntoRunningOutcome(ctx, j, goal, siblings) {
+		return nil
+	}
+	var waitRun string
 	for _, s := range siblings {
-		if s.OutcomeRun != "" {
-			sentRun = s.OutcomeRun
-		}
 		if s.OutcomeWait != "" && s.OutcomeRun == "" {
 			waitRun = s.OutcomeWait
 		}
 	}
-	if sentRun != "" {
-		j.OutcomeState = "folded"
-		j.OutcomeRun = sentRun
-		_ = desktopLongJobSave(j)
-		log.Printf("[desktop-longjob] job=%s folded into outcome run %s for %s", j.ID, sentRun, goal)
-		return desktopLongJobSupplementOutcome(ctx, j, sentRun)
-	}
-	if waitRun != "" {
+	if waitRun != "" && desktopLongJobService == nil {
 		j.OutcomeState = "queued"
 		j.OutcomeWait = waitRun
 		_ = desktopLongJobSave(j)
@@ -238,13 +232,18 @@ func desktopLongJobScheduleOutcome(ctx context.Context, j *desktopLongJob) error
 		return err
 	}
 	if block != "" {
+		queued := 0
 		for _, s := range siblings {
+			if s.OutcomeRun != "" || s.OutcomeState == "record" {
+				continue
+			}
 			s.OutcomeGoal = goal
 			s.OutcomeState = "queued"
 			s.OutcomeWait = block
 			_ = desktopLongJobSave(s)
+			queued++
 		}
-		log.Printf("[desktop-longjob] goal=%s outcome queued until run %s ends (%d jobs)", goal, block, len(siblings))
+		log.Printf("[desktop-longjob] goal=%s outcome queued until run %s ends (%d jobs)", goal, block, queued)
 		return nil
 	}
 	return desktopLongJobStartOutcome(ctx, siblings)
@@ -429,18 +428,93 @@ func desktopLongJobBlockingRun(ctx context.Context, j *desktopLongJob) (string, 
 	return runs[0].ID, nil
 }
 
-func desktopLongJobSupplementOutcome(ctx context.Context, j *desktopLongJob, runID string) error {
+// desktopLongJobTryFoldIntoRunningOutcome folds j into a sibling's outcome run
+// only when that outcome run is still actively running and accepts the
+// supplement. Folding into an already-finished historical outcome run from the
+// same session would drop j's completion and cause commitment reconciliation to
+// misclassify the live task as unrecoverable.
+func desktopLongJobTryFoldIntoRunningOutcome(ctx context.Context, j *desktopLongJob, goal string, siblings []*desktopLongJob) bool {
+	seen := map[string]bool{}
+	var candidates []string
+	for _, s := range siblings {
+		if s == nil || s.ID == j.ID {
+			continue
+		}
+		runID := strings.TrimSpace(s.OutcomeRun)
+		if runID == "" || seen[runID] {
+			continue
+		}
+		seen[runID] = true
+		candidates = append(candidates, runID)
+	}
+	if len(candidates) == 0 {
+		return false
+	}
+	if desktopLongJobService == nil {
+		sentRun := candidates[len(candidates)-1]
+		j.OutcomeState = "folded"
+		j.OutcomeRun = sentRun
+		_ = desktopLongJobSave(j)
+		log.Printf("[desktop-longjob] job=%s folded into outcome run %s for %s", j.ID, sentRun, goal)
+		return true
+	}
 	svc := desktopLongJobService
-	if svc == nil || j == nil || strings.TrimSpace(runID) == "" || j.PrincipalUser == "" {
-		return nil
+	if j.PrincipalUser == "" {
+		if p, err := svc.InstanceOwner(j.InstanceID); err == nil {
+			j.PrincipalTenant, j.PrincipalUser = p.TenantID, p.UserID
+		}
+	}
+	if j.PrincipalUser == "" || strings.TrimSpace(j.SessionID) == "" {
+		return false
+	}
+	principal := agentservice.Principal{TenantID: j.PrincipalTenant, UserID: j.PrincipalUser}
+	running, err := svc.ListRuns(ctx, principal, j.InstanceID, agentservice.ListRunsInput{Status: agentservice.RunStatusRunning, SessionID: j.SessionID})
+	if err != nil || len(running) == 0 {
+		return false
+	}
+	runningSet := make(map[string]bool, len(running))
+	for _, r := range running {
+		if id := strings.TrimSpace(r.ID); id != "" {
+			runningSet[id] = true
+		}
+	}
+	for i := len(candidates) - 1; i >= 0; i-- {
+		runID := candidates[i]
+		if !runningSet[runID] {
+			continue
+		}
+		if desktopLongJobSupplementOutcome(ctx, j, runID) {
+			j.OutcomeState = "folded"
+			j.OutcomeRun = runID
+			_ = desktopLongJobSave(j)
+			log.Printf("[desktop-longjob] job=%s folded into live outcome run %s for %s", j.ID, runID, goal)
+			return true
+		}
+	}
+	return false
+}
+
+func desktopLongJobSupplementOutcome(ctx context.Context, j *desktopLongJob, runID string) bool {
+	svc := desktopLongJobService
+	if svc == nil || j == nil || strings.TrimSpace(runID) == "" {
+		return false
+	}
+	if j.PrincipalUser == "" {
+		if p, err := svc.InstanceOwner(j.InstanceID); err == nil {
+			j.PrincipalTenant, j.PrincipalUser = p.TenantID, p.UserID
+		}
+	}
+	if j.PrincipalUser == "" {
+		return false
 	}
 	principal := agentservice.Principal{TenantID: j.PrincipalTenant, UserID: j.PrincipalUser}
 	text := "background job completion, for the summary only, do not paste the log to the user\n" + desktopLongJobCompletionEvent(j)
 	receipt, err := svc.AppendRunSupplement(ctx, principal, j.InstanceID, runID, text)
 	if err != nil || receipt == nil || !receipt.Accepted {
 		log.Printf("[desktop-longjob] job=%s outcome supplement for run %s not accepted: %v", j.ID, runID, err)
+		return false
 	}
-	return nil
+	return true
 }
 
 // desktopLongJobReleaseOutcomes starts the queued summary for a goal once
@@ -462,7 +536,7 @@ func desktopLongJobReleaseOutcomes(runID string) {
 		seen[goal] = true
 		var batch []*desktopLongJob
 		for _, s := range desktopLongJobGoalJobs(goal) {
-			if s.OutcomeRun != "" || (s.OutcomeWait != "" && s.OutcomeWait != runID) {
+			if s.OutcomeRun != "" || s.OutcomeState == "record" || (s.OutcomeWait != "" && s.OutcomeWait != runID) {
 				continue
 			}
 			s.OutcomeWait = ""
@@ -505,12 +579,23 @@ func desktopLongJobSweepOutcomes() {
 
 func desktopLongJobRunIsRunning(j *desktopLongJob, runID string) (bool, error) {
 	svc := desktopLongJobService
-	if svc == nil || j == nil || j.PrincipalUser == "" || strings.TrimSpace(runID) == "" {
+	if svc == nil || j == nil || strings.TrimSpace(runID) == "" {
+		return false, nil
+	}
+	if j.PrincipalUser == "" {
+		if p, err := svc.InstanceOwner(j.InstanceID); err == nil {
+			j.PrincipalTenant, j.PrincipalUser = p.TenantID, p.UserID
+		}
+	}
+	if j.PrincipalUser == "" {
 		return false, nil
 	}
 	principal := agentservice.Principal{TenantID: j.PrincipalTenant, UserID: j.PrincipalUser}
 	run, err := svc.GetRun(context.Background(), principal, j.InstanceID, runID)
 	if err != nil {
+		if errors.Is(err, agentservice.ErrRunNotFound) {
+			return false, nil
+		}
 		return false, err
 	}
 	if run == nil {

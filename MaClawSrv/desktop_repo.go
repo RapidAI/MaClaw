@@ -60,9 +60,9 @@ func desktopRepoCall(ctx context.Context, call agentservice.RepoCall) (string, e
 			return "", err
 		}
 		return desktopRepoCreate(ctx, scope, call.Args)
-	case "whoami", "issues", "issue", "search_issues", "create_issue", "update_issue", "comment", "edit_comment", "react", "runs", "run_log", "request", "dispatch", "release", "merge":
+	case "whoami", "issues", "issue", "search_issues", "create_issue", "update_issue", "comment", "edit_comment", "react", "runs", "run_log", "request", "update_pr", "review_pr", "delete_branch", "delete_repo", "dispatch", "release", "merge":
 		desktopRepoAwaitPendingAuth(ctx, desktopRepoBot(scope), repoService(stringArg(call.Args, "host")), 7*time.Second)
-		if action == "dispatch" || action == "release" || action == "merge" {
+		if action == "dispatch" || action == "release" || action == "merge" || action == "delete_repo" {
 			if action == "release" {
 				if call.Args == nil {
 					call.Args = map[string]interface{}{}
@@ -236,6 +236,8 @@ func repoDangerCommand(action string, args map[string]interface{}) string {
 			number = "the open request"
 		}
 		return repo + " #" + number
+	case "delete_repo":
+		return "DELETE repository " + repo
 	default:
 		return repo
 	}
@@ -300,6 +302,7 @@ func desktopRepoAPI(ctx context.Context, scope agentruntime.Scope, action string
 		if err := desktopRepoAdmit(scope, repo); err != nil {
 			return "", err
 		}
+		desktopProjectNoteBindRepo(ctx, scope.TenantID, desktopRepoOwnerUser(scope), scope.SessionID, repo.Path)
 	}
 	runAPICall := func(tok string) (string, error) {
 		client := desktopRepoClientFor(scope, tok, repo.Service, repo.API)
@@ -342,6 +345,38 @@ func desktopRepoAPI(ctx context.Context, scope agentruntime.Scope, action string
 			})
 		case "request":
 			return client.Request(ctx, repo, stringArg(args, "number"))
+		case "update_pr":
+			_, hasBody := args["body"]
+			title := stringArg(args, "title")
+			if strings.TrimSpace(title) == "" {
+				title = stringArg(args, "name")
+			}
+			return client.UpdatePR(ctx, repo, stringArg(args, "number"), gitforge.PRUpdateOptions{
+				Title:   title,
+				Body:    stringArg(args, "body"),
+				HasBody: hasBody,
+				State:   stringArg(args, "state"),
+				Base:    stringArg(args, "base"),
+			})
+		case "review_pr":
+			event := stringArg(args, "review_event")
+			if strings.TrimSpace(event) == "" {
+				event = stringArg(args, "event")
+			}
+			return client.ReviewPR(ctx, repo, stringArg(args, "number"), gitforge.PRReviewOptions{
+				Event:    event,
+				Body:     stringArg(args, "body"),
+				FilePath: stringArg(args, "file_path"),
+				Line:     srvScheduleIntArg(args, "line", 0),
+			})
+		case "delete_branch":
+			branch := stringArg(args, "ref")
+			if strings.TrimSpace(branch) == "" {
+				branch = stringArg(args, "branch")
+			}
+			return client.DeleteBranch(ctx, repo, branch)
+		case "delete_repo":
+			return client.DeleteRepo(ctx, repo)
 		case "comment":
 			return client.Comment(ctx, repo, stringArg(args, "number"), stringArg(args, "body"))
 		case "edit_comment":
@@ -603,6 +638,7 @@ func desktopRepoGit(ctx context.Context, scope agentruntime.Scope, action string
 		if err := desktopRepoAdmit(scope, repo); err != nil {
 			return "", err
 		}
+		desktopProjectNoteBindRepo(ctx, scope.TenantID, desktopRepoOwnerUser(scope), scope.SessionID, repo.Path)
 	}
 	name := "repo"
 	if repo.Name != "" {

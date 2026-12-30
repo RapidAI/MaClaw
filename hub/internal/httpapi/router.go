@@ -959,6 +959,14 @@ func NewRouterWithReadDB(
 	mux.HandleFunc("DELETE /api/v1/bots/{id}/preference", DeleteBotPreferenceHandler(botSvc, identity))
 	mux.HandleFunc("GET /api/v1/bots/{id}/memory", GetBotMemoryHandler(botSvc, identity))
 	mux.HandleFunc("POST /api/v1/bots/{id}/memory", PostBotMemoryHandler(botSvc, identity))
+	mux.HandleFunc("GET /api/v1/project-notes", GetProjectNotesHandler(botSvc, identity))
+	mux.HandleFunc("POST /api/v1/project-notes", PostProjectNotesHandler(botSvc, identity))
+	mux.HandleFunc("PATCH /api/v1/project-notes/{id}", PatchProjectNoteHandler(botSvc, identity))
+	mux.HandleFunc("DELETE /api/v1/project-notes/{id}", DeleteProjectNoteHandler(botSvc, identity))
+	mux.HandleFunc("POST /api/v1/project-notes/{id}/restore", PostProjectNoteRestoreHandler(botSvc, identity))
+	mux.HandleFunc("GET /api/v1/projects", GetProjectsHandler(botSvc, identity))
+	mux.HandleFunc("POST /api/v1/projects/{id}/aliases", PostProjectAliasHandler(botSvc, identity))
+	mux.HandleFunc("POST /api/v1/projects/merge", PostProjectsMergeHandler(botSvc, identity))
 	// The memory entry id travels in the query string, not the path: a
 	// "/api/v1/bots/{id}/memory/{memoryID}" pattern crosses the
 	// "/api/v1/bots/desktop-node/{server_id}/active" one (wildcards in

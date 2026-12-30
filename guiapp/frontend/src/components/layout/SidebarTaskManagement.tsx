@@ -397,6 +397,16 @@ const TaskFolderIcon = ({ open }: { open: boolean }) => (
 // meaningful as row data (`data-task-kind`) and the coding/remote/workspace
 // badge below the title keeps marking those rows; pin/reference/remote keep
 // their markers.
+const TaskPinGlyph = () => (
+    <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" focusable="false" className="stsm-svg-block">
+        <path {...TASK_ICON_PROPS} d="M15 4 20 9" />
+        <path {...TASK_ICON_PROPS} d="M14 10 8 16" />
+        <path {...TASK_ICON_PROPS} d="M5 19 8 16" />
+        <path {...TASK_ICON_PROPS} d="M8.5 5.5 18.5 15.5" />
+        <path {...TASK_ICON_PROPS} d="M10 4 20 14" />
+    </svg>
+);
+
 const TaskTypeIcon = ({ kind, lang, maintenance = false }: { kind: TaskIconKind; lang: string; maintenance?: boolean }) => {
     if (kind === 'task' || kind === 'coding' || kind === 'cloud_workspace') return null;
     const label = taskIconLabel(kind, lang, maintenance);
@@ -410,18 +420,10 @@ const TaskTypeIcon = ({ kind, lang, maintenance = false }: { kind: TaskIconKind;
             role="img"
             aria-label={label}
             title={label}
-            style={{ flexShrink: 0, width: '16px', height: '16px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', color: 'var(--theme-text-muted)', opacity: 0.92, alignSelf: 'center' }}
+            className="stsm-task-type-icon"
         >
+            {kind === 'pin' ? <TaskPinGlyph /> : (
             <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" focusable="false" className="stsm-svg-block">
-                {kind === 'pin' && (
-                    <>
-                        <path {...TASK_ICON_PROPS} d="M15 4 20 9" />
-                        <path {...TASK_ICON_PROPS} d="M14 10 8 16" />
-                        <path {...TASK_ICON_PROPS} d="M5 19 8 16" />
-                        <path {...TASK_ICON_PROPS} d="M8.5 5.5 18.5 15.5" />
-                        <path {...TASK_ICON_PROPS} d="M10 4 20 14" />
-                    </>
-                )}
                 {kind === 'reference' && (
                     <>
                         <path {...TASK_ICON_PROPS} d="M7 4h8l4 4v12H7a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z" />
@@ -438,6 +440,7 @@ const TaskTypeIcon = ({ kind, lang, maintenance = false }: { kind: TaskIconKind;
                     </>
                 )}
             </svg>
+            )}
         </span>
     );
 };
@@ -7068,9 +7071,7 @@ export const SidebarTaskManagement = memo(({
                 ? taskWorkdirCollapseKey(entry.sourceKind || 'session', entry.folder.key)
                 : workdirCollapseKey;
             const folderPinned = !remote.selected && pinnedWorkdirFolders.has(folderPinScope);
-            const workdirPinLabel = folderPinned
-                ? textForLang(lang, 'Unpin', '取消置顶', '取消置頂')
-                : textForLang(lang, 'Pin', '置顶', '置頂');
+            const workdirPinnedLabel = textForLang(lang, 'Pinned folder', '置顶文件夹', '置頂資料夾');
             return (
             <section
                 key={workdirCollapseKey}
@@ -7136,7 +7137,17 @@ export const SidebarTaskManagement = memo(({
                 <TaskFolderChevron />
                 <TaskFolderIcon open={workdirExpanded} />
                 <span className="stsm-task-folder__label">{workdirLabel}</span>
-                {folderPinned ? <span data-testid="task-workdir-pinned" className="stsm-badge-pinned" title={workdirPinLabel}>{textForLang(lang, 'Pinned', '置顶', '置頂')}</span> : null}
+                {folderPinned ? (
+                    <span
+                        data-testid="task-workdir-pinned"
+                        className="stsm-badge-pinned"
+                        role="img"
+                        aria-label={workdirPinnedLabel}
+                        title={workdirPinnedLabel}
+                    >
+                        <TaskPinGlyph />
+                    </span>
+                ) : null}
                 <span className="stsm-task-folder__count">{entry.folder.tasks.length}</span>
             </div>
             </div>

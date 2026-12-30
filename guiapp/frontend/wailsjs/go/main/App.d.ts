@@ -3010,6 +3010,8 @@ export function RegisterBotNode(arg1:{ id: string; password: string; enroll_code
 
 export function InitBotNodeAdmin(arg1:{ id: string; password: string; admin_user?: string; admin_password?: string; admin_password_confirm?: string }):Promise<{ id: string; name: string; host: string; port: number; user: string; can_sudo?: boolean; with_srv?: boolean; srv_source?: string; srv_version?: string; hub_url?: string; public?: boolean; public_url?: string; node_id?: string; admin_user?: string; admin_ready?: boolean; status: string; message?: string }>;
 
+export function UpgradeBotNode(arg1:{ id: string; password: string }):Promise<{ id: string; name: string; host: string; port: number; user: string; can_sudo?: boolean; with_srv?: boolean; srv_source?: string; srv_version?: string; hub_url?: string; public?: boolean; public_url?: string; node_id?: string; admin_user?: string; admin_ready?: boolean; status: string; message?: string }>;
+
 export function ListBotNodes():Promise<Array<{ id: string; name: string; host: string; port: number; user: string; can_sudo?: boolean; with_srv?: boolean; srv_source?: string; srv_version?: string; hub_url?: string; public?: boolean; public_url?: string; node_id?: string; admin_user?: string; admin_ready?: boolean; status: string; message?: string }>>;
 
 export function ClearBotNodeResult(arg1:string):Promise<void>;
@@ -4048,3 +4050,11 @@ export function RemoveUserProfileValue(arg1:string, arg2:string):Promise<main.Us
 
 // MANUAL SYNC: mirrors guiapp/app_user_data.go SetUserProfileMode.
 export function SetUserProfileMode(arg1:string):Promise<main.UserProfileSnapshot>;
+
+// MANUAL SYNC: mirrors guiapp/desktop_bot_project_notes.go.
+export function ListDesktopBotProjectNotes(arg1:string, arg2:string, arg3:string):Promise<any>;
+export function CreateDesktopBotProjectNote(arg1:any):Promise<any>;
+export function UpdateDesktopBotProjectNote(arg1:string, arg2:any):Promise<any>;
+export function DeleteDesktopBotProjectNote(arg1:string, arg2:string):Promise<void>;
+export function RestoreDesktopBotProjectNote(arg1:string, arg2:string):Promise<any>;
+export function MergeDesktopBotProjects(arg1:string, arg2:string, arg3:string):Promise<any>;

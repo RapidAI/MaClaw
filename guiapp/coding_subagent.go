@@ -7419,12 +7419,44 @@ func subAgentDiffSelfCheckMeaningfulBodyEmpty(summary string) bool {
 
 // subAgentCommandSilencesGitStderr detects agent habits that hide
 // "fatal: not a git repository" from quality-gate text matching.
+// It scopes the redirection check to the git self-check segment itself so
+// unrelated commands in the same pipeline (e.g. `git status; ls _tmp* 2>/dev/null`)
+// are not falsely rejected.
 func subAgentCommandSilencesGitStderr(command string) bool {
-	lower := strings.ToLower(strings.Join(strings.Fields(command), " "))
-	if lower == "" || !strings.Contains(lower, "git") {
+	if strings.TrimSpace(command) == "" {
 		return false
 	}
-	// Common redirections that drop git diagnostics from the captured body.
+	for _, segment := range shellCommandSegments(command) {
+		segment = stripVerificationCommandPrefixes(segment)
+		if !isSubAgentGitSelfCheckSegment(segment) {
+			continue
+		}
+		segLower := strings.ToLower(strings.Join(segment, " "))
+		if shellSegmentSilencesStderr(segLower) {
+			return true
+		}
+	}
+	return false
+}
+
+func isSubAgentGitSelfCheckSegment(segment []string) bool {
+	if len(segment) < 2 || commandNameBase(strings.ToLower(segment[0])) != "git" {
+		return false
+	}
+	switch strings.ToLower(segment[1]) {
+	case "diff", "status":
+		return true
+	case "rev-parse":
+		for _, arg := range segment[2:] {
+			if normalizeShellExecutableToken(strings.ToLower(arg)) == "--is-inside-work-tree" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func shellSegmentSilencesStderr(lower string) bool {
 	switch {
 	case strings.Contains(lower, "2>/dev/null"),
 		strings.Contains(lower, "2> /dev/null"),
@@ -8280,6 +8312,35 @@ func limitSubAgentDynamicToolResults(values []CodingSubAgentDynamicToolResult, m
 	return selectSubAgentDynamicToolAuditEntries(values, maxItems)
 }
 
+// isExistingNonGitDir reports whether dir exists on disk and is neither a git
+// repository root nor a subdirectory inside a git work tree (no .git file or
+// directory found in dir or any ancestor). Non-existent/synthetic paths return
+// false so callers keep their normal behavior.
+func isExistingNonGitDir(dir string) bool {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return false
+	}
+	info, err := os.Stat(dir)
+	if err != nil || !info.IsDir() {
+		return false
+	}
+	cur, err := filepath.Abs(dir)
+	if err != nil {
+		return false
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(cur, ".git")); err == nil {
+			return false
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return true
+		}
+		cur = parent
+	}
+}
+
 func (c *codingSubAgentCallbacks) ensureFinalGitDiff(filesModified, filesCreated []string) (bool, string) {
 	c.mu.Lock()
 	alreadyChecked := c.gitDiffChecked && c.lastDiffSeq > 0 && c.lastDiffSeq >= c.lastEditSeq
@@ -8293,6 +8354,9 @@ func (c *codingSubAgentCallbacks) ensureFinalGitDiff(filesModified, filesCreated
 	}
 	if len(filesModified) == 0 {
 		return false, ""
+	}
+	if isExistingNonGitDir(c.projectPath()) {
+		return true, "当前目录未初始化版本控制（无 .git），已跳过 git diff 自检。"
 	}
 
 	result := c.executeToolWithOutcome("git_diff", `{}`)
@@ -8332,7 +8396,7 @@ func (c *codingSubAgentCallbacks) ensureDiffStat() {
 	c.mu.Unlock()
 
 	workDir := c.projectPath()
-	if workDir == "" {
+	if workDir == "" || isExistingNonGitDir(workDir) {
 		return
 	}
 
@@ -9792,13 +9856,21 @@ func classifyCodingGuardrailCategory(toolName, path, command, result string) Cod
 }
 
 // codingGuardrailResultIsToolRedirect reports a bash ssh/scp/sftp/rsync that
-// was refused so the model uses the builtin ssh tool. The same rejection text
-// is recognized when the command field was not the raw line.
+// was refused so the model uses the builtin ssh tool, or a silenced git
+// self-check rejection that only asks the model to drop /dev/null. Neither is
+// a destructive/safety block and neither should fail the whole task.
 func codingGuardrailResultIsToolRedirect(command, result string) bool {
 	if _, rejected := tool.RejectRawSSHCommand(command); rejected {
 		return true
 	}
-	return tool.IsRawSSHCommandRejection(result)
+	if tool.IsRawSSHCommandRejection(result) {
+		return true
+	}
+	return isSilencedGitSelfCheckRejectionResult(result)
+}
+
+func isSilencedGitSelfCheckRejectionResult(result string) bool {
+	return strings.Contains(result, "拒绝执行被重定向静默的 git 自检")
 }
 
 func codingGuardrailIsToolRedirect(violation CodingSubAgentGuardrailViolation) bool {
@@ -14182,21 +14254,8 @@ func isSubAgentDiffSelfCheckCommand(command string) bool {
 		return false
 	}
 	for _, segment := range shellCommandSegments(normalized) {
-		segment = stripVerificationCommandPrefixes(segment)
-		if len(segment) < 2 || commandNameBase(segment[0]) != "git" {
-			continue
-		}
-		switch segment[1] {
-		case "diff", "status":
+		if isSubAgentGitSelfCheckSegment(stripVerificationCommandPrefixes(segment)) {
 			return true
-		case "rev-parse":
-			// Used as a non-destructive "is this a git work tree?" probe before
-			// status/diff self-check on remote workspaces.
-			for _, arg := range segment[2:] {
-				if normalizeShellExecutableToken(arg) == "--is-inside-work-tree" {
-					return true
-				}
-			}
 		}
 	}
 	return false
@@ -22392,13 +22451,22 @@ func buildCodingSubAgentSystemPrompt(task *TaskItem, projectPath, reqCtx, design
 ## 验证优先流程
 1. 能自动化覆盖的行为变更，应添加或更新聚焦测试；无法合理自动化时，在总结中说明原因。
 2. 修改后运行匹配的验证命令（test/build/lint/typecheck），失败时分析错误后再修复。编译/链接失败必须在本回合改命令或改代码后重跑。编译器点名的文件即使不是本任务原先要改的文件，也要做最小修改让包重新能编译，不要以别人的文件或约定为由停下来。用户消息含 [host-compile-repair] 时只改点名文件，不要自己跑验证命令，宿主会重跑。
-3. 完成前调用 git_diff 自检，确认改动范围符合任务要求。若项目不是 Git 仓库，说明该情况并依赖文件审计列表，不要用 bash 反复跑 git status/diff/log，也不要对 git 自检加 2>/dev/null。
-4. 只在用户明确要求或仓库已有流程要求时，才追加 TEST_REPORT.md；不要默认制造报告文件。
+`)
+	nonGit := isExistingNonGitDir(projectPath)
+	if nonGit {
+		b.WriteString("3. 当前项目目录及上级目录均未初始化版本控制（无 .git），跳过 git_diff / git status / git diff / git log 等版本控制自检，直接依赖文件审计列表确认改动范围。\n")
+	} else {
+		b.WriteString("3. 完成前调用 git_diff 自检，确认改动范围符合任务要求。若项目不是 Git 仓库，说明该情况并依赖文件审计列表，不要用 bash 反复跑 git status/diff/log，也不要对 git 自检加 2>/dev/null。\n")
+	}
+	b.WriteString(`4. 只在用户明确要求或仓库已有流程要求时，才追加 TEST_REPORT.md；不要默认制造报告文件。
 
 ## 禁止行为
 - 禁止擅自执行破坏性删除、清理或 Git 工作区/索引/历史改写命令，例如 git reset --hard、git checkout --、git checkout .、git restore、git switch、git merge/rebase/stash、git add/commit/apply/cherry-pick/revert/rm/mv/update-index/read-tree、git clean -f、rm -rf、Remove-Item -Recurse、rmdir /s、del /s。若当前任务原文明确要求清空或删除项目路径内的文件，或明确要求改写 Git 工作区，必须调用 bash（working_dir 设为项目路径）；宿主只在「用户确认」下弹出确认，「完全控制」和「工作区信任」自动放行。禁止只回复文字拒绝而不调用工具。
-- 禁止对 git status/diff/log 自检使用 2>/dev/null 或 >/dev/null 掩盖错误输出。
-- 禁止不读文件就直接修改；禁止无关重构、无关格式化、依赖 churn 或 speculative feature work。
+`)
+	if !nonGit {
+		b.WriteString("- 禁止对 git status/diff/log 自检使用 2>/dev/null 或 >/dev/null 掩盖错误输出。\n")
+	}
+	b.WriteString(`- 禁止不读文件就直接修改；禁止无关重构、无关格式化、依赖 churn 或 speculative feature work。
 - 遇到无法解决的问题，说明具体原因，不要反复重试相同的失败操作。命令本身写错时先改命令再重跑。编译器已经点名文件和行时，改那些代码，不要改验证命令来躲开它。
 `)
 

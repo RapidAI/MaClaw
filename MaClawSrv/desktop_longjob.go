@@ -1990,6 +1990,15 @@ func desktopLongJobReconcileWaitingCommitment(ctx context.Context, svc *agentser
 	if outcomeRun := strings.TrimSpace(j.OutcomeRun); outcomeRun != "" {
 		projected, err := svc.ProjectTerminalRunOutcomeForWaitingCommitment(ctx, c.ID, outcomeRun)
 		if err != nil {
+			if errors.Is(err, agentservice.ErrRunNotFound) && j.OutcomeState == "folded" {
+				// A folded job whose target run is gone still has its own
+				// completion data; reopen its outcome edge instead of closing
+				// the commitment as unrecoverable.
+				j.OutcomeState = ""
+				j.OutcomeRun = ""
+				_ = desktopLongJobSave(j)
+				return desktopLongJobScheduleOutcome(ctx, j)
+			}
 			if errors.Is(err, agentservice.ErrSessionNotFound) || errors.Is(err, agentservice.ErrRunNotFound) {
 				return svc.CloseCommitmentUnrecoverable(ctx, c.ID, "后台任务的结果记录已随执行环境删除，无法核实")
 			}

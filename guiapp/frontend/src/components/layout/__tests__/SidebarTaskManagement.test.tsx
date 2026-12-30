@@ -8250,7 +8250,14 @@ describe('task list folders', () => {
             const pinnedFolder = screen.getByTestId('task-workdir-folder');
             expect(pinnedFolder.getAttribute('data-pinned')).toBe('true');
             expect(within(pinnedFolder).getByTestId('task-workdir-toggle').getAttribute('title')).toContain('右键取消置顶');
-            expect(within(pinnedFolder).getByTestId('task-workdir-pinned').textContent).toContain('置顶');
+            const pinnedBadge = within(pinnedFolder).getByTestId('task-workdir-pinned');
+            const taskPinIcon = within(pinnedFolder).getByLabelText('置顶任务');
+            expect(pinnedBadge.getAttribute('role')).toBe('img');
+            expect(pinnedBadge.getAttribute('aria-label')).toBe('置顶文件夹');
+            expect(pinnedBadge.getAttribute('title')).toBe('置顶文件夹');
+            expect(pinnedBadge.textContent).toBe('');
+            expect(pinnedBadge.querySelector('svg')).toBeTruthy();
+            expect(pinnedBadge.querySelector('svg')?.innerHTML).toBe(taskPinIcon.querySelector('svg')?.innerHTML);
             const pinnedText = screen.getByTestId('task-folder-coding').textContent || '';
             expect(pinnedText.indexOf('test-prog')).toBeLessThan(pinnedText.indexOf('单独置顶'));
             expect(within(pinnedFolder).getByText('文件夹乙')).toBeTruthy();

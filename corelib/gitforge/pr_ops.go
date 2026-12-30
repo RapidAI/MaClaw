@@ -115,6 +115,9 @@ func (c *Client) ReviewPR(ctx context.Context, repo Repo, number string, opts PR
 	if event == "COMMENT" && body == "" {
 		return "", fmt.Errorf("body is required for COMMENT review")
 	}
+	if opts.Line < 0 {
+		return "", fmt.Errorf("line must be a positive integer")
+	}
 	if filePath != "" && opts.Line > 0 && body == "" {
 		return "", fmt.Errorf("body is required for an inline code annotation")
 	}
@@ -141,6 +144,9 @@ func (c *Client) ReviewPR(ctx context.Context, repo Repo, number string, opts PR
 		}
 		raw, err := c.call(ctx, repo, http.MethodPost, basePath+"/notes", map[string]any{"body": noteBody})
 		if err != nil {
+			if event == "APPROVE" {
+				return "", fmt.Errorf("approved MR !%s, but failed to post review note: %w", number, err)
+			}
 			return "", err
 		}
 		var out map[string]any

@@ -516,6 +516,12 @@ func (s *Service) runHasVisibleAssistantReply(run *Run) bool {
 	if err != nil {
 		return false
 	}
+	if commitmentSilentMessage(&msg) {
+		return false
+	}
+	if msg.Metadata != nil && stripLeadingCompletionStamp(msg.Metadata["send_to_user"]) != "" {
+		return true
+	}
 	return strings.TrimSpace(msg.Content) != ""
 }
 
@@ -1124,7 +1130,15 @@ func (s *Service) syncCommitmentOpenQuestion(db *SQLiteStore, lease WorkerLease,
 		// ask a question and must clear any previously-answered open_question.
 		question = s.askQuestionOfRun(run)
 		if question == "" {
-			return
+			if stillWaitingForAnswer && strings.TrimSpace(c.OpenQuestion) == "" {
+				// Never leave a waiting/user_input card with an empty question:
+				// otherwise the UI shows "需要你回复" above a plain report statement
+				// and the person has no idea what to answer.
+				question = commitmentActionablePromptForOutcome(run.Metadata[TaskOutcomeKey])
+			}
+			if question == "" {
+				return
+			}
 		}
 	}
 	if strings.TrimSpace(c.OpenQuestion) != question {
@@ -1237,6 +1251,24 @@ func (s *Service) askQuestionOfRun(run *Run) string {
 		}
 	}
 	return ""
+}
+
+// commitmentActionablePromptForOutcome supplies a clear, actionable question
+// derived purely from the structured TaskOutcome enum when a run parks in
+// waiting/user_input without having asked an explicit question.
+func commitmentActionablePromptForOutcome(taskOutcome string) string {
+	switch strings.TrimSpace(taskOutcome) {
+	case TaskOutcomePartial:
+		return "这项任务只完成了一部分，需要我继续处理剩余部分，还是先到这里就行？"
+	case TaskOutcomeUnverified:
+		return "这项任务的结果还没完全核实，需要我再检查一遍，还是这样就可以了？"
+	case TaskOutcomeBlocked:
+		return "这一步遇到阻碍停下来了，需要我换种方式重试，还是先停止？"
+	case TaskOutcomeNotSubmitted, TaskOutcomeUnconfirmed:
+		return "这一步还没确认提交成功，需要我重新检查并补发，还是先不管？"
+	default:
+		return ""
+	}
 }
 
 // saveCommitmentTerminalCheckpoint preserves the recovery boundary at which a
@@ -2288,7 +2320,7 @@ func commitmentNotificationText(store Store, c Commitment, run *Run) string {
 				return text
 			}
 			if msg.Metadata != nil {
-				if text := strings.TrimSpace(msg.Metadata["outcome_results"]); text != "" && !strings.EqualFold(text, commitmentSilentToken) {
+				if text := strings.TrimSpace(msg.Metadata["outcome_results"]); text != "" && !commitmentNotificationIsSilent(text) {
 					return text
 				}
 			}
@@ -2296,7 +2328,10 @@ func commitmentNotificationText(store Store, c Commitment, run *Run) string {
 	}
 	switch c.Status {
 	case CommitmentStatusCompleted:
-		return "任务已完成。"
+		if strings.TrimSpace(c.ProgressSummary) != "" {
+			return strings.TrimSpace(c.ProgressSummary)
+		}
+		return ""
 	case CommitmentStatusClosed:
 		return "任务已停止。"
 	case CommitmentStatusWaiting:
@@ -2321,7 +2356,7 @@ func commitmentNotificationText(store Store, c Commitment, run *Run) string {
 			return commitmentWaitingWorkerOfflineText
 		}
 	}
-	return "任务状态有更新。"
+	return ""
 }
 
 // commitmentSilentToken is the word a watcher turn uses to say "nothing

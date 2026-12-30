@@ -374,6 +374,8 @@ func runServer(ctx context.Context) error {
 	}
 	installDesktopCommitmentSay(svc)
 	installDesktopRestartNotice(svc)
+	initDesktopProjectNotes(dataRoot)
+	defer closeDesktopProjectNotes()
 	svc.RecoverCommitmentsAtStartup(context.Background())
 	svc.ResumeInterruptedRuns(context.Background())
 	if schMgr != nil {
