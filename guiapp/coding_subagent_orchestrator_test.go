@@ -1364,7 +1364,7 @@ func TestIsSubAgentTransientProviderErrorRequiresProviderContextForGenericTimeou
 		{name: "provider client timeout", text: `LLM call failed: Post "https://example.test/v1/chat/completions": context deadline exceeded (Client.Timeout exceeded while awaiting headers)`, want: true},
 		{name: "provider io timeout", text: `openai request failed: read tcp 1.2.3.4:443: i/o timeout`, want: true},
 		{name: "provider connection refused", text: `LLM provider request failed: dial tcp: connection refused`, want: true},
-		{name: "hub entitlement sync", text: `LLM call failed: HTTP 403: LLM_MODEL_FORBIDDEN no active model service entitlement`, want: true},
+		{name: "hub entitlement permanent forbidden", text: `LLM call failed: HTTP 403: LLM_MODEL_FORBIDDEN no active model service entitlement`, want: false},
 		{name: "local command deadline", text: `bash command failed: context deadline exceeded`, want: false},
 		{name: "local http deadline", text: `integration test failed: Post "http://127.0.0.1:3000/health": context deadline exceeded`, want: false},
 		{name: "local connection reset", text: `integration test failed: connection reset by peer`, want: false},

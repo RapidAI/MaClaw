@@ -163,9 +163,24 @@ func (a *App) resetDiagnosticsForDailyOpen() bool {
 		}
 	}
 	corelib.SetLogDetailEnabled(true)
-	a.clearBugReportDiagnostics()
+	a.archiveBugReportDiagnosticsForNewDay(a.readPreviousDiagnosticsDay())
 	log.Printf("[bug-report] daily reset: log detail and LLM trajectory on")
 	return true
+}
+
+func (a *App) readPreviousDiagnosticsDay() string {
+	data, err := os.ReadFile(filepath.Join(a.getMaclawBaseDir(), diagnosticsDayStampFile))
+	if err != nil {
+		return "previous"
+	}
+	line := strings.TrimSpace(string(data))
+	if len(line) >= 10 {
+		day := line[:10]
+		if _, parseErr := time.Parse("2006-01-02", day); parseErr == nil {
+			return day
+		}
+	}
+	return "previous"
 }
 
 // CaptureGUIBugReportScreenshot stores a PNG of the main window before the

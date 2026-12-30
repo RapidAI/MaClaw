@@ -3820,11 +3820,7 @@ func codingWorkbenchStepOutcome(v1Result *CodingSubAgentResult) (v2.TaskRunStatu
 	if status == v2.TaskFailed && isSubAgentTransientProviderError(v1Result.Error) {
 		status = v2.TaskSkipped
 		stepStatus = codingStepSkipped
-		resultErr = codingExecText(
-			"The model service was temporarily unreachable and the retry budget was spent. Send 继续 to resume this step.",
-			"模型服务暂时不可达，重试后仍失败，本步骤已暂停。发送「继续」可从本步骤恢复执行。",
-			"模型服務暫時不可達，重試後仍失敗，本步驟已暫停。傳送「繼續」可從本步驟恢復執行。",
-		)
+		resultErr = formatTransientProviderPauseMessage(v1Result)
 		stepSummary = resultErr
 	}
 	// Scope approval is a pause, not a skip and not a child-review handoff.

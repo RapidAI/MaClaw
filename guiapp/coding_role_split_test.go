@@ -492,6 +492,44 @@ func TestRunCurrentTaskFallbackToReviewSlotOnTransientProviderError(t *testing.T
 	}
 }
 
+func TestRunCurrentTaskReadOnlyFallbackUsesRoleLabel(t *testing.T) {
+	orch := NewTaskExecutionOrchestrator()
+	orch.MaxRetries = 1
+	orch.Activate([]*TaskItem{{Index: 0, Title: "盘点 SDK 结构", Kind: "explore"}}, "", "", "/project", "")
+	runner := &SubAgentTaskRunner{
+		orchestrator: orch,
+		loopCtx:      &LoopContext{UserID: "owner-fallback"},
+		cfg:          corelib.MaclawLLMConfig{URL: "https://review.example/v1", Model: "review-model"},
+	}
+	prevHook := subAgentFallbackConfigHook
+	prevRunner := runTaskWithSubAgent
+	t.Cleanup(func() {
+		subAgentFallbackConfigHook = prevHook
+		runTaskWithSubAgent = prevRunner
+	})
+	subAgentFallbackConfigHook = func(_ *IMMessageHandler, ownerID, fromRole string, current corelib.MaclawLLMConfig) (string, corelib.MaclawLLMConfig, bool) {
+		if ownerID != "owner-fallback" || fromRole != codingModelRoleReview || current.Model != "review-model" {
+			t.Errorf("fallback lookup owner=%q from=%q current=%q", ownerID, fromRole, current.Model)
+		}
+		return codingModelRoleCoding, corelib.MaclawLLMConfig{URL: "https://coding.example/v1", Model: "coding-model"}, true
+	}
+	var models []string
+	runTaskWithSubAgent = func(handler *IMMessageHandler, cfg corelib.MaclawLLMConfig, httpClient *http.Client, task *TaskItem, projectPath, reqCtx, designCtx string, prevOutputs []string, loopCtx *LoopContext, onToken func(string), onProgress func(string)) *CodingSubAgentResult {
+		models = append(models, cfg.Model)
+		if len(models) == 1 {
+			return &CodingSubAgentResult{Status: TaskExecFailed, Error: "LLM call failed: HTTP 503: service unavailable"}
+		}
+		return &CodingSubAgentResult{Status: TaskExecPassed, Summary: "explore fallback ok"}
+	}
+	summary, passed := runner.RunCurrentTask(nil, nil)
+	if !passed || len(models) != 2 || models[0] != "review-model" || models[1] != "coding-model" {
+		t.Fatalf("read-only fallback passed=%v models=%v summary=%q", passed, models, summary)
+	}
+	if !strings.Contains(summary, "Fallback") {
+		t.Fatalf("read-only fallback report = %q", summary)
+	}
+}
+
 func TestRunCurrentTaskNoFallbackWhenTransientFailureTouchedWorkspace(t *testing.T) {
 	orch := NewTaskExecutionOrchestrator()
 	orch.MaxRetries = 1

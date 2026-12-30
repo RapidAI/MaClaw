@@ -13634,44 +13634,7 @@ func (a *App) clearBugReportDiagnostics() {
 		}
 	}()
 
-	for _, name := range []string{"logs", "trajectories"} {
-		dir := filepath.Join(base, name)
-		if isSymlinkPath(dir) {
-			// Diagnostic roots must remain inside ~/.maclaw. Never follow a
-			// user-created link here: successful report cleanup must not erase an
-			// arbitrary external directory.
-			notes = append(notes, fmt.Sprintf("[bug-report] skipping symbolic-link diagnostic root %s", dir))
-			continue
-		}
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			notes = append(notes, fmt.Sprintf("[bug-report] cannot create %s directory %s: %v", name, dir, err))
-			continue
-		}
-		// MkdirAll follows an existing link. Re-check before walking so a
-		// swap after the first Lstat cannot delete an external tree.
-		if isSymlinkPath(dir) {
-			notes = append(notes, fmt.Sprintf("[bug-report] skipping symbolic-link diagnostic root %s", dir))
-			continue
-		}
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			notes = append(notes, fmt.Sprintf("[bug-report] cannot read %s directory %s: %v", name, dir, err))
-			continue
-		}
-		for _, entry := range entries {
-			path := filepath.Join(dir, entry.Name())
-			if err := os.RemoveAll(path); err != nil {
-				// Windows does not allow deleting an open diagnostic file. Clear its
-				// contents instead; an inaccessible file must not block future logs.
-				if !entry.IsDir() {
-					if truncateErr := truncateBugReportDiagnosticFile(path); truncateErr == nil {
-						continue
-					}
-				}
-				notes = append(notes, fmt.Sprintf("[bug-report] keeping inaccessible %s entry %s: %v", name, path, err))
-			}
-		}
-	}
+	a.clearDiagnosticDirsLocked(base, &notes)
 }
 
 func rebindDiagnosticLogSinksLocked(logDir string) {
@@ -13682,6 +13645,134 @@ func rebindDiagnosticLogSinksLocked(logDir string) {
 		return
 	}
 	log.Printf("[bug-report] diagnostics cleared; file log sinks unavailable")
+}
+
+const (
+	diagnosticsArchiveDirName  = "diagnostics-archive"
+	maxDiagnosticsArchiveBytes = 64 * 1024 * 1024 // 64 MiB cap for the prior-day archive
+)
+
+// archiveBugReportDiagnosticsForNewDay moves yesterday's logs and trajectories
+// into diagnostics-archive/<prevDay>/ (keeping only the latest single prior
+// day under a size cap) before reopening clean sinks for today.
+// SetBugReportEnabled(true) continues to use clearBugReportDiagnostics.
+func (a *App) archiveBugReportDiagnosticsForNewDay(prevDay string) {
+	base := a.getMaclawBaseDir()
+	defer a.logHeadStatus("diagnostics-cleared")
+	logSinkMu.Lock()
+	defer logSinkMu.Unlock()
+	closeLogSinksLocked()
+	var notes []string
+	defer func() {
+		rebindDiagnosticLogSinksLocked(filepath.Join(base, "logs"))
+		for _, note := range notes {
+			log.Printf("%s", note)
+		}
+	}()
+
+	archiveRoot := filepath.Join(base, diagnosticsArchiveDirName)
+	if isSymlinkPath(archiveRoot) {
+		notes = append(notes, fmt.Sprintf("[bug-report] skipping symbolic-link archive root %s", archiveRoot))
+		a.clearDiagnosticDirsLocked(base, &notes)
+		return
+	}
+	label := strings.TrimSpace(prevDay)
+	if label == "" {
+		label = "previous"
+	}
+	// Rotate: keep only the most recent prior-day snapshot.
+	if err := os.RemoveAll(archiveRoot); err != nil {
+		notes = append(notes, fmt.Sprintf("[bug-report] cannot prune old archive root %s: %v", archiveRoot, err))
+	}
+	targetRoot := filepath.Join(archiveRoot, label)
+	var archivedBytes int64
+	for _, name := range []string{"logs", "trajectories"} {
+		dir := filepath.Join(base, name)
+		if isSymlinkPath(dir) {
+			notes = append(notes, fmt.Sprintf("[bug-report] skipping symbolic-link diagnostic root %s", dir))
+			continue
+		}
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			notes = append(notes, fmt.Sprintf("[bug-report] cannot create %s directory %s: %v", name, dir, err))
+			continue
+		}
+		if isSymlinkPath(dir) {
+			notes = append(notes, fmt.Sprintf("[bug-report] skipping symbolic-link diagnostic root %s", dir))
+			continue
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			notes = append(notes, fmt.Sprintf("[bug-report] cannot read %s directory %s: %v", name, dir, err))
+			continue
+		}
+		if len(entries) == 0 {
+			continue
+		}
+		dstDir := filepath.Join(targetRoot, name)
+		if err := os.MkdirAll(dstDir, 0o755); err != nil {
+			notes = append(notes, fmt.Sprintf("[bug-report] cannot create archive dir %s: %v", dstDir, err))
+			continue
+		}
+		for _, entry := range entries {
+			srcPath := filepath.Join(dir, entry.Name())
+			if isSymlinkPath(srcPath) {
+				continue
+			}
+			dstPath := filepath.Join(dstDir, entry.Name())
+			if archivedBytes < maxDiagnosticsArchiveBytes {
+				if info, statErr := entry.Info(); statErr == nil && !entry.IsDir() {
+					if archivedBytes+info.Size() <= maxDiagnosticsArchiveBytes {
+						if err := os.Rename(srcPath, dstPath); err == nil {
+							archivedBytes += info.Size()
+							continue
+						}
+					}
+				}
+			}
+			if err := os.RemoveAll(srcPath); err != nil {
+				if !entry.IsDir() {
+					if truncateErr := truncateBugReportDiagnosticFile(srcPath); truncateErr == nil {
+						continue
+					}
+				}
+				notes = append(notes, fmt.Sprintf("[bug-report] keeping inaccessible %s entry %s: %v", name, srcPath, err))
+			}
+		}
+	}
+}
+
+func (a *App) clearDiagnosticDirsLocked(base string, notes *[]string) {
+	for _, name := range []string{"logs", "trajectories"} {
+		dir := filepath.Join(base, name)
+		if isSymlinkPath(dir) {
+			*notes = append(*notes, fmt.Sprintf("[bug-report] skipping symbolic-link diagnostic root %s", dir))
+			continue
+		}
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			*notes = append(*notes, fmt.Sprintf("[bug-report] cannot create %s directory %s: %v", name, dir, err))
+			continue
+		}
+		if isSymlinkPath(dir) {
+			*notes = append(*notes, fmt.Sprintf("[bug-report] skipping symbolic-link diagnostic root %s", dir))
+			continue
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			*notes = append(*notes, fmt.Sprintf("[bug-report] cannot read %s directory %s: %v", name, dir, err))
+			continue
+		}
+		for _, entry := range entries {
+			path := filepath.Join(dir, entry.Name())
+			if err := os.RemoveAll(path); err != nil {
+				if !entry.IsDir() {
+					if truncateErr := truncateBugReportDiagnosticFile(path); truncateErr == nil {
+						continue
+					}
+				}
+				*notes = append(*notes, fmt.Sprintf("[bug-report] keeping inaccessible %s entry %s: %v", name, path, err))
+			}
+		}
+	}
 }
 
 // truncateBugReportDiagnosticFile clears a file without replacing its path.

@@ -186,9 +186,12 @@ func (r *SubAgentTaskRunner) runTaskHandle(task *TaskItem, runID int, prevOutput
 	resultSummary := compactSubAgentReportSummary(result.Summary)
 	resultStatus, resultError := normalizeSubAgentResultStatus(result)
 	if resultStatus == TaskExecFailed && isSubAgentTransientProviderError(resultError) &&
-		subAgentResultHasNoSideEffects(result) && !codingTaskIsReadOnlyKind(task) {
+		subAgentResultHasNoSideEffects(result) {
 		ownerID := r.fallbackOwnerID()
-		fromRole := codingModelRoleCoding
+		fromRole := codingSubAgentRoleLabel(result.RouteReason, codingTaskIsReadOnlyKind(task))
+		if fromRole == "" {
+			fromRole = codingModelRoleCoding
+		}
 		if targetRole, fbCfg, ok := codingSubAgentFallbackConfig(r.handler, ownerID, fromRole, r.cfg); ok {
 			taskLabel := fmt.Sprintf("T%d", displayIndex)
 			fromLayer, toLayer := "", ""
@@ -196,10 +199,14 @@ func (r *SubAgentTaskRunner) runTaskHandle(task *TaskItem, runID int, prevOutput
 				fromLayer = r.handler.codingRoleLayer(ownerID, fromRole)
 				toLayer = r.handler.codingRoleLayer(ownerID, targetRole)
 			}
+			primaryErrClass := result.ErrorClass
+			if primaryErrClass == "" {
+				primaryErrClass = llm.ClassifyLLMErrorText(resultError)
+			}
 			log.Printf("[coding-role] task=%s kind=%s role=%s layer=%s model=%s same_model=false fallback_from=%s fallback_to=%s result=retry",
 				taskLabel, codingTaskKind(task), fromRole, fromLayer, strings.TrimSpace(r.cfg.Model), fromRole, targetRole)
 			if onProgress != nil {
-				onProgress(fmt.Sprintf("T%d 编码模型暂时不可用，改用 %s 槽重试 1 次", displayIndex, targetRole))
+				onProgress(fmt.Sprintf("T%d %s 模型暂时不可用，改用 %s 槽重试 1 次", displayIndex, fromRole, targetRole))
 			}
 			fbResult, fbPanic := r.runTaskWithRecoverCfg(task, fbCfg, prevOutputs, onToken, turnProgress)
 			switch {
@@ -207,6 +214,27 @@ func (r *SubAgentTaskRunner) runTaskHandle(task *TaskItem, runID int, prevOutput
 				result = &CodingSubAgentResult{Status: TaskExecFailed, Error: fbPanic}
 			case fbResult != nil:
 				result = fbResult
+			}
+			result.FallbackAttempted = true
+			if result.Status != TaskExecPassed {
+				fbClass := result.ErrorClass
+				if fbClass == "" {
+					fbClass = llm.ClassifyLLMErrorText(result.Error)
+				}
+				result.FallbackErrorClass = fbClass
+				if result.ErrorClass == "" {
+					if fbClass != "" && fbClass != llm.LLMErrorUnknown {
+						result.ErrorClass = fbClass
+					} else {
+						result.ErrorClass = primaryErrClass
+					}
+				}
+			}
+			if strings.TrimSpace(result.RouteModel) == "" {
+				result.RouteModel = strings.TrimSpace(fbCfg.Model)
+			}
+			if strings.TrimSpace(result.EndpointHost) == "" {
+				result.EndpointHost = sanitizeEndpointHost(fbCfg.URL)
 			}
 			resultSummary = compactSubAgentReportSummary(result.Summary)
 			resultStatus, resultError = normalizeSubAgentResultStatus(result)
@@ -216,13 +244,16 @@ func (r *SubAgentTaskRunner) runTaskHandle(task *TaskItem, runID int, prevOutput
 			}
 			log.Printf("[coding-role] task=%s kind=%s role=%s layer=%s model=%s same_model=false fallback_from=%s fallback_to=%s result=%s",
 				taskLabel, codingTaskKind(task), targetRole, toLayer, strings.TrimSpace(fbCfg.Model), fromRole, targetRole, fbOutcome)
-			note := fmt.Sprintf("Fallback: coding slot failed transiently before touching the workspace; retried once on the %s slot.", targetRole)
+			note := fmt.Sprintf("Fallback: %s slot failed transiently before touching the workspace; retried once on the %s slot.", fromRole, targetRole)
 			if resultSummary != "" {
 				resultSummary = compactSubAgentReportSummary(note + "\n" + resultSummary)
 			} else {
 				resultSummary = note
 			}
 		}
+	}
+	if resultStatus == TaskExecFailed {
+		populateSubAgentProviderErrorMeta(result, r.cfg)
 	}
 	r.orchestrator.RecordTaskResultSummaryForRun(task, runID, resultSummary)
 	r.orchestrator.RecordTaskQualityForRun(task, runID, result.QualityStatus, result.QualitySummary)
@@ -743,11 +774,9 @@ func isSubAgentTransientProviderError(text string) bool {
 		strings.Contains(lower, "openai") ||
 		strings.Contains(lower, "bigmodel")
 	if isSubAgentRateLimitError(lower) ||
-		// Hub entitlement state can briefly lag credits/account changes. Keep
-		// this retryable only through the orchestrator's bounded retry budget;
-		// a permanently unentitled account will still fail with a clear cause.
-		strings.Contains(lower, "llm_model_forbidden") ||
-		strings.Contains(lower, "no active model service entitlement") ||
+		// Note: "no active model service entitlement" is explicitly classified
+		// as a permanent 403 in corelib/llm/forbidden_retry.go and must NOT be
+		// retried as a transient provider outage.
 		strings.Contains(lower, "http 500") ||
 		strings.Contains(lower, "http 502") ||
 		strings.Contains(lower, "http 503") ||

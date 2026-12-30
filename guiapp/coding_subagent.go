@@ -362,6 +362,17 @@ type CodingSubAgentResult struct {
 	RouteTask   string
 	RouteReason string
 
+	// Structured, sanitized provider-failure metadata (no credentials, request
+	// bodies, or sensitive headers). Reuses RouteModel for the model name.
+	ErrorClass         llm.LLMErrorClass
+	HTTPStatus         int
+	ErrorCode          string
+	EndpointHost       string
+	RetryAttempts      int
+	ElapsedMs          int64
+	FallbackAttempted  bool
+	FallbackErrorClass llm.LLMErrorClass
+
 	// HorizonOwned marks a LongHorizon inner episode. Knowledge write paths
 	// must treat this result as ineligible.
 	HorizonOwned bool

@@ -641,6 +641,12 @@ func TestMaybeClearDiagnosticsForNewDayOncePerLocalDay(t *testing.T) {
 	if diagnosticFileExists(base, "logs", "app.log") || diagnosticFileExists(base, "trajectories", "run.json") {
 		t.Fatal("first launch of the day left diagnostic files")
 	}
+	if !diagnosticFileExists(base, filepath.Join(diagnosticsArchiveDirName, "2026-11-19", "logs"), "app.log") {
+		t.Fatal("first launch of the day did not archive previous day log")
+	}
+	if !diagnosticFileExists(base, filepath.Join(diagnosticsArchiveDirName, "2026-11-19", "trajectories"), "run.json") {
+		t.Fatal("first launch of the day did not archive previous day trajectory")
+	}
 	if _, err := os.Stat(filepath.Join(base, "logs")); err != nil {
 		t.Fatal(err)
 	}

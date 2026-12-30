@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/codingruntime"
+	"github.com/RapidAI/CodeClaw/corelib/llm"
 	v2 "github.com/RapidAI/CodeClaw/corelib/workflow/v2"
 )
 
@@ -22,6 +23,7 @@ func TestCodingWorkbenchStepOutcome(t *testing.T) {
 		{name: "transient header timeout", res: &CodingSubAgentResult{Status: TaskExecFailed, Error: `LLM call failed: Post "https://api.example.test/v1/chat/completions": timeout awaiting response headers`}, wantStatus: v2.TaskSkipped, wantStep: codingStepSkipped},
 		{name: "transient 503", res: &CodingSubAgentResult{Status: TaskExecFailed, Error: `LLM call failed: HTTP 503: service unavailable`}, wantStatus: v2.TaskSkipped, wantStep: codingStepSkipped},
 		{name: "real step failure", res: &CodingSubAgentResult{Status: TaskExecFailed, Error: `go test failed: expected 200 got 500`}, wantStatus: v2.TaskFailed, wantStep: codingStepFailed},
+		{name: "permanent 403 entitlement", res: &CodingSubAgentResult{Status: TaskExecFailed, Error: `LLM call failed: HTTP 403: LLM_MODEL_FORBIDDEN no active model service entitlement`}, wantStatus: v2.TaskFailed, wantStep: codingStepFailed},
 		{name: "iteration budget", res: &CodingSubAgentResult{Status: TaskExecFailed, Error: `max iterations reached (156)`}, wantStatus: v2.TaskFailed, wantStep: codingStepPaused},
 		{name: "mutation stalled", res: &CodingSubAgentResult{Status: TaskExecFailed, Error: `mutation stalled: no workspace mutation in 88 iterations`}, wantStatus: v2.TaskFailed, wantStep: codingStepPaused},
 		{name: "scope approval", res: &CodingSubAgentResult{Status: TaskExecWaitingApproval, Error: "scope_approval_required: external path"}, wantStatus: v2.TaskSkipped, wantStep: mcpStatusNeedsConfirmation},
@@ -41,6 +43,33 @@ func TestCodingWorkbenchStepOutcome(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestCodingWorkbenchStepOutcomePreservesSanitizedProviderDetail(t *testing.T) {
+	res := &CodingSubAgentResult{
+		Status:       TaskExecFailed,
+		Error:        `LLM call failed: HTTP 429: llm_endpoint_user_rate_limited`,
+		ErrorClass:   llm.LLMErrorRateLimit,
+		HTTPStatus:   429,
+		ErrorCode:    "llm_endpoint_user_rate_limited",
+		EndpointHost: "codegen.qianxin-inc.cn",
+		RouteModel:   "vendor/deepseek-v4-flash",
+	}
+	status, stepStatus, stepSummary, resultErr := codingWorkbenchStepOutcome(res)
+	if status != v2.TaskSkipped || stepStatus != codingStepSkipped {
+		t.Fatalf("status=%s step=%s, want skipped/skipped", status, stepStatus)
+	}
+	if stepSummary != resultErr || !strings.Contains(resultErr, "继续") {
+		t.Fatalf("resultErr=%q stepSummary=%q, want matching resume note", resultErr, stepSummary)
+	}
+	if !strings.Contains(strings.ToLower(resultErr), "rate-limited") && !strings.Contains(resultErr, "限流") {
+		t.Fatalf("resultErr=%q missing rate-limit wording", resultErr)
+	}
+	for _, want := range []string{"HTTP 429", "code=llm_endpoint_user_rate_limited", "endpoint=codegen.qianxin-inc.cn", "model=vendor/deepseek-v4-flash"} {
+		if !strings.Contains(resultErr, want) {
+			t.Fatalf("resultErr=%q missing %q", resultErr, want)
+		}
 	}
 }
 
