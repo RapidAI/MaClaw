@@ -937,6 +937,7 @@ export function VirtualRepositoryWorkspace({ isZh, onBack, onOpenCodingTask }: {
     envVarInjectHint: tailText(lang, 'Injected into the coding agent environment when running on the bound machine (e.g. CMAKE_INSTALL_PREFIX).', '在绑定机器上启动编程任务时，自动作为环境变量注入 Agent 工具执行环境（如 CMAKE_INSTALL_PREFIX 等编译变量）。'),
     envVarEmpty: tailText(lang, 'No variable mappings configured yet. Bind build/install paths like CMAKE_INSTALL_PREFIX to a machine mapping.', '尚未配置变量映射。可将 CMAKE_INSTALL_PREFIX 等编译路径绑定到具体机器映射，开发时自动注入环境变量。'),
     envVarNameRequired: tailText(lang, 'Enter a valid variable name (letters, digits, underscore; cannot start with a digit).', '请填写合法变量名（仅支持字母、数字、下划线，且不能以数字开头）。'),
+    envVarInvalidName: tailText(lang, 'Variable name may only contain letters, digits, and underscores, and cannot start with a digit.', '变量名只能包含字母、数字和下划线，且不能以数字开头。'),
     envVarValueRequired: tailText(lang, 'Enter the actual path on the target machine.', '请填写目标机器上的实际路径。'),
     envVarMappingRequired: tailText(lang, 'Select a machine mapping first.', '请先选择一个机器映射。'),
     envVarDeleteConfirm: tailText(lang, 'Remove variable mapping “{name}” from “{mapping}”?', '确认从「{mapping}」移除变量映射“{name}”？'),
