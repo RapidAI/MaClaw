@@ -327,6 +327,13 @@ func (s *Service) applyScopeLifecycle(ctx context.Context, env cb.BusEnvelope, n
 	if !spec.UpdatesScope || strings.TrimSpace(env.ScopeID) == "" {
 		return
 	}
+	if env.Topic == cb.TopicCollab {
+		existing, _ := s.store.ListScopeMembers(ctx, env.ScopeID)
+		if sc, members, ok := cb.ApplyCollabScopeLifecycle(env, existing, now); ok {
+			_ = s.UpsertScope(ctx, sc, members)
+		}
+		return
+	}
 	stamp := now.UTC().Format(time.RFC3339Nano)
 	switch spec.ScopeReq {
 	case cb.ScopeCreate:

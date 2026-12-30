@@ -410,6 +410,112 @@ func (s *Store) UpsertRemoteBot(ctx context.Context, b RemoteCollabBot, now time
 	return err
 }
 
+// ListScopeMembers returns scope members (filtered by scopeID if non-empty).
+func (s *Store) ListScopeMembers(ctx context.Context, scopeID string) ([]cb.ScopeMember, error) {
+	var rows *sql.Rows
+	var err error
+	if strings.TrimSpace(scopeID) != "" {
+		rows, err = s.readDB.QueryContext(ctx, `SELECT scope_id, hub_id, user_id, bot_id, role, permissions, status, updated_at FROM hub_bus_scope_members WHERE scope_id=?`, strings.TrimSpace(scopeID))
+	} else {
+		rows, err = s.readDB.QueryContext(ctx, `SELECT scope_id, hub_id, user_id, bot_id, role, permissions, status, updated_at FROM hub_bus_scope_members`)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []cb.ScopeMember
+	for rows.Next() {
+		var m cb.ScopeMember
+		if err := rows.Scan(&m.ScopeID, &m.HubID, &m.UserID, &m.BotID, &m.Role, &m.Permissions, &m.Status, &m.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+// ListRemoteBots returns mirrored remote collab bots (filtered by collabID if non-empty).
+func (s *Store) ListRemoteBots(ctx context.Context, collabID string) ([]RemoteCollabBot, error) {
+	var rows *sql.Rows
+	var err error
+	if strings.TrimSpace(collabID) != "" {
+		rows, err = s.readDB.QueryContext(ctx, `SELECT collab_id, hub_id, bot_id, name, alias, color, shape, owner_user_id, owner_contact, status, updated_at FROM collab_remote_bots WHERE collab_id=?`, strings.TrimSpace(collabID))
+	} else {
+		rows, err = s.readDB.QueryContext(ctx, `SELECT collab_id, hub_id, bot_id, name, alias, color, shape, owner_user_id, owner_contact, status, updated_at FROM collab_remote_bots`)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []RemoteCollabBot
+	for rows.Next() {
+		var b RemoteCollabBot
+		if err := rows.Scan(&b.CollabID, &b.HubID, &b.BotID, &b.Name, &b.Alias, &b.Color, &b.Shape, &b.OwnerUserID, &b.OwnerContact, &b.Status, &b.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
+// SyncRemoteBots replaces the mirrored shared bot set for (collabID, hubID),
+// removing any bot no longer present in bots when prune is true.
+func (s *Store) SyncRemoteBots(ctx context.Context, collabID, hubID string, bots []RemoteCollabBot, prune bool, now time.Time) error {
+	collabID = strings.TrimSpace(collabID)
+	hubID = strings.TrimSpace(hubID)
+	if collabID == "" || hubID == "" {
+		return nil
+	}
+	stamp := now.UTC().Format(time.RFC3339Nano)
+	tx, err := s.writeDB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	keep := make(map[string]bool, len(bots))
+	for _, b := range bots {
+		if strings.TrimSpace(b.BotID) == "" {
+			continue
+		}
+		if b.UpdatedAt == "" {
+			b.UpdatedAt = stamp
+		}
+		if b.Status == "" {
+			b.Status = "online"
+		}
+		keep[strings.TrimSpace(b.BotID)] = true
+		if _, err := tx.ExecContext(ctx, `INSERT INTO collab_remote_bots
+			(collab_id, hub_id, bot_id, name, alias, color, shape, owner_user_id, owner_contact, status, updated_at)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?)
+			ON CONFLICT(collab_id, hub_id, bot_id) DO UPDATE SET
+				name=excluded.name, alias=excluded.alias, color=excluded.color, shape=excluded.shape,
+				owner_user_id=excluded.owner_user_id, owner_contact=excluded.owner_contact, status=excluded.status, updated_at=excluded.updated_at`,
+			collabID, hubID, strings.TrimSpace(b.BotID), b.Name, b.Alias, b.Color, b.Shape, b.OwnerUserID, b.OwnerContact, b.Status, b.UpdatedAt); err != nil {
+			return err
+		}
+	}
+	if prune {
+		rows, err := tx.QueryContext(ctx, `SELECT bot_id FROM collab_remote_bots WHERE collab_id=? AND hub_id=?`, collabID, hubID)
+		if err != nil {
+			return err
+		}
+		var stale []string
+		for rows.Next() {
+			var bid string
+			if serr := rows.Scan(&bid); serr == nil && !keep[strings.TrimSpace(bid)] {
+				stale = append(stale, bid)
+			}
+		}
+		_ = rows.Close()
+		for _, bid := range stale {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM collab_remote_bots WHERE collab_id=? AND hub_id=? AND bot_id=?`, collabID, hubID, bid); err != nil {
+				return err
+			}
+		}
+	}
+	return tx.Commit()
+}
+
 // GetRemoteBot retrieves a remote collab bot shadow record.
 func (s *Store) GetRemoteBot(ctx context.Context, collabID, hubID, botID string) (RemoteCollabBot, bool, error) {
 	var b RemoteCollabBot

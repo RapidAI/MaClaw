@@ -288,7 +288,9 @@ func (e *PolicyEngine) Check(env BusEnvelope, now time.Time) AuthzDecision {
 		if !toOK {
 			return AuthzDecision{Allowed: false, ErrorCode: ErrCodeScopeDenied, Reason: "recipient is not active scope member"}
 		}
-		_ = toMember
+		if spec.TargetPermission != "" && !toMember.HasPermission(spec.TargetPermission) {
+			return AuthzDecision{Allowed: false, ErrorCode: ErrCodeAuthzDenied, Reason: "recipient missing permission " + spec.TargetPermission}
+		}
 		authz.GrantRole = fromMember.Role
 		authz.Permissions = splitPerms(fromMember.Permissions)
 		return AuthzDecision{Allowed: true, AuthzCtx: authz}
@@ -327,6 +329,9 @@ func findActiveMember(members []ScopeMember, addr BusAddress, selfHubID string) 
 	if wantHub == "" {
 		wantHub = selfHubID
 	}
+	wantBot := strings.TrimSpace(addr.BotID)
+	var wildcard ScopeMember
+	hasWildcard := false
 	for _, m := range members {
 		if m.Status != MemberActive {
 			continue
@@ -341,13 +346,24 @@ func findActiveMember(members []ScopeMember, addr BusAddress, selfHubID string) 
 		if m.UserID != "" && m.UserID != addr.UserID {
 			continue
 		}
-		if m.BotID != "" && addr.BotID != "" && m.BotID != addr.BotID {
+		mBot := strings.TrimSpace(m.BotID)
+		if wantBot != "" {
+			// Exact BotID match always wins over a user-level wildcard row.
+			if mBot == wantBot {
+				return m, true
+			}
+			if mBot == "" && !hasWildcard {
+				wildcard = m
+				hasWildcard = true
+			}
 			continue
 		}
-		if m.BotID != "" && addr.BotID == "" {
-			continue
+		if mBot == "" {
+			return m, true
 		}
-		return m, true
+	}
+	if hasWildcard {
+		return wildcard, true
 	}
 	return ScopeMember{}, false
 }
@@ -369,11 +385,11 @@ func DefaultAuthzSpecs() map[string]AuthzSpec {
 		KindCollabInvite:        {ScopeReq: ScopeCreate, RequireHubPolicy: true, UpdatesScope: true},
 		KindCollabInviteRespond: {ScopeReq: ScopePendingInvitee, RequireHubPolicy: true, UpdatesScope: true},
 		KindCollabRevoke:        {ScopeReq: ScopeRevoke, RequireHubPolicy: true, UpdatesScope: true},
-		KindCollabMessage:       {ScopeReq: ScopeAcceptedMember, RequireHubPolicy: true, RequiredPermission: "send"},
-		KindCollabDelegate:      {ScopeReq: ScopeAcceptedMember, RequireHubPolicy: true, RequiredPermission: "delegate"},
-		KindCollabReport:        {ScopeReq: ScopeAcceptedMember, RequireHubPolicy: true, RequiredPermission: "send"},
-		KindCollabRoomSay:       {ScopeReq: ScopeAcceptedMember, RequireHubPolicy: true, RequiredPermission: "send"},
-		KindCollabBotUpdated:    {ScopeReq: ScopeAcceptedMember, RequireHubPolicy: true, RequiredPermission: "send"},
+		KindCollabMessage:       {ScopeReq: ScopeAcceptedMember, RequireHubPolicy: true, RequiredPermission: "send", TargetPermission: "send"},
+		KindCollabDelegate:      {ScopeReq: ScopeAcceptedMember, RequireHubPolicy: true, RequiredPermission: "delegate", TargetPermission: "delegate_target"},
+		KindCollabReport:        {ScopeReq: ScopeAcceptedMember, RequireHubPolicy: true, RequiredPermission: "send", TargetPermission: "send"},
+		KindCollabRoomSay:       {ScopeReq: ScopeAcceptedMember, RequireHubPolicy: true, RequiredPermission: "send", TargetPermission: "send"},
+		KindCollabBotUpdated:    {ScopeReq: ScopeAcceptedMember, RequireHubPolicy: true, RequiredPermission: "manage", TargetPermission: "manage", UpdatesScope: true},
 
 		// DocGroup
 		KindDocGroupInvite:       {ScopeReq: ScopeCreate, RequireHubPolicy: true, UpdatesScope: true},

@@ -422,6 +422,13 @@ func (b *LocalBus) applyScopeLifecycleLocal(ctx context.Context, env cb.BusEnvel
 		return
 	}
 	now := b.now()
+	if env.Topic == cb.TopicCollab {
+		existing, _ := b.store.ListScopeMembers(ctx, env.ScopeID)
+		if sc, members, ok := cb.ApplyCollabScopeLifecycle(env, existing, now); ok {
+			_ = b.UpsertScope(ctx, sc, members)
+		}
+		return
+	}
 	stamp := now.UTC().Format(time.RFC3339Nano)
 	switch spec.ScopeReq {
 	case cb.ScopeCreate:

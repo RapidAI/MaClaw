@@ -99,7 +99,33 @@ func CommonSchemaStatements(queueTable string) []string {
 			bot_color TEXT NOT NULL DEFAULT '',
 			bot_shape TEXT NOT NULL DEFAULT '',
 			decision TEXT NOT NULL DEFAULT '',
-			shared_bot_id TEXT NOT NULL DEFAULT ''
+			shared_bot_id TEXT NOT NULL DEFAULT '',
+			permissions TEXT NOT NULL DEFAULT '',
+			topic TEXT NOT NULL DEFAULT '',
+			expects_reply INTEGER NOT NULL DEFAULT 0,
+			hop INTEGER NOT NULL DEFAULT 0,
+			room_id TEXT NOT NULL DEFAULT '',
+			room_name TEXT NOT NULL DEFAULT ''
+		)`,
+		`CREATE TABLE IF NOT EXISTS hub_bus_collab_bots (
+			envelope_id TEXT NOT NULL,
+			bot_id TEXT NOT NULL,
+			bot_name TEXT NOT NULL DEFAULT '',
+			bot_color TEXT NOT NULL DEFAULT '',
+			bot_shape TEXT NOT NULL DEFAULT '',
+			capabilities TEXT NOT NULL DEFAULT '',
+			status TEXT NOT NULL DEFAULT '',
+			PRIMARY KEY (envelope_id, bot_id)
+		)`,
+		`CREATE TABLE IF NOT EXISTS hub_bus_collab_files (
+			envelope_id TEXT NOT NULL,
+			grant_id TEXT NOT NULL,
+			file_name TEXT NOT NULL DEFAULT '',
+			mime TEXT NOT NULL DEFAULT '',
+			size_bytes INTEGER NOT NULL DEFAULT 0,
+			sha256 TEXT NOT NULL DEFAULT '',
+			expires_at TEXT NOT NULL DEFAULT '',
+			PRIMARY KEY (envelope_id, grant_id)
 		)`,
 		`CREATE TABLE IF NOT EXISTS hub_bus_doc_group_events (
 			envelope_id TEXT PRIMARY KEY,
@@ -267,6 +293,19 @@ func RunMigrations(ctx context.Context, db *sql.DB, stmts []string) error {
 	if err := ensureTableColumn(ctx, db, "hub_bus_agent_share_events", "direct_url", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
+	// Idempotent column backfills for hub_bus_collab_msgs v5 collaboration fields.
+	for _, col := range []struct{ name, decl string }{
+		{"permissions", "TEXT NOT NULL DEFAULT ''"},
+		{"topic", "TEXT NOT NULL DEFAULT ''"},
+		{"expects_reply", "INTEGER NOT NULL DEFAULT 0"},
+		{"hop", "INTEGER NOT NULL DEFAULT 0"},
+		{"room_id", "TEXT NOT NULL DEFAULT ''"},
+		{"room_name", "TEXT NOT NULL DEFAULT ''"},
+	} {
+		if err := ensureTableColumn(ctx, db, "hub_bus_collab_msgs", col.name, col.decl); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -312,11 +351,39 @@ func WriteEnvelopePayloadTx(ctx context.Context, tx *sql.Tx, env BusEnvelope) er
 	}
 	switch p := env.Payload.(type) {
 	case CollabMsgPayload:
-		_, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO hub_bus_collab_msgs
-			(envelope_id, collab_action, text, order_text, state, parent_id, root_id, from_label, bot_name, bot_color, bot_shape, decision, shared_bot_id)
-			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-			env.EnvelopeID, p.CollabAction, p.Text, p.OrderText, p.State, p.ParentID, p.RootID, p.FromLabel, p.BotName, p.BotColor, p.BotShape, p.Decision, p.SharedBotID)
-		return err
+		expects := 0
+		if p.ExpectsReply {
+			expects = 1
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO hub_bus_collab_msgs
+			(envelope_id, collab_action, text, order_text, state, parent_id, root_id, from_label, bot_name, bot_color, bot_shape, decision, shared_bot_id, permissions, topic, expects_reply, hop, room_id, room_name)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			env.EnvelopeID, p.CollabAction, p.Text, p.OrderText, p.State, p.ParentID, p.RootID, p.FromLabel, p.BotName, p.BotColor, p.BotShape, p.Decision, p.SharedBotID, p.Permissions, p.Topic, expects, p.Hop, p.RoomID, p.RoomName); err != nil {
+			return err
+		}
+		for _, b := range p.SharedBots {
+			if strings.TrimSpace(b.BotID) == "" {
+				continue
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO hub_bus_collab_bots
+				(envelope_id, bot_id, bot_name, bot_color, bot_shape, capabilities, status)
+				VALUES (?,?,?,?,?,?,?)`,
+				env.EnvelopeID, b.BotID, b.Name, b.Color, b.Shape, b.Capabilities, b.Status); err != nil {
+				return err
+			}
+		}
+		for _, f := range p.Files {
+			if strings.TrimSpace(f.GrantID) == "" {
+				continue
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO hub_bus_collab_files
+				(envelope_id, grant_id, file_name, mime, size_bytes, sha256, expires_at)
+				VALUES (?,?,?,?,?,?,?)`,
+				env.EnvelopeID, f.GrantID, f.FileName, f.Mime, f.SizeBytes, f.SHA256, f.ExpiresAt); err != nil {
+				return err
+			}
+		}
+		return nil
 	case DocGroupEventPayload:
 		muted := 0
 		if p.Muted {
@@ -419,13 +486,36 @@ func ReadEnvelopePayload(ctx context.Context, db *sql.DB, envelopeID string, top
 	switch topic {
 	case TopicCollab:
 		var p CollabMsgPayload
-		err := db.QueryRowContext(ctx, `SELECT collab_action, text, order_text, state, parent_id, root_id, from_label, bot_name, bot_color, bot_shape, decision, shared_bot_id
+		var expects int
+		err := db.QueryRowContext(ctx, `SELECT collab_action, text, order_text, state, parent_id, root_id, from_label, bot_name, bot_color, bot_shape, decision, shared_bot_id, permissions, topic, expects_reply, hop, room_id, room_name
 			FROM hub_bus_collab_msgs WHERE envelope_id=?`, envelopeID).
-			Scan(&p.CollabAction, &p.Text, &p.OrderText, &p.State, &p.ParentID, &p.RootID, &p.FromLabel, &p.BotName, &p.BotColor, &p.BotShape, &p.Decision, &p.SharedBotID)
+			Scan(&p.CollabAction, &p.Text, &p.OrderText, &p.State, &p.ParentID, &p.RootID, &p.FromLabel, &p.BotName, &p.BotColor, &p.BotShape, &p.Decision, &p.SharedBotID, &p.Permissions, &p.Topic, &expects, &p.Hop, &p.RoomID, &p.RoomName)
 		if err == sql.ErrNoRows {
 			return nil, nil
 		}
-		return p, err
+		if err != nil {
+			return nil, err
+		}
+		p.ExpectsReply = expects != 0
+		if rows, rerr := db.QueryContext(ctx, `SELECT bot_id, bot_name, bot_color, bot_shape, capabilities, status FROM hub_bus_collab_bots WHERE envelope_id=?`, envelopeID); rerr == nil {
+			for rows.Next() {
+				var b CollabBotMeta
+				if serr := rows.Scan(&b.BotID, &b.Name, &b.Color, &b.Shape, &b.Capabilities, &b.Status); serr == nil {
+					p.SharedBots = append(p.SharedBots, b)
+				}
+			}
+			_ = rows.Close()
+		}
+		if rows, rerr := db.QueryContext(ctx, `SELECT grant_id, file_name, mime, size_bytes, sha256, expires_at FROM hub_bus_collab_files WHERE envelope_id=?`, envelopeID); rerr == nil {
+			for rows.Next() {
+				var f CollabFileRef
+				if serr := rows.Scan(&f.GrantID, &f.FileName, &f.Mime, &f.SizeBytes, &f.SHA256, &f.ExpiresAt); serr == nil {
+					p.Files = append(p.Files, f)
+				}
+			}
+			_ = rows.Close()
+		}
+		return p, nil
 	case TopicDocGroup:
 		var p DocGroupEventPayload
 		var muted int

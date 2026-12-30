@@ -70,19 +70,38 @@ type CollabHandler interface {
 func NewCollabExecutor(store *Store, h CollabHandler) cb.Executor {
 	return NewFuncExecutor(cb.TopicCollab, func(ctx context.Context, authz cb.AuthzContext, env cb.BusEnvelope) (cb.BusResponse, error) {
 		payload, _ := env.Payload.(cb.CollabMsgPayload)
-		if store != nil && (env.Kind == cb.KindCollabInviteRespond || env.Kind == cb.KindCollabBotUpdated) && strings.TrimSpace(payload.SharedBotID) != "" {
-			_ = store.UpsertRemoteBot(ctx, RemoteCollabBot{
-				CollabID:     env.ScopeID,
-				HubID:        authz.VerifiedActor.HubID,
-				BotID:        payload.SharedBotID,
-				Name:         payload.BotName,
-				Alias:        payload.FromLabel,
-				Color:        payload.BotColor,
-				Shape:        payload.BotShape,
-				OwnerUserID:  authz.VerifiedActor.UserID,
-				OwnerContact: payload.FromLabel,
-				Status:       payload.State,
-			}, env.CreatedAt)
+		if store != nil && (env.Kind == cb.KindCollabInviteRespond || env.Kind == cb.KindCollabBotUpdated) {
+			metas := payload.EffectiveSharedBots()
+			if len(metas) > 0 {
+				bots := make([]RemoteCollabBot, 0, len(metas))
+				for _, m := range metas {
+					if strings.TrimSpace(m.BotID) == "" {
+						continue
+					}
+					bots = append(bots, RemoteCollabBot{
+						CollabID:     env.ScopeID,
+						HubID:        authz.VerifiedActor.HubID,
+						BotID:        m.BotID,
+						Name:         m.Name,
+						Alias:        payload.FromLabel,
+						Color:        m.Color,
+						Shape:        m.Shape,
+						OwnerUserID:  authz.VerifiedActor.UserID,
+						OwnerContact: payload.FromLabel,
+						Status:       m.Status,
+					})
+				}
+				prune := env.Kind == cb.KindCollabInviteRespond || env.Kind == cb.KindCollabBotUpdated
+				_ = store.SyncRemoteBots(ctx, env.ScopeID, authz.VerifiedActor.HubID, bots, prune, env.CreatedAt)
+			} else if env.Kind == cb.KindCollabInviteRespond {
+				d := strings.ToLower(strings.TrimSpace(payload.Decision))
+				if d == "reject" || d == "rejected" || d == "ignore" || d == "ignored" {
+					_ = store.SyncRemoteBots(ctx, env.ScopeID, authz.VerifiedActor.HubID, nil, true, env.CreatedAt)
+				}
+			}
+		}
+		if store != nil && env.Kind == cb.KindCollabRevoke {
+			_ = store.SyncRemoteBots(ctx, env.ScopeID, authz.VerifiedActor.HubID, nil, true, env.CreatedAt)
 		}
 		if h == nil {
 			return cb.BusResponse{OK: true}, nil

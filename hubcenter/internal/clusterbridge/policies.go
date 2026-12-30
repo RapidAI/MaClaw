@@ -182,6 +182,8 @@ func HubCenterMainDBPolicies() []cdc.TableSyncPolicy {
 			SyncKeyCols: []string{"envelope_id"},
 		},
 		gLWW("hub_bus_collab_msgs", "envelope_id"),
+		gLWW("hub_bus_collab_bots", "envelope_id", "bot_id"),
+		gLWW("hub_bus_collab_files", "envelope_id", "grant_id"),
 		gLWW("hub_bus_doc_group_events", "envelope_id"),
 		gLWW("hub_bus_rc_events", "envelope_id"),
 		gLWW("hub_bus_agent_share_events", "envelope_id"),

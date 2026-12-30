@@ -77,20 +77,72 @@ type Payload interface {
 	PayloadTopic() Topic
 }
 
+// CollabBotMeta describes one shared Bot entry in a multi-Bot collaboration payload.
+type CollabBotMeta struct {
+	BotID        string `json:"bot_id"`
+	Name         string `json:"name,omitempty"`
+	Color        string `json:"color,omitempty"`
+	Shape        string `json:"shape,omitempty"`
+	Capabilities string `json:"capabilities,omitempty"`
+	Status       string `json:"status,omitempty"`
+}
+
+// CollabFileRef references a cross-Hub file grant carried by a collaboration message.
+type CollabFileRef struct {
+	GrantID   string `json:"grant_id"`
+	FileName  string `json:"file_name,omitempty"`
+	Mime      string `json:"mime,omitempty"`
+	SizeBytes int64  `json:"size_bytes,omitempty"`
+	SHA256    string `json:"sha256,omitempty"`
+	ExpiresAt string `json:"expires_at,omitempty"`
+}
+
 // CollabMsgPayload carries Bot collaboration lifecycle and message fields.
 type CollabMsgPayload struct {
-	CollabAction string `json:"collab_action,omitempty"`
-	Text         string `json:"text,omitempty"`
-	OrderText    string `json:"order_text,omitempty"`
-	State        string `json:"state,omitempty"`
-	ParentID     string `json:"parent_id,omitempty"`
-	RootID       string `json:"root_id,omitempty"`
-	FromLabel    string `json:"from_label,omitempty"`
-	BotName      string `json:"bot_name,omitempty"`
-	BotColor     string `json:"bot_color,omitempty"`
-	BotShape     string `json:"bot_shape,omitempty"`
-	Decision     string `json:"decision,omitempty"`
-	SharedBotID  string `json:"shared_bot_id,omitempty"`
+	CollabAction string          `json:"collab_action,omitempty"`
+	Text         string          `json:"text,omitempty"`
+	OrderText    string          `json:"order_text,omitempty"`
+	State        string          `json:"state,omitempty"`
+	ParentID     string          `json:"parent_id,omitempty"`
+	RootID       string          `json:"root_id,omitempty"`
+	FromLabel    string          `json:"from_label,omitempty"`
+	BotName      string          `json:"bot_name,omitempty"`
+	BotColor     string          `json:"bot_color,omitempty"`
+	BotShape     string          `json:"bot_shape,omitempty"`
+	Decision     string          `json:"decision,omitempty"`
+	SharedBotID  string          `json:"shared_bot_id,omitempty"`
+	Permissions  string          `json:"permissions,omitempty"` // comma-separated: "send" or "send,delegate"
+	Topic        string          `json:"topic,omitempty"`       // done | blocked | progress | question | artifact | info | reply
+	ExpectsReply bool            `json:"expects_reply,omitempty"`
+	Hop          int             `json:"hop,omitempty"`
+	RoomID       string          `json:"room_id,omitempty"`
+	RoomName     string          `json:"room_name,omitempty"`
+	SharedBots   []CollabBotMeta `json:"shared_bots,omitempty"`
+	Files        []CollabFileRef `json:"files,omitempty"`
+}
+
+// EffectiveSharedBots returns SharedBots if populated, falling back to the legacy
+// single-bot fields for backward compatibility.
+func (p CollabMsgPayload) EffectiveSharedBots() []CollabBotMeta {
+	if len(p.SharedBots) > 0 {
+		out := make([]CollabBotMeta, 0, len(p.SharedBots))
+		for _, b := range p.SharedBots {
+			if b.BotID != "" {
+				out = append(out, b)
+			}
+		}
+		return out
+	}
+	if p.SharedBotID != "" {
+		return []CollabBotMeta{{
+			BotID:  p.SharedBotID,
+			Name:   p.BotName,
+			Color:  p.BotColor,
+			Shape:  p.BotShape,
+			Status: p.State,
+		}}
+	}
+	return nil
 }
 
 func (CollabMsgPayload) PayloadTopic() Topic { return TopicCollab }

@@ -189,6 +189,7 @@ type AuthzSpec struct {
 	AllowedFromRoles   []string
 	AllowedToRoles     []string
 	RequiredPermission string
+	TargetPermission   string
 	UpdatesScope       bool
 }
 

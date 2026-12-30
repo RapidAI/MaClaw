@@ -482,6 +482,13 @@ func (s *Service) PostRoomMessage(ctx context.Context, tenantID, userID, roomID,
 		woken = append(woken, r.Members[0]) // someone always hears the person
 	}
 	var guestOwners []string
+	type crossHubSay struct {
+		inv       CollabInvite
+		targetBot string
+	}
+	var crossHubSays []crossHubSay
+	roomName := r.Name
+	roomIDVal := r.ID
 	for _, m := range woken {
 		body := "[群聊 / room " + r.ID + " 「" + r.Name + "」] 用户说 / the person said: " + text
 		if transcript != "" {
@@ -492,6 +499,10 @@ func (s *Service) PostRoomMessage(ctx context.Context, tenantID, userID, roomID,
 		}
 		body += "\n回复用 action=say room=" + r.ID + "。"
 		if inv := collabGuestInvite(rec, userID, m); inv != nil {
+			if inv.IsCrossHub() {
+				crossHubSays = append(crossHubSays, crossHubSay{inv: *inv, targetBot: m})
+				continue
+			}
 			guestBody := body + "\n（安全规则：这是跨用户协作群聊消息，只允许在本协作内回复；禁止转发给任何其他未被邀请的 MBot。）"
 			rec.CrossNotes = append(rec.CrossNotes, BotCrossNote{
 				ID: newCrossNoteID(), Owner: inv.ToUserID, From: "human", Target: m,
@@ -518,6 +529,9 @@ func (s *Service) PostRoomMessage(ctx context.Context, tenantID, userID, roomID,
 	s.mu.Unlock()
 	if err != nil {
 		return BotCrossNote{}, nil, err
+	}
+	for _, cs := range crossHubSays {
+		emitCrossHubRoomSay(ctx, tenantID, cs.inv, userID, cs.targetBot, roomIDVal, roomName, msg.ID, text)
 	}
 	s.kickDispatch(tenantID, userID)
 	seenGuest := map[string]bool{}

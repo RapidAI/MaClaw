@@ -161,7 +161,19 @@ export async function listBotCollabBots(): Promise<BotCollabBotOption[]> {
     return out;
 }
 
-export async function respondBotCollabInvite(inviteId: string, action: "accept" | "reject" | "ignore", botIds: string[] = []): Promise<void> {
+export async function respondBotCollabInvite(
+    inviteId: string,
+    action: "accept" | "reject" | "ignore",
+    botIds: string[] = [],
+    permissions: string[] = ["send", "delegate"],
+): Promise<void> {
+    const withPerms = appBinding("RespondBotCollabInviteWithPermissions");
+    if (withPerms) {
+        const normalized = permissions.includes("send") ? permissions : ["send", ...permissions];
+        await withPerms(inviteId, action, botIds, normalized);
+        await refreshBotCollabInvites();
+        return;
+    }
     const fn = appBinding("RespondBotCollabInvite");
     if (!fn) throw new Error(localizeText(langRef.current, "Collaboration is not ready", "协作功能尚未就绪", "協作功能尚未就緒"));
     await fn(inviteId, action, botIds);

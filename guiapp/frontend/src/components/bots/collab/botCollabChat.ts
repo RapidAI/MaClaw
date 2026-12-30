@@ -11,6 +11,8 @@ export type BotCollabThread = {
     title: string;
     color?: string;
     shape?: string;
+    crossHub?: boolean;
+    permissions?: string[];
     lastMessage: string;
     lastActivityAt: string;
 };
@@ -100,6 +102,10 @@ function readThread(raw: unknown): BotCollabThread | null {
         title: textOf(row.title ?? row.Title) || botId,
         color: textOf(row.color ?? row.Color) || undefined,
         shape: textOf(row.shape ?? row.Shape) || undefined,
+        crossHub: Boolean(row.cross_hub ?? row.CrossHub),
+        permissions: Array.isArray(row.permissions ?? row.Permissions)
+            ? ((row.permissions ?? row.Permissions) as unknown[]).map((p: unknown) => String(p).trim()).filter(Boolean)
+            : undefined,
         lastMessage: textOf(row.last_message ?? row.LastMessage),
         lastActivityAt: textOf(row.last_activity_at ?? row.LastActivityAt),
     };
@@ -277,4 +283,12 @@ export function groupBotCollabThreads(threads: BotCollabThread[]): BotCollabThre
         group.threads.push(thread);
     }
     return groups;
+}
+
+/** Updates collaboration permissions after acceptance ("send" is always included). */
+export async function updateBotCollabPermissions(inviteId: string, permissions: string[]): Promise<void> {
+    const fn = appBinding("UpdateBotCollabPermissions");
+    if (!fn) return;
+    const normalized = permissions.includes("send") ? permissions : ["send", ...permissions];
+    await fn(inviteId, normalized);
 }

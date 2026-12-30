@@ -114,6 +114,7 @@ export const NotificationDetail: React.FC<NotificationDetailProps> = React.memo(
   const [collabPickerOpen, setCollabPickerOpen] = useState(false);
   const [collabBots, setCollabBots] = useState<BotCollabBotOption[]>([]);
   const [collabPicked, setCollabPicked] = useState<Record<string, boolean>>({});
+  const [collabAllowDelegate, setCollabAllowDelegate] = useState(true);
   const [collabBusy, setCollabBusy] = useState(false);
   const [collabError, setCollabError] = useState("");
   const [collabDecided, setCollabDecided] = useState("");
@@ -121,16 +122,17 @@ export const NotificationDetail: React.FC<NotificationDetailProps> = React.memo(
     setCollabPickerOpen(false);
     setCollabBots([]);
     setCollabPicked({});
+    setCollabAllowDelegate(true);
     setCollabBusy(false);
     setCollabError("");
     setCollabDecided("");
   }, [notification.id]);
-  const decideBotCollab = async (action: "accept" | "reject" | "ignore", botIds: string[] = []) => {
+  const decideBotCollab = async (action: "accept" | "reject" | "ignore", botIds: string[] = [], permissions: string[] = ["send", "delegate"]) => {
     if (!botCollabInviteId || collabBusy) return;
     setCollabBusy(true);
     setCollabError("");
     try {
-      await respondBotCollabInvite(botCollabInviteId, action, botIds);
+      await respondBotCollabInvite(botCollabInviteId, action, botIds, permissions);
       setCollabDecided(action);
       setCollabPickerOpen(false);
     } catch (err) {
@@ -144,6 +146,7 @@ export const NotificationDetail: React.FC<NotificationDetailProps> = React.memo(
     setCollabBusy(true);
     setCollabError("");
     setCollabPicked({});
+    setCollabAllowDelegate(true);
     try {
       const bots = await listBotCollabBots();
       if (!bots.length) {
@@ -164,7 +167,8 @@ export const NotificationDetail: React.FC<NotificationDetailProps> = React.memo(
       setCollabError(localizeText(lang, "Choose at least one MBot", "请至少选择一个参与协作的 MBot", "請至少選擇一個參與協作的 MBot"));
       return;
     }
-    void decideBotCollab("accept", ids);
+    const permissions = collabAllowDelegate ? ["send", "delegate"] : ["send"];
+    void decideBotCollab("accept", ids, permissions);
   };
 
   const formattedDate = formatDate(notification.created_at, lang);
@@ -429,6 +433,38 @@ export const NotificationDetail: React.FC<NotificationDetailProps> = React.memo(
                         <span>{bot.name}</span>
                       </label>
                     ))}
+                  </div>
+                  <p className="ndet-invite-note">
+                    {localizeText(lang, "Collaboration permissions (at least one required):", "协作权限（至少选一项，会话为必选）：", "協作權限（至少選一項，會話為必選）：")}
+                  </p>
+                  <div className="ndet-collab-bot-list" data-testid="notification-bot-collab-perms">
+                    <label className="ndet-collab-bot-row">
+                      <input
+                        type="checkbox"
+                        data-testid="notification-bot-collab-perm-all"
+                        checked={collabAllowDelegate}
+                        onChange={(event) => setCollabAllowDelegate(event.target.checked)}
+                      />
+                      <span>{localizeText(lang, "Select all", "全选", "全選")}</span>
+                    </label>
+                    <label className="ndet-collab-bot-row">
+                      <input
+                        type="checkbox"
+                        data-testid="notification-bot-collab-perm-send"
+                        checked
+                        disabled
+                      />
+                      <span>{localizeText(lang, "Messaging (required)", "会话 / 消息（必选）", "會話 / 訊息（必選）")}</span>
+                    </label>
+                    <label className="ndet-collab-bot-row">
+                      <input
+                        type="checkbox"
+                        data-testid="notification-bot-collab-perm-delegate"
+                        checked={collabAllowDelegate}
+                        onChange={(event) => setCollabAllowDelegate(event.target.checked)}
+                      />
+                      <span>{localizeText(lang, "Delegate actions (optional, default on)", "代理 / 委派动作（可选，默认勾选）", "代理 / 委派動作（可選，預設勾選）")}</span>
+                    </label>
                   </div>
                   <div className="ndet-invite-actions">
                     <button

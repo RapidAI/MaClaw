@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	cb "github.com/RapidAI/CodeClaw/corelib/hubbus"
 	"github.com/RapidAI/CodeClaw/hub/internal/auth"
 	"github.com/RapidAI/CodeClaw/hub/internal/botmgmt"
 )
@@ -158,10 +159,16 @@ func BotCollabHandler(svc *botmgmt.Service, ident botAuthenticator, idSvc *auth.
 
 		if r.Method == http.MethodPost && strings.HasSuffix(path, "/invites") {
 			var in struct {
-				Contact string `json:"contact"`
+				Contact     string   `json:"contact"`
+				Permissions []string `json:"permissions"`
 			}
 			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&in); err != nil {
 				writeError(w, http.StatusBadRequest, "INVALID_BOT_COLLAB", "invalid collaboration invitation")
+				return
+			}
+			normPerms, permsOK := botmgmt.NormalizeCollabPermissionsSlice(in.Permissions)
+			if !permsOK {
+				writeError(w, http.StatusBadRequest, "INVALID_BOT_COLLAB", "协作权限必须包含会话（send），且仅支持 send / delegate")
 				return
 			}
 			contact := strings.TrimSpace(in.Contact)
@@ -179,7 +186,7 @@ func BotCollabHandler(svc *botmgmt.Service, ident botAuthenticator, idSvc *auth.
 			toUserID := companionContactUserID(r.Context(), idSvc, tenantID, contact)
 			if toUserID == "" {
 				fromContact := botCollabContact(r.Context(), idSvc, userID)
-				if crossInv, found, cerr := trySendCrossHubCollabInvite(r.Context(), tenantID, userID, fromContact, contact); found {
+				if crossInv, found, cerr := trySendCrossHubCollabInvite(r.Context(), tenantID, userID, fromContact, contact, strings.Join(normPerms, ",")); found {
 					if cerr != nil {
 						writeBotCollabError(w, r, principal, cerr)
 						return
@@ -320,21 +327,53 @@ func BotCollabHandler(svc *botmgmt.Service, ident botAuthenticator, idSvc *auth.
 			})
 		case r.Method == http.MethodPost && tail == "respond":
 			var in struct {
-				Action string   `json:"action"`
-				BotIDs []string `json:"bot_ids"`
+				Action      string   `json:"action"`
+				BotIDs      []string `json:"bot_ids"`
+				Permissions []string `json:"permissions"`
 			}
 			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10)).Decode(&in); err != nil {
 				writeError(w, http.StatusBadRequest, "INVALID_BOT_COLLAB", "invalid collaboration response")
 				return
 			}
-			var previous botmgmt.CollabInvite
-			if botCollabNotifierFor() != nil {
-				previous, _ = svc.GetCollabInvite(r.Context(), tenantID, inviteID)
+			normPerms, permsOK := botmgmt.NormalizeCollabPermissionsSlice(in.Permissions)
+			if !permsOK {
+				writeError(w, http.StatusBadRequest, "INVALID_BOT_COLLAB", "协作权限必须包含会话（send），且仅支持 send / delegate")
+				return
 			}
+			previous, _ := svc.GetCollabInvite(r.Context(), tenantID, inviteID)
+			wasAccepted := previous.Status == botmgmt.CollabAccepted
 			inv, err := svc.RespondCollabInvite(r.Context(), tenantID, userID, inviteID, in.Action, in.BotIDs)
 			if err != nil {
 				writeBotCollabError(w, r, principal, err)
 				return
+			}
+			if inv.IsCrossHub() {
+				if strings.EqualFold(in.Action, "accept") || strings.EqualFold(in.Action, "update") || strings.EqualFold(in.Action, botmgmt.CollabAccepted) {
+					if updated, uerr := svc.UpdateCollabPermissions(r.Context(), tenantID, userID, inviteID, normPerms); uerr == nil {
+						inv = updated
+					}
+				}
+				var metas []cb.CollabBotMeta
+				if owned, lerr := svc.ListBotsForUser(r.Context(), tenantID, userID); lerr == nil {
+					byID := make(map[string]botmgmt.BotListItem, len(owned))
+					for _, b := range owned {
+						byID[b.ID] = b
+					}
+					for _, bid := range inv.SharedBotIDs {
+						b := byID[bid]
+						metas = append(metas, cb.CollabBotMeta{
+							BotID:  bid,
+							Name:   b.Name,
+							Color:  b.Color,
+							Shape:  b.Shape,
+							Status: "online",
+						})
+					}
+				}
+				if cerr := emitCrossHubCollabRespond(r.Context(), tenantID, inv, in.Action, normPerms, metas, wasAccepted); cerr != nil {
+					writeBotCollabError(w, r, principal, cerr)
+					return
+				}
 			}
 			if n := botCollabNotifierFor(); n != nil {
 				n.settleInvite(r.Context(), inv)
@@ -399,6 +438,15 @@ func BotCollabHandler(svc *botmgmt.Service, ident botAuthenticator, idSvc *auth.
 				}
 				mailFiles = append(mailFiles, stored)
 			}
+			if curInv, gerr := svc.GetCollabInvite(r.Context(), tenantID, inviteID); gerr == nil && curInv.IsCrossHub() {
+				note, cerr := emitCrossHubCollabMessage(r.Context(), svc, tenantID, curInv, userID, in.FromBotID, in.BotID, text, in.ClientMessageID, mailFiles...)
+				if cerr != nil {
+					writeBotCollabError(w, r, principal, cerr)
+					return
+				}
+				writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": note, "cross_hub": true})
+				return
+			}
 			note, err := svc.SendCollabMessageWithFiles(r.Context(), tenantID, userID, inviteID, in.FromBotID, in.BotID, text, in.ClientMessageID, mailFiles)
 			if err != nil {
 				writeBotCollabError(w, r, principal, err)
@@ -408,6 +456,31 @@ func BotCollabHandler(svc *botmgmt.Service, ident botAuthenticator, idSvc *auth.
 				n.notifyMessage(r.Context(), note)
 			}
 			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": note})
+		case r.Method == http.MethodPost && tail == "permissions":
+			var in struct {
+				Permissions []string `json:"permissions"`
+			}
+			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&in); err != nil {
+				writeError(w, http.StatusBadRequest, "INVALID_BOT_COLLAB", "invalid collaboration permissions request")
+				return
+			}
+			normPerms, ok := botmgmt.NormalizeCollabPermissionsSlice(in.Permissions)
+			if !ok {
+				writeError(w, http.StatusBadRequest, "INVALID_BOT_COLLAB", "协作权限必须包含会话（send），且仅支持 send / delegate")
+				return
+			}
+			inv, err := svc.UpdateCollabPermissions(r.Context(), tenantID, userID, inviteID, normPerms)
+			if err != nil {
+				writeBotCollabError(w, r, principal, err)
+				return
+			}
+			if inv.IsCrossHub() {
+				if cerr := emitCrossHubCollabPermissionsUpdated(r.Context(), tenantID, inv, userID, normPerms); cerr != nil {
+					writeBotCollabError(w, r, principal, cerr)
+					return
+				}
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "invite": inv})
 		case r.Method == http.MethodDelete && tail == "":
 			victim, gerr := svc.GetCollabInvite(r.Context(), tenantID, inviteID)
 			var notesByOwner map[string][]string
@@ -417,6 +490,9 @@ func BotCollabHandler(svc *botmgmt.Service, ident botAuthenticator, idSvc *auth.
 			if err := svc.DeleteCollabInvite(r.Context(), tenantID, userID, inviteID); err != nil {
 				writeBotCollabError(w, r, principal, err)
 				return
+			}
+			if gerr == nil && victim.IsCrossHub() {
+				_ = emitCrossHubCollabRevoke(r.Context(), tenantID, victim, userID)
 			}
 			if n := botCollabNotifierFor(); n != nil {
 				if gerr == nil {

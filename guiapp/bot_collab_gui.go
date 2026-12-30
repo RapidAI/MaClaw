@@ -195,8 +195,15 @@ func (a *App) ListBotCollabBots() ([]BotCollabBotOption, error) {
 }
 
 // RespondBotCollabInvite accepts (with the chosen bot ids), rejects or ignores
-// a collaboration invitation.
+// a collaboration invitation using default permissions ("send", "delegate").
 func (a *App) RespondBotCollabInvite(inviteID, action string, botIDs []string) error {
+	return a.RespondBotCollabInviteWithPermissions(inviteID, action, botIDs, []string{"send", "delegate"})
+}
+
+// RespondBotCollabInviteWithPermissions accepts, rejects or ignores a
+// collaboration invitation with explicit permissions. "send" is mandatory;
+// "delegate" is optional and enabled by default.
+func (a *App) RespondBotCollabInviteWithPermissions(inviteID, action string, botIDs, permissions []string) error {
 	inviteID = strings.TrimSpace(inviteID)
 	if !botCollabInviteIDMatch.MatchString(inviteID) {
 		return errors.New("没有找到协作邀请")
@@ -204,6 +211,16 @@ func (a *App) RespondBotCollabInvite(inviteID, action string, botIDs []string) e
 	action = strings.ToLower(strings.TrimSpace(action))
 	if action != "accept" && action != "reject" && action != "ignore" {
 		return errors.New("无效的协作邀请操作")
+	}
+	normPerms := []string{"send"}
+	hasDelegate := len(permissions) == 0
+	for _, p := range permissions {
+		if strings.EqualFold(strings.TrimSpace(p), "delegate") {
+			hasDelegate = true
+		}
+	}
+	if hasDelegate {
+		normPerms = append(normPerms, "delegate")
 	}
 	if action == "accept" {
 		cleaned := make([]string, 0, len(botIDs))
@@ -223,8 +240,34 @@ func (a *App) RespondBotCollabInvite(inviteID, action string, botIDs []string) e
 	if err != nil {
 		return err
 	}
-	payload, _ := json.Marshal(map[string]any{"action": action, "bot_ids": botIDs})
+	payload, _ := json.Marshal(map[string]any{"action": action, "bot_ids": botIDs, "permissions": normPerms})
 	_, err = a.fileCompanionHubJSON(http.MethodPost, hub+"/api/v1/bot-collab/invites/"+url.PathEscape(inviteID)+"/respond", viewer, payload)
+	if err != nil {
+		return botCollabCallError(err)
+	}
+	return nil
+}
+
+// UpdateBotCollabPermissions updates collaboration permissions after acceptance.
+// "send" is always enforced; "delegate" is optional.
+func (a *App) UpdateBotCollabPermissions(inviteID string, permissions []string) error {
+	inviteID = strings.TrimSpace(inviteID)
+	if !botCollabInviteIDMatch.MatchString(inviteID) {
+		return errors.New("没有找到协作邀请")
+	}
+	normPerms := []string{"send"}
+	for _, p := range permissions {
+		if strings.EqualFold(strings.TrimSpace(p), "delegate") {
+			normPerms = append(normPerms, "delegate")
+			break
+		}
+	}
+	hub, viewer, err := a.fileCompanionHubLogin()
+	if err != nil {
+		return err
+	}
+	payload, _ := json.Marshal(map[string]any{"permissions": normPerms})
+	_, err = a.fileCompanionHubJSON(http.MethodPost, hub+"/api/v1/bot-collab/invites/"+url.PathEscape(inviteID)+"/permissions", viewer, payload)
 	if err != nil {
 		return botCollabCallError(err)
 	}

@@ -39,12 +39,22 @@ type CollabInvite struct {
 	ID           string   `json:"id"`
 	FromUserID   string   `json:"from_user_id"`
 	FromContact  string   `json:"from_contact"`
+	FromHubID    string   `json:"from_hub_id,omitempty"`
 	ToUserID     string   `json:"to_user_id"`
 	ToContact    string   `json:"to_contact"`
+	ToHubID      string   `json:"to_hub_id,omitempty"`
 	Status       string   `json:"status"`
+	Permissions  []string `json:"permissions,omitempty"` // ["send"] or ["send","delegate"]
 	SharedBotIDs []string `json:"shared_bot_ids,omitempty"`
 	CreatedAt    string   `json:"created_at"`
 	UpdatedAt    string   `json:"updated_at"`
+}
+
+// IsCrossHub reports whether this invitation spans two different Hubs.
+func (inv CollabInvite) IsCrossHub() bool {
+	f := strings.TrimSpace(inv.FromHubID)
+	t := strings.TrimSpace(inv.ToHubID)
+	return (f != "" || t != "") && f != t
 }
 
 // CollabBot is one guest bot as seen from an accepted invitation. Alias is
@@ -65,14 +75,16 @@ type CollabBot struct {
 
 // CollabEntry is one invitation row from either side's point of view.
 type CollabEntry struct {
-	InviteID  string      `json:"invite_id"`
-	UserID    string      `json:"user_id"`
-	Contact   string      `json:"contact"`
-	Direction string      `json:"direction"` // outgoing | incoming
-	Status    string      `json:"status"`
-	CreatedAt string      `json:"created_at"`
-	UpdatedAt string      `json:"updated_at"`
-	Bots      []CollabBot `json:"bots,omitempty"`
+	InviteID    string      `json:"invite_id"`
+	UserID      string      `json:"user_id"`
+	Contact     string      `json:"contact"`
+	Direction   string      `json:"direction"` // outgoing | incoming
+	Status      string      `json:"status"`
+	CrossHub    bool        `json:"cross_hub,omitempty"`
+	Permissions []string    `json:"permissions,omitempty"`
+	CreatedAt   string      `json:"created_at"`
+	UpdatedAt   string      `json:"updated_at"`
+	Bots        []CollabBot `json:"bots,omitempty"`
 }
 
 // CollabOverview is everything the inviter/invitee UI needs.
@@ -619,10 +631,19 @@ func (s *Service) ListCollabs(ctx context.Context, tenantID, userID string) (Col
 			entry := CollabEntry{
 				InviteID: inv.ID, UserID: inv.ToUserID, Contact: inv.ToContact,
 				Direction: "outgoing", Status: inv.Status,
+				CrossHub: inv.IsCrossHub(), Permissions: inv.Permissions,
 				CreatedAt: inv.CreatedAt, UpdatedAt: inv.UpdatedAt,
 			}
 			if inv.Status == CollabAccepted {
-				entry.Bots = collabGuestBots(rec, inv)
+				if inv.IsCrossHub() {
+					if remoteBots := lookupRemoteCollabBots(ctx, inv.ID); len(remoteBots) > 0 {
+						entry.Bots = remoteBots
+					} else {
+						entry.Bots = collabGuestBots(rec, inv)
+					}
+				} else {
+					entry.Bots = collabGuestBots(rec, inv)
+				}
 			}
 			out.Entries = append(out.Entries, entry)
 			out.Invites = append(out.Invites, *inv)
@@ -630,6 +651,7 @@ func (s *Service) ListCollabs(ctx context.Context, tenantID, userID string) (Col
 			entry := CollabEntry{
 				InviteID: inv.ID, UserID: inv.FromUserID, Contact: inv.FromContact,
 				Direction: "incoming", Status: inv.Status,
+				CrossHub: inv.IsCrossHub(), Permissions: inv.Permissions,
 				CreatedAt: inv.CreatedAt, UpdatedAt: inv.UpdatedAt,
 			}
 			if inv.Status == CollabAccepted {
@@ -1669,6 +1691,14 @@ func (s *Service) noteCollabWakeCouldNotStart(tenantID, userID string, job dispa
 		s.mu.Unlock()
 		return
 	}
+	if inv.IsCrossHub() {
+		invCopy := *inv
+		srcCopy := *src
+		fromLabel := collabBotName(rec, job.botID) + "#" + firstNonEmptyString(inv.ToContact, inv.ToUserID)
+		s.mu.Unlock()
+		emitCrossHubCollabReport(ctx, tenantID, invCopy, job.botID, srcCopy.From, fromLabel, srcCopy.ID, "blocked", "failed", collabWakeUnstartedText(cause))
+		return
+	}
 	targetBot := strings.TrimSpace(src.From)
 	if targetBot == "" || !botOwned(rec.Bots, inv.FromUserID, targetBot) {
 		targetBot = primaryBotID(rec, inv.FromUserID)
@@ -1808,6 +1838,7 @@ func (s *Service) reportCollabWakeRunEnd(tenantID, userID, botID, runID, status 
 	}
 	shouldWake := strings.TrimSpace(src.Order) != ""
 	srcID := src.ID
+	invCopy := *inv
 	fromLabel := collabBotName(rec, botID) + "#" + firstNonEmptyString(inv.ToContact, inv.ToUserID)
 	_, changed, wake := appendCollabNoteLocked(&rec, inv, userID, botID, targetBot, fromLabel, text, "", "collab-run-"+runID, srcID, s.now(), collabNoteMeta{
 		files:     mailFiles,
@@ -1821,6 +1852,13 @@ func (s *Service) reportCollabWakeRunEnd(tenantID, userID, botID, runID, status 
 		}
 	}
 	s.mu.Unlock()
+	if changed && invCopy.IsCrossHub() {
+		topic := "done"
+		if state == "failed" || state == "waiting_human" {
+			topic = "blocked"
+		}
+		emitCrossHubCollabReport(ctx, tenantID, invCopy, botID, targetBot, fromLabel, srcID, topic, state, text)
+	}
 	if changed && wake != "" && shouldWake {
 		// If this was a bot-to-bot delegated task, wake the inviter's bot to receive the result.
 		s.kickDispatch(tenantID, wake)

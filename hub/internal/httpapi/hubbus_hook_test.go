@@ -257,8 +257,8 @@ func TestEmitRemoteControlDecisionUsesTargetAccountAsInvitee(t *testing.T) {
 	stamp := now.Format(time.RFC3339Nano)
 	_ = st.ReplaceSnapshot(ctx, 1, 1,
 		[]cb.PolicyRule{
-			{ID: "p1", SrcHubID: "hub_a", DstHubID: "hub_b", Topic: cb.TopicRemoteControl, Enabled: true, RequireMutualTrust: true},
-			{ID: "p2", SrcHubID: "hub_b", DstHubID: "hub_a", Topic: cb.TopicRemoteControl, Enabled: true, RequireMutualTrust: true},
+			{ID: "p1", SrcHubID: "hub_a", DstHubID: "hub_b", Topic: string(cb.TopicRemoteControl), Enabled: true, RequireMutualTrust: true},
+			{ID: "p2", SrcHubID: "hub_b", DstHubID: "hub_a", Topic: string(cb.TopicRemoteControl), Enabled: true, RequireMutualTrust: true},
 		},
 		[]cb.ScopeRecord{
 			{ScopeID: "grant_rc_1", Topic: cb.TopicRemoteControl, OwnerHubID: "hub_a", OwnerUserID: "usr_ctrl", Status: cb.ScopeStatusPending, UpdatedAt: stamp},
@@ -337,8 +337,8 @@ func TestDualRunDocGroupRevokeRecoversOwnerAndPeerHub(t *testing.T) {
 	stamp := now.Format(time.RFC3339Nano)
 	_ = st.ReplaceSnapshot(ctx, 1, 1,
 		[]cb.PolicyRule{
-			{ID: "p1", SrcHubID: "hub_a", DstHubID: "hub_b", Topic: cb.TopicDocGroup, Enabled: true, RequireMutualTrust: true},
-			{ID: "p2", SrcHubID: "hub_b", DstHubID: "hub_a", Topic: cb.TopicDocGroup, Enabled: true, RequireMutualTrust: true},
+			{ID: "p1", SrcHubID: "hub_a", DstHubID: "hub_b", Topic: string(cb.TopicDocGroup), Enabled: true, RequireMutualTrust: true},
+			{ID: "p2", SrcHubID: "hub_b", DstHubID: "hub_a", Topic: string(cb.TopicDocGroup), Enabled: true, RequireMutualTrust: true},
 		},
 		[]cb.ScopeRecord{
 			{ScopeID: "grp_doc_1", Topic: cb.TopicDocGroup, OwnerHubID: "hub_a", OwnerUserID: "usr_owner", Status: cb.ScopeStatusPending, UpdatedAt: stamp},

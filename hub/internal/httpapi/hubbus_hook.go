@@ -419,15 +419,66 @@ func HandleHubBusCollabEvent(ctx context.Context, _ cb.AuthzContext, env cb.BusE
 		if fromContact == "" {
 			fromContact = env.From.UserID
 		}
-		if _, err := svc.CreateCollabInvite(ctx, tenantID, env.From.UserID, fromContact, toUserID, env.To.UserID); err != nil {
+		perms := cb.CollabPermissionSlice(p.Permissions)
+		if _, err := svc.CreateCrossHubCollabInvite(ctx, tenantID, env.ScopeID, env.From.HubID, env.From.UserID, fromContact, env.To.HubID, toUserID, env.To.UserID, perms); err != nil {
+			return cb.BusResponse{OK: false, ErrorMsg: err.Error()}, err
+		}
+	case cb.KindCollabInviteRespond:
+		var botIDs []string
+		for _, b := range p.EffectiveSharedBots() {
+			if strings.TrimSpace(b.BotID) != "" {
+				botIDs = append(botIDs, strings.TrimSpace(b.BotID))
+			}
+		}
+		perms := cb.CollabPermissionSlice(p.Permissions)
+		if _, err := svc.ApplyInboundCrossHubRespond(ctx, tenantID, env.ScopeID, p.Decision, perms, botIDs); err != nil {
+			return cb.BusResponse{OK: false, ErrorMsg: err.Error()}, err
+		}
+	case cb.KindCollabBotUpdated:
+		var botIDs []string
+		for _, b := range p.EffectiveSharedBots() {
+			if strings.TrimSpace(b.BotID) != "" {
+				botIDs = append(botIDs, strings.TrimSpace(b.BotID))
+			}
+		}
+		var perms []string
+		if strings.TrimSpace(p.Permissions) != "" {
+			perms = cb.CollabPermissionSlice(p.Permissions)
+		}
+		fromInvitee := false
+		if inv, gerr := svc.GetCollabInvite(ctx, tenantID, env.ScopeID); gerr == nil {
+			fromInvitee = inv.ToUserID == env.From.UserID && (inv.ToHubID == "" || inv.ToHubID == env.From.HubID)
+		}
+		if _, err := svc.ApplyInboundCrossHubBotUpdated(ctx, tenantID, env.ScopeID, perms, botIDs, fromInvitee); err != nil {
 			return cb.BusResponse{OK: false, ErrorMsg: err.Error()}, err
 		}
 	case cb.KindCollabRevoke:
-		if err := svc.DeleteCollabInvite(ctx, tenantID, toUserID, env.ScopeID); err != nil {
+		if err := svc.DeleteCrossHubCollabInvite(ctx, tenantID, env.ScopeID); err != nil {
 			return cb.BusResponse{OK: false, ErrorMsg: err.Error()}, err
 		}
 	case cb.KindCollabMessage:
-		if _, err := svc.SendCollabMessage(ctx, tenantID, env.From.UserID, env.ScopeID, env.From.BotID, env.To.BotID, p.Text, env.EnvelopeID); err != nil {
+		if _, _, err := svc.ApplyInboundCrossHubNote(ctx, tenantID, env.ScopeID, toUserID, env.From.BotID, env.To.BotID, p.FromLabel, p.Text, env.EnvelopeID, env.ReplyTo, "collab", "", true); err != nil {
+			return cb.BusResponse{OK: false, ErrorMsg: err.Error()}, err
+		}
+	case cb.KindCollabDelegate:
+		if p.Hop > 32 {
+			err := cb.NewBusError(cb.ErrCodeAuthzDenied, "collaboration_hop_limit")
+			return cb.BusResponse{OK: false, ErrorCode: cb.ErrCodeAuthzDenied, ErrorMsg: err.Error()}, err
+		}
+		text := strings.TrimSpace(p.OrderText)
+		if text == "" {
+			text = p.Text
+		}
+		if _, _, err := svc.ApplyInboundCrossHubNote(ctx, tenantID, env.ScopeID, toUserID, env.From.BotID, env.To.BotID, p.FromLabel, text, env.EnvelopeID, env.ReplyTo, "collab", "queued", true); err != nil {
+			return cb.BusResponse{OK: false, ErrorMsg: err.Error()}, err
+		}
+	case cb.KindCollabReport:
+		wake := strings.TrimSpace(p.Topic) != "progress"
+		if _, _, err := svc.ApplyInboundCrossHubNote(ctx, tenantID, env.ScopeID, toUserID, env.From.BotID, env.To.BotID, p.FromLabel, p.Text, env.EnvelopeID, env.ReplyTo, "collab", p.State, wake); err != nil {
+			return cb.BusResponse{OK: false, ErrorMsg: err.Error()}, err
+		}
+	case cb.KindCollabRoomSay:
+		if _, _, err := svc.ApplyInboundCrossHubNote(ctx, tenantID, env.ScopeID, toUserID, env.From.BotID, env.To.BotID, p.FromLabel, p.Text, env.EnvelopeID, env.ReplyTo, "collab", "", true); err != nil {
 			return cb.BusResponse{OK: false, ErrorMsg: err.Error()}, err
 		}
 	default:
@@ -457,6 +508,75 @@ func ConfigureHubBus(bus *hubbus.LocalBus) {
 	httpHubBus.rc = hubbus.NewRemoteControlBridge(bus)
 	httpHubBus.assetShare = hubbus.NewAssetShareBridge(bus)
 	httpHubBus.fileGrant = hubbus.NewFileGrantBridge(bus)
+	botmgmt.RegisterCrossHubCollabReportHook(func(ctx context.Context, tenantID string, inv botmgmt.CollabInvite, fromBotID, toBotID, fromLabel, replyTo, topic, state, text string) {
+		b, c := currentCollabBridge()
+		if b == nil || c == nil {
+			return
+		}
+		fromHub := b.SelfHubID()
+		toHub := inv.FromHubID
+		toUser := inv.FromUserID
+		fromUser := inv.ToUserID
+		if strings.TrimSpace(toHub) == "" || toHub == fromHub {
+			toHub = inv.ToHubID
+			toUser = inv.ToUserID
+			fromUser = inv.FromUserID
+		}
+		_, err := c.Report(ctx, inv.ID, cb.NewID("env_"), replyTo, replyTo, 1,
+			cb.BusAddress{HubID: fromHub, TenantID: tenantID, UserID: fromUser, BotID: fromBotID},
+			cb.BusAddress{HubID: toHub, TenantID: tenantID, UserID: toUser, BotID: toBotID},
+			fromLabel, topic, state, text, topic == "question")
+		if err != nil {
+			log.Printf("[hubbus-collab] report emit failed scope=%s err=%v", inv.ID, err)
+		}
+	})
+	botmgmt.RegisterCrossHubRoomSayHook(func(ctx context.Context, tenantID string, inv botmgmt.CollabInvite, senderUserID, targetBotID, roomID, roomName, msgID, text string) {
+		b, c := currentCollabBridge()
+		if b == nil || c == nil {
+			return
+		}
+		_, err := c.RoomSay(ctx, inv.ID, cb.NewID("env_"), roomID, roomName, msgID, msgID, 1,
+			cb.BusAddress{HubID: b.SelfHubID(), TenantID: tenantID, UserID: senderUserID},
+			cb.BusAddress{HubID: inv.ToHubID, TenantID: tenantID, UserID: inv.ToUserID, BotID: targetBotID},
+			inv.FromContact, text,
+		)
+		if err != nil {
+			log.Printf("[hubbus-collab] room_say emit failed scope=%s room=%s err=%v", inv.ID, roomID, err)
+		}
+	})
+	botmgmt.RegisterRemoteCollabBotsLookupHook(func(ctx context.Context, collabID string) []botmgmt.CollabBot {
+		b, _ := currentCollabBridge()
+		if b == nil || b.Store() == nil {
+			return nil
+		}
+		rows, err := b.Store().ListRemoteBots(ctx, collabID)
+		if err != nil || len(rows) == 0 {
+			return nil
+		}
+		out := make([]botmgmt.CollabBot, 0, len(rows))
+		for _, r := range rows {
+			name := strings.TrimSpace(r.Name)
+			if name == "" {
+				name = r.BotID
+			}
+			alias := name
+			if strings.TrimSpace(r.OwnerContact) != "" {
+				alias = name + "#" + strings.TrimSpace(r.OwnerContact)
+			}
+			out = append(out, botmgmt.CollabBot{
+				BotID:       r.BotID,
+				Name:        name,
+				Alias:       alias,
+				PseudoID:    r.CollabID + ":" + r.BotID,
+				InviteID:    r.CollabID,
+				OwnerUserID: r.OwnerUserID,
+				Contact:     r.OwnerContact,
+				Color:       r.Color,
+				Shape:       r.Shape,
+			})
+		}
+		return out
+	})
 }
 
 func currentAgentShareBridge() (*hubbus.LocalBus, *hubbus.AgentShareBridge) {
@@ -674,13 +794,18 @@ func currentCollabBridge() (*hubbus.LocalBus, *hubbus.CollabBridge) {
 }
 
 // trySendCrossHubCollabInvite resolves contact via HubCenter's directory.resolve
-// (reusing hub_user_links) when a user is not present on the local Hub, and emits
-// a durable cross-Hub collab.invite envelope over HubBus.
-func trySendCrossHubCollabInvite(ctx context.Context, tenantID, fromUserID, fromContact, contact string) (map[string]any, bool, error) {
+// (reusing hub_user_links) when a user is not present on the local Hub, persists
+// the invitation locally with the shared ScopeID, and emits a durable cross-Hub
+// collab.invite envelope over HubBus.
+func trySendCrossHubCollabInvite(ctx context.Context, tenantID, fromUserID, fromContact, contact string, perms ...string) (map[string]any, bool, error) {
 	bus, collab := currentCollabBridge()
 	if bus == nil || collab == nil {
 		return nil, false, nil
 	}
+	httpHubBus.RLock()
+	svc := httpHubBus.collabSvc
+	httpHubBus.RUnlock()
+
 	resp, err := bus.Request(ctx, cb.BusEnvelope{
 		Topic: cb.TopicDirectory,
 		Kind:  cb.KindDirectoryResolve,
@@ -708,26 +833,171 @@ func trySendCrossHubCollabInvite(ctx context.Context, tenantID, fromUserID, from
 	if strings.TrimSpace(target.Address.HubID) == "" || target.Address.IsLocal(bus.SelfHubID()) {
 		return nil, false, nil
 	}
+	permsRaw := "send,delegate"
+	if len(perms) > 0 && strings.TrimSpace(perms[0]) != "" {
+		norm, ok := cb.NormalizeCollabPermissions(perms[0])
+		if !ok {
+			return nil, true, cb.NewBusError(cb.ErrCodeInvalidInput, "collaboration permissions must include send")
+		}
+		permsRaw = norm
+	}
 	collabID := cb.NewID("collab_")
+	if svc != nil {
+		if _, lerr := svc.CreateCrossHubCollabInvite(ctx, tenantID, collabID, bus.SelfHubID(), fromUserID, fromContact, target.Address.HubID, target.Address.UserID, contact, cb.CollabPermissionSlice(permsRaw)); lerr != nil {
+			return nil, true, lerr
+		}
+	}
 	ack, err := collab.Invite(ctx, collabID,
 		cb.BusAddress{HubID: bus.SelfHubID(), TenantID: tenantID, UserID: fromUserID},
 		target.Address,
 		fromContact,
+		permsRaw,
 	)
 	if err != nil {
+		if svc != nil {
+			_ = svc.DeleteCrossHubCollabInvite(ctx, tenantID, collabID)
+		}
 		return nil, true, err
 	}
 	return map[string]any{
 		"id":           collabID,
 		"from_user_id": fromUserID,
 		"from_contact": fromContact,
+		"from_hub_id":  bus.SelfHubID(),
 		"to_user_id":   target.Address.UserID,
 		"to_contact":   contact,
 		"to_hub_id":    target.Address.HubID,
 		"status":       "pending",
+		"permissions":  cb.CollabPermissionSlice(permsRaw),
 		"cross_hub":    true,
 		"delivery":     ack.Status,
 	}, true, nil
+}
+
+// emitCrossHubCollabRespond emits collab.invite_respond (or collab.bot_updated when already accepted).
+func emitCrossHubCollabRespond(ctx context.Context, tenantID string, inv botmgmt.CollabInvite, decision string, perms []string, bots []cb.CollabBotMeta, wasAccepted bool) error {
+	if !inv.IsCrossHub() {
+		return nil
+	}
+	bus, collab := currentCollabBridge()
+	if bus == nil || collab == nil {
+		return errors.New("HubBus 未启用，无法跨 Hub 同步协作响应")
+	}
+	permsRaw := strings.Join(perms, ",")
+	if permsRaw == "" {
+		permsRaw = strings.Join(inv.Permissions, ",")
+	}
+	from := cb.BusAddress{HubID: bus.SelfHubID(), TenantID: tenantID, UserID: inv.ToUserID}
+	to := cb.BusAddress{HubID: inv.FromHubID, TenantID: tenantID, UserID: inv.FromUserID}
+	if wasAccepted {
+		d := strings.ToLower(strings.TrimSpace(decision))
+		if d != "accept" && d != "accepted" && d != "update" {
+			return nil
+		}
+		_, err := collab.BotUpdated(ctx, inv.ID, from, to, inv.ToContact, permsRaw, bots)
+		return err
+	}
+	var firstID, firstName, firstColor, firstShape string
+	if len(bots) > 0 {
+		firstID, firstName, firstColor, firstShape = bots[0].BotID, bots[0].Name, bots[0].Color, bots[0].Shape
+	}
+	_, err := collab.Respond(ctx, inv.ID, from, to, decision, firstID, firstName, firstColor, firstShape, inv.ToContact,
+		hubbus.WithRespondPermissions(permsRaw),
+		hubbus.WithRespondSharedBots(bots),
+	)
+	return err
+}
+
+// emitCrossHubCollabRevoke emits collab.revoke to the peer Hub.
+func emitCrossHubCollabRevoke(ctx context.Context, tenantID string, inv botmgmt.CollabInvite, actorUserID string) error {
+	if !inv.IsCrossHub() {
+		return nil
+	}
+	bus, collab := currentCollabBridge()
+	if bus == nil || collab == nil {
+		return nil
+	}
+	toHub := inv.ToHubID
+	toUser := inv.ToUserID
+	if actorUserID == inv.ToUserID {
+		toHub = inv.FromHubID
+		toUser = inv.FromUserID
+	}
+	_, err := collab.Revoke(ctx, inv.ID,
+		cb.BusAddress{HubID: bus.SelfHubID(), TenantID: tenantID, UserID: actorUserID},
+		cb.BusAddress{HubID: toHub, TenantID: tenantID, UserID: toUser},
+		actorUserID,
+	)
+	return err
+}
+
+// emitCrossHubCollabPermissionsUpdated syncs updated collaboration permissions to the peer Hub.
+func emitCrossHubCollabPermissionsUpdated(ctx context.Context, tenantID string, inv botmgmt.CollabInvite, actorUserID string, perms []string) error {
+	if !inv.IsCrossHub() {
+		return nil
+	}
+	bus, collab := currentCollabBridge()
+	if bus == nil || collab == nil {
+		return errors.New("HubBus 未启用，无法跨 Hub 同步协作权限")
+	}
+	permsRaw := strings.Join(perms, ",")
+	toHub, toUser, fromLabel := inv.ToHubID, inv.ToUserID, inv.FromContact
+	if actorUserID == inv.ToUserID {
+		toHub, toUser, fromLabel = inv.FromHubID, inv.FromUserID, inv.ToContact
+	}
+	_, err := collab.BotUpdated(ctx, inv.ID,
+		cb.BusAddress{HubID: bus.SelfHubID(), TenantID: tenantID, UserID: actorUserID},
+		cb.BusAddress{HubID: toHub, TenantID: tenantID, UserID: toUser},
+		fromLabel, permsRaw, nil,
+	)
+	return err
+}
+
+// emitCrossHubCollabMessage emits a clean collab.message over HubBus (with optional
+// TopicFile grant references) and writes the local outbound mirror.
+func emitCrossHubCollabMessage(ctx context.Context, svc *botmgmt.Service, tenantID string, inv botmgmt.CollabInvite, senderUserID, fromBotID, toBotID, text, clientMsgID string, mailFiles ...botmgmt.BotMailFile) (botmgmt.BotCrossNote, error) {
+	bus, collab := currentCollabBridge()
+	if bus == nil || collab == nil {
+		return botmgmt.BotCrossNote{}, errors.New("HubBus 未启用，无法跨 Hub 发送协作消息")
+	}
+	envID := strings.TrimSpace(clientMsgID)
+	if envID == "" {
+		envID = cb.NewID("env_")
+	}
+	toHub := inv.ToHubID
+	toUser := inv.ToUserID
+	fromLabel := inv.FromContact
+	if senderUserID == inv.ToUserID {
+		toHub = inv.FromHubID
+		toUser = inv.FromUserID
+		fromLabel = inv.ToContact
+	}
+	var refs []cb.CollabFileRef
+	if len(mailFiles) > 0 {
+		exp := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
+		refs = make([]cb.CollabFileRef, 0, len(mailFiles))
+		for _, f := range mailFiles {
+			if strings.TrimSpace(f.Name) == "" {
+				continue
+			}
+			refs = append(refs, cb.CollabFileRef{
+				GrantID:   cb.NewID("fg_"),
+				FileName:  f.Name,
+				Mime:      f.MIME,
+				SizeBytes: int64(f.Size),
+				SHA256:    f.SHA,
+				ExpiresAt: exp,
+			})
+		}
+	}
+	if _, err := collab.SendMessage(ctx, inv.ID, envID, "",
+		cb.BusAddress{HubID: bus.SelfHubID(), TenantID: tenantID, UserID: senderUserID, BotID: fromBotID},
+		cb.BusAddress{HubID: toHub, TenantID: tenantID, UserID: toUser, BotID: toBotID},
+		fromLabel, botmgmt.CollabDisplayText(text), refs...,
+	); err != nil {
+		return botmgmt.BotCrossNote{}, err
+	}
+	return svc.RecordOutboundCrossHubNote(ctx, tenantID, inv.ID, senderUserID, fromBotID, toBotID, fromLabel, text, envID, "", "sent", mailFiles...)
 }
 
 // dualRunRemoteControlInvite persists a federated remote-control invite into

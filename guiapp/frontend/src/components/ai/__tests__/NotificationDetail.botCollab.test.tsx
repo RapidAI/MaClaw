@@ -120,4 +120,32 @@ describe("NotificationDetail bot collaboration invite", () => {
         expect(screen.queryByTestId("notification-bot-collab-picker")).toBeNull();
         expect(app.RespondBotCollabInvite).not.toHaveBeenCalled();
     });
+
+    it("requires send permission and allows toggling delegate with select-all", async () => {
+        const RespondBotCollabInviteWithPermissions = vi.fn(async () => undefined);
+        installBindings({ RespondBotCollabInviteWithPermissions });
+        render(<NotificationDetail notification={invite} onBack={vi.fn()} lang="zh" />);
+        fireEvent.click(screen.getByTestId("notification-bot-collab-accept"));
+        await screen.findByTestId("notification-bot-collab-perms");
+
+        const sendBox = screen.getByTestId("notification-bot-collab-perm-send") as HTMLInputElement;
+        const delegateBox = screen.getByTestId("notification-bot-collab-perm-delegate") as HTMLInputElement;
+        const allBox = screen.getByTestId("notification-bot-collab-perm-all") as HTMLInputElement;
+
+        // Default: both send (locked) and delegate checked, select-all checked.
+        expect(sendBox.checked).toBe(true);
+        expect(sendBox.disabled).toBe(true);
+        expect(delegateBox.checked).toBe(true);
+        expect(allBox.checked).toBe(true);
+
+        // Pick a bot, uncheck delegate, confirm -> ["send"].
+        const boxes = screen.getAllByRole("checkbox") as HTMLInputElement[];
+        fireEvent.click(boxes[0]);
+        fireEvent.click(delegateBox);
+        expect(delegateBox.checked).toBe(false);
+        expect(allBox.checked).toBe(false);
+        expect(sendBox.checked).toBe(true);
+        fireEvent.click(screen.getByTestId("notification-bot-collab-confirm"));
+        await waitFor(() => expect(RespondBotCollabInviteWithPermissions).toHaveBeenCalledWith("inv-1", "accept", ["bot-1"], ["send"]));
+    });
 });
