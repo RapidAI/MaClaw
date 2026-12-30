@@ -449,7 +449,7 @@ func (gs *GitHubSearcher) scanRepoTree(owner, repo, branch, subPath, sourceURL s
 	}
 
 	subPath = strings.Trim(strings.TrimSpace(subPath), "/")
-	var results []corelib.NLSkillEntry
+	results = nil // archive scan failed; rebuild from the tree listing
 	for _, entry := range tree.Tree {
 		if entry.Type != "blob" {
 			continue
