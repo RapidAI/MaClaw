@@ -40,6 +40,7 @@ set "TUI_NAME=tigerclaw-tui"
 set "TOOL_NAME=tigerclaw-tool"
 REM The bundled VS Code extension and GUI resolve this fixed bridge name.
 set "ACP_BRIDGE_NAME=maclaw-acp-bridge"
+set "GEMINI_ACP_NAME=gemini-desktop-acp"
 set "OUTPUT_DIR=%~dp0dist"
 set "NSIS_PATH=C:\Program Files (x86)\NSIS\makensis.exe"
 set "GOVERSIONINFO_PATH=%USERPROFILE%\go\bin\goversioninfo.exe"
@@ -66,6 +67,7 @@ del /q "%OUTPUT_DIR%\%APP_NAME%*.exe" 2>nul
 del /q "%OUTPUT_DIR%\%TUI_NAME%*.exe" 2>nul
 del /q "%OUTPUT_DIR%\%TOOL_NAME%*.exe" 2>nul
 del /q "%OUTPUT_DIR%\%ACP_BRIDGE_NAME%*.exe" 2>nul
+del /q "%OUTPUT_DIR%\%GEMINI_ACP_NAME%*.exe" 2>nul
 del /q "%OUTPUT_DIR%\%APP_NAME%-Windows-Portable.zip" 2>nul
 
 REM -- Increment build number and set version (single PowerShell call) --
@@ -97,7 +99,7 @@ del /q "%~dp0temp_BUILD_NUM.txt" "%~dp0temp_VERSION.txt" "%~dp0temp_PRODUCT_NAME
 
 REM -- Write NSIS build_params.nsh.tmp (same approach as build_win.bat) --
 setlocal DisableDelayedExpansion
-"%POWERSHELL_EXE%" -NoProfile -Command "$utf8NoBom = [System.Text.UTF8Encoding]::new($false); $content = @('!define INFO_PROJECTNAME ''%APP_NAME%''','!define PRODUCT_EXECUTABLE ''%APP_NAME%.exe''','!define CLI_EXECUTABLE ''%TUI_NAME%.exe''','!define ACP_BRIDGE_EXECUTABLE ''%ACP_BRIDGE_NAME%.exe''','!define INFO_PRODUCTNAME ''%PRODUCT_NAME%''','!define INFO_COMPANYNAME ''%COMPANY_NAME%''','!define INFO_COPYRIGHT ''%COPYRIGHT_TEXT%''','!define INFO_PRODUCTVERSION ''%VERSION%''','!define ARG_WAILS_AMD64_BINARY ''%OUTPUT_DIR%\%APP_NAME%_amd64.exe''','!define ARG_WAILS_ARM64_BINARY ''%OUTPUT_DIR%\%APP_NAME%_arm64.exe''','!define ARG_MACLAWCLI_AMD64_BINARY ''%OUTPUT_DIR%\%TUI_NAME%_amd64.exe''','!define ARG_MACLAWCLI_ARM64_BINARY ''%OUTPUT_DIR%\%TUI_NAME%_arm64.exe''','!define ARG_ACPBRIDGE_AMD64_BINARY ''%OUTPUT_DIR%\%ACP_BRIDGE_NAME%_amd64.exe''','!define ARG_ACPBRIDGE_ARM64_BINARY ''%OUTPUT_DIR%\%ACP_BRIDGE_NAME%_arm64.exe''','!define MUI_ICON_PATH ''%ICON_PATH%''') -join [Environment]::NewLine; [System.IO.File]::WriteAllText('%~dp0build\windows\installer\build_params.nsh.tmp', $content, $utf8NoBom)"
+"%POWERSHELL_EXE%" -NoProfile -Command "$utf8NoBom = [System.Text.UTF8Encoding]::new($false); $content = @('!define INFO_PROJECTNAME ''%APP_NAME%''','!define PRODUCT_EXECUTABLE ''%APP_NAME%.exe''','!define CLI_EXECUTABLE ''%TUI_NAME%.exe''','!define ACP_BRIDGE_EXECUTABLE ''%ACP_BRIDGE_NAME%.exe''','!define INFO_PRODUCTNAME ''%PRODUCT_NAME%''','!define INFO_COMPANYNAME ''%COMPANY_NAME%''','!define INFO_COPYRIGHT ''%COPYRIGHT_TEXT%''','!define INFO_PRODUCTVERSION ''%VERSION%''','!define ARG_WAILS_AMD64_BINARY ''%OUTPUT_DIR%\%APP_NAME%_amd64.exe''','!define ARG_WAILS_ARM64_BINARY ''%OUTPUT_DIR%\%APP_NAME%_arm64.exe''','!define ARG_MACLAWCLI_AMD64_BINARY ''%OUTPUT_DIR%\%TUI_NAME%_amd64.exe''','!define ARG_MACLAWCLI_ARM64_BINARY ''%OUTPUT_DIR%\%TUI_NAME%_arm64.exe''','!define ARG_ACPBRIDGE_AMD64_BINARY ''%OUTPUT_DIR%\%ACP_BRIDGE_NAME%_amd64.exe''','!define ARG_ACPBRIDGE_ARM64_BINARY ''%OUTPUT_DIR%\%ACP_BRIDGE_NAME%_arm64.exe''','!define ARG_GEMINIACP_AMD64_BINARY ''%OUTPUT_DIR%\%GEMINI_ACP_NAME%_amd64.exe''','!define ARG_GEMINIACP_ARM64_BINARY ''%OUTPUT_DIR%\%GEMINI_ACP_NAME%_arm64.exe''','!define MUI_ICON_PATH ''%ICON_PATH%''') -join [Environment]::NewLine; [System.IO.File]::WriteAllText('%~dp0build\windows\installer\build_params.nsh.tmp', $content, $utf8NoBom)"
 endlocal
 echo [INFO] Building TigerClaw Version: %VERSION%
 
@@ -247,6 +249,21 @@ if !errorlevel! neq 0 (
     goto :error
 )
 
+REM -- Build Gemini desktop ACP/MCP bridge required by the shared NSIS installer --
+echo [Step 9b/10] Compiling %GEMINI_ACP_NAME% binaries...
+set "GOARCH=amd64"
+"%GO_EXE%" build -tags oem_qianxin -ldflags "-s -w -X main.version=%VERSION%" -o "%OUTPUT_DIR%\%GEMINI_ACP_NAME%_amd64.exe" ./cmd/gemini-desktop-acp/
+if !errorlevel! neq 0 (
+    echo [ERROR] Go build for %GEMINI_ACP_NAME% amd64 failed.
+    goto :error
+)
+set "GOARCH=arm64"
+"%GO_EXE%" build -tags oem_qianxin -ldflags "-s -w -X main.version=%VERSION%" -o "%OUTPUT_DIR%\%GEMINI_ACP_NAME%_arm64.exe" ./cmd/gemini-desktop-acp/
+if !errorlevel! neq 0 (
+    echo [ERROR] Go build for %GEMINI_ACP_NAME% arm64 failed.
+    goto :error
+)
+
 REM Reset Env for NSIS
 set "GOOS="
 set "GOARCH="
@@ -280,6 +297,7 @@ if !errorlevel! neq 0 (
 copy /Y "%OUTPUT_DIR%\%TUI_NAME%_amd64.exe" "%OUTPUT_DIR%\%TUI_NAME%.exe" >nul
 copy /Y "%OUTPUT_DIR%\%TOOL_NAME%_amd64.exe" "%OUTPUT_DIR%\%TOOL_NAME%.exe" >nul
 copy /Y "%OUTPUT_DIR%\%ACP_BRIDGE_NAME%_amd64.exe" "%OUTPUT_DIR%\%ACP_BRIDGE_NAME%.exe" >nul
+copy /Y "%OUTPUT_DIR%\%GEMINI_ACP_NAME%_amd64.exe" "%OUTPUT_DIR%\%GEMINI_ACP_NAME%.exe" >nul
 
 if exist "%OUTPUT_DIR%\%APP_NAME%.exe" (
     echo [SUCCESS] GUI binary: %OUTPUT_DIR%\%APP_NAME%.exe
@@ -293,9 +311,12 @@ if exist "%OUTPUT_DIR%\%TOOL_NAME%.exe" (
 if exist "%OUTPUT_DIR%\%ACP_BRIDGE_NAME%.exe" (
     echo [SUCCESS] ACP bridge binary: %OUTPUT_DIR%\%ACP_BRIDGE_NAME%.exe
 )
+if exist "%OUTPUT_DIR%\%GEMINI_ACP_NAME%.exe" (
+    echo [SUCCESS] Gemini desktop ACP bridge binary: %OUTPUT_DIR%\%GEMINI_ACP_NAME%.exe
+)
 
 echo   - Creating Windows portable zip...
-"%POWERSHELL_EXE%" -NoProfile -Command "Add-Type -AssemblyName System.IO.Compression.FileSystem; $zip = '%OUTPUT_DIR%\%APP_NAME%-Windows-Portable.zip'; if (Test-Path $zip) { Remove-Item $zip -Force }; $tmp = Join-Path $env:TEMP ('tigerclaw_zip_' + [guid]::NewGuid().ToString('N')); New-Item -ItemType Directory -Path $tmp | Out-Null; Copy-Item '%OUTPUT_DIR%\%APP_NAME%.exe','%OUTPUT_DIR%\%TUI_NAME%.exe','%OUTPUT_DIR%\%TOOL_NAME%.exe','%OUTPUT_DIR%\%ACP_BRIDGE_NAME%.exe' -Destination $tmp; [System.IO.Compression.ZipFile]::CreateFromDirectory($tmp, $zip); Remove-Item $tmp -Recurse -Force; Write-Host '[INFO] Portable zip created.'"
+"%POWERSHELL_EXE%" -NoProfile -Command "Add-Type -AssemblyName System.IO.Compression.FileSystem; $zip = '%OUTPUT_DIR%\%APP_NAME%-Windows-Portable.zip'; if (Test-Path $zip) { Remove-Item $zip -Force }; $tmp = Join-Path $env:TEMP ('tigerclaw_zip_' + [guid]::NewGuid().ToString('N')); New-Item -ItemType Directory -Path $tmp | Out-Null; Copy-Item '%OUTPUT_DIR%\%APP_NAME%.exe','%OUTPUT_DIR%\%TUI_NAME%.exe','%OUTPUT_DIR%\%TOOL_NAME%.exe','%OUTPUT_DIR%\%ACP_BRIDGE_NAME%.exe','%OUTPUT_DIR%\%GEMINI_ACP_NAME%.exe' -Destination $tmp; [System.IO.Compression.ZipFile]::CreateFromDirectory($tmp, $zip); Remove-Item $tmp -Recurse -Force; Write-Host '[INFO] Portable zip created.'"
 
 goto :success
 

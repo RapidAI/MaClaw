@@ -69,6 +69,7 @@ del /q "%OUTPUT_DIR%\%APP_NAME%-Windows-Portable.zip" 2>nul
 del /q "%OUTPUT_DIR%\maclaw-tui*.exe" 2>nul
 del /q "%OUTPUT_DIR%\maclaw-cli*.exe" 2>nul
 del /q "%OUTPUT_DIR%\maclaw-acp-bridge*.exe" 2>nul
+del /q "%OUTPUT_DIR%\gemini-desktop-acp*.exe" 2>nul
 del /q "%OUTPUT_DIR%\plugintest*.exe" 2>nul
 del /q "%OUTPUT_DIR%\maclaw-tool*.exe" 2>nul
 del /q "%OUTPUT_DIR%\maclawsrv*.exe" 2>nul
@@ -290,6 +291,21 @@ if !errorlevel! neq 0 (
     echo [WARN] Go build for maclaw-acp-bridge arm64 failed ^(x86 host^); skipping.
 )
 
+REM -- Build gemini-desktop-acp (Gemini for Windows desktop ACP/MCP bridge) --
+echo [Step 11a2/14] Compiling gemini-desktop-acp binaries...
+set "GOARCH=amd64"
+call :go_build -p 1 -ldflags "-s -w -X main.version=%VERSION%" -o "%OUTPUT_DIR%\gemini-desktop-acp_amd64.exe" ./cmd/gemini-desktop-acp/
+if !errorlevel! neq 0 (
+    echo [ERROR] Go build for gemini-desktop-acp amd64 failed.
+    goto :error
+)
+set "GOARCH=arm64"
+call :go_build -p 1 -ldflags "-s -w -X main.version=%VERSION%" -o "%OUTPUT_DIR%\gemini-desktop-acp_arm64.exe" ./cmd/gemini-desktop-acp/
+if !errorlevel! neq 0 (
+    echo [ERROR] Go build for gemini-desktop-acp arm64 failed.
+    goto :error
+)
+
 REM Reset Env for NSIS
 set "GOOS="
 set "GOARCH="
@@ -387,6 +403,7 @@ if !errorlevel! neq 0 (
 copy /Y "%OUTPUT_DIR%\maclaw-tui_amd64.exe" "%OUTPUT_DIR%\maclaw-tui.exe" >nul
 copy /Y "%OUTPUT_DIR%\maclaw-cli_amd64.exe" "%OUTPUT_DIR%\maclaw-cli.exe" >nul
 copy /Y "%OUTPUT_DIR%\maclaw-acp-bridge_amd64.exe" "%OUTPUT_DIR%\maclaw-acp-bridge.exe" >nul
+copy /Y "%OUTPUT_DIR%\gemini-desktop-acp_amd64.exe" "%OUTPUT_DIR%\gemini-desktop-acp.exe" >nul
 copy /Y "%OUTPUT_DIR%\plugintest_amd64.exe" "%OUTPUT_DIR%\plugintest.exe" >nul
 copy /Y "%OUTPUT_DIR%\maclaw-tool_amd64.exe" "%OUTPUT_DIR%\maclaw-tool.exe" >nul
 copy /Y "%OUTPUT_DIR%\maclawsrv_amd64.exe" "%OUTPUT_DIR%\maclawsrv.exe" >nul
@@ -433,6 +450,9 @@ if exist "%OUTPUT_DIR%\maclaw-cli.exe" (
 )
 if exist "%OUTPUT_DIR%\maclaw-acp-bridge.exe" (
     echo [SUCCESS] maclaw-acp-bridge binary: %OUTPUT_DIR%\maclaw-acp-bridge.exe
+)
+if exist "%OUTPUT_DIR%\gemini-desktop-acp.exe" (
+    echo [SUCCESS] gemini-desktop-acp binary: %OUTPUT_DIR%\gemini-desktop-acp.exe
 )
 if exist "%OUTPUT_DIR%\maclaw-tool.exe" (
     echo [SUCCESS] maclaw-tool binary: %OUTPUT_DIR%\maclaw-tool.exe

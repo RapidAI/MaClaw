@@ -1,6 +1,7 @@
 package oauth
 
 import (
+	"context"
 	"crypto/x509"
 	"errors"
 	"fmt"
@@ -170,10 +171,19 @@ func newOAuthHTTPClient(cfg proxyutil.Config) *http.Client {
 // newProbeTransport is the one-shot client for generation probes. The dial
 // budget stays short so a black-holed host or proxy fails in seconds instead
 // of consuming the whole generation wait. HTTP/2 stays on so the probe uses
-// the same protocol as a live chat. SOCKS5 installs Dial; replacing it with
-// DialContext would skip the proxy, so the existing dial is wrapped instead.
+// the same protocol as a live chat. When SOCKS5 installs DialContext (or Dial),
+// wrap it with the probe dial timeout instead of replacing it with a direct dialer.
 func newProbeTransport(cfg proxyutil.Config, headerTimeout time.Duration) *http.Transport {
 	t := newOAuthTransport(cfg, headerTimeout)
+	if t.DialContext != nil {
+		baseDial := t.DialContext
+		t.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			dctx, cancel := context.WithTimeout(ctx, probeDialTimeout)
+			defer cancel()
+			return baseDial(dctx, network, addr)
+		}
+		return t
+	}
 	if t.Dial != nil {
 		t.Dial = dialWithTimeout(t.Dial, probeDialTimeout)
 		return t

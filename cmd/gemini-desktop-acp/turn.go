@@ -45,6 +45,14 @@ func (m *TaskManager) runTurn(ctx context.Context, in TurnInput, progress func(s
 	if waitIdle <= 0 {
 		waitIdle = 30 * time.Second
 	}
+	stallGrace := cfg.StallGrace
+	if stallGrace <= 0 {
+		stallGrace = 5 * time.Second
+	}
+	statusFailAfter := cfg.StatusFailAfter
+	if statusFailAfter <= 0 {
+		statusFailAfter = 30 * time.Second
+	}
 
 	// 0. Serialise across processes: the Gemini window is one shared resource,
 	// so a second process (bot MCP server, another MaClaw child) waits here.
@@ -220,6 +228,17 @@ func (m *TaskManager) runTurn(ctx context.Context, in TurnInput, progress func(s
 		}
 	}
 	phase("composer")
+	// Once Send is attempted the shared Gemini window may be generating. Any
+	// abnormal exit below (cancel, timeout, send error, window closed, status
+	// failure) must click Stop so the window is not left generating unattended.
+	sendAttempted := false
+	replySettled := false
+	defer func() {
+		if sendAttempted && !replySettled {
+			m.stopQuietly()
+		}
+	}()
+	sendAttempted = true
 	if err := m.driver.Send(ctx); err != nil {
 		return "", fmt.Errorf("发送到 Gemini 桌面端失败：%w", err)
 	}
@@ -230,45 +249,81 @@ func (m *TaskManager) runTurn(ctx context.Context, in TurnInput, progress func(s
 	deadline := time.Now().Add(turnTimeout)
 	started := false
 	startedAt := time.Now()
+	sawBusy := false
+	var idleSince time.Time
+	var lastStatusErr error
+	var statusErrSince time.Time
 	for {
 		if ctx.Err() != nil {
-			m.stopQuietly()
 			return "", errTurnCancelled
 		}
 		if time.Now().After(deadline) {
-			m.stopQuietly()
+			if lastStatusErr != nil {
+				return "", fmt.Errorf("等待 Gemini 桌面端回复超时（%s）；最近一次状态读取错误：%v", turnTimeout.Round(time.Second), lastStatusErr)
+			}
 			return "", fmt.Errorf("等待 Gemini 桌面端回复超时（%s）", turnTimeout.Round(time.Second))
 		}
 		if err := sleepCtx(ctx, poll); err != nil {
-			m.stopQuietly()
 			return "", errTurnCancelled
 		}
 		st, err := m.driver.Status(ctx)
 		if err != nil {
+			if ctx.Err() != nil {
+				return "", errTurnCancelled
+			}
+			// A broken sidecar must surface its real error instead of being
+			// polled silently until the whole turn timeout elapses.
+			if statusErrSince.IsZero() {
+				statusErrSince = time.Now()
+			} else if time.Since(statusErrSince) >= statusFailAfter {
+				return "", fmt.Errorf("读取 Gemini 桌面端窗口状态持续失败（%s）：%w", statusFailAfter.Round(time.Second), err)
+			}
+			lastStatusErr = err
 			continue
 		}
+		statusErrSince = time.Time{}
+		lastStatusErr = nil
 		if !st.Found {
-			m.stopQuietly()
 			return "", errors.New("Gemini 桌面端窗口已关闭")
 		}
 		if !started {
+			if st.Busy {
+				sawBusy = true
+			}
 			if st.Busy || st.CopyCount > before.CopyCount || !st.Send {
 				started = true
-			} else if time.Since(startedAt) > 15*time.Second && !st.Busy && st.Send {
+			} else if time.Since(startedAt) > 15*time.Second && st.Send {
 				return "", errors.New("Gemini 桌面端未开始处理该消息（消息可能未发出）")
 			}
 			continue
 		}
+		if st.Busy {
+			sawBusy = true
+			idleSince = time.Time{}
+		}
 		if !st.Busy && st.CopyCount > before.CopyCount {
 			// Confirm the settled state survives one more poll.
 			if err := sleepCtx(ctx, 200*time.Millisecond); err != nil {
-				m.stopQuietly()
 				return "", errTurnCancelled
 			}
 			st2, err := m.driver.Status(ctx)
 			if err == nil && !st2.Busy && st2.CopyCount > before.CopyCount {
+				replySettled = true
 				break
 			}
+			continue
+		}
+		// Generation was observed running and then stopped without a new
+		// assistant message (the user pressed Stop, or the reply failed).
+		// Fail promptly instead of waiting out the whole turn timeout.
+		if sawBusy && !st.Busy {
+			if idleSince.IsZero() {
+				idleSince = time.Now()
+			} else if time.Since(idleSince) >= stallGrace {
+				return "", errors.New("Gemini 桌面端已停止生成（未产生回复），可能被手动停止或生成中断")
+			}
+		} else {
+			idleSince = time.Time{}
 		}
 	}
 

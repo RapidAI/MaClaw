@@ -44,6 +44,7 @@ const helpTemplate = `gemini-desktop-acp %s — 通过本机 Gemini for Windows 
               gemini/task_wait   {taskId, timeoutMs?}           → {task, timedOut}
               gemini/task_cancel {taskId}                       → 任务快照（幂等）
               gemini/desktop_status {}                          → 桌面端状态 + 队列统计
+              gemini/desktop_stop {}                            → 停止桌面端当前生成 {stopped}
 
   MCP 模式（-mcp）：
     协议方法  initialize、ping、tools/list、tools/call、resources/list、
@@ -55,6 +56,7 @@ const helpTemplate = `gemini-desktop-acp %s — 通过本机 Gemini for Windows 
               gemini_task_cancel     取消排队/运行中的任务（幂等）
               gemini_prompt          同步提交并等待，成功直接返回回复文本
               gemini_desktop_status  桌面端窗口 UI 状态 + 队列统计
+              gemini_desktop_stop    停止桌面端当前生成（点击停止按钮）
 
 任务快照字段：
   taskId, status（queued / running / succeeded / failed / cancelled）,
@@ -81,6 +83,7 @@ const helpTemplate = `gemini-desktop-acp %s — 通过本机 Gemini for Windows 
 说明：
   - 任务状态只保存在本进程内存（不落盘），进程退出即丢失；队列容量 64，保留最近 200 条终态任务。
   - 同一个 Gemini 窗口按提交顺序串行执行；跨进程用命名互斥量 Local\MaClaw.GeminiDesktopACP.Turn 串行，-lock-wait 控制等待上限。
+  - 任务取消、超时或发送后异常退出时会自动点击停止按钮；Gemini 被手动停止且未产生回复时任务会尽快失败，不会干等到超时。
   - 任务模式（mode=task）需要工作目录：请求的 folder（ACP 即 session/new 的 cwd）优先，否则用启动参数 -folder；对话模式（mode=chat）不需要。
   - stdout 仅输出协议 NDJSON（ACP 或 MCP），所有日志输出到 stderr。
   - 完整文档：cmd/gemini-desktop-acp/README.md

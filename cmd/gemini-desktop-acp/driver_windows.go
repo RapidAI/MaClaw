@@ -116,7 +116,43 @@ func (d *sidecarDriver) stderrTextLocked() string {
 	return strings.TrimSpace(d.stderr.String())
 }
 
+// sidecarDeadError reports that the sidecar child process exited or its pipe
+// broke. A read-only op can be safely replayed on a freshly started sidecar.
+type sidecarDeadError struct {
+	msg string
+}
+
+func (e *sidecarDeadError) Error() string { return e.msg }
+
+// sidecarRetryableOp lists the read-only, idempotent ops that are safe to
+// replay once when the sidecar died mid-call. State-changing ops (send/stop
+// clicks, composer writes, folder dialogs, mode/model selection) are never
+// replayed automatically because repeating them could double-act on the shared
+// Gemini window.
+func sidecarRetryableOp(op string) bool {
+	switch op {
+	case "ping", "echo", "status", "folder_menu", "reply_text", "clip_get":
+		return true
+	}
+	return false
+}
+
+// call runs one sidecar op. When the sidecar process died (not a ctx cancel,
+// not the hard timeout, not an ok:false response), a retryable read-only op is
+// transparently re-run on a fresh sidecar instead of failing the turn.
 func (d *sidecarDriver) call(ctx context.Context, op string, fields map[string]any, out any) error {
+	err := d.callOnce(ctx, op, fields, out)
+	if err == nil || !sidecarRetryableOp(op) || ctx.Err() != nil {
+		return err
+	}
+	var dead *sidecarDeadError
+	if !errors.As(err, &dead) {
+		return err
+	}
+	return d.callOnce(ctx, op, fields, out)
+}
+
+func (d *sidecarDriver) callOnce(ctx context.Context, op string, fields map[string]any, out any) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -155,9 +191,9 @@ func (d *sidecarDriver) call(ctx context.Context, op string, fields map[string]a
 		stderr := d.stderrTextLocked()
 		d.killLocked()
 		if stderr != "" {
-			return fmt.Errorf("UIA sidecar 写入失败: %v (%s)", err, clipText(stderr, 300))
+			return &sidecarDeadError{msg: fmt.Sprintf("UIA sidecar 写入失败: %v (%s)", err, clipText(stderr, 300))}
 		}
-		return fmt.Errorf("UIA sidecar 写入失败: %w", err)
+		return &sidecarDeadError{msg: fmt.Sprintf("UIA sidecar 写入失败: %v", err)}
 	}
 	select {
 	case respLine, ok := <-d.lines:
@@ -165,9 +201,9 @@ func (d *sidecarDriver) call(ctx context.Context, op string, fields map[string]a
 			stderr := d.stderrTextLocked()
 			d.killLocked()
 			if stderr != "" {
-				return fmt.Errorf("UIA sidecar 已退出（%s）", clipText(stderr, 300))
+				return &sidecarDeadError{msg: fmt.Sprintf("UIA sidecar 已退出（%s）", clipText(stderr, 300))}
 			}
-			return errors.New("UIA sidecar 已退出")
+			return &sidecarDeadError{msg: "UIA sidecar 已退出"}
 		}
 		return decodeSidecarResponse(op, respLine, out)
 	case <-ctx.Done():

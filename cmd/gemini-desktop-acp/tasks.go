@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -282,7 +283,7 @@ func (m *TaskManager) execute(t *taskEntry) {
 		}
 		m.mu.Unlock()
 	}
-	reply, err := m.runTurn(ctx, in, progress, emit)
+	reply, err := m.runTurnSafe(ctx, t, in, progress, emit)
 
 	finished := time.Now()
 	m.mu.Lock()
@@ -316,6 +317,20 @@ func (m *TaskManager) execute(t *taskEntry) {
 	} else {
 		m.log.Printf("task %s %s in %s", id, status, elapsed)
 	}
+}
+
+// runTurnSafe runs one turn and converts a panic into a task error. A panic in
+// a single turn must never kill the worker goroutine: that would leave every
+// later queued task stuck forever and un-waitable.
+func (m *TaskManager) runTurnSafe(ctx context.Context, t *taskEntry, in TurnInput, progress func(string), emit func(string) error) (reply string, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			m.log.Printf("task %s panicked: %v\n%s", t.id, r, debug.Stack())
+			reply = ""
+			err = fmt.Errorf("内部错误：%v", r)
+		}
+	}()
+	return m.runTurn(ctx, in, progress, emit)
 }
 
 // Get returns the current snapshot of one task.

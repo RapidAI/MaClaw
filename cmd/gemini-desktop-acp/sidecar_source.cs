@@ -930,7 +930,18 @@ static class Program
             Thread.Sleep(150);
             dlg = FindDialog(pid, IntPtr.Zero);
         }
-        if (dlg == IntPtr.Zero) return Err("未出现系统文件夹选择对话框");
+        if (dlg == IntPtr.Zero)
+        {
+            // The picker can appear just after the wait window; never leave a
+            // modal dialog behind to block the shared Gemini window.
+            IntPtr late = FindDialog(pid, IntPtr.Zero);
+            if (late != IntPtr.Zero)
+            {
+                PostMessage(late, 0x0010, IntPtr.Zero, IntPtr.Zero); // WM_CLOSE
+                Thread.Sleep(200);
+            }
+            return Err("未出现系统文件夹选择对话框");
+        }
         IntPtr edit = GetDlgItem(dlg, 1152);
         IntPtr okBtn = GetDlgItem(dlg, 1);
         if (edit == IntPtr.Zero || okBtn == IntPtr.Zero)

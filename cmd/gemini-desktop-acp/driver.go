@@ -74,6 +74,8 @@ type Config struct {
 	MinimizeAfterTurn bool          // re-minimize a window that was minimized before the turn
 	PollInterval      time.Duration
 	ClipboardWait     time.Duration // how long to poll the clipboard after clicking copy
+	StallGrace        time.Duration // after Busy was seen: how long a stopped generation may show no reply
+	StatusFailAfter   time.Duration // fail the turn when window status polling has errored this long
 	LaunchGemini      bool
 	GeminiExe         string
 	LockName          string        // cross-process turn mutex name ("" disables it)

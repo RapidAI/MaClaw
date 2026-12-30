@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"strconv"
 	"strings"
@@ -284,6 +285,7 @@ func TestMCPInitializeAndToolsList(t *testing.T) {
 	want := []string{
 		"gemini_start_task", "gemini_task_status", "gemini_task_list",
 		"gemini_task_wait", "gemini_task_cancel", "gemini_prompt", "gemini_desktop_status",
+		"gemini_desktop_stop",
 	}
 	got := map[string]bool{}
 	for _, tool := range list.Tools {
@@ -620,6 +622,34 @@ func TestMCPDesktopStatusAndUnknowns(t *testing.T) {
 	}
 	if _, rpcErr := c.mustCall("completion/complete", map[string]any{}); rpcErr == nil || rpcErr.Code != acpagent.CodeMethodNotFound {
 		t.Fatalf("completion rpcErr=%v, want -32601", rpcErr)
+	}
+}
+
+func TestMCPDesktopStop(t *testing.T) {
+	fake := newFakeDriver()
+	c := startMCPTest(t, testConfig(), fake)
+	c.initialize(mcpProtocol20250618)
+
+	res := c.mustTool("gemini_desktop_stop", map[string]any{})
+	if res.IsError {
+		t.Fatalf("desktop_stop error: %s", res.text())
+	}
+	var payload struct {
+		Stopped bool `json:"stopped"`
+	}
+	if err := json.Unmarshal(res.StructuredContent, &payload); err != nil || !payload.Stopped {
+		t.Fatalf("payload=%+v err=%v", payload, err)
+	}
+	if fake.stopCount() < 1 {
+		t.Fatalf("stopCalls=%d, want >=1", fake.stopCount())
+	}
+
+	fake.mu.Lock()
+	fake.stopErr = errors.New("stop boom")
+	fake.mu.Unlock()
+	res = c.mustTool("gemini_desktop_stop", map[string]any{})
+	if !res.IsError || !strings.Contains(res.text(), "stop boom") {
+		t.Fatalf("desktop_stop should surface driver errors: isError=%v text=%q", res.IsError, res.text())
 	}
 }
 

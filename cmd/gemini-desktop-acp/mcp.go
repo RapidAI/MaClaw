@@ -207,7 +207,8 @@ func (s *MCPServer) onInitialize(raw json.RawMessage) any {
 		"instructions": "通过本机已登录的 Gemini for Windows 桌面端执行任务（共享其账号与额度，不需要 API Key）。" +
 			"所有任务在同一个 Gemini 窗口中排队、串行执行：" +
 			"gemini_start_task 异步提交任务并返回 taskId，用 gemini_task_status / gemini_task_wait / gemini_task_list 查询，gemini_task_cancel 取消；" +
-			"gemini_prompt 一次性同步提交并等待回答；gemini_desktop_status 查看桌面端窗口与队列状态。" +
+			"gemini_prompt 一次性同步提交并等待回答；gemini_desktop_status 查看桌面端窗口与队列状态；" +
+			"gemini_desktop_stop 立即停止桌面端当前正在进行的生成。" +
 			"任务模式（mode=task，默认）需要 folder 工作目录；对话模式（mode=chat）不需要。",
 	}
 }
@@ -248,6 +249,8 @@ func (s *MCPServer) onToolsCall(ctx context.Context, raw json.RawMessage) (any, 
 		return s.toolPrompt(ctx, args), nil
 	case "gemini_desktop_status":
 		return s.toolDesktopStatus(ctx), nil
+	case "gemini_desktop_stop":
+		return s.toolDesktopStop(ctx), nil
 	default:
 		return nil, acpagent.NewRPCError(acpagent.CodeInvalidParams, "unknown tool: "+params.Name)
 	}
@@ -381,6 +384,20 @@ func (s *MCPServer) toolPrompt(ctx context.Context, raw json.RawMessage) any {
 		return errToolResultWithData(msg, cancelled)
 	}
 	return finishedTaskResult(final, final)
+}
+
+// toolDesktopStop clicks Gemini's Stop control. A task running in this process
+// sees the generation stop (no new reply) and fails promptly via the turn
+// loop's stall detector; use gemini_task_cancel to cancel a specific task.
+func (s *MCPServer) toolDesktopStop(ctx context.Context) any {
+	stopCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	stopped, err := s.driver.Stop(stopCtx)
+	if err != nil {
+		return errToolResult("停止 Gemini 桌面端生成失败：" + err.Error())
+	}
+	payload := map[string]any{"stopped": stopped}
+	return okToolResult(marshalJSON(payload), payload)
 }
 
 func (s *MCPServer) toolDesktopStatus(ctx context.Context) any {
@@ -570,6 +587,14 @@ func mcpToolDefinitions() []map[string]any {
 			"description": "返回 Gemini for Windows 窗口的 UI 自动化状态（窗口是否存在、是否最小化、是否正在生成、输入框/复制按钮等）以及本服务的任务队列统计。",
 			"inputSchema": objectSchema(map[string]any{}),
 			"annotations": map[string]any{"readOnlyHint": true, "openWorldHint": false},
+		},
+		{
+			"name":  "gemini_desktop_stop",
+			"title": "停止 Gemini 桌面端生成",
+			"description": "立即点击 Gemini 桌面端的停止按钮，中止当前正在进行的回答生成（生成卡住或需要打断时使用）。" +
+				"若本服务有任务正在执行，该任务会很快以失败（已停止生成）结束；要按 taskId 精确取消任务请用 gemini_task_cancel。",
+			"inputSchema": objectSchema(map[string]any{}),
+			"annotations": map[string]any{"readOnlyHint": false, "destructiveHint": true, "openWorldHint": false},
 		},
 	}
 }

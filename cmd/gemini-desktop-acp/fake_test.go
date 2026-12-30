@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -15,26 +16,29 @@ type fakeDriver struct {
 	st UIStatus
 
 	// scripted knobs
-	statusErr      error
-	folderMenu     FolderMenu
-	choosePicked   bool
-	chooseErr      error
-	addAttached    bool
-	addErr         error
-	composerResult *ComposerResult
-	composerErr    error
-	sendErr        error
-	replyText      string
-	fallbackText   string
-	copyEmptyFirst int
-	busyPolls      int
-	alwaysBusy     bool
-	restoreErr     error
-	newChatErr     error
-	modeErr        error
-	modelErr       error
-	openMenuErr    error
-	stopErr        error
+	statusErr          error
+	folderMenu         FolderMenu
+	choosePicked       bool
+	chooseErr          error
+	addAttached        bool
+	addErr             error
+	composerResult     *ComposerResult
+	composerErr        error
+	sendErr            error
+	replyText          string
+	fallbackText       string
+	copyEmptyFirst     int
+	busyPolls          int
+	alwaysBusy         bool
+	restoreErr         error
+	newChatErr         error
+	modeErr            error
+	modelErr           error
+	openMenuErr        error
+	stopErr            error
+	panicStatus        bool
+	stopWithoutReply   bool
+	statusErrAfterSend bool
 
 	// recorded calls
 	calls         []string
@@ -77,8 +81,14 @@ func (f *fakeDriver) Status(ctx context.Context) (UIStatus, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.record("status")
+	if f.panicStatus {
+		panic("fake status panic")
+	}
 	if f.statusErr != nil {
 		return UIStatus{}, f.statusErr
+	}
+	if f.statusErrAfterSend && f.sendCount > 0 {
+		return UIStatus{}, errors.New("fake status failure after send")
 	}
 	if f.sendCount == 0 {
 		if f.busyPolls > 0 {
@@ -95,7 +105,11 @@ func (f *fakeDriver) Status(ctx context.Context) (UIStatus, error) {
 			}
 		} else {
 			f.st.Busy = false
-			f.st.CopyCount++
+			if f.stopWithoutReply {
+				f.st.Send = true
+			} else {
+				f.st.CopyCount++
+			}
 		}
 	}
 	return f.st, nil
@@ -321,6 +335,18 @@ func (f *fakeDriver) sentCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.sendCount
+}
+
+func (f *fakeDriver) setPanicStatus(v bool) {
+	f.mu.Lock()
+	f.panicStatus = v
+	f.mu.Unlock()
+}
+
+func (f *fakeDriver) stopCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.stopCalls
 }
 
 func (f *fakeDriver) snapshot() UIStatus {

@@ -435,6 +435,28 @@ func TestACPTaskExtensionSubmitStatusListWaitCancel(t *testing.T) {
 	}
 }
 
+func TestACPDesktopStop(t *testing.T) {
+	fake := newFakeDriver()
+	tc := startTestServer(t, testConfig(), fake)
+	tc.initialize(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	raw, err := tc.client.Call(ctx, "gemini/desktop_stop", map[string]any{})
+	if err != nil {
+		t.Fatalf("gemini/desktop_stop: %v", err)
+	}
+	var res struct {
+		Stopped bool `json:"stopped"`
+	}
+	if err := json.Unmarshal(raw, &res); err != nil || !res.Stopped {
+		t.Fatalf("desktop_stop raw=%s err=%v", raw, err)
+	}
+	if fake.stopCount() < 1 {
+		t.Fatalf("stopCalls=%d, want >=1", fake.stopCount())
+	}
+}
+
 func TestACPTaskWaitDoesNotBlockOtherRequests(t *testing.T) {
 	dir := t.TempDir()
 	fake := newFakeDriver()

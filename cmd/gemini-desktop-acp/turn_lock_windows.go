@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"runtime"
 	"syscall"
 	"unsafe"
 )
@@ -32,6 +33,13 @@ const (
 // acquireTurnLock blocks until the named mutex is owned or ctx ends. The
 // returned function releases it. A short wait slice keeps ctx cancellation
 // responsive.
+//
+// A Windows mutex is owned by the OS thread that waited on it: ReleaseMutex
+// from any other thread fails with ERROR_NOT_OWNER. Go schedules a goroutine
+// across OS threads, so the goroutine is pinned to its current thread from
+// CreateMutexW until the release closure has run (and unpinned there). Without
+// this, a migrated goroutine silently failed to release the mutex and every
+// other process driving the Gemini window stayed blocked until -lock-wait.
 func acquireTurnLock(ctx context.Context, name string) (func(), error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -43,8 +51,10 @@ func acquireTurnLock(ctx context.Context, name string) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
+	runtime.LockOSThread()
 	handleRaw, _, callErr := procCreateMutexW.Call(0, 0, uintptr(unsafe.Pointer(namePtr)))
 	if handleRaw == 0 {
+		runtime.UnlockOSThread()
 		return nil, fmt.Errorf("CreateMutexW %q: %v", name, callErr)
 	}
 	handle := syscall.Handle(handleRaw)
@@ -60,14 +70,17 @@ func acquireTurnLock(ctx context.Context, name string) (func(), error) {
 				released = true
 				_, _, _ = procReleaseMutex.Call(uintptr(handle))
 				_, _, _ = procCloseHandle.Call(uintptr(handle))
+				runtime.UnlockOSThread()
 			}, nil
 		case waitTimeout:
 			if err := ctx.Err(); err != nil {
 				_, _, _ = procCloseHandle.Call(uintptr(handle))
+				runtime.UnlockOSThread()
 				return nil, err
 			}
 		default:
 			_, _, _ = procCloseHandle.Call(uintptr(handle))
+			runtime.UnlockOSThread()
 			return nil, fmt.Errorf("WaitForSingleObject %q: %v", name, waitErr)
 		}
 	}

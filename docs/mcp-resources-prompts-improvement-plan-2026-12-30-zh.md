@@ -231,12 +231,22 @@
   - `AssistantInputActionsPlusMenu.test.tsx`：35/35
   - `MCPManagementPanelMarketplace.test.tsx`：15/15
   - `MCPPickers.test.tsx`：2/2
-- **Go 后端静态走查**：已核查 `corelib/mcp/resources.go`、`prompts.go`、`capabilities.go`、`guiapp/mcp_client_resources_prompts.go`、`mcp_resources_prompts.go`、`mcp_protocol.go`、`mcp_turn_context.go`、`app_wails_bindings.go` 注入点与 `mcp_resources_prompts_test.go`，未发现导入、签名或路由不一致。
+- **Go 后端静态检查与单元测试（本地已全部执行通过）**：
+  - `go run scripts/check_wails_bindings.go`：通过（`OK: 18 dynamic frontend references and 2052 generated App.js bindings have native App methods.`）
+  - `go vet ./corelib/mcp/...`：通过（0 警告）
+  - `go vet ./guiapp`：MCP `resources`/`prompts` 相关文件 0 警告（其余为仓库既有无关文件告警）
+  - `go test ./corelib/mcp/... -count=1`：通过；重构 `paginateClientList` 与修复 `TruncateUTF8` 边界后，复跑 `TestParseServerCapabilities`、`TestClientResourcesAndPromptsFlow`、`TestClientGracefulDegradeWhenUnsupportedOrMethodNotFound`、`TestParseResourceReadResultUTF8Truncation` 4/4 通过（`0.224s`–`0.432s`）
+  - `go test ./guiapp -run "TestMCP|TestBuildMCPResourceTurnContext" -count=1`：通过（`9.242s`）
+  - 已顺手修复阻塞 `guiapp.test` 编译的既有问题：`guiapp/virtual_repository_env_test.go`（`mustJSON` 重命名与移除不存在的 `Kind` 字段，相关 4 个用例复跑通过）以及 `guiapp/capability_market_sync.go` / `guiapp/computer_use_ground.go` 两处未使用 `"net/http"` 导入
 
-### 待本地终端执行（受当前环境无 `C:\Users\ma139\go\pkg\mod` 写权限限制）
-```powershell
-cd D:\workprj\aicoder
-go run scripts/check_wails_bindings.go
-go test ./corelib/mcp/... -count=1
-go test ./guiapp -run "TestMCP|TestBuildMCPResourceTurnContext" -count=1
-```
+### Review / Fix / Optimize 收尾项
+- **分页逻辑收敛**：`corelib/mcp/capabilities.go` 新增 `paginateClientList[T any]` 统一 `ListResources` / `ListResourceTemplates` / `ListPrompts`；`guiapp/mcp_client_resources_prompts.go` 新增 `paginateMCPList[T any]` 与 `fetchRemotePage` 统一本地与远程 6 处分页循环。
+- **并发与边界保护**：
+  - `guiapp/mcp_client_resources_prompts.go`：为 `ReadResourceForOwner` / `GetPromptForOwner` 增加 30s `context.WithTimeout`；新增 `cloneSlice[T any]` 对远端缓存读取与本地 getter 返回切片浅拷贝。
+  - `guiapp/mcp_turn_context.go`：改为按剩余预算动态分配，消除与 `TruncateUTF8` 重复的截断标记（仅在 `res.Truncated && !cut` 时追加统一 `\n...[truncated]`），并在 `guiapp/mcp_turn_context_test.go` 中断言标记仅出现一次。
+  - `corelib/mcp/capabilities.go`：修复 `TruncateUTF8` 在 `0 < limit <= len(marker)` 时 `cut` 未归零导致的超长输出边界问题。
+- **前端体验与竞态防护**：
+  - `MCPServerCapabilitiesPanel.tsx`：新增 `readSeqRef` / `promptSeqRef` 过期响应保护，切换 `serverId` 时重置预览状态与 `toolQuery`。
+  - `MCPResourcePickerModal.tsx` / `MCPPromptPickerModal.tsx`：新增 `previewSeqRef` / `expandSeqRef` 过期响应保护，并补齐 `server_name` 透传（同步更新 `MCPPickers.test.tsx`）。
+  - `AssistantMCPResourceChips.tsx`：Tooltip 优先显示 `ref.server_name || ref.server_id`。
+  - 复跑受影响 Vitest 测试 11/11 通过（`MCPServerCapabilitiesPanel.test.tsx` 3/3、`MCPManagementUX.test.tsx` 6/6、`MCPPickers.test.tsx` 2/2）。

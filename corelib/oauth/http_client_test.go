@@ -281,11 +281,11 @@ func TestProbeTransportKeepsSOCKSDial(t *testing.T) {
 	t.Cleanup(func() { SetProxy(proxyutil.Config{Enabled: false}) })
 	SetProxy(proxyutil.Config{Enabled: true, Protocol: "socks5", Host: "127.0.0.1", Port: "1080"})
 	transport := newProbeTransport(currentProxyConfig(), time.Minute)
-	if transport.Dial == nil {
-		t.Fatal("SOCKS probe transport dropped Dial")
+	if transport.DialContext == nil {
+		t.Fatal("SOCKS probe transport dropped DialContext")
 	}
-	if transport.DialContext != nil {
-		t.Fatal("DialContext would bypass the SOCKS proxy")
+	if transport.Dial != nil || transport.Proxy != nil {
+		t.Fatalf("expected Dial==nil and Proxy==nil for SOCKS5 transport, got Dial=%v Proxy=%v", transport.Dial != nil, transport.Proxy != nil)
 	}
 }
 

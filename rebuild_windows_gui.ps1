@@ -157,5 +157,13 @@ if ($LASTEXITCODE -ne 0) { Pop-Location; exit $LASTEXITCODE }
 Copy-Item (Join-Path $root 'dist\maclaw-acp-bridge_amd64.exe') (Join-Path $root 'dist\maclaw-acp-bridge.exe') -Force
 # bridge.exe already sits beside MaClaw.exe in dist\ — nothing further to copy.
 
+# Gemini for Windows desktop ACP/MCP bridge ships beside MaClaw too (brand-neutral name).
+$env:GOARCH = 'amd64'
+$env:CGO_ENABLED = '0'
+Remove-Item Env:CC -ErrorAction SilentlyContinue
+& go build -ldflags "-s -w -X main.version=$version" -o (Join-Path $root 'dist\gemini-desktop-acp_amd64.exe') ./cmd/gemini-desktop-acp/
+if ($LASTEXITCODE -ne 0) { Pop-Location; exit $LASTEXITCODE }
+Copy-Item (Join-Path $root 'dist\gemini-desktop-acp_amd64.exe') (Join-Path $root 'dist\gemini-desktop-acp.exe') -Force
+
 Pop-Location
 Write-Output 'REBUILT_OK'

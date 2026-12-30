@@ -100,15 +100,21 @@ var (
 func plainHTTPTransport() *http.Transport {
 	cfg := currentProxyConfig()
 	plainHTTPTMu.Lock()
-	defer plainHTTPTMu.Unlock()
 	if plainHTTPT != nil && plainHTTPTCfg == cfg {
-		return plainHTTPT
+		cur := plainHTTPT
+		plainHTTPTMu.Unlock()
+		return cur
 	}
-	t := &http.Transport{DisableCompression: true}
+	old := plainHTTPT
+	t := &http.Transport{Proxy: http.ProxyFromEnvironment, DisableCompression: true}
 	proxyutil.WrapTransport(t, cfg)
 	plainHTTPT = t
 	plainHTTPTCfg = cfg
-	return plainHTTPT
+	plainHTTPTMu.Unlock()
+	if old != nil {
+		old.CloseIdleConnections()
+	}
+	return t
 }
 
 // chromeTLSConfigHook, when non-nil, adjusts the uTLS config right before
@@ -176,7 +182,7 @@ func dialTCPViaProxyIfNeeded(ctx context.Context, addr, targetHost string) (net.
 		return dialHTTPCONNECT(ctx, d, pcfg, addr)
 	case "socks5":
 		var auth *proxy.Auth
-		if pcfg.Username != "" {
+		if pcfg.Username != "" || pcfg.Password != "" {
 			auth = &proxy.Auth{User: pcfg.Username, Password: pcfg.Password}
 		}
 		// Pre-dial the proxy ourselves so the SOCKS5 handshake (which ignores
@@ -238,7 +244,7 @@ func dialHTTPCONNECT(ctx context.Context, d *net.Dialer, pcfg proxyutil.Config, 
 		Host:   addr,
 		Header: http.Header{},
 	}
-	if pcfg.Username != "" {
+	if pcfg.Username != "" || pcfg.Password != "" {
 		cred := base64.StdEncoding.EncodeToString([]byte(pcfg.Username + ":" + pcfg.Password))
 		req.Header.Set("Proxy-Authorization", "Basic "+cred)
 	}

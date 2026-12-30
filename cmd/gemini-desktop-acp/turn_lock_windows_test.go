@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -88,6 +89,53 @@ func TestTurnLockHelperProcess(t *testing.T) {
 	unlock()
 	fmt.Println("RELEASED")
 	os.Exit(0)
+}
+
+// TestTurnLockReleasesAfterGoroutineReschedules exercises the thread-affinity
+// fix: a Windows mutex belongs to the OS thread that acquired it, so a Go
+// goroutine that yields while holding the lock must still release it after
+// being scheduled on (possibly) another thread. Without runtime.LockOSThread
+// ReleaseMutex silently fails and every later acquire blocks until timeout.
+func TestTurnLockReleasesAfterGoroutineReschedules(t *testing.T) {
+	prev := runtime.GOMAXPROCS(0)
+	if prev < 2 {
+		runtime.GOMAXPROCS(2)
+		t.Cleanup(func() { runtime.GOMAXPROCS(prev) })
+	}
+	name := `LocalMaClaw.GeminiDesktopACP.Test.Reschedule.` + randomHex(6)
+	for i := 0; i < 40; i++ {
+		released := make(chan bool, 1)
+		go func() {
+			unlock, err := acquireTurnLock(context.Background(), name)
+			if err != nil {
+				released <- false
+				return
+			}
+			// Yield and sleep while holding the mutex so the goroutine may be
+			// rescheduled onto a different OS thread before unlock runs.
+			for j := 0; j < 5; j++ {
+				runtime.Gosched()
+				time.Sleep(time.Millisecond)
+			}
+			unlock()
+			released <- true
+		}()
+		select {
+		case ok := <-released:
+			if !ok {
+				t.Fatalf("iter %d: acquire failed", i)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("iter %d: holder goroutine did not finish", i)
+		}
+		waitCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		unlock, err := acquireTurnLock(waitCtx, name)
+		cancel()
+		if err != nil {
+			t.Fatalf("iter %d: mutex was not released after goroutine rescheduled: %v", i, err)
+		}
+		unlock()
+	}
 }
 
 func TestTurnLockDisabledNameAndCancelledCtx(t *testing.T) {

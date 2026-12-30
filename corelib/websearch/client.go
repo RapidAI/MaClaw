@@ -16,8 +16,9 @@ var (
 	clientOnce   sync.Once
 	clientMu     sync.RWMutex
 
-	proxyCfgMu sync.RWMutex
-	proxyCfg   proxyutil.Config
+	proxyCfgMu   sync.RWMutex
+	proxyCfg     proxyutil.Config
+	proxyCfgInit bool
 )
 
 // currentProxyConfig returns the last proxy config passed to SetProxy, so the
@@ -30,6 +31,7 @@ func currentProxyConfig() proxyutil.Config {
 
 func newTransport() *http.Transport {
 	return &http.Transport{
+		Proxy: http.ProxyFromEnvironment,
 		TLSClientConfig: &tls.Config{
 			MinVersion: tls.VersionTLS12,
 		},
@@ -85,8 +87,14 @@ func PublicHTTPClient(timeout time.Duration) *http.Client {
 // assigning sharedClient.Transport directly would race in-flight requests.
 // Safe to call multiple times.
 func SetProxy(cfg proxyutil.Config) {
+	cfg = proxyutil.EnabledNormalized(cfg)
 	proxyCfgMu.Lock()
+	if proxyCfgInit && proxyCfg == cfg {
+		proxyCfgMu.Unlock()
+		return
+	}
 	proxyCfg = cfg
+	proxyCfgInit = true
 	proxyCfgMu.Unlock()
 
 	prev := httpClient()

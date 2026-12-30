@@ -55,6 +55,7 @@
 | `gemini_task_cancel` | `taskId`（必填） | 取消排队或运行中的任务（运行中会点击 Gemini 停止按钮）；对已结束任务幂等 |
 | `gemini_prompt` | `prompt`（必填）、`mode`、`folder`、`model`、`timeoutMs`（默认 600000） | 同步提交并等待：成功时 text 就是 Gemini 回复文本，structuredContent 为快照；超时会请求取消并报告 `taskId` |
 | `gemini_desktop_status` | 无 | 桌面端窗口 UI 状态（是否找到、是否最小化、是否生成中…）+ 任务队列统计 |
+| `gemini_desktop_stop` | 无 | 立即点击停止按钮，中止桌面端当前正在进行的生成；正在执行的任务会尽快以「已停止生成」失败 |
 
 工具结果统一为 `{content:[{type:"text",text:"..."}], isError:bool, structuredContent:{...}}`；任务快照文本与 `structuredContent` 内容一致（`gemini_prompt` 成功时 text 为纯回复文本）。未知工具返回 JSON-RPC 错误 `-32602`。
 
@@ -76,8 +77,16 @@
 | `gemini/task_wait` | `{taskId, timeoutMs?}` | `{task, timedOut}`（异步处理，不阻塞其它请求） |
 | `gemini/task_cancel` | `{taskId}` | 任务快照（幂等） |
 | `gemini/desktop_status` | `{}` | `{desktop, tasks, version, mode, folder, model, desktopError?}` |
+| `gemini/desktop_stop` | `{}` | `{stopped:bool}`（异步处理，不阻塞其它请求） |
 
 ACP 的 `session/prompt` 与 `gemini/task_*` 共用同一个任务队列，因此外部程序可以一边通过 ACP 会话发 prompt，一边用扩展方法观察或取消队列中的任务。
+
+## 控制与稳定性细节
+
+- 发送后无论从哪条失败路径退出（取消、超时、发送失败、窗口关闭、状态读取持续失败）都会尝试点击 Gemini 停止按钮，避免共享窗口无人值守地继续生成。
+- 观察到桌面端处于生成中之后，如果停止按钮消失却没有出现新的回复（被手动停止或生成中断），任务会在约 5 秒内失败并说明原因，不等到回合超时。
+- 状态轮询连续失败超过 30 秒会带着真实错误提前失败；对只读/幂等操作（`status`、`folder_menu`、`reply_text`、`clip_get` 等），sidecar 进程若意外退出会自动重启并重试一次；会改变界面状态的操作绝不自动重放。
+- 单个任务的异常 panic 会被捕获并记为任务失败，队列 worker 继续处理后续任务；跨进程互斥量获取期间协程固定在获取它的系统线程上，确保释放一定生效。
 
 ## 环境要求
 

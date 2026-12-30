@@ -76,7 +76,7 @@ func (s *Server) ServeStdio(ctx context.Context, r io.Reader, w io.Writer) error
 		case "session/prompt":
 			reqCopy := req
 			go s.answerPrompt(ctx, reqCopy)
-		case "gemini/task_wait":
+		case "gemini/task_wait", "gemini/desktop_stop":
 			reqCopy := req
 			go func() {
 				if err := s.handle(ctx, reqCopy); err != nil {
@@ -149,6 +149,8 @@ func (s *Server) handle(ctx context.Context, req acpagent.Request) error {
 		res, rpcErr = s.onTaskWait(ctx, req.Params)
 	case "gemini/desktop_status":
 		res, rpcErr = s.onDesktopStatus()
+	case "gemini/desktop_stop":
+		res, rpcErr = s.onDesktopStop(ctx)
 	case "session/load":
 		rpcErr = acpagent.NewRPCError(acpagent.CodeMethodNotFound, "session/load is not supported")
 	case "authenticate":
@@ -506,6 +508,20 @@ func (s *Server) onTaskWait(ctx context.Context, raw json.RawMessage) (any, *acp
 		return nil, acpagent.NewRPCError(acpagent.CodeInternalError, "等待任务失败："+err.Error())
 	}
 	return taskWaitResult{Task: snap, TimedOut: timedOut}, nil
+}
+
+// onDesktopStop clicks Gemini's Stop control for whatever is generating in
+// the shared window. It runs asynchronously (ServeStdio dispatches it in a
+// goroutine) so a long turn or queue does not block the ACP read loop while
+// the stop request waits for the sidecar turn slot.
+func (s *Server) onDesktopStop(ctx context.Context) (any, *acpagent.RPCError) {
+	stopCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	stopped, err := s.driver.Stop(stopCtx)
+	if err != nil {
+		return nil, acpagent.NewRPCError(acpagent.CodeInternalError, "停止 Gemini 桌面端生成失败："+err.Error())
+	}
+	return map[string]any{"stopped": stopped}, nil
 }
 
 func (s *Server) onDesktopStatus() (any, *acpagent.RPCError) {

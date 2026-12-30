@@ -382,6 +382,67 @@ func TestTurnNotFoundWithoutLaunch(t *testing.T) {
 	}
 }
 
+func TestTurnTimeoutStopsGeneration(t *testing.T) {
+	dir := t.TempDir()
+	cfg := testConfig()
+	cfg.TurnTimeout = 40 * time.Millisecond
+	fake := newFakeDriver()
+	fake.choosePicked = true
+	fake.alwaysBusy = true
+
+	_, _, err := runTestTurn(t, cfg, fake, TurnInput{Cwd: dir, Prompt: "长任务"})
+	if err == nil || !strings.Contains(err.Error(), "超时") {
+		t.Fatalf("err=%v, want timeout", err)
+	}
+	if fake.stopCount() < 1 {
+		t.Fatalf("timeout must click Stop so Gemini does not keep generating")
+	}
+}
+
+func TestTurnStoppedGenerationFailsPromptly(t *testing.T) {
+	dir := t.TempDir()
+	cfg := testConfig()
+	cfg.TurnTimeout = 3 * time.Second
+	cfg.StallGrace = 25 * time.Millisecond
+	fake := newFakeDriver()
+	fake.choosePicked = true
+	fake.stopWithoutReply = true
+
+	started := time.Now()
+	_, _, err := runTestTurn(t, cfg, fake, TurnInput{Cwd: dir, Prompt: "会被手动停止"})
+	if err == nil || !strings.Contains(err.Error(), "已停止生成") {
+		t.Fatalf("err=%v, want stopped-generation error", err)
+	}
+	if elapsed := time.Since(started); elapsed > time.Second {
+		t.Fatalf("stopped generation should fail promptly, took %s", elapsed)
+	}
+	if fake.stopCount() < 1 {
+		t.Fatalf("abnormal exit after send should click Stop")
+	}
+}
+
+func TestTurnPersistentStatusErrorsFailWithReason(t *testing.T) {
+	dir := t.TempDir()
+	cfg := testConfig()
+	cfg.TurnTimeout = 3 * time.Second
+	cfg.StatusFailAfter = 30 * time.Millisecond
+	fake := newFakeDriver()
+	fake.choosePicked = true
+	fake.statusErrAfterSend = true
+
+	started := time.Now()
+	_, _, err := runTestTurn(t, cfg, fake, TurnInput{Cwd: dir, Prompt: "状态一直失败"})
+	if err == nil || !strings.Contains(err.Error(), "持续失败") || !strings.Contains(err.Error(), "fake status failure") {
+		t.Fatalf("err=%v, want persistent status failure with cause", err)
+	}
+	if elapsed := time.Since(started); elapsed > 2*time.Second {
+		t.Fatalf("persistent status errors must fail before the turn timeout, took %s", elapsed)
+	}
+	if fake.stopCount() < 1 {
+		t.Fatalf("status failure after send should click Stop")
+	}
+}
+
 func indexOfCall(calls []string, prefix string) int {
 	for i, c := range calls {
 		if strings.HasPrefix(c, prefix) {

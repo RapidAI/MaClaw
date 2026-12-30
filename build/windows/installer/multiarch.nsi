@@ -50,6 +50,9 @@ ${StrRep}
 !ifndef ACP_BRIDGE_EXECUTABLE
 !define ACP_BRIDGE_EXECUTABLE "maclaw-acp-bridge.exe"
 !endif
+!ifndef GEMINI_ACP_EXECUTABLE
+!define GEMINI_ACP_EXECUTABLE "gemini-desktop-acp.exe"
+!endif
 !ifndef PLUGIN_TEST_EXECUTABLE
 !define PLUGIN_TEST_EXECUTABLE "plugintest.exe"
 !endif
@@ -83,6 +86,12 @@ ${StrRep}
 !endif
 !ifndef ARG_ACPBRIDGE_ARM64_BINARY
 !define ARG_ACPBRIDGE_ARM64_BINARY "..\..\..\dist\maclaw-acp-bridge_arm64.exe"
+!endif
+!ifndef ARG_GEMINIACP_AMD64_BINARY
+!define ARG_GEMINIACP_AMD64_BINARY "..\..\..\dist\gemini-desktop-acp_amd64.exe"
+!endif
+!ifndef ARG_GEMINIACP_ARM64_BINARY
+!define ARG_GEMINIACP_ARM64_BINARY "..\..\..\dist\gemini-desktop-acp_arm64.exe"
 !endif
 !ifndef ARG_PLUGINTEST_AMD64_BINARY
 !define ARG_PLUGINTEST_AMD64_BINARY "..\..\..\dist\plugintest_amd64.exe"
@@ -419,6 +428,10 @@ Function .onInit
     # MaClaw itself is closed. Stop it before replacing the bundled binary.
     Push "${ACP_BRIDGE_EXECUTABLE}"
     Call SilentTaskKill
+    # The Gemini desktop bridge can also outlive MaClaw (ACP/MCP clients spawn
+    # it as a stdio helper). Stop it before replacing the bundled binary.
+    Push "${GEMINI_ACP_EXECUTABLE}"
+    Call SilentTaskKill
 
     # New installers write their registry entries to the 64-bit view. Check it
     # first, but retain a 32-bit fallback so upgrades can find installers built
@@ -490,6 +503,9 @@ Section
         # Required by the bundled MaClaw VS Code ACP integration.  Do not let
         # NSIS quietly produce a broken installer when this build artifact is absent.
         File "/oname=${ACP_BRIDGE_EXECUTABLE}" "${ARG_ACPBRIDGE_ARM64_BINARY}"
+        # Bundled Gemini for Windows desktop ACP/MCP bridge. Required for the
+        # same reason as the VS Code bridge: never ship an installer missing it.
+        File "/oname=${GEMINI_ACP_EXECUTABLE}" "${ARG_GEMINIACP_ARM64_BINARY}"
         # plugintest: optional (CI does not yet build dist\plugintest_arm64.exe and
         # passes no -DARG_PLUGINTEST_ARM64_BINARY); /nonfatal so a missing source is
         # skipped rather than aborting makensis, matching the UIA sidecar below.
@@ -501,6 +517,8 @@ Section
         # Required by the bundled MaClaw VS Code ACP integration.  Do not let
         # NSIS quietly produce a broken installer when this build artifact is absent.
         File "/oname=${ACP_BRIDGE_EXECUTABLE}" "${ARG_ACPBRIDGE_AMD64_BINARY}"
+        # Bundled Gemini for Windows desktop ACP/MCP bridge (see ARM64 branch).
+        File "/oname=${GEMINI_ACP_EXECUTABLE}" "${ARG_GEMINIACP_AMD64_BINARY}"
         # plugintest: optional (see ARM64 branch); /nonfatal so a missing source is
         # skipped rather than aborting makensis.
         File /nonfatal "/oname=${PLUGIN_TEST_EXECUTABLE}" "${ARG_PLUGINTEST_AMD64_BINARY}"
@@ -887,6 +905,8 @@ Section "uninstall"
     Pop $0
     nsExec::Exec 'taskkill /F /IM "${ACP_BRIDGE_EXECUTABLE}"'
     Pop $0
+    nsExec::Exec 'taskkill /F /IM "${GEMINI_ACP_EXECUTABLE}"'
+    Pop $0
 
     # Drop the plugin registration while the install directory still exists.
     SetRegView 64
@@ -907,6 +927,7 @@ Section "uninstall"
     Delete "$INSTDIR\${PRODUCT_EXECUTABLE}"
     Delete "$INSTDIR\${CLI_EXECUTABLE}"
     Delete "$INSTDIR\${PLUGIN_TEST_EXECUTABLE}"
+    Delete "$INSTDIR\${GEMINI_ACP_EXECUTABLE}"
     Delete "$INSTDIR\uninstall.exe"
     # Remove install dir — use /r to handle any leftover files (logs, crash dumps, etc.)
     RMDir /r "$INSTDIR"

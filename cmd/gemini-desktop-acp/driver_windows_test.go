@@ -32,3 +32,51 @@ func TestSidecarRoundTripsUTF8Text(t *testing.T) {
 		t.Fatalf("echo mismatch:\n got: %q\nwant: %q", res.Text, text)
 	}
 }
+
+// TestSidecarRetriesReadOnlyOpAfterProcessDies pins the crash-recovery path:
+// when the sidecar process dies between calls, a read-only op (echo here) must
+// transparently start a fresh sidecar and answer instead of failing the turn.
+func TestSidecarRetriesReadOnlyOpAfterProcessDies(t *testing.T) {
+	if findCscExe() == "" || len(findSidecarRefAssemblies()) < 3 {
+		t.Skip("csc.exe or UIAutomation assemblies unavailable")
+	}
+	d := newSidecarDriver()
+	defer func() { _ = d.Close() }()
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+
+	var res struct {
+		Text string `json:"text"`
+	}
+	if err := d.call(ctx, "echo", map[string]any{"text": "before"}, &res); err != nil {
+		t.Fatalf("initial echo: %v", err)
+	}
+	// Kill the sidecar behind the driver's back to simulate a crash.
+	d.mu.Lock()
+	if d.cmd != nil && d.cmd.Process != nil {
+		_ = d.cmd.Process.Kill()
+	}
+	d.mu.Unlock()
+	time.Sleep(150 * time.Millisecond)
+
+	res.Text = ""
+	if err := d.call(ctx, "echo", map[string]any{"text": "after"}, &res); err != nil {
+		t.Fatalf("echo after sidecar death should retry on a fresh sidecar: %v", err)
+	}
+	if res.Text != "after" {
+		t.Fatalf("echo after retry=%q, want after", res.Text)
+	}
+}
+
+func TestSidecarRetryableOpsStayReadOnly(t *testing.T) {
+	for _, op := range []string{"ping", "echo", "status", "folder_menu", "reply_text", "clip_get"} {
+		if !sidecarRetryableOp(op) {
+			t.Fatalf("%s should be retryable", op)
+		}
+	}
+	for _, op := range []string{"send_click", "stop_click", "composer_set", "folder_choose", "folder_add", "select_mode", "select_model", "new_chat", "clip_set", "copy_latest"} {
+		if sidecarRetryableOp(op) {
+			t.Fatalf("%s must never be replayed automatically", op)
+		}
+	}
+}

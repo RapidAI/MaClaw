@@ -528,19 +528,25 @@ jobs:
             # The desktop app launches this process for the VS Code ACP plugin.
             # Keep its name brand-neutral because the GUI resolves this exact filename.
             go build -ldflags $ldflags -o "dist/maclaw-acp-bridge_${arch}.exe" ./cmd/maclaw-acp-bridge/
+            # Gemini for Windows desktop ACP/MCP bridge. Windows-only and
+            # brand-neutral too: the GUI resolves gemini-desktop-acp.exe beside MaClaw.exe.
+            go build -ldflags $ldflags -o "dist/gemini-desktop-acp_${arch}.exe" ./cmd/gemini-desktop-acp/
           }
 
       - name: Verify VS Code ACP bridge payload (Windows)
         shell: pwsh
         run: |
           foreach ($arch in @('amd64', 'arm64')) {
-            $bridge = "dist/maclaw-acp-bridge_${arch}.exe"
-            if (-not (Test-Path $bridge -PathType Leaf) -or (Get-Item $bridge).Length -le 0) {
-              throw "Required VS Code ACP bridge is missing or empty: $bridge"
+            foreach ($bridge in @("dist/maclaw-acp-bridge_${arch}.exe", "dist/gemini-desktop-acp_${arch}.exe")) {
+              if (-not (Test-Path $bridge -PathType Leaf) -or (Get-Item $bridge).Length -le 0) {
+                throw "Required Windows ACP bridge is missing or empty: $bridge"
+              }
             }
           }
           & "dist/maclaw-acp-bridge_amd64.exe" --version
           if ($LASTEXITCODE -ne 0) { throw "ACP bridge smoke check failed" }
+          & "dist/gemini-desktop-acp_amd64.exe" -version
+          if ($LASTEXITCODE -ne 0) { throw "Gemini desktop bridge smoke check failed" }
 
       - name: Build maclawsrv, datasrv & srvdemo (default brand only)
         if: matrix.brand == ''
@@ -653,6 +659,8 @@ jobs:
                   /DARG_MACLAWCLI_ARM64_BINARY="$root\dist\${cliPrefix}-cli_arm64.exe" `
                   /DARG_ACPBRIDGE_AMD64_BINARY="$root\dist\maclaw-acp-bridge_amd64.exe" `
                   /DARG_ACPBRIDGE_ARM64_BINARY="$root\dist\maclaw-acp-bridge_arm64.exe" `
+                  /DARG_GEMINIACP_AMD64_BINARY="$root\dist\gemini-desktop-acp_amd64.exe" `
+                  /DARG_GEMINIACP_ARM64_BINARY="$root\dist\gemini-desktop-acp_arm64.exe" `
                   /DMUI_ICON_PATH="$root\$($env:BRAND_ICON_ICO)" `
                   build/windows/installer/multiarch.nsi 2>&1 | ForEach-Object {
             # The /NONFATAL include of build_params.nsh.tmp (a local-only
@@ -719,13 +727,16 @@ jobs:
           # proves it was embedded. Avoid executing an admin-level installer or
           # relying on 7-Zip's incomplete view of NSIS solid payloads.
           foreach ($arch in @('amd64', 'arm64')) {
-            $sourceBridge = "dist/maclaw-acp-bridge_${arch}.exe"
-            if (-not (Test-Path $sourceBridge -PathType Leaf) -or (Get-Item $sourceBridge).Length -le 0) {
-              throw "Expected NSIS source payload is missing or empty: $sourceBridge"
+            foreach ($sourceBridge in @("dist/maclaw-acp-bridge_${arch}.exe", "dist/gemini-desktop-acp_${arch}.exe")) {
+              if (-not (Test-Path $sourceBridge -PathType Leaf) -or (Get-Item $sourceBridge).Length -le 0) {
+                throw "Expected NSIS source payload is missing or empty: $sourceBridge"
+              }
             }
           }
           & 'dist/maclaw-acp-bridge_amd64.exe' --version
           if ($LASTEXITCODE -ne 0) { throw "ACP bridge source payload smoke check failed" }
+          & 'dist/gemini-desktop-acp_amd64.exe' -version
+          if ($LASTEXITCODE -ne 0) { throw "Gemini desktop bridge source payload smoke check failed" }
 
       - name: Create DataSrv NSIS installer (default brand only)
         if: matrix.brand == ''
@@ -787,22 +798,26 @@ jobs:
             Copy-Item "dist/${outPrefix}-tool_amd64.exe" "dist/${outPrefix}-tool.exe"
             Copy-Item "dist/${outPrefix}-cli_amd64.exe" "dist/${outPrefix}-cli.exe"
             Copy-Item "dist/maclaw-acp-bridge_amd64.exe" "dist/maclaw-acp-bridge.exe"
+            Copy-Item "dist/gemini-desktop-acp_amd64.exe" "dist/gemini-desktop-acp.exe"
             $zipItems += @(
               "dist/${outPrefix}-tui.exe",
               "dist/${outPrefix}-tool.exe",
               "dist/${outPrefix}-cli.exe",
-              "dist/maclaw-acp-bridge.exe"
+              "dist/maclaw-acp-bridge.exe",
+              "dist/gemini-desktop-acp.exe"
             )
           } else {
             Copy-Item "dist/maclaw-tui_amd64.exe" "dist/maclaw-tui.exe"
             Copy-Item "dist/maclaw-tool_amd64.exe" "dist/maclaw-tool.exe"
             Copy-Item "dist/maclaw-cli_amd64.exe" "dist/maclaw-cli.exe"
             Copy-Item "dist/maclaw-acp-bridge_amd64.exe" "dist/maclaw-acp-bridge.exe"
+            Copy-Item "dist/gemini-desktop-acp_amd64.exe" "dist/gemini-desktop-acp.exe"
             $zipItems += @(
               "dist/maclaw-tui.exe",
               "dist/maclaw-tool.exe",
               "dist/maclaw-cli.exe",
-              "dist/maclaw-acp-bridge.exe"
+              "dist/maclaw-acp-bridge.exe",
+              "dist/gemini-desktop-acp.exe"
             )
           }
           Compress-Archive -Path $zipItems -DestinationPath "dist/${outName}-Windows-Portable.zip" -Force
@@ -830,6 +845,8 @@ jobs:
             dist/maclaw-cli_arm64.exe
             dist/maclaw-acp-bridge_amd64.exe
             dist/maclaw-acp-bridge_arm64.exe
+            dist/gemini-desktop-acp_amd64.exe
+            dist/gemini-desktop-acp_arm64.exe
             dist/maclawsrv-Setup.exe
             dist/maclawsrv_amd64.exe
             dist/maclawsrv_arm64.exe

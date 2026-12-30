@@ -129,9 +129,9 @@ func TruncateUTF8(text string, limit int) (string, bool) {
 		return text, false
 	}
 	const marker = "\n...[truncated]"
-	cut := limit
-	if cut > len(marker) {
-		cut -= len(marker)
+	cut := limit - len(marker)
+	if cut < 0 {
+		cut = 0
 	}
 	for cut > 0 && !utf8.RuneStart(text[cut]) {
 		cut--

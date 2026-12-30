@@ -325,6 +325,35 @@ func TestTaskListOrderFilterLimitAndRetention(t *testing.T) {
 	}
 }
 
+func TestTaskPanicFailsTaskAndWorkerSurvives(t *testing.T) {
+	dir := t.TempDir()
+	fake := newFakeDriver()
+	fake.choosePicked = true
+	fake.setPanicStatus(true)
+	tm := newTaskManager(testConfig(), fake, nil, 8, 8)
+	defer tm.Close()
+
+	first, err := tm.Submit(TaskRequest{Prompt: "会 panic", Folder: dir})
+	if err != nil {
+		t.Fatalf("submit panicking task: %v", err)
+	}
+	done := waitTask(t, tm, first.TaskID, 5*time.Second)
+	if done.Status != taskStatusFailed || !strings.Contains(done.Error, "内部错误") {
+		t.Fatalf("panicking task snapshot=%+v, want failed with 内部错误", done)
+	}
+
+	// The worker must still be alive for later tasks.
+	fake.setPanicStatus(false)
+	second, err := tm.Submit(TaskRequest{Prompt: "恢复正常", Folder: dir})
+	if err != nil {
+		t.Fatalf("submit after panic: %v", err)
+	}
+	ok := waitTask(t, tm, second.TaskID, 5*time.Second)
+	if ok.Status != taskStatusSucceeded || ok.Result != "OK" {
+		t.Fatalf("task after panic snapshot=%+v, want succeeded OK", ok)
+	}
+}
+
 func TestRunTurnEmitsProgressStagesAndAllowsNilEmit(t *testing.T) {
 	dir := t.TempDir()
 	fake := newFakeDriver()
