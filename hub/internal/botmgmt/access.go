@@ -991,7 +991,8 @@ func (s *Service) deliverDesktopMessage(ctx context.Context, tenantID, userID, b
 	// hears a reply. The turn stays a desktop turn: a later tool that needs
 	// the computer still fails on its own. xwake- and xdel- stay refused.
 	roomWake := strings.HasPrefix(strings.TrimSpace(clientMessageID), "xroom-")
-	if !noDesktop && botNode != "" && s.LanDesktopAvailable != nil && !s.LanDesktopAvailable(ctx, tenantID, botNode) && !roomWake {
+	collabWake := strings.HasPrefix(strings.TrimSpace(clientMessageID), "xcollab-")
+	if !noDesktop && botNode != "" && s.LanDesktopAvailable != nil && !s.LanDesktopAvailable(ctx, tenantID, botNode) && !roomWake && !collabWake {
 		return BotAdmission{}, ErrBotComputerUnavailable
 	}
 	gate := rec
@@ -1416,12 +1417,17 @@ func (s *Service) deliverDesktopMessage(ctx context.Context, tenantID, userID, b
 		// MaClawSrv words a mailbox wake as a turn the person did not send
 		// in the 1:1 chat. A group-room wake is still that kind of turn, and
 		// bot_room tells the reply lead the person is waiting in the room.
+		// A cross-user collaboration wake sets bot_collab so no-desktop bots
+		// can still answer via notify_main.
 		messageMeta["bot_wake"] = "1"
 		if strings.HasPrefix(strings.TrimSpace(clientMessageID), "xroom-") {
 			messageMeta["bot_room"] = "1"
 			if id := singleRoomID(content); id != "" {
 				messageMeta["bot_room_id"] = id
 			}
+		}
+		if strings.HasPrefix(strings.TrimSpace(clientMessageID), "xcollab-") {
+			messageMeta["bot_collab"] = "1"
 		}
 	}
 	for k, v := range botStyleMeta(&rec, rec.Bots[index].ID) {
@@ -3248,11 +3254,12 @@ func desktopSessionKey(botID, clientMessageID string) string {
 	return botID
 }
 
-// hubWakeKey is a mailbox wake Hub started: teammate mail (xwake-) or the
-// person speaking in a group room (xroom-).
+// hubWakeKey is a mailbox wake Hub started: teammate mail (xwake-), the
+// person speaking in a group room (xroom-), or a cross-user collaboration
+// message (xcollab-).
 func hubWakeKey(id string) bool {
 	id = strings.TrimSpace(id)
-	return strings.HasPrefix(id, "xwake-") || strings.HasPrefix(id, "xroom-")
+	return strings.HasPrefix(id, "xwake-") || strings.HasPrefix(id, "xroom-") || strings.HasPrefix(id, "xcollab-")
 }
 
 // hubStartedTurn reports a turn Hub started itself (a delegate, a teammate

@@ -2476,7 +2476,7 @@ func (s *Service) queueCommitmentRunNotification(db *SQLiteStore, lease WorkerLe
 	// (xroom-) speaks directly in the room via action=say; terminal completions
 	// and unasked waits must never push redundant DM notifications.
 	sess, hasSess := commitmentSession(context.Background(), db, c.TenantID, c.UserID, c.SessionID)
-	if hasSess && (hubDelegateSessionKey(sessionClientKey(sess)) || hubRoomSessionKey(sessionClientKey(sess))) {
+	if hasSess && (hubDelegateSessionKey(sessionClientKey(sess)) || hubRoomSessionKey(sessionClientKey(sess)) || hubCollabSessionKey(sessionClientKey(sess))) {
 		if kind == "final" || sessionIsUnaskedHubDispatch(sess) {
 			return
 		}

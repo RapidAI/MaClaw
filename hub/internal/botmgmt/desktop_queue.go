@@ -1215,11 +1215,20 @@ func (s *Service) dispatchQueuedItem(tenantID, userID, botID string, item *deskt
 		// queue. Count it now, when the turn starts. A group-room reply
 		// never took a slot. A busy-desktop teammate wake already took its
 		// slot at pick time.
-		if strings.HasPrefix(strings.TrimSpace(item.ClientMessageID), "xwake-") && item.WaitKind == desktopQueueWaitNode {
+		clientID := strings.TrimSpace(item.ClientMessageID)
+		if strings.HasPrefix(clientID, "xwake-") && item.WaitKind == desktopQueueWaitNode {
 			s.takeWake(tenantID, userID, botID)
 		}
-		if runID := strings.TrimSpace(admission.RunID); runID != "" {
+		runID := strings.TrimSpace(admission.RunID)
+		if runID != "" {
 			s.markWakeRun(tenantID, userID, queueNoteIDs(item), runID)
+		}
+		if strings.HasPrefix(clientID, "xcollab-") && admission.Settled {
+			if runID == "" {
+				runID = clientID
+				s.markWakeRun(tenantID, userID, queueNoteIDs(item), runID)
+			}
+			s.reportCollabWakeRunEnd(tenantID, userID, botID, runID, "succeeded", admission.Reply, nil)
 		}
 	}
 	return nil
@@ -1275,7 +1284,7 @@ func queueNoteIDs(item *desktopQueueItem) []string {
 		return append([]string(nil), item.NoteIDs...)
 	}
 	id := strings.TrimSpace(item.ClientMessageID)
-	for _, prefix := range []string{"xdel-", "xwake-", "xroom-"} {
+	for _, prefix := range []string{"xdel-", "xwake-", "xroom-", "xcollab-"} {
 		if strings.HasPrefix(id, prefix) {
 			return []string{strings.TrimPrefix(id, prefix)}
 		}

@@ -315,7 +315,10 @@ func TestRoomWakeOnASrvOnlyNodeStillReachesTheModel(t *testing.T) {
 			NodeID: "node-1", BaseURL: node.URL, AdminSecret: "node-admin",
 			Principals: []ownerPrincipal{alice},
 		}},
-		Bots: []Bot{{ID: "bot_alice", Name: "duty", InstanceID: "inst_alice", OwnerUserID: "alice", NodeID: "node-1"}},
+		Bots: []Bot{
+			{ID: "bot_alice", Name: "duty", InstanceID: "inst_alice", OwnerUserID: "alice", NodeID: "node-1"},
+			{ID: "bot_alice_collab", Name: "collab", InstanceID: "inst_alice", OwnerUserID: "alice", NodeID: "node-1", DesktopMode: "isolated"},
+		},
 	})
 
 	_, err := svc.AdmitDesktopMessage(context.Background(), "tenant-a", "alice", "bot_alice", "打开京东", "execute", "turn-node-gate")
@@ -339,6 +342,21 @@ func TestRoomWakeOnASrvOnlyNodeStillReachesTheModel(t *testing.T) {
 	defer mu.Unlock()
 	if len(posts) != 1 || !strings.Contains(posts[0], `"bot_room":"1"`) || !strings.Contains(posts[0], `"bot_room_id":"room_a"`) {
 		t.Fatalf("room post = %v", posts)
+	}
+	mu.Unlock()
+
+	// Verify xcollab- also bypasses the srv-only LAN desktop gate, runs in its
+	// own isolated session, and stamps bot_wake + bot_collab.
+	collabAdm, err := svc.AdmitDesktopMessage(context.Background(), "tenant-a", "alice", "bot_alice_collab", "[协作消息 / collaboration] 来自 friend：你好", "execute", "xcollab-note2")
+	if err != nil {
+		t.Fatalf("collab wake on srv-only node err = %v", err)
+	}
+	if !collabAdm.Accepted || collabAdm.RunID != "run_room" {
+		t.Fatalf("collab admission = %#v", collabAdm)
+	}
+	mu.Lock()
+	if len(posts) != 2 || !strings.Contains(posts[1], `"bot_wake":"1"`) || !strings.Contains(posts[1], `"bot_collab":"1"`) || !strings.Contains(posts[1], `"client_session_key":"bot_alice_collab#xcollab-note2"`) {
+		t.Fatalf("collab post = %v", posts)
 	}
 }
 

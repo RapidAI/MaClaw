@@ -69,6 +69,17 @@ func hubRoomSessionKey(key string) bool {
 	return strings.HasPrefix(key[i+1:], "xroom-")
 }
 
+// hubCollabSessionKey reports whether client_session_key belongs to a
+// cross-user collaboration wake turn ("<bot>#xcollab-...").
+func hubCollabSessionKey(key string) bool {
+	key = strings.TrimSpace(key)
+	i := strings.Index(key, "#")
+	if i <= 0 {
+		return false
+	}
+	return strings.HasPrefix(key[i+1:], "xcollab-")
+}
+
 // withParentSessionHistory prepends a bounded recent slice of the parent
 // (main) conversation to a thread's history for this turn only. The parent
 // messages are not written into the thread, so ListMessages of the thread
@@ -81,6 +92,12 @@ func (s *Service) withParentSessionHistory(p Principal, instanceID string, sess 
 	key := ""
 	if sess.Metadata != nil {
 		key = strings.TrimSpace(sess.Metadata["client_session_key"])
+	}
+	// Cross-user collaboration wakes carry their own collaboration-scoped
+	// context in the prompt and must never inherit the bot owner's private 1:1
+	// main conversation history.
+	if hubCollabSessionKey(key) {
+		return history
 	}
 	parentKey := parentClientSessionKey(key)
 	if parentKey == "" {

@@ -20,6 +20,12 @@ func TestParentClientSessionKey(t *testing.T) {
 	if got := parentClientSessionKey("bot_p#xroom-3"); got != "bot_p" {
 		t.Fatalf("room = %q", got)
 	}
+	if got := parentClientSessionKey("bot_p#xcollab-4"); got != "bot_p" {
+		t.Fatalf("collab = %q", got)
+	}
+	if !hubCollabSessionKey("bot_p#xcollab-4") || hubCollabSessionKey("bot_p#xroom-3") || hubCollabSessionKey("bot_p") {
+		t.Fatalf("hubCollabSessionKey mismatch")
+	}
 	if got := parentClientSessionKey("bot_p"); got != "" {
 		t.Fatalf("main = %q", got)
 	}

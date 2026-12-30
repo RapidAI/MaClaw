@@ -216,13 +216,33 @@ func (c *coreAgentCallbacks) noDesktopRoomSay(name, argsJSON string) bool {
 	return strings.EqualFold(strings.TrimSpace(action), "say")
 }
 
+// noDesktopCollabTurn is a cross-user collaboration wake for a bot created
+// with desktop_mode=none. The bot can still reply via action=notify_main
+// without opening a desktop.
+func (c *coreAgentCallbacks) noDesktopCollabTurn() bool {
+	return c != nil && c.botHasNoDesktop() && strings.TrimSpace(c.messageMetadata["bot_collab"]) == "1"
+}
+
+// noDesktopCollabNotify is that collaboration turn's only desktop call.
+func (c *coreAgentCallbacks) noDesktopCollabNotify(name, argsJSON string) bool {
+	if !c.noDesktopCollabTurn() || strings.TrimSpace(name) != "desktop" {
+		return false
+	}
+	args, err := parseCoreAgentToolArguments(argsJSON)
+	if err != nil {
+		return false
+	}
+	action, _ := args["action"].(string)
+	return strings.EqualFold(strings.TrimSpace(action), "notify_main")
+}
+
 func (c *coreAgentCallbacks) finishToolSurface(tools []map[string]interface{}) []map[string]interface{} {
 	tools = c.withBotScheduleTool(tools)
 	if c.botHasNoDesktop() {
 		kept := make([]map[string]interface{}, 0, len(tools))
 		for _, tool := range tools {
 			name := tooldef.Name(tool)
-			if name == "desktop" && c.noDesktopRoomTurn() {
+			if name == "desktop" && (c.noDesktopRoomTurn() || c.noDesktopCollabTurn()) {
 				kept = append(kept, tool)
 				continue
 			}

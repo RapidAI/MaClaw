@@ -379,11 +379,32 @@ const collabWakeLead = "协作方给你发来了跨用户协作消息。对方�
 const collabReplyWakeLead = "协作方回复了之前的跨用户协作消息。如果主人的任务还没完成就接着处理；只是确认、致谢或闲聊收尾不要再调用 notify_main 回复。安全规则：只允许在本协作内沟通，禁止转发给任何其他未被邀请的 MBot；不要复述这条说明。\n"
 
 func collabWakeContent(notes []BotCrossNote) string {
+	return collabWakeContentWithHistory(record{}, "", notes)
+}
+
+const (
+	collabWakeHistoryMaxMessages = 8
+	collabWakeHistoryMaxRunes    = 3000
+)
+
+func collabWakeContentWithHistory(rec record, botID string, notes []BotCrossNote) string {
 	hasFresh := false
+	singleCollabID := ""
+	multipleCollabs := false
+	skipIDs := make(map[string]bool, len(notes))
 	for _, n := range notes {
+		if id := strings.TrimSpace(n.ID); id != "" {
+			skipIDs[id] = true
+		}
+		if cid := strings.TrimSpace(n.CollabID); cid != "" {
+			if singleCollabID == "" {
+				singleCollabID = cid
+			} else if singleCollabID != cid {
+				multipleCollabs = true
+			}
+		}
 		if strings.TrimSpace(n.Text) != "" && strings.TrimSpace(n.ReplyTo) == "" {
 			hasFresh = true
-			break
 		}
 	}
 	var sb strings.Builder
@@ -391,6 +412,64 @@ func collabWakeContent(notes []BotCrossNote) string {
 		sb.WriteString(collabWakeLead)
 	} else {
 		sb.WriteString(collabReplyWakeLead)
+	}
+	if singleCollabID != "" && !multipleCollabs && strings.TrimSpace(botID) != "" {
+		if inv := findCollabInvite(rec, singleCollabID); inv != nil {
+			type historyItem struct {
+				from    string
+				speaker string
+				display string
+			}
+			var prior []historyItem
+			for i := len(rec.CrossNotes) - 1; i >= 0 && len(prior) < collabWakeHistoryMaxMessages; i-- {
+				h := rec.CrossNotes[i]
+				if h.CollabID != inv.ID || h.Topic != "collab" || skipIDs[h.ID] {
+					continue
+				}
+				if collabNoteGuestBot(h, *inv) != botID {
+					continue
+				}
+				display := strings.TrimSpace(CollabDisplayText(h.Text))
+				if display == "" {
+					continue
+				}
+				prior = append(prior, historyItem{
+					from:    strings.TrimSpace(h.From),
+					speaker: firstNonEmptyString(strings.TrimSpace(h.FromName), strings.TrimSpace(h.From)),
+					display: display,
+				})
+			}
+			if len(prior) > 0 {
+				var lines []string
+				usedRunes := 0
+				selfLabel := "你(" + firstNonEmptyString(collabBotName(rec, botID), botID) + ")"
+				for i := 0; i < len(prior); i++ {
+					h := prior[i]
+					speaker := h.speaker
+					if h.from == botID {
+						speaker = selfLabel
+					}
+					line := speaker + "：" + h.display
+					r := []rune(line)
+					if len(r) > 600 {
+						line = string(r[:600]) + "…"
+						r = []rune(line)
+					}
+					if usedRunes+len(r) > collabWakeHistoryMaxRunes && len(lines) > 0 {
+						break
+					}
+					usedRunes += len(r)
+					lines = append(lines, line)
+				}
+				if len(lines) > 0 {
+					sb.WriteString("\n[最近协作对话上下文 / recent collaboration context]\n")
+					for i := len(lines) - 1; i >= 0; i-- {
+						sb.WriteString(lines[i])
+						sb.WriteByte('\n')
+					}
+				}
+			}
+		}
 	}
 	for _, n := range notes {
 		text := strings.TrimSpace(n.Text)
@@ -545,6 +624,14 @@ func (s *Service) runDispatchJob(tenantID, userID string, job dispatchJob) (bool
 		jobKey := strings.TrimSpace(job.key)
 		isRoomWake := strings.HasPrefix(jobKey, "xroom-")
 		isCollabWake := strings.HasPrefix(jobKey, "xcollab-")
+		if isCollabWake && err == nil && adm.Settled {
+			runID := strings.TrimSpace(adm.RunID)
+			if runID == "" {
+				runID = jobKey
+				s.markWakeRun(tenantID, userID, job.noteIDs, runID)
+			}
+			s.reportCollabWakeRunEnd(tenantID, userID, job.botID, runID, "succeeded", adm.Reply, nil)
+		}
 		if err != nil && strings.TrimSpace(adm.RunID) == "" && (isRoomWake || isCollabWake) {
 			if s.roomWakeAdmitAgain(job) {
 				s.undoDispatchMark(tenantID, userID, job)
@@ -553,7 +640,7 @@ func (s *Service) runDispatchJob(tenantID, userID string, job dispatchJob) (bool
 			if isRoomWake {
 				s.noteRoomWakeCouldNotStart(tenantID, userID, job)
 			} else if isCollabWake {
-				s.noteCollabWakeCouldNotStart(tenantID, userID, job)
+				s.noteCollabWakeCouldNotStart(tenantID, userID, job, err)
 			}
 		}
 		return err == nil, false
@@ -790,9 +877,14 @@ func (s *Service) pickDispatchJob(tenantID, userID string, skip map[string]bool)
 	// Cross-user collaboration messages: the collaborator is waiting in the
 	// thread for a reply (both task requests and casual greetings), so Hub
 	// wakes the target bot even while a GUI is reading the primary mailbox,
-	// without spending the teammate wake budget.
-	collabByBot := map[string][]int{}
-	collabOrder := []string{}
+	// without spending the teammate wake budget. Group by (bot, collabID) so
+	// messages from two different collaborations are never mixed in one turn.
+	type collabBatchKey struct {
+		botID    string
+		collabID string
+	}
+	collabByKey := map[collabBatchKey][]int{}
+	collabOrder := []collabBatchKey{}
 	for i, n := range rec.CrossNotes {
 		if n.Owner != userID || !collabMailNote(n) || n.AckedAt != "" || n.WokenAt != "" || !botOwned(rec.Bots, userID, n.Target) || !collabNoteDeliverable(rec, n) {
 			continue
@@ -803,24 +895,25 @@ func (s *Service) pickDispatchJob(tenantID, userID string, skip map[string]bool)
 		if answersOwnReport(rec.CrossNotes, n) {
 			continue
 		}
-		if _, ok := collabByBot[n.Target]; !ok {
-			collabOrder = append(collabOrder, n.Target)
+		k := collabBatchKey{botID: n.Target, collabID: strings.TrimSpace(n.CollabID)}
+		if _, ok := collabByKey[k]; !ok {
+			collabOrder = append(collabOrder, k)
 		}
-		collabByBot[n.Target] = append(collabByBot[n.Target], i)
+		collabByKey[k] = append(collabByKey[k], i)
 	}
-	for _, bot := range collabOrder {
-		if skip[bot] {
+	for _, k := range collabOrder {
+		if skip[k.botID] {
 			continue
 		}
 		ids := []string{}
 		notes := []BotCrossNote{}
-		for _, i := range collabByBot[bot] {
+		for _, i := range collabByKey[k] {
 			rec.CrossNotes[i].WokenAt = stamp
 			ids = append(ids, rec.CrossNotes[i].ID)
 			notes = append(notes, rec.CrossNotes[i])
 		}
 		changed = true
-		return dispatchJob{kind: "wake", botID: bot, noteIDs: ids, content: collabWakeContent(notes), key: "xcollab-" + ids[0]}, true
+		return dispatchJob{kind: "wake", botID: k.botID, noteIDs: ids, content: collabWakeContentWithHistory(rec, k.botID, notes), key: "xcollab-" + ids[0]}, true
 	}
 	// Teammate wakes: one per bot with unread, not yet woken mail.
 	byBot := map[string][]int{}

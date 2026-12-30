@@ -151,6 +151,36 @@ func TestNoneDesktopRoomKeepsSayAndRefusesTheComputer(t *testing.T) {
 	}
 }
 
+func TestNoneDesktopCollabKeepsNotifyMainAndRefusesTheComputer(t *testing.T) {
+	collab := &coreAgentCallbacks{
+		messageMetadata: map[string]string{"bot_desktop": "none", "bot_collab": "1", "bot_wake": "1"},
+		runtimeTools:    []agentruntime.ToolDefinition{{Name: "desktop"}},
+		runtimeRequest: ExecuteRequest{Instance: Instance{Metadata: map[string]string{
+			"hub_bot": "1", "hub_bot_desktop": "none",
+		}}},
+	}
+	kept := map[string]bool{}
+	for _, tool := range collab.finishToolSurface([]map[string]interface{}{
+		functionToolDefinition("desktop", "notify only", nil),
+		functionToolDefinition("bash", "host shell", nil),
+		functionToolDefinition("web_search", "search", nil),
+	}) {
+		kept[tooldef.Name(tool)] = true
+	}
+	if !kept["desktop"] || !kept["web_search"] || kept["bash"] {
+		t.Fatalf("collab no-desktop surface wrong: %#v", kept)
+	}
+	if !collab.IsToolAllowedForPromptProfile("desktop", agent.PromptProfileLight) {
+		t.Fatal("a light collab turn hid notify_main")
+	}
+	if allowed, reason := collab.IsToolCallAllowed("desktop", `{"action":"notify_main","kind":"reply","target":"bot_a1","reply_to":"n1","message":"你好"}`); !allowed {
+		t.Fatalf("notify_main denied: %s", reason)
+	}
+	if allowed, reason := collab.IsToolCallAllowed("desktop", `{"action":"bash","command":"id"}`); allowed || reason != "这个 bot 没有电脑" {
+		t.Fatalf("bash allowed=%v reason=%q", allowed, reason)
+	}
+}
+
 func TestBotPDFStaysVisibleOnLightTurnsOnlyWhenModuleIsBound(t *testing.T) {
 	bot := &coreAgentCallbacks{
 		instance:           Instance{Metadata: map[string]string{"hub_bot": "1", "hub_bot_desktop": "none"}},

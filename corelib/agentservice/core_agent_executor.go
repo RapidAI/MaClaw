@@ -3607,7 +3607,7 @@ func (c *coreAgentCallbacks) IsToolAllowedForPromptProfile(name string, profile 
 	// the same name only on a group-room turn, where action=say is the
 	// transcript and does not open a desktop. ssh stays for the same reason
 	// when this account can open a remote host.
-	if c != nil && strings.TrimSpace(name) == "desktop" && c.runtimeToolExposed(name) && (!c.botHasNoDesktop() || c.noDesktopRoomTurn()) {
+	if c != nil && strings.TrimSpace(name) == "desktop" && c.runtimeToolExposed(name) && (!c.botHasNoDesktop() || c.noDesktopRoomTurn() || c.noDesktopCollabTurn()) {
 		return true
 	}
 	// PDF delivery is a bot runtime capability, not a host filesystem tool.
@@ -3697,7 +3697,7 @@ func (c *coreAgentCallbacks) IsToolCallAllowed(name, argsJSON string) (bool, str
 	if c != nil && c.hubBotDropsInProcessDelegate(name) {
 		return false, "这个 bot 不在本机另开一个子任务"
 	}
-	if c != nil && c.botHasNoDesktop() && noneDesktopDropsTool(name) && !c.noDesktopRoomSay(name, argsJSON) {
+	if c != nil && c.botHasNoDesktop() && noneDesktopDropsTool(name) && !c.noDesktopRoomSay(name, argsJSON) && !c.noDesktopCollabNotify(name, argsJSON) {
 		return false, "这个 bot 没有电脑"
 	}
 	if c != nil && c.botMissesContainer(name) {

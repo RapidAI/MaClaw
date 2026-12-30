@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -1613,15 +1614,37 @@ func (s *Service) ReadCollabMailFileWithOwner(ctx context.Context, tenantID, use
 	return BotMailFile{}, nil, "", ErrNotFound
 }
 
-const collabWakeUnstartedLine = "这次没能启动协作机器人回答，请稍后再试一次。"
+const (
+	collabWakeUnstartedLine     = "这次没能启动协作机器人回答，请稍后再试一次。"
+	collabWakeNodeOfflineLine   = "对方协作机器人所在的节点当前离线，暂时无法回答，请稍后再试。"
+	collabWakeEnvUnavailable    = "对方协作机器人的运行环境尚未就绪，暂时无法回答，请稍后再试。"
+	collabWakeNotConfiguredLine = "对方协作机器人尚未配置模型服务，暂时无法回答。"
+	collabWakeTimeoutLine       = "对方协作机器人响应超时，请稍后再试。"
+)
+
+func collabWakeUnstartedText(cause error) string {
+	switch {
+	case errors.Is(cause, ErrNodeOffline):
+		return collabWakeNodeOfflineLine
+	case errors.Is(cause, ErrBotComputerUnavailable), errors.Is(cause, ErrCloudDesktopUnassigned):
+		return collabWakeEnvUnavailable
+	case errors.Is(cause, ErrNotConfigured):
+		return collabWakeNotConfiguredLine
+	case errors.Is(cause, context.DeadlineExceeded):
+		return collabWakeTimeoutLine
+	default:
+		return collabWakeUnstartedLine
+	}
+}
 
 // noteCollabWakeCouldNotStart posts a single fallback failure line back into
 // the collaboration thread when an xcollab- wake exhausted its admit retries
 // without producing a run, so the collaborator is never left waiting forever.
-func (s *Service) noteCollabWakeCouldNotStart(tenantID, userID string, job dispatchJob) {
+func (s *Service) noteCollabWakeCouldNotStart(tenantID, userID string, job dispatchJob, cause error) {
 	if s == nil || len(job.noteIDs) == 0 || strings.TrimSpace(job.botID) == "" {
 		return
 	}
+	log.Printf("[botmgmt] collab wake could not start tenant=%s user=%s bot=%s key=%s err=%v", tenantID, userID, job.botID, job.key, cause)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	s.mu.Lock()
@@ -1655,7 +1678,7 @@ func (s *Service) noteCollabWakeCouldNotStart(tenantID, userID string, job dispa
 		return
 	}
 	fromLabel := collabBotName(rec, job.botID) + "#" + firstNonEmptyString(inv.ToContact, inv.ToUserID)
-	_, changed, _ := appendCollabNoteLocked(&rec, inv, userID, job.botID, targetBot, fromLabel, collabWakeUnstartedLine, "", "collab-unstarted-"+src.ID, src.ID, s.now(), collabNoteMeta{state: "failed"})
+	_, changed, _ := appendCollabNoteLocked(&rec, inv, userID, job.botID, targetBot, fromLabel, collabWakeUnstartedText(cause), "", "collab-unstarted-"+src.ID, src.ID, s.now(), collabNoteMeta{state: "failed"})
 	if changed {
 		_ = s.save(ctx, tenantID, rec)
 	}
@@ -1682,6 +1705,9 @@ func (s *Service) reportCollabWakeRunEnd(tenantID, userID, botID, runID, status 
 	// never stalls other tenants waiting on the service mutex.
 	state := "completed"
 	text := strings.TrimSpace(firstNonEmptyString(reply.SendToUser, reply.Text))
+	if strings.EqualFold(text, "NO_UPDATE") {
+		text = ""
+	}
 	if runErr != nil || status == "failed" || status == "error" {
 		if isDesktopInfraUnreadableFailure(text, runErr) {
 			return
@@ -1759,6 +1785,10 @@ func (s *Service) reportCollabWakeRunEnd(tenantID, userID, botID, runID, status 
 	if text == "" {
 		if len(mailFiles) > 0 {
 			text = "已完成，附上了结果文件。"
+		} else if strings.TrimSpace(src.ReplyTo) != "" {
+			// A silent reply-only wake (e.g. NO_UPDATE) must not bounce a
+			// generic completion line back to the collaborator.
+			return
 		} else {
 			text = "任务已完成。"
 		}

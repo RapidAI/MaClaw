@@ -1014,3 +1014,219 @@ func TestCollabDelegateAppearsInAssignments(t *testing.T) {
 		t.Fatalf("expected completed assignment with clean report, got %+v", list[0])
 	}
 }
+
+func TestCollabWakeIncludesScopedMultiTurnHistory(t *testing.T) {
+	svc := collabFixture(t)
+	ctx := context.Background()
+	inv1, err := svc.CreateCollabInvite(ctx, "tenant-a", "alice", "alice@example.com", "bob", "bob@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.RespondCollabInvite(ctx, "tenant-a", "bob", inv1.ID, "accept", []string{"bot_b1"}); err != nil {
+		t.Fatal(err)
+	}
+	// Another user's collaboration with the same shared bot: must stay isolated.
+	svc.mu.Lock()
+	rec, err := svc.load(ctx, "tenant-a")
+	if err != nil {
+		svc.mu.Unlock()
+		t.Fatal(err)
+	}
+	rec.Bots = append(rec.Bots, Bot{ID: "bot_c1", Name: "CharlieBot", OwnerUserID: "charlie", InstanceID: "inst_c1"})
+	if err := svc.save(ctx, "tenant-a", rec); err != nil {
+		svc.mu.Unlock()
+		t.Fatal(err)
+	}
+	svc.mu.Unlock()
+	inv2, err := svc.CreateCollabInvite(ctx, "tenant-a", "charlie", "charlie@example.com", "bob", "bob@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.RespondCollabInvite(ctx, "tenant-a", "bob", inv2.ID, "accept", []string{"bot_b1"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SendCollabMessage(ctx, "tenant-a", "charlie", inv2.ID, "bot_c1", "bot_b1", "机密暗号XYZ", "c-charlie-1"); err != nil {
+		t.Fatal(err)
+	}
+	// Mark charlie's note woken so pickDispatchJob picks alice's turn below.
+	if _, ok := svc.pickDispatchJob("tenant-a", "bob", nil); !ok {
+		t.Fatal("expected charlie's wake job")
+	}
+
+	// Turn 1 between alice and bob's bot_b1.
+	n1, err := svc.SendCollabMessage(ctx, "tenant-a", "alice", inv1.ID, "bot_a1", "bot_b1", "我叫小明，记住这个名字", "c-hist-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := svc.pickDispatchJob("tenant-a", "bob", nil); !ok {
+		t.Fatal("expected turn 1 wake job")
+	}
+	if _, err := svc.PostBotReportFromInstance(ctx, "tenant-a", "bob", "inst_b1", BotCrossNote{
+		Target:  "bot_a1",
+		Topic:   "reply",
+		Text:    "好的，小明，我记住了。",
+		ReplyTo: n1.ID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Turn 2: wake prompt must carry Turn 1 context and exclude charlie's secret.
+	if _, err := svc.SendCollabMessage(ctx, "tenant-a", "alice", inv1.ID, "bot_a1", "bot_b1", "我叫什么？", "c-hist-2"); err != nil {
+		t.Fatal(err)
+	}
+	job2, ok := svc.pickDispatchJob("tenant-a", "bob", nil)
+	if !ok {
+		t.Fatal("expected turn 2 wake job")
+	}
+	for _, want := range []string{"[最近协作对话上下文 / recent collaboration context]", "我叫小明，记住这个名字", "好的，小明，我记住了。", "我叫什么？"} {
+		if !strings.Contains(job2.content, want) {
+			t.Fatalf("turn 2 collab wake missing %q:\n%s", want, job2.content)
+		}
+	}
+	if strings.Contains(job2.content, "机密暗号XYZ") {
+		t.Fatalf("turn 2 collab wake leaked another collaboration's message:\n%s", job2.content)
+	}
+}
+
+func TestCollabWakeSettledReplyAndSpecificErrors(t *testing.T) {
+	svc := collabFixture(t)
+	ctx := context.Background()
+	inv, err := svc.CreateCollabInvite(ctx, "tenant-a", "alice", "alice@example.com", "bob", "bob@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.RespondCollabInvite(ctx, "tenant-a", "bob", inv.ID, "accept", []string{"bot_b1"}); err != nil {
+		t.Fatal(err)
+	}
+	// Case 1: synchronous settled admission (no async follow watcher) must still
+	// post the reply into the collaboration thread.
+	if _, err := svc.SendCollabMessage(ctx, "tenant-a", "alice", inv.ID, "bot_a1", "bot_b1", "你好呀", "c-settled-1"); err != nil {
+		t.Fatal(err)
+	}
+	svc.dispatchAdmit = func(context.Context, string, string, string, string, string, string) (BotAdmission, error) {
+		return BotAdmission{Accepted: true, Settled: true, Reply: Reply{Text: "你好！有什么我可以帮你的？"}}, nil
+	}
+	job, ok := svc.pickDispatchJob("tenant-a", "bob", nil)
+	if !ok {
+		t.Fatal("expected collab wake job")
+	}
+	if started, busy := svc.runDispatchJob("tenant-a", "bob", job); !started || busy {
+		t.Fatalf("expected settled collab wake to succeed: started=%v busy=%v", started, busy)
+	}
+	msgs, err := svc.ListCollabMessages(ctx, "tenant-a", "alice", inv.ID, "bot_b1")
+	if err != nil || len(msgs) != 2 || msgs[1].Content != "你好！有什么我可以帮你的？" {
+		t.Fatalf("expected settled reply in thread, got msgs=%+v err=%v", msgs, err)
+	}
+
+	// Case 2: exhausted retries with ErrNodeOffline must post the offline reason.
+	if _, err := svc.SendCollabMessage(ctx, "tenant-a", "alice", inv.ID, "bot_a1", "bot_b1", "再问一次", "c-offline-1"); err != nil {
+		t.Fatal(err)
+	}
+	svc.dispatchAdmit = func(context.Context, string, string, string, string, string, string) (BotAdmission, error) {
+		return BotAdmission{}, ErrNodeOffline
+	}
+	for i := 0; i < roomAdmitTries; i++ {
+		j, ok := svc.pickDispatchJob("tenant-a", "bob", nil)
+		if !ok {
+			t.Fatalf("expected retry %d collab wake job", i)
+		}
+		svc.runDispatchJob("tenant-a", "bob", j)
+	}
+	msgs, err = svc.ListCollabMessages(ctx, "tenant-a", "alice", inv.ID, "bot_b1")
+	if err != nil || len(msgs) != 4 || msgs[3].Content != collabWakeNodeOfflineLine {
+		t.Fatalf("expected node offline fallback line, got msgs=%+v err=%v", msgs, err)
+	}
+}
+
+func TestCollabWakeSeparatesDistinctCollaborations(t *testing.T) {
+	svc := collabFixture(t)
+	ctx := context.Background()
+	svc.mu.Lock()
+	rec, err := svc.load(ctx, "tenant-a")
+	if err != nil {
+		svc.mu.Unlock()
+		t.Fatal(err)
+	}
+	rec.Bots = append(rec.Bots, Bot{ID: "bot_c1", Name: "CharlieBot", OwnerUserID: "charlie", InstanceID: "inst_c1"})
+	if err := svc.save(ctx, "tenant-a", rec); err != nil {
+		svc.mu.Unlock()
+		t.Fatal(err)
+	}
+	svc.mu.Unlock()
+
+	inv1, err := svc.CreateCollabInvite(ctx, "tenant-a", "alice", "alice@example.com", "bob", "bob@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.RespondCollabInvite(ctx, "tenant-a", "bob", inv1.ID, "accept", []string{"bot_b1"}); err != nil {
+		t.Fatal(err)
+	}
+	inv2, err := svc.CreateCollabInvite(ctx, "tenant-a", "charlie", "charlie@example.com", "bob", "bob@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.RespondCollabInvite(ctx, "tenant-a", "bob", inv2.ID, "accept", []string{"bot_b1"}); err != nil {
+		t.Fatal(err)
+	}
+	// Both Alice and Charlie send unread messages to bot_b1 before any wake runs.
+	if _, err := svc.SendCollabMessage(ctx, "tenant-a", "alice", inv1.ID, "bot_a1", "bot_b1", "ALICE_ONLY_MSG", "c-iso-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SendCollabMessage(ctx, "tenant-a", "charlie", inv2.ID, "bot_c1", "bot_b1", "CHARLIE_ONLY_MSG", "c-iso-2"); err != nil {
+		t.Fatal(err)
+	}
+	job1, ok := svc.pickDispatchJob("tenant-a", "bob", nil)
+	if !ok {
+		t.Fatal("expected first collab wake job")
+	}
+	job2, ok := svc.pickDispatchJob("tenant-a", "bob", nil)
+	if !ok {
+		t.Fatal("expected second collab wake job")
+	}
+	if !strings.Contains(job1.content, "ALICE_ONLY_MSG") || strings.Contains(job1.content, "CHARLIE_ONLY_MSG") {
+		t.Fatalf("first wake mixed collaborations:\n%s", job1.content)
+	}
+	if !strings.Contains(job2.content, "CHARLIE_ONLY_MSG") || strings.Contains(job2.content, "ALICE_ONLY_MSG") {
+		t.Fatalf("second wake mixed collaborations:\n%s", job2.content)
+	}
+}
+
+func TestCollabWakeReplyNoUpdateStaysSilent(t *testing.T) {
+	svc := collabFixture(t)
+	ctx := context.Background()
+	inv, err := svc.CreateCollabInvite(ctx, "tenant-a", "alice", "alice@example.com", "bob", "bob@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.RespondCollabInvite(ctx, "tenant-a", "bob", inv.ID, "accept", []string{"bot_b1"}); err != nil {
+		t.Fatal(err)
+	}
+	n1, err := svc.SendCollabMessage(ctx, "tenant-a", "alice", inv.ID, "bot_a1", "bot_b1", "收到，谢谢", "c-silent-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Mark n1 as a reply note so NO_UPDATE must stay silent.
+	svc.mu.Lock()
+	rec, err := svc.loadForUser(ctx, "tenant-a", "bob")
+	if err != nil {
+		svc.mu.Unlock()
+		t.Fatal(err)
+	}
+	for i := range rec.CrossNotes {
+		if rec.CrossNotes[i].ID == n1.ID {
+			rec.CrossNotes[i].ReplyTo = "parent-note"
+			rec.CrossNotes[i].WakeRunID = "run-silent-1"
+		}
+	}
+	if err := svc.save(ctx, "tenant-a", rec); err != nil {
+		svc.mu.Unlock()
+		t.Fatal(err)
+	}
+	svc.mu.Unlock()
+
+	svc.ReportDelegateRunEnd("tenant-a", "bob", "bot_b1", "run-silent-1", "succeeded", Reply{Text: "NO_UPDATE"}, nil)
+	msgs, err := svc.ListCollabMessages(ctx, "tenant-a", "alice", inv.ID, "bot_b1")
+	if err != nil || len(msgs) != 1 {
+		t.Fatalf("expected NO_UPDATE on reply wake to stay silent, got msgs=%+v err=%v", msgs, err)
+	}
+}
