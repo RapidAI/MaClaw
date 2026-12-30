@@ -101,6 +101,10 @@ func TestSupersedeRemovesOldFromSearchAndRestoreRevives(t *testing.T) {
 			t.Fatalf("superseded note leaked into active search results: %+v", h)
 		}
 	}
+	newHits, err := s.SearchNotes(ctx, "ten1", "u1", ScopeProject, proj.ID, "github actions", 10)
+	if err != nil || len(newHits) == 0 || newHits[0].ID != newNote.ID {
+		t.Fatalf("expected active replacement note in search results, got=%+v err=%v", newHits, err)
+	}
 
 	// Restore revives archived/superseded note within 30-day window.
 	revived, err := s.RestoreNote(ctx, "ten1", "u1", oldRes.Note.ID)

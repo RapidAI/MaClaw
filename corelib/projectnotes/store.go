@@ -661,8 +661,12 @@ func (s *Store) MergeProjects(ctx context.Context, tenantID, userID, fromID, int
 		fromProj.CollectionID,
 	)
 	_, _ = tx.ExecContext(ctx,
-		`UPDATE knowledge_sources SET project_path = ? WHERE project_path = ? AND owner_id = ? AND kind = ?`,
-		ScopeProject+":"+intoID, ScopeProject+":"+fromID, OwnerKey(tenantID, userID), NoteSourceKind,
+		`UPDATE knowledge_sources SET project_path = ? WHERE project_path = ? AND owner_id = ?`,
+		ScopeProject+":"+intoID, ScopeProject+":"+fromID, OwnerKey(tenantID, userID),
+	)
+	_, _ = tx.ExecContext(ctx,
+		`UPDATE knowledge_cards SET project_path = ? WHERE project_path = ? AND owner_id = ?`,
+		ScopeProject+":"+intoID, ScopeProject+":"+fromID, OwnerKey(tenantID, userID),
 	)
 	if intoProj.PrimaryRepo == "" && fromProj.PrimaryRepo != "" {
 		_, _ = tx.ExecContext(ctx, `UPDATE mbot_projects SET primary_repo = ?, updated_at = ? WHERE id = ?`, fromProj.PrimaryRepo, now, intoID)
@@ -722,7 +726,7 @@ func (s *Store) indexNoteInKnowledge(ctx context.Context, note Note, collectionI
 	src, err := s.kb.SaveText(ctx, knowledge.TextSaveRequest{
 		Text:        body,
 		Title:       note.Title,
-		Kind:        NoteSourceKind,
+		Kind:        knowledge.SourceKindText,
 		OwnerID:     owner,
 		TenantID:    note.TenantID,
 		ProjectPath: note.ScopeType + ":" + note.ScopeID,
@@ -1119,7 +1123,8 @@ func (s *Store) SearchNotes(ctx context.Context, tenantID, userID, scopeType, sc
 		Query:       query,
 		OwnerID:     OwnerKey(tenantID, userID),
 		TenantID:    strings.TrimSpace(tenantID),
-		SourceKinds: []string{NoteSourceKind},
+		SourceKinds: []string{knowledge.SourceKindText},
+		Labels:      []string{NoteSourceKind},
 		Limit:       limit * 2,
 	}
 	if scopeType != "" && scopeID != "" {
