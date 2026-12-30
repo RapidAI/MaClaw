@@ -1141,6 +1141,10 @@ export interface DesktopBotMessage {
     // Server creation time in milliseconds. Late deliveries sort by this,
     // and a reply sits with the user turn it answers.
     serverAt?: number;
+    // Local client creation time in milliseconds for chat time dividers
+    // (kept separate from serverAt so orderDesktopTranscript's timed gate
+    // stays strictly bound to authoritative server timestamps).
+    createdAt?: number;
     // On the person's line: the earlier task thread the page routed it to
     // by content (ClassifyDesktopFollowUp), its title for the visible
     // line, and whether the person undid that choice.

@@ -441,16 +441,16 @@ func TestSearchMCPFiltered_AllSources(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	results := client.SearchMCPFiltered(ctx, "test", nil) // nil = all sources
+	results := client.SearchMCPFiltered(ctx, "test", nil) // nil = all sources (ClawHub primary, GitHub fallback)
 
 	if callCount["clawhub"] != 1 {
 		t.Errorf("expected 1 clawhub call, got %d", callCount["clawhub"])
 	}
-	if callCount["github"] != 1 {
-		t.Errorf("expected 1 github call, got %d", callCount["github"])
+	if callCount["github"] != 0 {
+		t.Errorf("expected 0 github calls when clawhub returned results, got %d", callCount["github"])
 	}
-	if len(results) != 2 {
-		t.Fatalf("expected 2 results (1 clawhub + 1 github), got %d", len(results))
+	if len(results) != 1 {
+		t.Fatalf("expected 1 result from clawhub primary, got %d", len(results))
 	}
 
 	// All results must have capability_type = "mcp"
@@ -458,6 +458,33 @@ func TestSearchMCPFiltered_AllSources(t *testing.T) {
 		if r.CapabilityType != "mcp" {
 			t.Errorf("result[%d].CapabilityType = %q, want %q", i, r.CapabilityType, "mcp")
 		}
+	}
+}
+
+func TestSearchMCPFiltered_FallbackToGitHubWhenClawHubEmpty(t *testing.T) {
+	ghJSON := `{"items":[{"name":"gh-mcp","full_name":"org/gh-mcp","description":"from github","html_url":"https://github.com/org/gh-mcp","owner":{"login":"org"}}]}`
+	callCount := map[string]int{}
+	client := &HubClient{
+		httpClient: fakeHTTPClient(func(req *http.Request) (*http.Response, error) {
+			if strings.Contains(req.URL.String(), "clawhub") || strings.Contains(req.URL.String(), "cn.clawhub") {
+				callCount["clawhub"]++
+				return newHTTPResponse(200, []byte(`{"skills":[]}`), nil), nil
+			}
+			if strings.Contains(req.URL.Host, "api.github.com") {
+				callCount["github"]++
+				return newHTTPResponse(200, []byte(ghJSON), nil), nil
+			}
+			return newHTTPResponse(404, nil, nil), nil
+		}),
+		userAgent: "test/1.0",
+	}
+
+	results := client.SearchMCPFiltered(context.Background(), "test", nil)
+	if callCount["clawhub"] != 1 || callCount["github"] != 1 {
+		t.Fatalf("expected clawhub=1 and github=1 fallback, got %+v", callCount)
+	}
+	if len(results) != 1 || results[0].Source != "github" {
+		t.Fatalf("expected 1 github fallback result, got %+v", results)
 	}
 }
 

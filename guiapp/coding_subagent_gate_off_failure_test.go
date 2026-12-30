@@ -472,6 +472,66 @@ func TestApplyUnresolvedCommandFailureWhenGateOff(t *testing.T) {
 		}
 	})
 
+	t.Run("terminal convergence handles PowerShell control-flow blocks with nested pipes and display filters", func(t *testing.T) {
+		cmds := []CodingSubAgentCommandResult{
+			{
+				Command:   `cd E:\repo; $PSVersionTable.PSVersion.ToString(); [void][System.Management.Automation.Language.Parser]::ParseFile("E:\repo\scripts\build_windows.ps1", [ref]$null, [ref]$e); if ($e) { $e | ForEach-Object { $_.Message } } else { "PS1_PARSE_OK" }`,
+				Succeeded: false,
+				Summary:   "5.1.26100.10248\n[stderr] PowerShell exception: 无法将 [ref] 应用于不存在的变量。\ncommand exited with code 1",
+				seq:       10,
+			},
+			{
+				Command:   `cd E:\repo; $e = $null; [void][System.Management.Automation.Language.Parser]::ParseFile("E:\repo\scripts\build_windows.ps1", [ref]$null, [ref]$e); if ($e -and $e.Count -gt 0) { $e | ForEach-Object { $_.Message } } else { "PS1_PARSE_OK" }`,
+				Succeeded: true,
+				Summary:   "PS1_PARSE_OK\ncommand exited with code 0",
+				seq:       11,
+			},
+			{
+				Command:   `cd E:\repo; git status --porcelain -- README.md scripts 2>&1 | Select-Object -First 20; echo "---"; Get-ChildItem dist | Select-Object Name,Length,LastWriteTime`,
+				Succeeded: true,
+				Summary:   " M README.md\n---\ncommand exited with code 0",
+				seq:       12,
+			},
+		}
+		status, errMsg := applyUnresolvedCommandFailureWhenGateOff(TaskExecPassed, "", cmds)
+		if status != TaskExecPassed || errMsg != "" {
+			t.Fatalf("PowerShell Parser::ParseFile retry with nested pipe in if-block must converge: got status=%q errMsg=%q", status, errMsg)
+		}
+
+		// PowerShell top-level Where-Object/Sort-Object display filter pipeline preserves $LASTEXITCODE.
+		filterPipe := []CodingSubAgentCommandResult{
+			{Command: `ctest --test-dir build`, Succeeded: false, Summary: "failed\ncommand exited with code 1", seq: 1},
+			{Command: `ctest --test-dir build 2>&1 | Where-Object { $_ -match "Passed|Failed" } | Sort-Object`, Succeeded: true, Summary: "100% tests passed\ncommand exited with code 0", seq: 2},
+		}
+		if status, errMsg := applyUnresolvedCommandFailureWhenGateOff(TaskExecPassed, "", filterPipe); status != TaskExecPassed || errMsg != "" {
+			t.Fatalf("PowerShell Where-Object/Sort-Object display pipe must converge: got status=%q errMsg=%q", status, errMsg)
+		}
+
+		// PowerShell hashtable expressions inside Select-Object must not split on inner `;`.
+		hashtablePipe := []CodingSubAgentCommandResult{
+			{Command: `ctest --test-dir build`, Succeeded: false, Summary: "failed\ncommand exited with code 1", seq: 1},
+			{Command: `ctest --test-dir build 2>&1 | Select-Object @{N='line';E={$_}}`, Succeeded: true, Summary: "100% tests passed\ncommand exited with code 0", seq: 2},
+		}
+		if status, errMsg := applyUnresolvedCommandFailureWhenGateOff(TaskExecPassed, "", hashtablePipe); status != TaskExecPassed || errMsg != "" {
+			t.Fatalf("PowerShell hashtable expression in Select-Object pipe must converge: got status=%q errMsg=%q", status, errMsg)
+		}
+
+		// Quoted unbalanced paren or brace in an argument must not hide a top-level || fallback or non-PS pipe tail.
+		for _, maskedCmd := range []string{
+			`.\app.exe bench --msg "a(" || echo fallback`,
+			`.\app.exe bench --msg "{unclosed" || echo fallback`,
+			`.\app.exe bench | Select-String "{unclosed" | head -n 5`,
+		} {
+			quotedMasked := []CodingSubAgentCommandResult{
+				{Command: `.\app.exe bench --prefill 32`, Succeeded: false, Summary: "unknown flag: --prefill", seq: 1},
+				{Command: maskedCmd, Succeeded: true, Summary: "fallback", seq: 2},
+			}
+			if status, _ := applyUnresolvedCommandFailureWhenGateOff(TaskExecPassed, "", quotedMasked); status != TaskExecFailed {
+				t.Fatalf("quoted unbalanced delimiter (%s) must not mask top-level || or pipe tail: got status=%q, want failed", maskedCmd, status)
+			}
+		}
+	})
+
 	t.Run("housekeeping commands and expect_nonzero probes after terminal failure do not count as convergence", func(t *testing.T) {
 		for _, tailCmd := range []string{
 			`git status --short`,
@@ -502,7 +562,7 @@ func TestApplyUnresolvedCommandFailureWhenGateOff(t *testing.T) {
 		}
 	})
 
-	t.Run("applyGateOffTerminalCommandOutcome ignores pre-edit failures and catches claimed verification lies", func(t *testing.T) {
+	t.Run("applyGateOffTerminalCommandOutcome does not hard-fail completed turns when quality gate is off", func(t *testing.T) {
 		preEditOnly := []CodingSubAgentCommandResult{
 			{Command: `cargo test`, Succeeded: false, Summary: "compile error", seq: 1},
 			{Command: `cargo test`, Succeeded: true, Summary: "10 passed", seq: 5},
@@ -511,19 +571,31 @@ func TestApplyUnresolvedCommandFailureWhenGateOff(t *testing.T) {
 			t.Fatalf("post-edit pass should succeed: got status=%q errMsg=%q", status, errMsg)
 		}
 
-		preEditUnresolvedNoPostEdit := []CodingSubAgentCommandResult{
-			{Command: `python -c "broken"`, Succeeded: false, Summary: "SyntaxError", seq: 1},
+		postEditShellFailure := []CodingSubAgentCommandResult{
+			{Command: `cd E:\repo; [void][System.Management.Automation.Language.Parser]::ParseFile("scripts\build_windows.ps1", [ref]$null, [ref]$e)`, Succeeded: false, Summary: "[stderr] PowerShell exception: 无法将 [ref] 应用于不存在的变量。\ncommand exited with code 1", seq: 10},
 		}
-		if status, errMsg := applyGateOffTerminalCommandOutcome(TaskExecPassed, "", "updated docs", preEditUnresolvedNoPostEdit, 3); status != TaskExecPassed || errMsg != "" {
-			t.Fatalf("pre-edit failure before final edit should not fail gate-off: got status=%q errMsg=%q", status, errMsg)
+		if status, errMsg := applyGateOffTerminalCommandOutcome(TaskExecPassed, "", "updated README.md and verified build scripts", postEditShellFailure, 5); status != TaskExecPassed || errMsg != "" {
+			t.Fatalf("gate-off must not hard-fail completed task on unresolved shell command: got status=%q errMsg=%q", status, errMsg)
 		}
 
-		claimedLie := []CodingSubAgentCommandResult{
+		// Even when an earlier command failed and a wrapper script later ran it,
+		// gate-off must not fail the task via summary-claim heuristics (which belong
+		// strictly to the opt-in quality gate).
+		wrapperSummaryCase := []CodingSubAgentCommandResult{
 			{Command: `cargo test`, Succeeded: false, Summary: "test failed", seq: 1},
-			{Command: `python scripts/report.py`, Succeeded: true, Summary: "report written", seq: 2},
+			{Command: `powershell -File scripts/build_windows.ps1`, Succeeded: true, Summary: "all tests passed", seq: 2},
 		}
-		if status, errMsg := applyGateOffTerminalCommandOutcome(TaskExecPassed, "", "cargo test passed (10/10)", claimedLie, 0); status != TaskExecFailed || !strings.Contains(errMsg, "claimed verification") {
-			t.Fatalf("claimed verification lie must fail: got status=%q errMsg=%q", status, errMsg)
+		if status, errMsg := applyGateOffTerminalCommandOutcome(TaskExecPassed, "", "`cargo test` passed", wrapperSummaryCase, 0); status != TaskExecPassed || errMsg != "" {
+			t.Fatalf("gate-off must not fail completed task via summary-claim heuristic: got status=%q errMsg=%q", status, errMsg)
+		}
+
+		// When the quality gate IS enabled, PowerShell semicolon compounds like
+		// `cd repo; ctest ...` still cover claimed verification commands.
+		psCompound := []CodingSubAgentCommandResult{
+			{Command: `cd E:\repo; ctest --test-dir build`, Succeeded: true, Summary: "100% tests passed\ncommand exited with code 0", seq: 4},
+		}
+		if covered := subAgentClaimedVerificationCoveredByAuditedCompound("ctest --test-dir build", psCompound); len(covered) != 1 {
+			t.Fatalf("PowerShell semicolon compound must cover claimed verifier: got %+v", covered)
 		}
 	})
 

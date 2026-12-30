@@ -9,8 +9,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"unicode"
+	"sync"
 	"time"
+	"unicode"
 
 	"github.com/RapidAI/CodeClaw/corelib/agentservice"
 )
@@ -162,6 +163,8 @@ func desktopLongJobWriteCompletion(j *desktopLongJob) {
 	_ = os.WriteFile(filepath.Join(j.Dir, "completion.json"), raw, 0o644)
 }
 
+var desktopLongJobOutcomeMu sync.Mutex
+
 // desktopLongJobScheduleOutcome records the completion and starts at most
 // one summary turn for the goal. A run that is already going does not drop
 // the summary: it is queued until that run ends.
@@ -169,8 +172,9 @@ func desktopLongJobScheduleOutcome(ctx context.Context, j *desktopLongJob) error
 	if !desktopLongJobTerminal(j) {
 		return nil
 	}
+	desktopLongJobOutcomeMu.Lock()
 	if cur := desktopLongJobGet(j.ID); cur != nil {
-		if j.OutcomeState == "" {
+		if j.OutcomeState == "" || cur.OutcomeRun != "" || cur.OutcomeState == "sent" || cur.OutcomeState == "folded" || cur.OutcomeState == "record" {
 			j.OutcomeState = cur.OutcomeState
 			j.OutcomeRun = cur.OutcomeRun
 			j.OutcomeWait = cur.OutcomeWait
@@ -206,10 +210,12 @@ func desktopLongJobScheduleOutcome(ctx context.Context, j *desktopLongJob) error
 	}
 	if j.OutcomeState == "sent" || j.OutcomeState == "folded" || j.OutcomeState == "queued" || j.OutcomeState == "record" {
 		_ = desktopLongJobSave(j)
+		desktopLongJobOutcomeMu.Unlock()
 		return nil
 	}
 	_ = desktopLongJobSave(j)
 	siblings := desktopLongJobGoalJobs(goal)
+	desktopLongJobOutcomeMu.Unlock()
 	if desktopLongJobTryFoldIntoRunningOutcome(ctx, j, goal, siblings) {
 		return nil
 	}
@@ -220,9 +226,16 @@ func desktopLongJobScheduleOutcome(ctx context.Context, j *desktopLongJob) error
 		}
 	}
 	if waitRun != "" && desktopLongJobService == nil {
-		j.OutcomeState = "queued"
-		j.OutcomeWait = waitRun
-		_ = desktopLongJobSave(j)
+		desktopLongJobOutcomeMu.Lock()
+		if cur := desktopLongJobGet(j.ID); cur != nil {
+			j = cur
+		}
+		if j.OutcomeRun == "" && j.OutcomeState != "sent" && j.OutcomeState != "folded" && j.OutcomeState != "record" {
+			j.OutcomeState = "queued"
+			j.OutcomeWait = waitRun
+			_ = desktopLongJobSave(j)
+		}
+		desktopLongJobOutcomeMu.Unlock()
 		log.Printf("[desktop-longjob] job=%s outcome queued with %s until run %s ends", j.ID, goal, waitRun)
 		return nil
 	}
@@ -232,9 +245,13 @@ func desktopLongJobScheduleOutcome(ctx context.Context, j *desktopLongJob) error
 		return err
 	}
 	if block != "" {
+		desktopLongJobOutcomeMu.Lock()
 		queued := 0
 		for _, s := range siblings {
-			if s.OutcomeRun != "" || s.OutcomeState == "record" {
+			if cur := desktopLongJobGet(s.ID); cur != nil {
+				s = cur
+			}
+			if s.OutcomeRun != "" || s.OutcomeState == "sent" || s.OutcomeState == "folded" || s.OutcomeState == "record" {
 				continue
 			}
 			s.OutcomeGoal = goal
@@ -243,6 +260,7 @@ func desktopLongJobScheduleOutcome(ctx context.Context, j *desktopLongJob) error
 			_ = desktopLongJobSave(s)
 			queued++
 		}
+		desktopLongJobOutcomeMu.Unlock()
 		log.Printf("[desktop-longjob] goal=%s outcome queued until run %s ends (%d jobs)", goal, block, queued)
 		return nil
 	}
@@ -253,14 +271,22 @@ func desktopLongJobStartOutcome(ctx context.Context, jobs []*desktopLongJob) err
 	if len(jobs) == 0 {
 		return nil
 	}
+	desktopLongJobOutcomeMu.Lock()
 	fresh := make([]*desktopLongJob, 0, len(jobs))
 	for _, j := range jobs {
-		if j.OutcomeRun != "" || j.OutcomeState == "record" {
+		if j == nil {
+			continue
+		}
+		if cur := desktopLongJobGet(j.ID); cur != nil {
+			j = cur
+		}
+		if j.OutcomeRun != "" || j.OutcomeState == "sent" || j.OutcomeState == "folded" || j.OutcomeState == "record" {
 			continue
 		}
 		fresh = append(fresh, j)
 	}
 	if len(fresh) == 0 {
+		desktopLongJobOutcomeMu.Unlock()
 		return nil
 	}
 	anchor := fresh[0]
@@ -271,7 +297,12 @@ func desktopLongJobStartOutcome(ctx context.Context, jobs []*desktopLongJob) err
 		j.OutcomeWait = ""
 		_ = desktopLongJobSave(j)
 	}
+	desktopLongJobOutcomeMu.Unlock()
+
 	runID, err := desktopLongJobOutcomeSend(ctx, anchor, prompt)
+
+	desktopLongJobOutcomeMu.Lock()
+	defer desktopLongJobOutcomeMu.Unlock()
 	if err != nil {
 		for _, j := range fresh {
 			j.OutcomeState = "pending"
@@ -367,7 +398,13 @@ func desktopLongJobOutcomeSendDefault(ctx context.Context, j *desktopLongJob, pr
 		return "", fmt.Errorf("no service principal for this job")
 	}
 	principal := agentservice.Principal{TenantID: j.PrincipalTenant, UserID: j.PrincipalUser}
-	metadata := map[string]string{"long_job_id": j.ID, "long_job_outcome": desktopLongJobGoalKey(j), "control_input": "true", "bot_task": desktopControlTaskLabel("outcome", desktopControlSourceTask(ctx, svc, principal, j))}
+	metadata := map[string]string{
+		"long_job_id":       j.ID,
+		"long_job_outcome":  desktopLongJobGoalKey(j),
+		"client_message_id": "longjob-outcome:" + j.ID,
+		"control_input":     "true",
+		"bot_task":          desktopControlTaskLabel("outcome", desktopControlSourceTask(ctx, svc, principal, j)),
+	}
 	if sourceRun := strings.TrimSpace(j.SourceRun); sourceRun != "" {
 		metadata["source_run_id"] = sourceRun
 		if c, err := svc.GetCommitmentForRun(ctx, sourceRun); err == nil && strings.TrimSpace(c.ID) != "" {
@@ -526,7 +563,7 @@ func desktopLongJobReleaseOutcomes(runID string) {
 	}
 	seen := map[string]bool{}
 	for _, j := range desktopLongJobAll() {
-		if j.OutcomeWait != runID || j.OutcomeRun != "" || !desktopLongJobTerminal(j) {
+		if j.OutcomeWait != runID || j.OutcomeRun != "" || j.OutcomeState == "sent" || j.OutcomeState == "folded" || j.OutcomeState == "record" || !desktopLongJobTerminal(j) {
 			continue
 		}
 		goal := desktopLongJobGoalKey(j)
@@ -536,7 +573,7 @@ func desktopLongJobReleaseOutcomes(runID string) {
 		seen[goal] = true
 		var batch []*desktopLongJob
 		for _, s := range desktopLongJobGoalJobs(goal) {
-			if s.OutcomeRun != "" || s.OutcomeState == "record" || (s.OutcomeWait != "" && s.OutcomeWait != runID) {
+			if s.OutcomeRun != "" || s.OutcomeState == "sent" || s.OutcomeState == "folded" || s.OutcomeState == "record" || (s.OutcomeWait != "" && s.OutcomeWait != runID) {
 				continue
 			}
 			s.OutcomeWait = ""
@@ -550,9 +587,18 @@ func desktopLongJobReleaseOutcomes(runID string) {
 		if j.OutcomeWait != runID || j.OutcomeState != "queued" || desktopLongJobTerminal(j) {
 			continue
 		}
+		desktopLongJobOutcomeMu.Lock()
+		if cur := desktopLongJobGet(j.ID); cur != nil {
+			j = cur
+		}
+		if j.OutcomeWait != runID || j.OutcomeState != "queued" || desktopLongJobTerminal(j) {
+			desktopLongJobOutcomeMu.Unlock()
+			continue
+		}
 		j.OutcomeWait = ""
 		j.OutcomeState = ""
 		_ = desktopLongJobSave(j)
+		desktopLongJobOutcomeMu.Unlock()
 		if _, err := desktopLongJobResumeAs(context.Background(), j, longJobResume); err != nil {
 			log.Printf("[desktop-longjob] job=%s follow-up after run %s: %v", j.ID, runID, err)
 		}

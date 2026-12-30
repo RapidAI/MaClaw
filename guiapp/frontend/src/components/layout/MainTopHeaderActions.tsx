@@ -1,5 +1,4 @@
 import { memo, useCallback, type CSSProperties, type Dispatch, type MouseEvent as ReactMouseEvent, type SetStateAction } from 'react';
-import { ReadTutorial } from '../../../wailsjs/go/main/App';
 import { isSkillTool, isToolTab } from '../../config/toolCatalog';
 import { localizeText } from '../../i18n';
 
@@ -19,9 +18,6 @@ type MainTopHeaderActionsProps = {
     activeTool: string;
     switchTool: (tool: string) => void;
     handleAddNewProject: () => void;
-    setRefreshStatus: Dispatch<SetStateAction<string>>;
-    setTutorialContent: Dispatch<SetStateAction<string>>;
-    setRefreshKey: Dispatch<SetStateAction<number>>;
     setShowModelSettings: Dispatch<SetStateAction<boolean>>;
     setSelectedSkillsToInstall: Dispatch<SetStateAction<string[]>>;
     setShowInstallSkillModal: Dispatch<SetStateAction<boolean>>;
@@ -47,9 +43,6 @@ export const MainTopHeaderActions = memo(({
     activeTool,
     switchTool,
     handleAddNewProject,
-    setRefreshStatus,
-    setTutorialContent,
-    setRefreshKey,
     setShowModelSettings,
     setSelectedSkillsToInstall,
     setShowInstallSkillModal,
@@ -57,20 +50,6 @@ export const MainTopHeaderActions = memo(({
     const handleBack = useCallback(() => {
         switchTool(activeTool);
     }, [switchTool, activeTool]);
-    const handleRefreshTutorial = useCallback(async () => {
-        try {
-            setRefreshStatus(t('refreshing'));
-            setTutorialContent('');
-            const content = await ReadTutorial();
-            setRefreshStatus(t('refreshSuccess'));
-            setTutorialContent(content);
-            setRefreshKey(prev => prev + 1);
-            setTimeout(() => setRefreshStatus(''), 5000);
-        } catch (err) {
-            setRefreshStatus(t('refreshFailed') + err);
-            setTimeout(() => setRefreshStatus(''), 5000);
-        }
-    }, [setRefreshStatus, setTutorialContent, setRefreshKey, t]);
     const handleOpenModelSettings = useCallback(() => {
         setShowModelSettings(true);
     }, [setShowModelSettings]);
@@ -93,17 +72,6 @@ export const MainTopHeaderActions = memo(({
                     {t('addNewProject')}
                 </button>
             </>
-        )}
-        {navTab === 'tutorial' && (
-            <button
-                className="btn-link"
-                onMouseDown={keepHeaderBehavior}
-                onDoubleClick={keepHeaderBehavior}
-                style={ACTION_LINK_STYLE}
-                onClick={handleRefreshTutorial}
-            >
-                {t('refreshMessage')}
-            </button>
         )}
         {isToolTab(navTab) && (
             <>

@@ -42,7 +42,7 @@ type AboutPanelProps = {
     brandInfo: BrandInfo | null;
     appVersion: string;
     buildNumber: string;
-    thanksContent: string;
+    thanksContent?: string;
     config?: Partial<corelib.AppConfig> | null;
     lang?: string;
     t: (key: string) => string;
@@ -190,7 +190,7 @@ export function AboutPanel({
     brandInfo,
     appVersion,
     buildNumber,
-    thanksContent,
+    thanksContent = '',
     config,
     lang,
     t,

@@ -261,7 +261,7 @@ export const mnTailPackE: Record<string, string> = {
   'UI scaling, display, and assistant fonts': 'Хэмжээ, харагдац ба туслахын фонт',
   'Desktop pet appearance, actions, and interaction settings': 'Ширээний амьтны дүр, хөдөлгөөн ба харилцах тохиргоо',
   'Coding Settings': 'Програмчлал',
-  'Quality gate, built-in coding agent, ACP, and coding knowledge base': 'Чанарын хаалга, суурилуулсан програмчлалын агент, ACP ба мэдлэгийн сан',
+  'Built-in coding agent, ACP, and coding knowledge base': 'Суурилуулсан програмчлалын агент, ACP ба мэдлэгийн сан',
   'TinyTeX and TeX Live scheme-small': 'TinyTeX ба TeX Live scheme-small',
   'PPT Styles': 'PPT хэв маяг',
   'Built-in decks styles, previews, and styles generated from a description': 'Суурилуулсан хэв маяг, урьдчилан харах, тайлбараар үүсгэсэн хэв маяг',

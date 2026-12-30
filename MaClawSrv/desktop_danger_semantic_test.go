@@ -135,3 +135,52 @@ func TestSemanticDangerAnswerHandlesNaturalLanguageWithoutKeywords(t *testing.T)
 		t.Fatalf("expected direct user-requested release to proceed without asking again, got %v", err)
 	}
 }
+
+func TestRefundDesktopDangerApprovalPreservesRetryWithoutReAsking(t *testing.T) {
+	desktopbot.ResetDangerState()
+	t.Cleanup(desktopbot.ResetDangerState)
+
+	scope := agentruntime.Scope{
+		TenantID:   "t-refund",
+		UserID:     "alice::desk::bot_refund",
+		InstanceID: "inst-refund",
+		RunID:      "run-refund-1",
+	}
+	args := map[string]any{"command": "znsoftm/angrybird v1.0.4 @ main"}
+
+	// First attempt asks and holds.
+	if err := refuseDesktopDanger(context.Background(), scope, "release", args); err == nil {
+		t.Fatal("expected initial release call to ask for confirmation")
+	}
+
+	// User explicitly approves.
+	desktopbot.AnswerDanger(scope.TenantID+"\x00"+scope.UserID+"\x00"+scope.InstanceID+"\x00", true, desktopbot.DangerNow())
+
+	// Approved attempt passes gate, then fails transiently (e.g., GitHub rate limit)
+	// and refunds the one-shot approval.
+	if err := refuseDesktopDanger(context.Background(), scope, "release", args); err != nil {
+		t.Fatalf("expected approved release to pass gate, got %v", err)
+	}
+	refundDesktopDangerApproval(context.Background(), scope, "release", args)
+
+	// Later scheduled retry (no new user approval text in turn) must proceed
+	// directly for the exact same command.
+	retryScope := scope
+	retryScope.RunID = "run-refund-2"
+	retryCtx := withDesktopTurnText(context.Background(), "这一轮是例行检查，没有人在等回复。")
+	if err := refuseDesktopDanger(retryCtx, retryScope, "release", args); err != nil {
+		t.Fatalf("expected refunded release approval to survive scheduled retry, got %v", err)
+	}
+
+	// A different tag/command must NOT inherit the refunded approval.
+	otherArgs := map[string]any{"command": "znsoftm/angrybird v1.0.5 @ main"}
+	if err := refuseDesktopDanger(retryCtx, retryScope, "release", otherArgs); err == nil {
+		t.Fatal("expected a different release tag to still require confirmation")
+	}
+
+	// Once the retry succeeds (no refund), a subsequent call for v1.0.4 must
+	// require confirmation again (strictly one-shot after success).
+	if err := refuseDesktopDanger(retryCtx, retryScope, "release", args); err == nil {
+		t.Fatal("expected approval to be consumed after successful retry")
+	}
+}

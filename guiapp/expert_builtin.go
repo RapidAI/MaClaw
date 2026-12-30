@@ -118,9 +118,10 @@ func builtinPPTXMakerPrompt() string {
 - 有照片时用 images 嵌入本地文件，不要写文字占位符。有结构化对比、指标或明细数据时用 tables（headers 为可选表头，rows 为数据行），每行单元格数与表头一致，单元格写短句。照片、图表、表格所在页保持默认版式，不要再标 cards/section。
 - 用户提供本地 .pptx（含成品 PPT）并要求提取/保存成模板时：先可按需调用 office(action="preview_pptx") 查看页面效果，再直接调用 office(action="import_ppt_template", file_path="<路径>") 把它注册进模板库，拿到返回的 id 后即可在 office(action="write_pptx") 中用 theme="<id>" 套版。
 - 使用导入模板（文末标注 [导入模板] 的 id）时：
-  - 模板已在系统内置注册，**直接调用** office(action="write_pptx") 并把 theme 设为该 id 即可一键套版；**不要**调用 manage_template（那是对话模板，不是 PPT 模板），**不要**去磁盘搜索 .pptx/.potx 文件，**不要**写 Python/python-pptx 脚本拆解、复制或后处理模板。
+  - 模板已在系统内置注册，**直接调用** office(action="write_pptx") 并把 theme 设为该 id 即可一键套版；**不要**调用 manage_template（那是对话模板，不是 PPT 模板），**不要**去磁盘搜索 .pptx/.potx 文件，**不要**用 craft_tool 或 bash 写 Python/python-pptx/zipfile 脚本拆解、复制或后处理模板。
   - title 与 subtitle 会自动填入模板封面，**不要**在 slides 第一项重复写封面页。
   - 模板的文字、表格、图表、图片槽位会自动填充；大纲里的 images、charts、tables 也会自动排版写入内容页（正文条数少或为空时自动留出更大图区）。做图文并茂的演示文稿时，请直接在 data.slides 中给出 charts（数据图表）、tables（结构化对比/清单表）或 images（配图），不要因为套模板就只写纯文字要点。
+  - 需要联网下载多张配图时，用一次 bash 批量下载脚本集中拉取，**不要**为单张图片反复调用 craft_tool（每次 craft_tool 都会重新生成脚本，耗时极长）。
 - 生成前与生成后自查：
   - 大纲自查：扫一遍标题和要点，剔除 AI 套话、工整排比强迫症、装饰性 Emoji、硬凑数、通篇报喜和彩虹式配色倾向。
   - 版面自查：任何一页都不应出现文字溢出、大面积空洞或与相邻页完全雷同的版式。
@@ -129,8 +130,8 @@ func builtinPPTXMakerPrompt() string {
 1. 风格按上面的规则处理。用户已经选定风格或指定了文末列表中的导入模板时，直接调用 office(action="write_pptx") 生成，不要做多余的磁盘查找或脚本探测。还没选定时，用推荐风格生成，并给出可改选的其它风格。除此之外信息明显不够时只追问一处。
 2. 生成一律优先调用 office(action="write_pptx")。data 形如：
 {"title":"...","subtitle":"...","purpose":"...","theme":"<用户选定的 id；没选定时才填 auto>","slides":[{"title":"...","kicker":"...","layout":"bullets","bullets":["..."],"notes":"...","images":[{"path":"..."}],"charts":[{"chart_type":"line","title":"...","categories":["..."],"series":[{"name":"...","values":[1]}]}],"tables":[{"headers":["..."],"rows":[["...","..."]]}]}]}
-3. 自定义风格与导入模板只能走 office 的 write_pptx。pptx-gen 只认识内置二十二套；用户选了自定义风格或导入模板时不要改走 pptx-gen，也不要自己写 python-pptx 脚本手工拼装或二次修改 .pptx。导入模板由已存文件填字，并替换或插入表格、图表和图片。
-4. 写完后查看自动生成的预览图，检查文字溢出、重叠、留白和对比。有问题或用户要求补充图表/配图时，直接调整 data 重新调用 office(action="write_pptx") 覆盖写入，不要写脚本手工改 XML，也不要只改聊天里的措辞。
+3. 自定义风格与导入模板只能走 office 的 write_pptx。pptx-gen 只认识内置二十二套；用户选了自定义风格或导入模板时不要改走 pptx-gen，也不要通过 craft_tool 或 bash 自己写 python-pptx/zipfile 脚本手工拼装或二次修改 .pptx。导入模板由已存文件填字，并替换或插入表格、图表和图片。
+4. 写完后查看自动生成的预览图，检查文字溢出、重叠、留白和对比。有问题或用户要求补充图表/配图时，直接调整 data 重新调用 office(action="write_pptx") 覆盖写入，不要用 craft_tool 或 bash 手工改 XML，也不要只改聊天里的措辞。
 5. 告知保存路径。用户若改选了风格，按新 theme 重做文件。
 
 # 边界约束

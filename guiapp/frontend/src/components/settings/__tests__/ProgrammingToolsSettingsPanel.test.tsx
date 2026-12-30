@@ -37,35 +37,16 @@ afterEach(() => {
 });
 
 describe('ProgrammingToolsSettingsPanel quality gate', () => {
-    it('shows the quality gate off by default under coding settings', () => {
+    it('does not render the removed quality gate toggle under coding settings', () => {
         render(
             <ProgrammingToolsSettingsPanel
-                config={new corelib.AppConfig({})}
+                config={new corelib.AppConfig({ coding_quality_gate_enabled: true })}
                 setConfig={vi.fn()}
                 lang="zh-Hans"
             />,
         );
 
-        const toggle = screen.getByLabelText('质量门') as HTMLInputElement;
-        expect(toggle.checked).toBe(false);
-        // The help text is matched by its own sentence: the advisor row below
-        // carries a different description (and says ITS feature is on by
-        // default).
-        expect(screen.getByText(/编程任务结束时会检查探索、验证命令和 git diff/)).toBeTruthy();
-    });
-
-    it('persists turning the quality gate on', () => {
-        render(
-            <ProgrammingToolsSettingsPanel
-                config={new corelib.AppConfig({})}
-                setConfig={vi.fn()}
-                lang="zh-Hans"
-            />,
-        );
-
-        fireEvent.click(screen.getByLabelText('质量门'));
-
-        expect(PatchConfigFieldsMock).toHaveBeenCalledWith({ coding_quality_gate_enabled: true });
+        expect(screen.queryByLabelText('质量门')).toBeNull();
     });
 });
 

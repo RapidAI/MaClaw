@@ -1,9 +1,12 @@
 import { BotAvatar } from '../BotAvatar';
 import type { BotAppearance } from '../botAppearance';
-import { memo, useCallback, useEffect, useState } from 'react';
+import { Fragment, memo, useCallback, useEffect, useState } from 'react';
 import { BotFileArtifactCard } from '../BotFileArtifactCard';
 import { visibleDesktopText } from '../desktopHandoff';
 import { BotMessageBody, botMessageIsStructured } from '../botMessageBody';
+import { DesktopBotInquiryCard, extractHostAskOptions } from '../DesktopBotInquiryCard';
+import { isBareHostCompletionStamp } from '../visibleDesktopTurn';
+import { formatChatTimeDivider, shouldShowChatTimeDivider } from '../chatTimeDivider';
 import { botName, saidTextIsFileLabelOnly, type BotRef, type SaidItem } from './botCollab';
 
 // Bytes of one file on a said note. The chat fetches them to preview a picture.
@@ -184,7 +187,7 @@ function SaidPicture({ noteId, name, loadFile, onOpenShot, openLabel, onReady, o
     );
 }
 
-function SaidEntry({ item, bots, lookOf, lang, selfId = '', onOpenFile, ensureFile, loadFile, onOpenShot, openLabel }: {
+function SaidEntry({ item, bots, lookOf, lang, selfId = '', onOpenFile, ensureFile, loadFile, onOpenShot, onPickOption, openLabel }: {
     item: SaidItem;
     bots: BotRef[];
     lookOf: (bot: { id: string; title: string }) => BotAppearance;
@@ -194,6 +197,7 @@ function SaidEntry({ item, bots, lookOf, lang, selfId = '', onOpenFile, ensureFi
     ensureFile?: (botId: string, noteId: string, name: string) => Promise<string>;
     loadFile?: (noteId: string, name: string) => Promise<SaidFileBytes | null | undefined>;
     onOpenShot?: (src: string, trigger: HTMLButtonElement) => void;
+    onPickOption?: (reply: string, item: SaidItem) => void;
     openLabel: string;
 }) {
     const files = item.files || [];
@@ -208,7 +212,12 @@ function SaidEntry({ item, bots, lookOf, lang, selfId = '', onOpenFile, ensureFi
     }, []);
     // The "文件：" line stays until the file is actually on screen, so a
     // slow fetch does not leave an empty gap under the name.
-    const saidText = visibleDesktopText(item.text || '', lang);
+    const rawSaidText = visibleDesktopText(item.text || '', lang);
+    if (files.length === 0 && (!rawSaidText.trim() || isBareHostCompletionStamp(rawSaidText))) {
+        return null;
+    }
+    const extractedOptions = onPickOption ? extractHostAskOptions(rawSaidText) : null;
+    const saidText = extractedOptions ? extractedOptions.bodyBefore : rawSaidText;
     // The 「文件：name（5 KB）」 label line is noise once the file itself is on
     // screen — as a picture, as an artifact-card row, or even as the fallback
     // chip. Documents always render in the card, so the label of a document
@@ -237,6 +246,15 @@ function SaidEntry({ item, bots, lookOf, lang, selfId = '', onOpenFile, ensureFi
                     ? <div className="desktop-bot-chat__bubble desktop-bot-chat__bubble--assistant"><BotMessageBody text={saidText} /></div>
                     : <div className="desktop-bot-chat__bubble desktop-bot-chat__bubble--assistant is-plain">{saidText}</div>
             ) : null}
+            {extractedOptions && onPickOption ? (
+                <DesktopBotInquiryCard
+                    question={extractedOptions.question}
+                    options={extractedOptions.options}
+                    allowMultiple={extractedOptions.allowMultiple}
+                    lang={lang}
+                    onSubmit={reply => onPickOption(reply, item)}
+                />
+            ) : null}
             {pictures.filter(file => !failed[file.name]).map(file => (
                 <SaidPicture key={file.sha256 || file.name} noteId={item.id} name={file.name} loadFile={loadFile as NonNullable<typeof loadFile>} onOpenShot={onOpenShot} openLabel={openLabel} onReady={onReady} onFail={onFail} />
             ))}
@@ -262,7 +280,7 @@ function SaidEntry({ item, bots, lookOf, lang, selfId = '', onOpenFile, ensureFi
 }
 
 /** Messages bots said to the person directly, shown in the chat with the speaker's name and avatar. */
-export function BotSaidInline({ items, bots, lookOf, lang = 'zh-Hans', selfId = '', onOpenFile, ensureFile, loadFile, onOpenShot, openLabel = '查看图片' }: {
+export function BotSaidInline({ items, bots, lookOf, lang = 'zh-Hans', selfId = '', prevTimeMs = 0, onOpenFile, ensureFile, loadFile, onOpenShot, onPickOption, openLabel = '查看图片' }: {
     items: SaidItem[];
     bots: BotRef[];
     lookOf: (bot: { id: string; title: string }) => BotAppearance;
@@ -272,28 +290,56 @@ export function BotSaidInline({ items, bots, lookOf, lang = 'zh-Hans', selfId = 
     // A teammate's say landing in the primary bot's chat keeps the header:
     // there it is real attribution.
     selfId?: string;
+    prevTimeMs?: number;
     onOpenFile?: (noteId: string, name: string) => Promise<void>;
     ensureFile?: (botId: string, noteId: string, name: string) => Promise<string>;
     loadFile?: (noteId: string, name: string) => Promise<SaidFileBytes | null | undefined>;
     onOpenShot?: (src: string, trigger: HTMLButtonElement) => void;
+    onPickOption?: (reply: string, item: SaidItem) => void;
     openLabel?: string;
 }) {
     if (!items.length) return null;
+    let lastMs = prevTimeMs > 0 ? prevTimeMs : 0;
     return (
         <>
-            {items.map(item => item.message_kind === 'process' ? (
-                <div key={item.id} className="desktop-bot-chat__entry desktop-bot-chat__entry--assistant bot-said" data-message-role="said" data-message-kind="process" data-testid={`bot-said-${item.id}`}>
-                    {item.from !== selfId ? (
-                        <span className="bot-said__who">
-                            <BotAvatar className="desktop-bot-chat__notice-avatar" title={(bots.find(b => b.id === item.from) || { title: item.from }).title} {...lookOf(bots.find(b => b.id === item.from) || { id: item.from, title: item.from })} />
-                            {botName(bots, item.from, lang)}
-                        </span>
-                    ) : null}
-                    <DesktopBotProcessNote id={item.id} text={item.text} lang={lang} />
-                </div>
-            ) : (
-                <SaidEntry key={item.id} item={item} bots={bots} lookOf={lookOf} lang={lang} selfId={selfId} onOpenFile={onOpenFile} ensureFile={ensureFile} loadFile={loadFile} onOpenShot={onOpenShot} openLabel={openLabel} />
-            ))}
+            {items.map(item => {
+                if (item.message_kind === 'process') {
+                    return (
+                        <div key={item.id} className="desktop-bot-chat__entry desktop-bot-chat__entry--assistant bot-said" data-message-role="said" data-message-kind="process" data-testid={`bot-said-${item.id}`}>
+                            {item.from !== selfId ? (
+                                <span className="bot-said__who">
+                                    <BotAvatar className="desktop-bot-chat__notice-avatar" title={(bots.find(b => b.id === item.from) || { title: item.from }).title} {...lookOf(bots.find(b => b.id === item.from) || { id: item.from, title: item.from })} />
+                                    {botName(bots, item.from, lang)}
+                                </span>
+                            ) : null}
+                            <DesktopBotProcessNote id={item.id} text={item.text} lang={lang} />
+                        </div>
+                    );
+                }
+                const saidText = visibleDesktopText(item.text || '', lang);
+                if (!(item.files && item.files.length > 0) && (!saidText.trim() || isBareHostCompletionStamp(saidText))) {
+                    return null;
+                }
+                const parsedMs = item.created_at ? Date.parse(item.created_at) : 0;
+                const itemMs = Number.isFinite(parsedMs) && parsedMs > 0 ? parsedMs : 0;
+                let divider: JSX.Element | null = null;
+                if (itemMs > 0) {
+                    if (shouldShowChatTimeDivider(lastMs, itemMs)) {
+                        divider = (
+                            <div key={`${item.id}:time`} className="desktop-bot-chat__time-divider" data-testid="desktop-bot-time-divider" role="separator">
+                                <span>{formatChatTimeDivider(itemMs, lang)}</span>
+                            </div>
+                        );
+                    }
+                    lastMs = itemMs;
+                }
+                return (
+                    <Fragment key={item.id}>
+                        {divider}
+                        <SaidEntry item={item} bots={bots} lookOf={lookOf} lang={lang} selfId={selfId} onOpenFile={onOpenFile} ensureFile={ensureFile} loadFile={loadFile} onOpenShot={onOpenShot} onPickOption={onPickOption} openLabel={openLabel} />
+                    </Fragment>
+                );
+            })}
         </>
     );
 }

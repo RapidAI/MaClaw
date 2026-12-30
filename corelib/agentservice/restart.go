@@ -1070,6 +1070,9 @@ func (s *Service) sessionEndsWithRestartNotice(sessionID, text string) bool {
 		if m.Metadata != nil && m.Metadata["restart_resume"] == "1" {
 			continue
 		}
+		if strings.TrimSpace(m.Content) == "" {
+			continue
+		}
 		if m.Role == MessageRoleAssistant && m.Metadata != nil && m.Metadata["restart_notice"] == "1" && strings.TrimSpace(m.Content) == want {
 			return true
 		}

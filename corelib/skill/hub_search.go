@@ -110,13 +110,11 @@ type HubClient struct {
 }
 
 // NewHubClient creates a HubClient with sensible defaults.
-// Uses ResolveGitHubToken() which checks GITHUB_TOKEN env var first,
-// then falls back to the built-in default token.
+// Public GitHub searches run without a token to avoid consuming GitHub API quota.
 func NewHubClient() *HubClient {
 	return &HubClient{
-		httpClient:  &http.Client{Timeout: 15 * time.Second},
-		userAgent:   "MaClaw/1.0",
-		githubToken: ResolveGitHubToken(),
+		httpClient: &http.Client{Timeout: 15 * time.Second},
+		userAgent:  "MaClaw/1.0",
 	}
 }
 
@@ -140,8 +138,7 @@ func DefaultHubClient() *HubClient {
 					IdleConnTimeout:     90 * time.Second,
 				},
 			},
-			userAgent:   "MaClaw/1.0",
-			githubToken: ResolveGitHubToken(),
+			userAgent: "MaClaw/1.0",
 		}
 	})
 	return defaultClient
@@ -250,11 +247,14 @@ func (c *HubClient) SearchAllFilteredReport(ctx context.Context, skillHubURL, qu
 		appendSource(HubSearchSourceStatus{Source: "clawhub", Skipped: "not allowed"}, nil)
 	}
 
-	// GitHub search uses its own HTTP client with a 30s timeout (inside
-	// GitHubSearcher). Check ctx before starting to avoid wasted work.
+	// Prefer SkillHub/ClawHub primary sources first. Only query GitHub when
+	// explicitly requested in allowedSources or as fallback when primary
+	// sources return zero results.
 	if isSourceAllowed("github", allowedSources) {
 		if query == "" {
 			appendSource(HubSearchSourceStatus{Source: "github", Skipped: "empty query"}, nil)
+		} else if !isSourceExplicitlyRequested("github", allowedSources) && len(report.Results) > 0 {
+			appendSource(HubSearchSourceStatus{Source: "github", Skipped: "primary sources sufficient"}, nil)
 		} else if ctx != nil && ctx.Err() != nil {
 			appendSource(HubSearchSourceStatus{Source: "github", Queried: true, OK: false, Error: ctx.Err().Error()}, nil)
 		} else {
@@ -272,6 +272,21 @@ func (c *HubClient) SearchAllFilteredReport(ctx context.Context, skillHubURL, qu
 	}
 
 	return report
+}
+
+// isSourceExplicitlyRequested returns true only when allowedSources is
+// non-empty and explicitly includes the given source.
+func isSourceExplicitlyRequested(source string, allowedSources []string) bool {
+	if len(allowedSources) == 0 {
+		return false
+	}
+	source = normalizeHubSearchSource(source)
+	for _, s := range allowedSources {
+		if normalizeHubSearchSource(s) == source {
+			return true
+		}
+	}
+	return false
 }
 
 // isSourceAllowed checks if a source is in the allowed list.
@@ -436,9 +451,7 @@ func (c *HubClient) searchClawHub(ctx context.Context, query string) ([]HubSearc
 }
 
 // SearchGitHub queries GitHub for skill definition files (skill.yaml, SKILL.md).
-// Uses the GitHubSearcher already in this package.
-// The token is resolved dynamically on each call (not cached from construction)
-// so that runtime changes to GITHUB_TOKEN are picked up.
+// Uses the GitHubSearcher already in this package without a GitHub token.
 // Returns nil on any error (non-fatal). Prefer SearchAllFilteredReport for diagnostics.
 func (c *HubClient) SearchGitHub(query string) []HubSearchResult {
 	hits, _ := c.searchGitHub(query)
@@ -449,7 +462,10 @@ func (c *HubClient) searchGitHub(query string) ([]HubSearchResult, error) {
 	if query == "" {
 		return nil, fmt.Errorf("github: empty query")
 	}
-	gs := NewGitHubSearcher(ResolveGitHubToken())
+	gs := NewGitHubSearcher("")
+	if c.httpClient != nil {
+		gs.client = c.httpClient
+	}
 	candidates, err := gs.SearchGitHub(query)
 	if err != nil {
 		return nil, err
@@ -1026,7 +1042,10 @@ func (c *HubClient) DownloadGitHub(ctx context.Context, installRef string) (*cor
 	if err := json.Unmarshal([]byte(installRef), &cand); err != nil {
 		return nil, fmt.Errorf("invalid GitHub install ref: %w", err)
 	}
-	gs := NewGitHubSearcher(ResolveGitHubToken())
+	gs := NewGitHubSearcher("")
+	if c != nil && c.httpClient != nil {
+		gs.client = c.httpClient
+	}
 	entry, err := gs.ImportFromCandidate(cand)
 	if err != nil {
 		return nil, fmt.Errorf("GitHub import failed: %w", err)

@@ -195,7 +195,7 @@ export const getSettingsTabOptions = (lang: string, options: SettingsTabVisibili
         {
             id: 'programmingTools' as const,
             label: textForLang(lang, 'Coding Settings', '编程设置', '編程設定'),
-            desc: textForLang(lang, 'Quality gate, built-in coding agent, ACP, and coding knowledge base', '质量门、内置编程子 Agent、ACP 与编程知识库', '質量門、內置編程子 Agent、ACP 與編程知識庫'),
+            desc: textForLang(lang, 'Built-in coding agent, ACP, and coding knowledge base', '内置编程子 Agent、ACP 与编程知识库', '內置編程子 Agent、ACP 與編程知識庫'),
             icon: settingsTabIcons.programmingTools,
         },
         {

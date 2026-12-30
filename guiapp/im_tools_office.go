@@ -3,6 +3,7 @@ package guiapp
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"path/filepath"
 	"strings"
 
@@ -56,7 +57,11 @@ func (h *IMMessageHandler) toolOffice(args map[string]interface{}) string {
 	case "read_pptx":
 		return agent.ToolReadPPTX(args)
 	case "write_pptx", "generate_pptx":
-		return agent.ToolWritePPTX(args)
+		text, err := agent.WritePPTXDetailed(args)
+		if err != nil {
+			log.Printf("[office] write_pptx failed owner=%q file=%q err=%v", ownerID, stringVal(args, "file_path"), err)
+		}
+		return text
 	case "preview_pptx":
 		return agent.ToolPreviewPPTX(args)
 	case "import_ppt_template", "register_ppt_template":

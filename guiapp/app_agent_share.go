@@ -23,6 +23,7 @@ import (
 
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/agentshare"
+	"github.com/RapidAI/CodeClaw/corelib/llm"
 	"github.com/RapidAI/CodeClaw/corelib/localrelay"
 	"github.com/RapidAI/CodeClaw/guiapp/wruntime"
 )
@@ -212,6 +213,10 @@ func (a *App) handleLocalRelayAgentShare(ctx context.Context, req localrelay.Req
 	if err != nil {
 		return err
 	}
+	ctx = llm.WithRequestTrace(ctx, llm.RequestTrace{
+		Caller:  "localrelay.agent_share_chat",
+		OwnerID: strings.TrimSpace(req.ShareID),
+	})
 	return gw.HandleRelayStreamWithEncoding(ctx, req.ShareID, req.Size, req.Encoding, stream)
 }
 

@@ -3334,9 +3334,6 @@ func (a *App) startup(ctx context.Context) {
 	a.migrateVisionProbeImagesOnce()
 	// Initialize independent credential store (OAuth tokens separated from config.json).
 	a.credentialStore = oauth.NewFileCredentialStore(oauth.DefaultCredentialStorePath())
-	// A connected GitHub account upgrades every GitHub-backed feature (skill
-	// search, update checks) to the user's own API quota.
-	skill.RegisterGitHubTokenProvider(a.githubAccessToken)
 	// Migrate data to custom data_dir if configured and not yet migrated.
 	a.migrateToCustomDataDir()
 	// A reading-group invitation has to reach this person even when the
@@ -12225,31 +12222,29 @@ func (a *App) fetchManifestLatestRelease(source, manifestURL string, timeout tim
 // published history. The client never synthesizes this list from local state or
 // from a beta manifest.
 func (a *App) ListRollbackReleases() ([]RollbackRelease, error) {
-	// GitHub Releases is the canonical public catalogue and is also the
-	// preferred download path (its egress is free for this use case). A short
-	// GitHub answer must not hide older builds that the object-storage
-	// catalogue still lists: OEM installers are sometimes absent from one
-	// source while the other still has them.
+	// Prefer the static R2 history manifest first so normal rollback checks
+	// never hit api.github.com or consume GitHub API rate-limit quota.
+	// Fall back to GitHub Releases only if R2 fails or has fewer than 5 builds.
 	var failures []string
-	var github []RollbackRelease
-	if releases, err := fetchGitHubStableHistory(20 * time.Second); err == nil {
-		github = releases
-		a.log(a.tr("ListRollbackReleases: using github releases history (%d)", len(releases)))
-	} else {
-		failures = append(failures, fmt.Sprintf("github: %v", err))
-		a.log(a.tr("ListRollbackReleases: github releases history failed, trying mirrors: %v", err))
-	}
 	var mirror []RollbackRelease
-	if len(github) < 5 {
-		releases, err := fetchStableHistory("r2", r2StableHistoryURL, 6*time.Second)
+	if releases, err := fetchStableHistory("r2", r2StableHistoryURL, 6*time.Second); err == nil {
+		mirror = releases
+		a.log(a.tr("ListRollbackReleases: using r2 stable history (%d)", len(releases)))
+	} else {
+		failures = append(failures, fmt.Sprintf("r2: %v", err))
+		a.log(a.tr("ListRollbackReleases: r2 stable history failed, trying github fallback: %v", err))
+	}
+	var github []RollbackRelease
+	if len(mirror) < 5 {
+		releases, err := fetchGitHubStableHistory(20 * time.Second)
 		if err != nil {
-			failures = append(failures, fmt.Sprintf("r2: %v", err))
+			failures = append(failures, fmt.Sprintf("github: %v", err))
 		} else {
-			mirror = releases
-			a.log(a.tr("ListRollbackReleases: using r2 stable history (%d)", len(releases)))
+			github = releases
+			a.log(a.tr("ListRollbackReleases: using github releases fallback (%d)", len(releases)))
 		}
 	}
-	merged := mergeRollbackReleases(github, mirror, 5)
+	merged := mergeRollbackReleases(mirror, github, 5)
 	if len(merged) == 0 {
 		if len(failures) == 0 {
 			failures = append(failures, "no valid rollback releases")
@@ -13335,56 +13330,6 @@ func (a *App) ClipboardGetText() (string, error) {
 		return out.String(), nil
 	}
 	return "", nil
-}
-func (a *App) fetchRemoteMarkdown(repo, file string) (string, error) {
-	// Use GitHub API with timestamp to bypass all caches
-	url := fmt.Sprintf("https://api.github.com/repos/%s/contents/%s?ref=main&t=%d", repo, file, time.Now().UnixNano())
-	// Create a new transport to avoid connection reuse caching
-	transport := &http.Transport{
-		DisableKeepAlives: true,
-		ForceAttemptHTTP2: false,
-	}
-	client := &http.Client{
-		Timeout:   15 * time.Second,
-		Transport: transport,
-	}
-	req, err := http.NewRequest("GET", url, nil)
-	if err != nil {
-		return "Failed to create request: " + err.Error(), nil
-	}
-	// GitHub API headers - request raw content directly
-	req.Header.Set("Accept", "application/vnd.github.v3.raw")
-	req.Header.Set("User-Agent", "MaClaw-App")
-	req.Header.Set("Cache-Control", "no-cache, no-store")
-	req.Header.Set("Pragma", "no-cache")
-	// Add GitHub token for authentication (helps avoid rate limiting).
-	// Uses shared ResolveGitHubToken: env GITHUB_TOKEN > built-in default.
-	token := skill.ResolveGitHubToken()
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return "Failed to fetch remote message: " + err.Error(), nil
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Sprintf("Remote content unavailable (Status: %d %s)", resp.StatusCode, resp.Status), nil
-	}
-	data, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return "Error reading remote content: " + err.Error(), nil
-	}
-	return string(data), nil
-}
-func (a *App) ReadBBS() (string, error) {
-	return a.fetchRemoteMarkdown("rapidaicoder/msg", "bbs.md")
-}
-func (a *App) ReadTutorial() (string, error) {
-	return a.fetchRemoteMarkdown("rapidaicoder/msg", "tutorial.md")
-}
-func (a *App) ReadThanks() (string, error) {
-	return a.fetchRemoteMarkdown("rapidaicoder/msg", "thanks.md")
 }
 
 // splitVersionPreRelease splits a version string into its numeric part and

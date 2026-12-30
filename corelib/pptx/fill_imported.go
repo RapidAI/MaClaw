@@ -311,10 +311,6 @@ func FillImportedDeck(dstPath, masterPath string, slots ImportedSlotMap, outline
 	var orphanParts []string
 	for i, plan := range plans {
 		part := pkg.slides[plan.source].part
-		edited, err := fillSlideXML(pkg.files[part], plan.spec, plan.values)
-		if err != nil {
-			return err
-		}
 		name := fmt.Sprintf("slide%d.xml", i+1)
 		slidePart := "ppt/slides/" + name
 		relName := slideRelsName(slidePart)
@@ -323,6 +319,11 @@ func FillImportedDeck(dstPath, masterPath string, slots ImportedSlotMap, outline
 			relBytes = append([]byte(nil), raw...)
 		} else {
 			relBytes = []byte(emptyRels)
+		}
+		inheritedDarkBg := layoutOrMasterBackgroundTone(relBytes, pkg.files) == bgToneDark
+		edited, err := fillSlideXMLWithBg(pkg.files[part], plan.spec, plan.values, inheritedDarkBg)
+		if err != nil {
+			return err
 		}
 		edited, relBytes, dropped, err := applyImportedRichContent(files, relBytes, edited, plan.spec, plan.values, pkg)
 		if err != nil {
@@ -384,7 +385,20 @@ func planImportedSlides(slots ImportedSlotMap, outline Outline) []importedPlan {
 	toc := agenda
 	if len(toc) == 0 {
 		for _, section := range sections {
-			toc = append(toc, section.title)
+			if t := strings.TrimSpace(section.title); t != "" {
+				toc = append(toc, t)
+			}
+		}
+	}
+	if len(toc) == 0 {
+		seenTOC := make(map[string]bool, len(contents))
+		for _, c := range contents {
+			t := strings.TrimSpace(c.title)
+			if t == "" || seenTOC[t] {
+				continue
+			}
+			seenTOC[t] = true
+			toc = append(toc, t)
 		}
 	}
 	subtitle := strings.TrimSpace(outline.Subtitle)
@@ -405,6 +419,9 @@ func planImportedSlides(slots ImportedSlotMap, outline Outline) []importedPlan {
 		case "cover", "fixed":
 			plans = append(plans, importedPlan{source: slide.Index, spec: slide, values: base})
 		case "toc":
+			if len(toc) == 0 {
+				continue
+			}
 			values := base
 			values.title = ""
 			values.body = ""
@@ -615,22 +632,38 @@ func classifyOutline(outline Outline, hasCover bool) (agenda []string, flow []ou
 }
 
 func fillSlideXML(raw []byte, spec ImportedSlideSlot, values fillValues) ([]byte, error) {
+	return fillSlideXMLWithBg(raw, spec, values, false)
+}
+
+func fillSlideXMLWithBg(raw []byte, spec ImportedSlideSlot, values fillValues, inheritedDarkBg bool) ([]byte, error) {
 	root, err := documentElement(raw)
 	if err != nil {
 		return nil, importErr("open", "这份 PPT 打不开（可能已加密或已损坏）")
 	}
 	shapes := textShapes(root)
 	bodySlots := 0
+	seenBody := make(map[[2]int]bool, len(spec.Texts))
 	for _, slot := range spec.Texts {
 		if plainBodyFill(slot) {
-			bodySlots++
+			key := [2]int{slot.Shape, slot.Paragraph}
+			if !seenBody[key] {
+				seenBody[key] = true
+				bodySlots++
+			}
 		}
 	}
 	var edits []xmlEdit
 	toc := 0
 	bodyIndex := 0
+	slideTone := slideBackgroundTone(root)
+	darkBg := slideTone == bgToneDark || (slideTone == bgToneUnknown && inheritedDarkBg)
+	filledParas := make(map[[2]int]bool, len(spec.Texts))
 	for _, slot := range spec.Texts {
 		if !slot.Fill {
+			continue
+		}
+		key := [2]int{slot.Shape, slot.Paragraph}
+		if filledParas[key] {
 			continue
 		}
 		if slot.Shape < 0 || slot.Shape >= len(shapes) {
@@ -652,12 +685,271 @@ func fillSlideXML(raw []byte, spec ImportedSlideSlot, values fillValues) ([]byte
 		} else {
 			text = slotReplacement(slot, values, &toc)
 		}
-		edits = append(edits, textNodeEdit(raw, nodes[0], text))
-		for _, extra := range nodes[1:] {
+		filledParas[key] = true
+		primaryIdx := primaryTextNodeIndex(nodes)
+		if darkBg && strings.TrimSpace(text) != "" && !shapeHasLightFill(shapes[slot.Shape]) {
+			if colorEdit, ok := ensureDarkBgRunContrastEdit(raw, para, nodes[primaryIdx]); ok {
+				edits = append(edits, colorEdit)
+			}
+		}
+		edits = append(edits, textNodeEdit(raw, nodes[primaryIdx], text))
+		for idx, extra := range nodes {
+			if idx == primaryIdx {
+				continue
+			}
 			edits = append(edits, textNodeEdit(raw, extra, ""))
 		}
 	}
+	// Render-time cleanup for unfilled placeholder prompts: keeps shapes
+	// fillable during import while stripping leftover template instructions.
+	for sIdx, sp := range shapes {
+		for pIdx, para := range shapeParagraphs(sp) {
+			if filledParas[[2]int{sIdx, pIdx}] {
+				continue
+			}
+			if !isUnfilledPlaceholderPrompt(paragraphText(para)) {
+				continue
+			}
+			for _, node := range para.findAll("t") {
+				edits = append(edits, textNodeEdit(raw, node, ""))
+			}
+		}
+	}
 	return applyXMLEdits(raw, edits), nil
+}
+
+// primaryTextNodeIndex picks the longest non-whitespace text node in a
+// paragraph so multi-run headings keep the styled run's <a:rPr> instead of
+// inheriting an unstyled leading whitespace run.
+func primaryTextNodeIndex(nodes []*xElem) int {
+	bestIdx := 0
+	bestLen := -1
+	for i, n := range nodes {
+		l := len(strings.TrimSpace(n.text))
+		if l > bestLen {
+			bestLen = l
+			bestIdx = i
+		}
+	}
+	return bestIdx
+}
+
+func isUnfilledPlaceholderPrompt(text string) bool {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return false
+	}
+	lower := strings.ToLower(trimmed)
+	for _, marker := range []string{
+		"请在这里输入", "子目录在这里输入", "在此输入",
+		"请输入标题", "请输入副标题", "请输入正文", "请输入内容",
+		"单击此处", "点击此处",
+		"click to add", "click to edit", "enter title", "enter subtitle",
+	} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+type bgTone int
+
+const (
+	bgToneUnknown bgTone = iota
+	bgToneLight
+	bgToneDark
+)
+
+func slideHasDarkBackground(root *xElem) bool {
+	return slideBackgroundTone(root) == bgToneDark
+}
+
+// slideBackgroundTone inspects explicit <p:bg> fills so a light content slide
+// overriding a dark slideMaster is recognized as light rather than dark.
+func slideBackgroundTone(root *xElem) bgTone {
+	if root == nil {
+		return bgToneUnknown
+	}
+	for _, bg := range root.findAll("bg") {
+		if tone := elementFillTone(bg); tone != bgToneUnknown {
+			return tone
+		}
+	}
+	return bgToneUnknown
+}
+
+func shapeHasLightFill(sp *xElem) bool {
+	if sp == nil {
+		return false
+	}
+	spPr := childByLocal(sp, "spPr")
+	if spPr == nil {
+		return false
+	}
+	return directFillTone(spPr) == bgToneLight
+}
+
+// directFillTone checks only direct fill children (solidFill/gradFill) of an
+// element such as spPr or tcPr, never recursing into border (<a:ln*>) colors.
+func directFillTone(container *xElem) bgTone {
+	if container == nil {
+		return bgToneUnknown
+	}
+	if sf := childByLocal(container, "solidFill"); sf != nil {
+		return elementFillTone(sf)
+	}
+	if gf := childByLocal(container, "gradFill"); gf != nil {
+		return elementFillTone(gf)
+	}
+	return bgToneUnknown
+}
+
+func elementFillTone(el *xElem) bgTone {
+	if el == nil {
+		return bgToneUnknown
+	}
+	for _, clr := range el.findAll("srgbClr") {
+		if isDarkHexColor(clr.attr("val")) {
+			return bgToneDark
+		}
+		if len(strings.TrimPrefix(strings.TrimSpace(clr.attr("val")), "#")) == 6 {
+			return bgToneLight
+		}
+	}
+	for _, clr := range el.findAll("schemeClr") {
+		switch strings.ToLower(strings.TrimSpace(clr.attr("val"))) {
+		case "dk1", "dk2":
+			return bgToneDark
+		case "lt1", "lt2":
+			return bgToneLight
+		}
+	}
+	return bgToneUnknown
+}
+
+// layoutOrMasterHasDarkBackground resolves the slide's slideLayout and
+// slideMaster XML parts to detect dark backgrounds defined on the master/layout.
+func layoutOrMasterHasDarkBackground(slideRels []byte, pkgFiles map[string][]byte) bool {
+	return layoutOrMasterBackgroundTone(slideRels, pkgFiles) == bgToneDark
+}
+
+func layoutOrMasterBackgroundTone(slideRels []byte, pkgFiles map[string][]byte) bgTone {
+	if len(slideRels) == 0 || len(pkgFiles) == 0 {
+		return bgToneUnknown
+	}
+	layoutPart := resolveRelTargetPart(slideRels, "ppt/slides", "slidelayout")
+	if layoutPart == "" {
+		return bgToneUnknown
+	}
+	if raw := pkgFiles[layoutPart]; len(raw) > 0 {
+		if root, err := documentElement(raw); err == nil {
+			if tone := slideBackgroundTone(root); tone != bgToneUnknown {
+				return tone
+			}
+		}
+	}
+	layoutRels := pkgFiles[slideRelsName(layoutPart)]
+	masterPart := resolveRelTargetPart(layoutRels, "ppt/slideLayouts", "slidemaster")
+	if masterPart == "" {
+		return bgToneUnknown
+	}
+	if raw := pkgFiles[masterPart]; len(raw) > 0 {
+		if root, err := documentElement(raw); err == nil {
+			return slideBackgroundTone(root)
+		}
+	}
+	return bgToneUnknown
+}
+
+func resolveRelTargetPart(relsBytes []byte, baseDir, typeToken string) string {
+	if len(relsBytes) == 0 {
+		return ""
+	}
+	root, err := documentElement(relsBytes)
+	if err != nil || root == nil {
+		return ""
+	}
+	for _, rel := range root.findAll("Relationship") {
+		if !strings.Contains(strings.ToLower(rel.attr("Type")), typeToken) {
+			continue
+		}
+		target := strings.TrimSpace(rel.attr("Target"))
+		if target == "" {
+			continue
+		}
+		if strings.HasPrefix(target, "/") {
+			return strings.TrimPrefix(path.Clean(target), "/")
+		}
+		return path.Clean(path.Join(baseDir, target))
+	}
+	return ""
+}
+
+func isDarkHexColor(hex string) bool {
+	hex = strings.TrimPrefix(strings.TrimSpace(hex), "#")
+	if len(hex) != 6 {
+		return false
+	}
+	var r, g, b int
+	if _, err := fmt.Sscanf(hex, "%02x%02x%02x", &r, &g, &b); err != nil {
+		return false
+	}
+	// Perceived luminance (Rec. 709).
+	lum := 0.2126*float64(r) + 0.7152*float64(g) + 0.0722*float64(b)
+	return lum < 90.0
+}
+
+// ensureDarkBgRunContrastEdit adds an explicit white solidFill to a run on a
+// dark-background slide when the run lacks an explicit fill, preventing dark
+// fallback text in preview renderers that do not resolve inherited theme colors.
+func ensureDarkBgRunContrastEdit(raw []byte, para *xElem, targetText *xElem) (xmlEdit, bool) {
+	var targetRun *xElem
+	for _, child := range para.children {
+		if child.local != "r" {
+			continue
+		}
+		for _, t := range child.findAll("t") {
+			if t == targetText {
+				targetRun = child
+				break
+			}
+		}
+		if targetRun != nil {
+			break
+		}
+	}
+	if targetRun == nil {
+		return xmlEdit{}, false
+	}
+	ap := "a:"
+	if targetRun.prefix != "" {
+		ap = targetRun.prefix + ":"
+	}
+	whiteFill := "<" + ap + `solidFill><` + ap + `srgbClr val="FFFFFF"/></` + ap + "solidFill>"
+	rPr := childByLocal(targetRun, "rPr")
+	if rPr == nil {
+		repl := []byte("<" + ap + `rPr lang="zh-CN" dirty="0">` + whiteFill + "</" + ap + "rPr>")
+		return xmlEdit{start: targetRun.innerStart, end: targetRun.innerStart, repl: repl}, true
+	}
+	if childByLocal(rPr, "solidFill") != nil || childByLocal(rPr, "gradFill") != nil || childByLocal(rPr, "noFill") != nil {
+		return xmlEdit{}, false
+	}
+	if rPr.selfClose {
+		body := bytesTrimEmptyTag(raw[rPr.start:rPr.end])
+		closeName := rPr.local
+		if rPr.prefix != "" {
+			closeName = rPr.prefix + ":" + rPr.local
+		}
+		repl := append(append(body, '>'), []byte(whiteFill+"</"+closeName+">")...)
+		return xmlEdit{start: rPr.start, end: rPr.end, repl: repl}, true
+	}
+	insertAt := rPr.innerStart
+	// OOXML CT_TextCharacterProperties requires <a:ln> before <a:solidFill>.
+	if ln := childByLocal(rPr, "ln"); ln != nil {
+		insertAt = ln.end
+	}
+	return xmlEdit{start: insertAt, end: insertAt, repl: []byte(whiteFill)}, true
 }
 
 func bodyLines(body string) []string {

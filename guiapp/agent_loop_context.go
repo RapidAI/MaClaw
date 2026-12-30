@@ -94,6 +94,12 @@ type LoopContext struct {
 	// dispatch may hash events while the turn mutex is held elsewhere.
 	mainAgentCodingMu       sync.Mutex
 	mainAgentCodingEvidence *mainAgentCodingEvidenceState
+	// Per-turn craft_tool budget state. Kept on LoopContext (never on the
+	// shared IMMessageHandler) so concurrent sessions stay isolated.
+	craftBudgetMu    sync.Mutex
+	craftToolCalls   int
+	craftToolElapsed time.Duration
+	craftToolStreak  int
 
 	Conversation []interface{}             // this loop's conversation messages
 	History      []agent.ConversationEntry // loaded history (for chat loops)
@@ -615,7 +621,6 @@ func (c *LoopContext) releaseTurnIterationExtension(configuredMax int) {
 		return
 	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	raised := c.iterationExtensions > 0 || c.iterationCeilingRaised
 	c.iterationExtensions = 0
 	c.iterationCeilingRaised = false
@@ -624,6 +629,10 @@ func (c *LoopContext) releaseTurnIterationExtension(configuredMax int) {
 	if raised && configuredMax > 0 && c.maxIterations != configuredMax {
 		c.maxIterations = configuredMax
 	}
+	c.mu.Unlock()
+	// Reset per-turn craft_tool budget outside c.mu so lock ordering stays
+	// flat and reused chat LoopContexts never inherit a spent budget.
+	c.resetCraftToolBudget()
 }
 
 // turnIterationCeiling is the limit set for this turn, such as set_max_iterations.

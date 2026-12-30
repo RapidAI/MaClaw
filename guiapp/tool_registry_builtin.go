@@ -398,7 +398,7 @@ func registerBuiltinTools(registry *ToolRegistry, h *IMMessageHandler) {
 	}}, []tool.EffectClass{tool.EffectSensitive})
 
 	// --- Craft tool (needs progress callback) ---
-	regCtxP("craft_tool", "当现有工具、Skill 或会话式编程都不合适时，生成并执行单脚本来完成一次性自动化任务。更适合本机数据处理、API 调用、文件转换和小型系统自动化；不适合复杂代码库改造或长链路编程任务。",
+	regCtxP("craft_tool", "当现有工具、Skill 或会话式编程都不合适时，生成并执行单脚本来完成一次性自动化任务。仅适用于本机数据处理、复杂 API 批处理、read_document 不支持的格式解析和小型系统自动化；严禁用于生成、拆解、修补 .pptx/.potx 演示文稿（一律使用 office write_pptx），也不应用于单次简单文件下载或探测。",
 		ToolCategoryBuiltin, []string{"craft", "script", "generate", "code"},
 		map[string]interface{}{
 			"task":               map[string]string{"type": "string", "description": "需要完成的任务描述（越详细越好）"},

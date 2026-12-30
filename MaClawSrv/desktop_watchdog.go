@@ -2262,18 +2262,11 @@ func desktopOutcomeNotice(outcome, why, content string) string {
 	if outcome == "awaiting_user" || outcome == "done" || desktopOutcomeSaysNotDone.MatchString(content) {
 		return ""
 	}
-	// Do not prepend vague "这件还没完全做成" noise on top of a concrete
-	// confirmed publish result, a completed QA/test report, or an explicit
-	// human-action/takeover prompt.
-	if outcome == "partial" && (strings.Contains(content, "已确认发布") || strings.Contains(content, "已发布") || strings.Contains(content, "桌面已经交给你") || strings.Contains(content, "桌面控制权已经交给你") || strings.Contains(content, "就差你确认") || strings.Contains(content, "请先点「人类接管」") || strings.Contains(content, "需要登录或验证") ||
-		strings.Contains(content, "装好了也跑通了") || strings.Contains(content, "跑通了") || strings.Contains(content, "测完了") || strings.Contains(content, "测试完成") || strings.Contains(content, "实测通过") ||
-		strings.Contains(content, "已交给") || strings.Contains(content, "已经交给") || strings.Contains(content, "结果出来会直接发到这里")) {
-		return ""
-	}
-	// When a background job is still running and the assistant already wrote a
-	// reply to the user, let the model's own natural explanation stand instead
-	// of prepending robotic boilerplate (or maintaining brittle phrase lists).
-	if outcome == "running" && strings.TrimSpace(content) != "" {
+	// When a task is still running or partially done and the assistant already
+	// wrote a non-empty reply to the user, let the model's own natural
+	// explanation stand instead of prepending robotic boilerplate (or
+	// maintaining brittle Chinese phrase lists).
+	if (outcome == "running" || outcome == "partial") && strings.TrimSpace(content) != "" {
 		return ""
 	}
 	line := map[string]string{

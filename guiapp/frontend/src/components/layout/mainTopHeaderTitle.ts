@@ -46,7 +46,6 @@ export const getHeaderTitle = (navTab: string, lang: string, t: (key: string) =>
                     navTab === 'tools' ? toolsPageTitle(lang) :
                     navTab === 'workflows' ? localizeText(lang, 'Workflows', zhHans.workflows, zhHant.workflows) :
                 navTab === 'skills' ? t('skills') :
-                    navTab === 'tutorial' ? t('tutorial') :
                         navTab === 'gossip' ? t('gossip') :
                             navTab === 'remote' ? localizeText(lang, 'Task Monitor', zhHans.taskManagement, zhHant.taskManagement) :
                                 navTab === 'bots' ? 'MBot' :

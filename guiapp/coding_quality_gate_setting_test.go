@@ -10,9 +10,9 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/codingruntime"
 )
 
-func TestCodingQualityGateSettingDefaultsOffAndCanBeEnabled(t *testing.T) {
-	if !codingQualityGateEnabled(nil) {
-		t.Fatal("agents without an app keep the historical gate so unit audits stay covered")
+func TestCodingQualityGateSettingAlwaysOff(t *testing.T) {
+	if codingQualityGateEnabled(nil) {
+		t.Fatal("quality gate is removed and must stay off even without an app")
 	}
 
 	app := &App{testHomeDir: t.TempDir()}
@@ -21,7 +21,7 @@ func TestCodingQualityGateSettingDefaultsOffAndCanBeEnabled(t *testing.T) {
 	}
 	handler := &IMMessageHandler{app: app}
 	if codingQualityGateEnabled(handler) {
-		t.Fatal("programming settings must leave the quality gate off until the user opts in")
+		t.Fatal("quality gate must stay off")
 	}
 
 	cb := &remoteCodingCallbacks{agent: &RemoteCodingSubAgent{handler: handler}}
@@ -33,26 +33,26 @@ func TestCodingQualityGateSettingDefaultsOffAndCanBeEnabled(t *testing.T) {
 		Status: "success", Summary: "done", ToolCalls: 4,
 	})
 	if result.Status != "success" || result.Error != "" || result.VerifiedNoChange || result.QualityStatus != codingSubAgentQualityNotNeeded || result.QualitySummary != "" || result.VerificationSummary != "" {
-		t.Fatalf("disabled quality gate must keep a successful turn without an audit banner, got %#v", result)
+		t.Fatalf("removed quality gate must keep a successful turn without an audit banner, got %#v", result)
 	}
 	failed := cb.applyRemoteVerificationOutcome(&RemoteCodingSubAgentResult{
 		Status: "failed", Error: "model stopped", Summary: "partial", ToolCalls: 2,
 	})
 	if failed.Status != "failed" || failed.Error != "model stopped" || failed.QualityStatus != codingSubAgentQualityNotNeeded || failed.QualitySummary != "" || failed.VerificationSummary != "" {
-		t.Fatalf("disabled quality gate must leave a real loop failure unchanged, got %#v", failed)
+		t.Fatalf("removed quality gate must leave a real loop failure unchanged, got %#v", failed)
 	}
 
 	if _, err := app.PatchConfigFields(map[string]interface{}{"coding_quality_gate_enabled": true}); err != nil {
 		t.Fatalf("PatchConfigFields: %v", err)
 	}
-	if !codingQualityGateEnabled(handler) {
-		t.Fatal("turning the setting on must enable the quality gate")
+	if codingQualityGateEnabled(handler) {
+		t.Fatal("legacy coding_quality_gate_enabled=true must no longer re-enable the removed quality gate")
 	}
 	result = cb.applyRemoteVerificationOutcome(&RemoteCodingSubAgentResult{
 		Status: "success", Summary: "done", ToolCalls: 4,
 	})
-	if result.Status != "failed" || result.Error == "" {
-		t.Fatalf("enabled quality gate must still reject an unauditable verifier, got %#v", result)
+	if result.Status != "success" || result.Error != "" {
+		t.Fatalf("successful turn must stay succeeded even with legacy config flag set, got %#v", result)
 	}
 }
 
@@ -105,7 +105,7 @@ func TestCodingQualityGateOffPromptDropsAuditThreat(t *testing.T) {
 	if _, err := app.PatchConfigFields(map[string]interface{}{"coding_quality_gate_enabled": true}); err != nil {
 		t.Fatalf("PatchConfigFields: %v", err)
 	}
-	localOn := &codingSubAgentCallbacks{
+	localStillOff := &codingSubAgentCallbacks{
 		subagent: &CodingSubAgent{
 			handler:                  handler,
 			projectPath:              t.TempDir(),
@@ -113,12 +113,9 @@ func TestCodingQualityGateOffPromptDropsAuditThreat(t *testing.T) {
 		},
 		task: &TaskItem{Title: "update parser error handling"},
 	}
-	on := localOn.BuildSystemPrompt("update parser error handling", true)
-	if !strings.Contains(on, "Enforced hard gates") || !strings.Contains(on, "report_localization before editing") || strings.Contains(on, "Host quality gate is off for this turn.") {
-		t.Fatalf("enabled quality gate must keep the audit instructions")
-	}
-	if !strings.Contains(localOn.buildTaskUserMessage(), "Do not present pre-edit verification as final verification") || !strings.Contains(localOn.buildTaskUserMessage(), "before editing existing code") {
-		t.Fatalf("enabled quality gate must keep the final verification instruction")
+	stillOff := localStillOff.BuildSystemPrompt("update parser error handling", true)
+	if strings.Contains(stillOff, "Enforced hard gates") || strings.Contains(stillOff, "report_localization before editing") || !strings.Contains(stillOff, "Host quality gate is off for this turn.") {
+		t.Fatalf("legacy config flag must not re-enable quality gate prompt threats")
 	}
 }
 
@@ -293,6 +290,16 @@ func TestDisabledQualityGateDoesNotFailTaskForReadSnapshot(t *testing.T) {
 	status, errMsg = applySubAgentGuardrailOutcome(TaskExecPassed, "", keptSafety)
 	if status != TaskExecFailed || !strings.Contains(errMsg, "2 guardrail block") || !strings.Contains(errMsg, "blocked destructive git command") || strings.Contains(errMsg, "audio.cpp") {
 		t.Fatalf("safety guardrail must still fail the task without the read snapshot, status=%s err=%q", status, errMsg)
+	}
+	nonSafety := []CodingSubAgentGuardrailViolation{
+		{Tool: "bash", Category: codingSubAgentGuardrailCategoryCommand, Command: "foo && bar", Summary: "PowerShell command compatibility warning"},
+		{Tool: "bash", Category: codingSubAgentGuardrailCategoryPolicy, Summary: "generic policy notice"},
+	}
+	if kept := guardrailViolationsForTaskOutcome(nonSafety, false); len(kept) != 0 {
+		t.Fatalf("disabled quality gate must not fail the task for recoverable command/policy rejections, kept %#v", kept)
+	}
+	if kept := guardrailViolationsForTaskOutcome(nonSafety, true); len(kept) != len(nonSafety) {
+		t.Fatalf("enabled quality gate must keep command/policy rejections, kept %d", len(kept))
 	}
 	if kept := guardrailViolationsForTaskOutcome(unread, true); len(kept) != len(unread) {
 		t.Fatalf("enabled quality gate must keep read-snapshot violations, kept %d", len(kept))

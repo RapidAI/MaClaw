@@ -1,9 +1,10 @@
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { DesktopBotOptionChips } from './DesktopBotOptionChips';
-import { DesktopBotInquiryCard, askUserAllowsMultiple } from './DesktopBotInquiryCard';
+import { DesktopBotInquiryCard, askUserAllowsMultiple, extractHostAskOptions } from './DesktopBotInquiryCard';
 import { DesktopBotOnboardingCard } from './DesktopBotOnboardingCard';
 import { DesktopBotMaterialChips, DesktopBotMaterialStrip } from './DesktopBotMaterialStrip';
 import { isBareHostCompletionStamp } from './visibleDesktopTurn';
+import { desktopBotMessageTimestampMs, formatChatTimeDivider, shouldShowChatTimeDivider } from './chatTimeDivider';
 import { MATERIAL_HARD_MAX_BYTES, MATERIAL_MAX_BYTES, formatMaterialSize, isMaterialImage, materialLimitBytes, materialUploadId, splitMaterials, uploadMaterial, withMaterials, type MaterialItem } from './desktopBotMaterials';
 import { createPortal } from 'react-dom';
 import { Z } from '../ui/zIndex';
@@ -9923,7 +9924,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
         }
         if (mode === 'now') {
             const prior = transcriptForBot(userId, botId);
-            commit(botId, [...prior, { id: messageID(), role: 'user', content }]);
+            commit(botId, [...prior, { id: messageID(), role: 'user', content, createdAt: Date.now() }]);
         }
         const ownerId = userId;
         // One stop at a time per bot. Repeated taps while the first stop is
@@ -10036,7 +10037,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
         // Unlike a local placeholder, it survives a reload in the admission
         // window and is the same client_message_id Hub/MaClawSrv idempotency uses.
         const assistantMessage: DesktopBotMessage = { id: assistantId, role: 'assistant', content: '', pending: true, phase: turnPhase, requestId: turnRequestId };
-        const userMessage: DesktopBotMessage = { id: messageID(), role: 'user', content, phase: turnPhase };
+        const userMessage: DesktopBotMessage = { id: messageID(), role: 'user', content, phase: turnPhase, createdAt: Date.now() };
         const next = mode === 'now' ? [...prior, userMessage, assistantMessage] : [...prior, assistantMessage];
         rememberMessages(botId, next);
         noteLiveBotTurn(userId, botId, assistantMessage.id);
@@ -11032,7 +11033,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
         const langNow = langRef.current;
         // A typed "Other" line goes in as written, like any typed supplement.
         const order = typed ? option : localizeText(langNow, 'Change of plan: do "{name}" instead.', '改成：{name}').replace('{name}', option);
-        commit(botId, [...transcriptForBot(ownerId, botId), { id: messageID(), role: 'user', content: shown }]);
+        commit(botId, [...transcriptForBot(ownerId, botId), { id: messageID(), role: 'user', content: shown, createdAt: Date.now() }]);
         try {
             const activeRuns = (await GetActiveDesktopRuns(botId) as Array<{ run_id?: string; waiting_for_user?: boolean }>) || [];
             const live = activeRuns.filter(item => item && String(item.run_id || '').trim() !== '');
@@ -12520,13 +12521,34 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                             ) : messages.length === 0 ? (
                                 <p className="desktop-bot-chat__pick" data-testid="desktop-bot-pick">{text.pickEmpty}</p>
                             ) : null}
-                            {groupedTranscript.map(item => {
+                            {(() => {
+                                let lastDividerTimeMs = 0;
+                                const renderTimeDivider = (key: string, tsMs: number) => {
+                                    if (!shouldShowChatTimeDivider(lastDividerTimeMs, tsMs)) {
+                                        if (tsMs > 0) lastDividerTimeMs = tsMs;
+                                        return null;
+                                    }
+                                    lastDividerTimeMs = tsMs;
+                                    return (
+                                        <div key={`${key}:time`} className="desktop-bot-chat__time-divider" data-testid="desktop-bot-time-divider" role="separator">
+                                            <span>{formatChatTimeDivider(tsMs, lang)}</span>
+                                        </div>
+                                    );
+                                };
+                                return groupedTranscript.map(item => {
                                 if (item.type === 'feedGroup') {
                                     const lines = item.entries.map(entry => entry.line);
+                                    const groupTs = desktopBotMessageTimestampMs(item.entries[0]?.message);
+                                    const divider = renderTimeDivider(item.id, groupTs);
+                                    const lastGroupTs = desktopBotMessageTimestampMs(item.entries[item.entries.length - 1]?.message);
+                                    if (lastGroupTs > 0) lastDividerTimeMs = lastGroupTs;
                                     return (
-                                        <div key={item.id} className="desktop-bot-chat__entry desktop-bot-chat__entry--feed" data-message-role="feed">
-                                            <BotFeedGroup lines={lines} onOpenFile={openFeedFile} />
-                                        </div>
+                                        <Fragment key={item.id}>
+                                            {divider}
+                                            <div className="desktop-bot-chat__entry desktop-bot-chat__entry--feed" data-message-role="feed">
+                                                <BotFeedGroup lines={lines} onOpenFile={openFeedFile} />
+                                            </div>
+                                        </Fragment>
                                     );
                                 }
                                 const message = item.message;
@@ -12540,11 +12562,17 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                                 const feedLine = !gatedDelegate && message.role === 'assistant' && (message.chat || message.crossNoteId) && !message.askUser && !message.localPaths?.length && !message.files?.length
                                     ? botFeedLineOf(message.content || '', selected.title, { feed: message.feed, failed: message.failed, requestId: message.requestId, detail: message.workOrder })
                                     : null;
-                                if (feedLine) return (
-                                    <div key={message.id} className="desktop-bot-chat__entry desktop-bot-chat__entry--feed" data-message-role="feed">
-                                        <BotFeedLine line={feedLine} onOpenFile={openFeedFile} />
-                                    </div>
-                                );
+                                if (feedLine) {
+                                    const divider = renderTimeDivider(message.id, desktopBotMessageTimestampMs(message));
+                                    return (
+                                        <Fragment key={message.id}>
+                                            {divider}
+                                            <div className="desktop-bot-chat__entry desktop-bot-chat__entry--feed" data-message-role="feed">
+                                                <BotFeedLine line={feedLine} onOpenFile={openFeedFile} />
+                                            </div>
+                                        </Fragment>
+                                    );
+                                }
                                 const hasNoticeBots = message.role === 'assistant' && !!(message.noticeBots && message.noticeBots.length > 0);
                                 const hasInteractive = message.role === 'assistant' && !!(
                                     gatedDelegate
@@ -12562,15 +12590,23 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                                         return null;
                                     }
                                 }
+                                const divider = renderTimeDivider(message.id, desktopBotMessageTimestampMs(message));
+                                // Extract host-formatted A/B options from plain assistant bubbles that
+                                // did not carry structured askUser.options (e.g. replayed or say turns).
+                                const extractedMsgOptions = message.role === 'assistant' && !message.pending && !message.failed && !message.askUser?.options?.length && !message.askResolved && !message.userControl
+                                    ? extractHostAskOptions(fullBody)
+                                    : null;
+                                const displayFullBody = extractedMsgOptions ? extractedMsgOptions.bodyBefore : fullBody;
                                 // Separate beats the bot split with a "---" line show as separate
                                 // short bubbles; attachments, options and cards stay on the last one.
-                                const beats = message.role === 'assistant' && !message.failed && !message.askUser ? splitBotBeats(fullBody) : [fullBody];
+                                const beats = message.role === 'assistant' && !message.failed && !message.askUser ? splitBotBeats(displayFullBody) : [displayFullBody];
                                 const body = beats[beats.length - 1];
                                 const structured = message.role === 'assistant' && ((!message.failed && botMessageIsStructured(body)) || /maclaw:\/\/nav\/[a-z0-9-]+/i.test(body));
                                 const hasBubbleContent = body.trim() !== '' || sentMaterials.paths.length > 0 || hasAttachments || hasNoticeBots;
                                 return (
                                 <BotMessageChipProvider key={message.id} botId={selected.id} localPaths={message.localPaths} shotPaths={message.shotPaths}>
                                 <Fragment>
+                                {divider}
                                 {beats.slice(0, -1).filter(beat => beat.trim() !== '' && !isBareHostCompletionStamp(beat)).map((beat, beatIndex) => (
                                     <div key={`${message.id}:beat${beatIndex}`} className="desktop-bot-chat__entry desktop-bot-chat__entry--assistant" data-message-role="assistant" data-testid="desktop-bot-beat">
                                         <div className={`desktop-bot-chat__bubble desktop-bot-chat__bubble--assistant${botMessageIsStructured(beat) ? '' : ' is-plain'}`}>
@@ -12747,11 +12783,16 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                                             </div>
                                         );
                                     })() : null}
-                                    {message.askUser?.options && message.askUser.options.length > 0 && !message.askResolved && !message.userControl ? (
+                                    {((message.askUser?.options && message.askUser.options.length > 0) || extractedMsgOptions) && !message.askResolved && !message.userControl ? (
                                         <DesktopBotInquiryCard
-                                            question={message.askUser.question}
-                                            options={message.askUser.options}
-                                            allowMultiple={askUserAllowsMultiple(message.askUser.inputType)}
+                                            question={(() => {
+                                                const q = (message.askUser?.question || extractedMsgOptions?.question || '').trim();
+                                                // Avoid duplicating the exact question already shown in the bubble above.
+                                                if (q && body.trim() && body.includes(q)) return '';
+                                                return q;
+                                            })()}
+                                            options={message.askUser?.options?.length ? message.askUser.options : (extractedMsgOptions?.options || [])}
+                                            allowMultiple={message.askUser?.options?.length ? askUserAllowsMultiple(message.askUser.inputType) : Boolean(extractedMsgOptions?.allowMultiple)}
                                             lang={lang}
                                             onSubmit={reply => {
                                                 markAskResolved(selected.id, message.id);
@@ -12827,20 +12868,35 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                                         </form>
                                     ) : null}
                                 </div>
-                                {collab.features.say && placedSays.after.get(message.id)?.length ? (
-                                    <BotSaidInline items={placedSays.after.get(message.id) || []} bots={bots} lookOf={lookOf} lang={lang} selfId={selected?.id || ''} onOpenFile={openFeedFile} ensureFile={ensureSaidFilePath} loadFile={loadSaidPicture} onOpenShot={openShot} openLabel={text.viewShot} />
-                                ) : null}
+                                {(() => {
+                                    const afterSays = collab.features.say ? (placedSays.after.get(message.id) || []) : [];
+                                    if (!afterSays.length) return null;
+                                    const prevMs = lastDividerTimeMs;
+                                    for (let si = afterSays.length - 1; si >= 0; si--) {
+                                        const candidate = afterSays[si];
+                                        if (candidate.message_kind === 'process') continue;
+                                        const parsed = candidate.created_at ? Date.parse(candidate.created_at) : 0;
+                                        if (Number.isFinite(parsed) && parsed > 0) {
+                                            lastDividerTimeMs = parsed;
+                                            break;
+                                        }
+                                    }
+                                    return (
+                                        <BotSaidInline items={afterSays} bots={bots} lookOf={lookOf} lang={lang} selfId={selected?.id || ''} prevTimeMs={prevMs} onOpenFile={openFeedFile} ensureFile={ensureSaidFilePath} loadFile={loadSaidPicture} onOpenShot={openShot} onPickOption={reply => { void send(reply, undefined, true, undefined, true); }} openLabel={text.viewShot} />
+                                    );
+                                })()}
                                 </Fragment>
                                 </BotMessageChipProvider>
                                 );
-                            })}
+                            });
+                            })()}
                             {!!selected && !handoffReturned(selected.id) && !selectedNoComputer && !handoffSettled && takeover && (personOperates || (!!handoffMessage && !agentOperating)) ? (
                                 <p className="desktop-bot-chat__entry">
                                     <button type="button" className="desktop-bot-chat__action" data-testid="desktop-bot-return-control" onClick={() => resumeFromScreenHandoff(selected.id)}>{handoffReturnLabel}</button>
                                 </p>
                             ) : null}
                             {collab.features.say ? (
-                                <BotSaidInline items={placedSays.trailing} bots={bots} lookOf={lookOf} lang={lang} selfId={selected?.id || ''} onOpenFile={openFeedFile} ensureFile={ensureSaidFilePath} loadFile={loadSaidPicture} onOpenShot={openShot} openLabel={text.viewShot} />
+                                <BotSaidInline items={placedSays.trailing} bots={bots} lookOf={lookOf} lang={lang} selfId={selected?.id || ''} prevTimeMs={desktopBotMessageTimestampMs(messages[messages.length - 1])} onOpenFile={openFeedFile} ensureFile={ensureSaidFilePath} loadFile={loadSaidPicture} onOpenShot={openShot} onPickOption={reply => { void send(reply, undefined, true, undefined, true); }} openLabel={text.viewShot} />
                             ) : null}
                             {(() => {
                                 if (!selected || takeoverMessage || takeover || botUsingDesktop(selected.id) || selectedNoComputer) return null;

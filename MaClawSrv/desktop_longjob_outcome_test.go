@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -825,5 +827,38 @@ func TestDesktopControlTaskLabelFollowsTheWorksLanguage(t *testing.T) {
 	// A mixed request with any Han at all is a Chinese speaker's request.
 	if got := desktopControlTaskLabel("outcome", "train 模型 then report"); got != "后台任务完成汇报" {
 		t.Fatalf("mixed reference = %q", got)
+	}
+}
+
+func TestLongJobOutcomeConcurrentScheduleStartsAtMostOneRun(t *testing.T) {
+	d100Env(t)
+	var sends int32
+	prevSend := desktopLongJobOutcomeSend
+	t.Cleanup(func() { desktopLongJobOutcomeSend = prevSend })
+	desktopLongJobOutcomeSend = func(_ context.Context, _ *desktopLongJob, _ string) (string, error) {
+		atomic.AddInt32(&sends, 1)
+		time.Sleep(30 * time.Millisecond)
+		return "run_single", nil
+	}
+	j := &desktopLongJob{
+		ID: "job_race", InstanceID: "inst", SessionID: "sess_race",
+		Status: "done", LastTail: "APK built", Started: time.Now().Add(-time.Minute),
+	}
+	if err := desktopLongJobSave(j); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < 6; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			// Pass a stale copy with empty OutcomeState to simulate poll + release racing.
+			stale := *j
+			_ = desktopLongJobScheduleOutcome(context.Background(), &stale)
+		}()
+	}
+	wg.Wait()
+	if got := atomic.LoadInt32(&sends); got != 1 {
+		t.Fatalf("expected exactly 1 outcome run under concurrent scheduling, got %d", got)
 	}
 }

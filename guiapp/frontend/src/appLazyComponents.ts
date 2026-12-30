@@ -27,7 +27,6 @@ export const ProxySettingsPanel = lazy(() => import('./components/settings/Proxy
 export const LLMCacheSettingsPanel = lazy(() => import('./components/settings/LLMCacheSettingsPanel').then((module) => ({ default: module.LLMCacheSettingsPanel })));
 export const AgentShareSettingsPanel = lazy(() => import('./components/settings/AgentShareSettingsPanel').then((module) => ({ default: module.AgentShareSettingsPanel })));
 export const VirtualEmployeeSettingsPanel = lazy(() => import('./components/settings/VirtualEmployeeSettingsPanel').then((module) => ({ default: module.VirtualEmployeeSettingsPanel })));
-export const TutorialPage = lazy(() => import('./components/pages/TutorialPage').then((module) => ({ default: module.TutorialPage })));
 export const ApiStorePage = lazy(() => import('./components/pages/ApiStorePage').then((module) => ({ default: module.ApiStorePage })));
 export const ProjectManagerPage = lazy(() => import('./components/pages/ProjectManagerPage').then((module) => ({ default: module.ProjectManagerPage })));
 export const RemoteSessionsPage = lazy(() => import('./components/pages/RemoteSessionsPage').then((module) => ({ default: module.RemoteSessionsPage })));
@@ -54,5 +53,4 @@ export const CloudAgentSettingsPanel = lazy(() => import('./components/settings/
 export const ThirdPartyAccessSettings = lazy(() => import('./components/settings/ThirdPartyAccessSettings').then((module) => ({ default: module.ThirdPartyAccessSettings })));
 export const BuddySettingsSection = lazy(() => import('./components/settings/BuddySettingsSection').then((module) => ({ default: module.BuddySettingsSection })));
 export const AboutPanel = lazy(() => import('./components/AboutPanel').then((module) => ({ default: module.AboutPanel })));
-export const ThanksModal = lazy(() => import('./components/modals/ThanksModal').then((module) => ({ default: module.ThanksModal })));
 

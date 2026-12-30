@@ -479,7 +479,11 @@ func (h *IMMessageHandler) compactAgentLoopConversation(ctx *LoopContext, userID
 		// Checkpoint is the only pass that folds old desktop screenshots.
 		// Trim still has to see that folded transcript, or an image counted
 		// as 85 tokens stays in the request as the original bytes.
-		return trimConversation(agent.FoldComputerUseObserves(conversation), effectiveTokenLimit, toolsTokenBudget, summarizer())
+		trimmed := trimConversation(agent.FoldComputerUseObserves(conversation), effectiveTokenLimit, toolsTokenBudget, summarizer())
+		if len(trimmed) < len(conversation) {
+			return injectPPTArtifactAnchorIntoCheckpoint(conversation, trimmed)
+		}
+		return trimmed
 	}
 	// Short transcripts never reach a checkpoint. Attaching the reader only
 	// when one might apply keeps a lookup turn from building tool defs.
@@ -518,7 +522,7 @@ func (h *IMMessageHandler) compactAgentLoopConversation(ctx *LoopContext, userID
 			log.Printf("[context-checkpoint] warning owner=%q after=%d+tools=%d exceeds limit=%d (system=%d); check for system prompt or single-group bloat", sessionKey, checkpoint.AfterTokens, toolsTokenBudget, effectiveTokenLimit, checkpoint.SystemTokens)
 		}
 		if mode == agent.ContextCheckpointOn {
-			return checkpoint.Conversation
+			return injectPPTArtifactAnchorIntoCheckpoint(conversation, checkpoint.Conversation)
 		}
 	} else if effectiveTokenLimit > 0 && checkpoint.SystemTokens+toolsTokenBudget >= effectiveTokenLimit {
 		log.Printf("[context-checkpoint] warning owner=%q reason=%s system=%d+tools=%d exceeds limit=%d (before=%d)", sessionKey, checkpoint.Reason, checkpoint.SystemTokens, toolsTokenBudget, effectiveTokenLimit, checkpoint.BeforeTokens)
@@ -542,7 +546,11 @@ func (h *IMMessageHandler) compactAgentLoopConversation(ctx *LoopContext, userID
 		// transcript.
 		return folded
 	}
-	return trimConversation(folded, effectiveTokenLimit, toolsTokenBudget, summarizer())
+	trimmed := trimConversation(folded, effectiveTokenLimit, toolsTokenBudget, summarizer())
+	if len(trimmed) < len(conversation) {
+		return injectPPTArtifactAnchorIntoCheckpoint(conversation, trimmed)
+	}
+	return trimmed
 }
 
 // checkpointToolsWithReader makes the lossless checkpoint eligible on a

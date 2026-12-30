@@ -26,7 +26,8 @@ func (c *HubClient) SearchMCPFiltered(ctx context.Context, query string, allowed
 		results = append(results, c.SearchMCPClawHub(ctx, query)...)
 	}
 
-	if isSourceAllowed("github", allowedSources) && ctx.Err() == nil {
+	// Only query GitHub MCP when explicitly requested or when ClawHub returned no results.
+	if isSourceAllowed("github", allowedSources) && (isSourceExplicitlyRequested("github", allowedSources) || len(results) == 0) && ctx.Err() == nil {
 		results = append(results, c.SearchMCPGitHub(ctx, query)...)
 	}
 
@@ -96,6 +97,11 @@ func (c *HubClient) SearchMCPGitHub(ctx context.Context, query string) []HubSear
 	}
 	if ctx == nil {
 		ctx = context.Background()
+	}
+
+	// Fast path: static CI-generated MCP index (zero api.github.com calls).
+	if indexed, ok := searchGitHubStaticMCPIndex(ctx, c.httpClient, c.userAgent, query); ok && len(indexed) > 0 {
+		return indexed
 	}
 
 	// Search GitHub repositories with topic:mcp-server

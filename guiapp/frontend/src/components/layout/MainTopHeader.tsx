@@ -22,9 +22,6 @@ interface MainTopHeaderProps {
     activeTool: string;
     switchTool: (tool: string) => void;
     handleAddNewProject: () => void;
-    setRefreshStatus: Dispatch<SetStateAction<string>>;
-    setTutorialContent: Dispatch<SetStateAction<string>>;
-    setRefreshKey: Dispatch<SetStateAction<number>>;
     setShowModelSettings: Dispatch<SetStateAction<boolean>>;
     setSelectedSkillsToInstall: Dispatch<SetStateAction<string[]>>;
     setShowInstallSkillModal: Dispatch<SetStateAction<boolean>>;
@@ -81,9 +78,6 @@ export const MainTopHeader = memo(({
     activeTool,
     switchTool,
     handleAddNewProject,
-    setRefreshStatus,
-    setTutorialContent,
-    setRefreshKey,
     setShowModelSettings,
     setSelectedSkillsToInstall,
     setShowInstallSkillModal,
@@ -149,9 +143,6 @@ export const MainTopHeader = memo(({
                     activeTool={safeActiveTool}
                     switchTool={switchTool}
                     handleAddNewProject={handleAddNewProject}
-                    setRefreshStatus={setRefreshStatus}
-                    setTutorialContent={setTutorialContent}
-                    setRefreshKey={setRefreshKey}
                     setShowModelSettings={setShowModelSettings}
                     setSelectedSkillsToInstall={setSelectedSkillsToInstall}
                     setShowInstallSkillModal={setShowInstallSkillModal}

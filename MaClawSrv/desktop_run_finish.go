@@ -809,7 +809,9 @@ func desktopRunMeasuredResultsAndFacts(runID string) ([]string, []agentservice.V
 		facts = append(facts, agentservice.VerificationFact{Kind: "publish_confirmed", Source: "desktop_host", Summary: line})
 	}
 	for _, line := range desktopForgePublishFacts(runID) {
-		out = append(out, line)
+		// Keep forge push/release/dispatch facts as structured verification
+		// evidence only; do not prepend raw "已发布 push main" lines onto the
+		// model's own reply (which looks contradictory when a later step fails).
 		facts = append(facts, agentservice.VerificationFact{Kind: "publish_confirmed", Source: "repo_host", Summary: line})
 	}
 	for _, j := range desktopLongJobAll() {

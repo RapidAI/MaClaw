@@ -40,9 +40,6 @@ createRoot(root).render(
             activeTool="codex"
             switchTool={() => {}}
             handleAddNewProject={() => {}}
-            setRefreshStatus={() => {}}
-            setTutorialContent={() => {}}
-            setRefreshKey={() => {}}
             setShowModelSettings={() => {}}
             setSelectedSkillsToInstall={() => {}}
             setShowInstallSkillModal={() => {}}

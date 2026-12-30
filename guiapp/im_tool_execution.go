@@ -1096,6 +1096,30 @@ func (h *IMMessageHandler) executeToolDetailedWithRuntimeContextAndContextTokens
 	if reason := taskAnchorDeliverableWriteBlockReason(taskAnchor, name, args); reason != "" {
 		return toolExecutionResult{Text: "[system rejected] " + reason, Outcome: toolOutcomeFailed, FailureKind: toolFailurePolicyRejected}
 	}
+	if reason := craftToolPPTXGuardMessage(name, args); reason != "" {
+		return toolExecutionResult{Text: "[system rejected] " + reason, ToolName: name, ToolKind: kind, Outcome: toolOutcomeFailed, FailureKind: toolFailurePolicyRejected}
+	}
+	if trimmedName := strings.TrimSpace(name); strings.EqualFold(trimmedName, "bash") || strings.EqualFold(trimmedName, "write_file") {
+		pptWorkflow := isPPTWorkflowContext(taskText, policyLoop)
+		if reason := bashPPTXMutationGuardMessage(name, args, pptWorkflow); reason != "" {
+			return toolExecutionResult{Text: "[system rejected] " + reason, ToolName: name, ToolKind: kind, Outcome: toolOutcomeFailed, FailureKind: toolFailurePolicyRejected}
+		}
+		if reason := writeFilePPTXScriptGuardMessage(name, args, pptWorkflow); reason != "" {
+			return toolExecutionResult{Text: "[system rejected] " + reason, ToolName: name, ToolKind: kind, Outcome: toolOutcomeFailed, FailureKind: toolFailurePolicyRejected}
+		}
+	}
+	if strings.EqualFold(strings.TrimSpace(name), "craft_tool") {
+		if reason := policyLoop.checkCraftToolBudget(); reason != "" {
+			return toolExecutionResult{Text: "[system rejected] " + reason, ToolName: name, ToolKind: kind, Outcome: toolOutcomeFailed, FailureKind: toolFailurePolicyRejected}
+		}
+	}
+	if strings.EqualFold(strings.TrimSpace(name), "office") && policyLoop != nil {
+		defer func() {
+			if result.Outcome == toolOutcomeSucceeded {
+				policyLoop.resetCraftToolStreak()
+			}
+		}()
+	}
 	if taskAnchorDeliverablePath(name, args) != "" {
 		defer func() {
 			if result.Outcome == toolOutcomeSucceeded {
@@ -1250,8 +1274,17 @@ func (h *IMMessageHandler) executeToolDetailedWithRuntimeContextAndContextTokens
 				}
 			}
 			if tool.HandlerCtx != nil {
-				text := tool.HandlerCtx(execCtx, args, onProgress)
-				result := registeredToolExecutionResultForContext(text, execCtx)
+				callCtx := execCtx
+				var craftStart time.Time
+				if strings.EqualFold(strings.TrimSpace(name), "craft_tool") {
+					callCtx = withCraftToolRequestTrace(execCtx, policyUserID, policyLoop)
+					craftStart = time.Now()
+				}
+				text := tool.HandlerCtx(callCtx, args, onProgress)
+				if !craftStart.IsZero() {
+					policyLoop.recordCraftToolRun(time.Since(craftStart))
+				}
+				result := registeredToolExecutionResultForContext(text, callCtx)
 				if (name == "knowledge_search" || name == "knowledge_image_search") && groupPermissions != nil {
 					groupPermissions.recordKnowledgeSearchResult(result)
 				}

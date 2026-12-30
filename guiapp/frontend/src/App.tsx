@@ -1,4 +1,4 @@
-import { BugReportScreenshotPreviewDataURL, CheckEnvironment, CheckinHubLLMService, ClampMaximizedWindowToWorkArea, SetMainWindowScreenPosition, RestoreMainWindowGeometry, ConsumeCreditGiftHandoff, ConsumeReferralHandoff, CreateExpertTask, CreateRemoteCodingTask, CreateRemoteOpsDiagnosisTask, CreateTask, CreateTaskForTransfer, CreateTaskWithCloudWorkspace, CreateTaskWithMode, DeleteSkillDetailed, DeleteTask, EnsureAssistantTabTask, EnsureCodingWorkbenchArmed, FetchMaclawLLMProfileModels, FetchProviderModels, GetAdaptiveWindowSize, GetAllLLMProfileTokenUsage, GetAllLLMTokenUsage, GetBootIntroSoundEnabled, GetBrandInfo, GetChatBubblesEnabled, GetChatFontFamily, GetChatFontSize, GetCodingFontFamily, GetDigitalEmployeeFeatureStatus, GetEnvCheckInterval, GetFramelessTopInset, GetHubLLMServiceStatus, GetLansengerLocalMode, GetLansengerStatus, GetMessengerStatus, GetMaclawLLMProfilePanelState, GetMaclawLLMProviders, GetMoASessionState, GetPreviewAutoOpen, GetQQBotLocalMode, GetQQBotStatus, GetSystemInfo, GetStartupView, GetTelegramLocalMode, GetTelegramStatus, GetThirdPartyGatewayLocalMode, GetThirdPartyGatewayStatus, GetUIZoomFactor, GetUserHomeDir, GetWeixinLocalMode, GetWeixinStatus, GroupDiscussionAcceptInvite, GroupDiscussionProcessPendingInvites, GroupDiscussionPublishProfile, GroupDiscussionRejectInvite, GroupDiscussionStatus, HasPendingBugReportUpload, HideTask, IsGossipAllowed, IsNativeRoundedCorners, ListBackgroundLoops, ListMyBugReports, ListRemoteHubs, ListSkills, ListSkillsWithInstallStatus, ListTasks, LoadConfigForUI, OpenSystemUrl, PackLog, PatchConfigFields, PinTask, PingMaclawLLM, PrepareLocalCodingEnvironment, PrepareRemoteCodingEnvironment, PrepareRemoteOpsDiagnosisEnvironment, QuickSaveMaclawLLMProfile, ReadBBS, ReadThanks, ReadTutorial, RefreshMaclawLLMProfileHealth, RenameTask, ResizeWindow, RespondDigitalEmployeeSensitiveRequest, ResumeCloudWorkspaceTask, ResumeProject, ResumeTask, RetryAboutProblemReport, SaveConfig, SelectBugReportScreenshots, SelectProjectDir, SetBootIntroSoundEnabled, SetBugReportEnabled, SetDefaultLaunchMode, SetLanguage, SetMaclawLLMCurrentModel, SetMoASticky, SetMoAStickyPreset, SetStartupView, SetTaskbarBadgeCount, ShouldCheckEnvironment, ShowFileCompanion, ShowItemInFolder, SubmitAboutProblemReport, UpdateLastEnvCheckTime } from '../wailsjs/go/main/App';
+import { BugReportScreenshotPreviewDataURL, CheckEnvironment, CheckinHubLLMService, ClampMaximizedWindowToWorkArea, SetMainWindowScreenPosition, RestoreMainWindowGeometry, ConsumeCreditGiftHandoff, ConsumeReferralHandoff, CreateExpertTask, CreateRemoteCodingTask, CreateRemoteOpsDiagnosisTask, CreateTask, CreateTaskForTransfer, CreateTaskWithCloudWorkspace, CreateTaskWithMode, DeleteSkillDetailed, DeleteTask, EnsureAssistantTabTask, EnsureCodingWorkbenchArmed, FetchMaclawLLMProfileModels, FetchProviderModels, GetAdaptiveWindowSize, GetAllLLMProfileTokenUsage, GetAllLLMTokenUsage, GetBootIntroSoundEnabled, GetBrandInfo, GetChatBubblesEnabled, GetChatFontFamily, GetChatFontSize, GetCodingFontFamily, GetDigitalEmployeeFeatureStatus, GetEnvCheckInterval, GetFramelessTopInset, GetHubLLMServiceStatus, GetLansengerLocalMode, GetLansengerStatus, GetMessengerStatus, GetMaclawLLMProfilePanelState, GetMaclawLLMProviders, GetMoASessionState, GetPreviewAutoOpen, GetQQBotLocalMode, GetQQBotStatus, GetSystemInfo, GetStartupView, GetTelegramLocalMode, GetTelegramStatus, GetThirdPartyGatewayLocalMode, GetThirdPartyGatewayStatus, GetUIZoomFactor, GetUserHomeDir, GetWeixinLocalMode, GetWeixinStatus, GroupDiscussionAcceptInvite, GroupDiscussionProcessPendingInvites, GroupDiscussionPublishProfile, GroupDiscussionRejectInvite, GroupDiscussionStatus, HasPendingBugReportUpload, HideTask, IsGossipAllowed, IsNativeRoundedCorners, ListBackgroundLoops, ListMyBugReports, ListRemoteHubs, ListSkills, ListSkillsWithInstallStatus, ListTasks, LoadConfigForUI, OpenSystemUrl, PackLog, PatchConfigFields, PinTask, PingMaclawLLM, PrepareLocalCodingEnvironment, PrepareRemoteCodingEnvironment, PrepareRemoteOpsDiagnosisEnvironment, QuickSaveMaclawLLMProfile, RefreshMaclawLLMProfileHealth, RenameTask, ResizeWindow, RespondDigitalEmployeeSensitiveRequest, ResumeCloudWorkspaceTask, ResumeProject, ResumeTask, RetryAboutProblemReport, SaveConfig, SelectBugReportScreenshots, SelectProjectDir, SetBootIntroSoundEnabled, SetBugReportEnabled, SetDefaultLaunchMode, SetLanguage, SetMaclawLLMCurrentModel, SetMoASticky, SetMoAStickyPreset, SetStartupView, SetTaskbarBadgeCount, ShouldCheckEnvironment, ShowFileCompanion, ShowItemInFolder, SubmitAboutProblemReport, UpdateLastEnvCheckTime } from '../wailsjs/go/main/App';
 import { BrowserOpenURL, EventsEmit, EventsOff, EventsOn, Quit, WindowGetPosition, WindowGetSize, WindowHide, WindowIsFullscreen, WindowIsMaximised, WindowSetSize, WindowToggleMaximise, WindowUnmaximise } from '../wailsjs/runtime';
 import { DesktopBotAccess, GetCurrentLanguage, PullDesktopBotDeliveries } from '../wailsjs/go/main/App';
 import { beginBotAccessRead, botOpenDecision, currentBotAccessEnabled, navigationEpoch, publishBotAccess } from './components/bots/botOpenGate';
@@ -257,7 +257,7 @@ import { DataMigrationOverlay } from './components/DataMigrationOverlay';
 import { EnvCheckSplash } from './components/startup/EnvCheckSplash';
 import { resetIntroState, waitForIntroFirstPass } from './components/startup/hideBootSplash';
 import type { RemoteCenterHubOption, SidebarHubCredits, SidebarLLMProviderSummary, SidebarTokenUsageStat } from './types/appShell';
-import { AIAssistantPanel, TutorialPage, ApiStorePage, ProjectManagerPage, RemoteSessionsPage, AppsPage, SkillsPage, MCPPage, PluginsPage, GossipPage, WorkflowsPage, UtilitiesPage, MobileDocumentsPanel, LatexTemplateLibraryPage, DesktopBotWorkspace, OnboardingWizard, AboutPanel, ThanksModal } from './appLazyComponents';
+import { AIAssistantPanel, ApiStorePage, ProjectManagerPage, RemoteSessionsPage, AppsPage, SkillsPage, MCPPage, PluginsPage, GossipPage, WorkflowsPage, UtilitiesPage, MobileDocumentsPanel, LatexTemplateLibraryPage, DesktopBotWorkspace, OnboardingWizard, AboutPanel } from './appLazyComponents';
 import { bindDesktopBotResultStore } from './components/bots/desktopBotResultStore';
 import { BotsPageErrorBoundary } from './components/bots/BotsPageErrorBoundary';
 import { AIAssistantErrorBoundary } from './components/ai/AIAssistantErrorBoundary';
@@ -597,13 +597,6 @@ function App() {
 		if (!showToolsEntryEnabled && navTab === 'tools') setNavTabNow('ai');
 	}, [navTab, setNavTabNow, showToolsEntryEnabled]);
     useEffect(() => { navTabRef.current = navTab; }, [navTab]);
-    const [bbsContent, setBbsContent] = useState<string>("");
-    const [tutorialContent, setTutorialContent] = useState<string>("");
-    const [thanksContent, setThanksContent] = useState<string>(""); // New state for thanks content
-    const [showThanksModal, setShowThanksModal] = useState<boolean>(false); // New state for thanks modal
-    const [refreshStatus, setRefreshStatus] = useState<string>("");
-    const [lastUpdateTime, setLastUpdateTime] = useState<string>("");
-    const [refreshKey, setRefreshKey] = useState<number>(0);
     const [activeTool, setActiveTool] = useState<string>("claude");
     const [taskManagementPaneWidth, setTaskManagementPaneWidth] = useState(readSavedTaskPaneWidth);
     const [isTaskManagementResizing, setIsTaskManagementResizing] = useState(false);
@@ -2120,27 +2113,6 @@ function App() {
         }
     }, [sensitivePermissionRequest]);
 
-    const handleShowThanks = async () => {
-        try {
-            const content = await callBackend(() => ReadThanks());
-            setThanksContent(content);
-            setShowThanksModal(true);
-        } catch (err) {
-            console.error("Failed to read thanks content:", err);
-            showToastMessage(t("refreshFailed") + err, 5000);
-        }
-    };
-
-    useEffect(() => {
-        if (navTab !== 'about' || thanksContent.trim()) return;
-        let cancelled = false;
-        callBackend(() => ReadThanks())
-            .then((content) => {
-                if (!cancelled) setThanksContent(content || "");
-            })
-            .catch((err) => console.error("Failed to preload thanks content:", err));
-        return () => { cancelled = true; };
-    }, [navTab, thanksContent]);
 
     const handleDeleteSkill = async (name: string) => {
         if (name === "Claude Official Documentation Skill Package" || name === "\u8d85\u80fd\u529b\u6280\u80fd\u5305") {
@@ -2734,7 +2706,6 @@ function App() {
                 const lastActiveTool = normalizeToolTab(cfg.active_tool);
                 setActiveTool(lastActiveTool);
 
-                callBackend(() => ReadBBS()).then(content => setBbsContent(content)).catch(err => console.error(err));
 
                 const toolCfg = (cfg as any)[lastActiveTool];
                 if (toolCfg && toolCfg.models) {
@@ -3148,10 +3119,6 @@ function App() {
             setNavTabNow('ai');
             setToolDropdownOpen(false);
             return;
-        }
-        if (tool === 'tutorial') {
-            setShowModelSettings(false);
-            callBackend(() => ReadTutorial()).then(content => setTutorialContent(content)).catch(err => console.error(err));
         }
         if (tool === 'skills') {
             setShowModelSettings(false);
@@ -6907,9 +6874,6 @@ ${instruction}`;
                     activeTool={activeTool}
                     switchTool={switchTool}
                     handleAddNewProject={handleAddNewProject}
-                    setRefreshStatus={setRefreshStatus}
-                    setTutorialContent={setTutorialContent}
-                    setRefreshKey={setRefreshKey}
                     setShowModelSettings={setShowModelSettings}
                     setSelectedSkillsToInstall={setSelectedSkillsToInstall}
                     setShowInstallSkillModal={setShowInstallSkillModal}
@@ -7041,15 +7005,6 @@ ${instruction}`;
                         </div>
                     }
                 >
-                    {navTab === 'tutorial' && (
-                        <TutorialPage
-                            lang={lang}
-                            refreshStatus={refreshStatus}
-                            refreshKey={refreshKey}
-                            tutorialContent={tutorialContent}
-                            switchTool={(tool) => { if (tool === 'ai') openTaskPane(); switchTool(tool); }}
-                        />
-                    )}
                     {navTab === 'gossip' && gossipAllowed && (
                         <GossipPage lang={lang} />
                     )}
@@ -7165,7 +7120,6 @@ ${instruction}`;
                             brandInfo={brandInfo}
                             appVersion={APP_VERSION}
                             buildNumber={buildNumber}
-                            thanksContent={thanksContent}
                             config={config}
                             lang={lang}
                             t={t}
@@ -7920,16 +7874,6 @@ ${instruction}`;
                 </div>
             )}
 
-            {/* Thanks Modal */}
-            {showThanksModal && (
-                <Suspense fallback={null}>
-                    <ThanksModal
-                        content={thanksContent}
-                        t={t}
-                        onClose={() => setShowThanksModal(false)}
-                    />
-                </Suspense>
-            )}
 
             {/* Confirm Dialog */}
             {confirmDialog.show && (

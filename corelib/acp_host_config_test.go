@@ -2,14 +2,14 @@ package corelib
 
 import "testing"
 
-func TestCodingQualityGateConfigDefaultsOff(t *testing.T) {
+func TestCodingQualityGateConfigAlwaysOff(t *testing.T) {
 	var c AppConfig
 	if c.IsCodingQualityGateEnabled() {
-		t.Fatal("quality gate must default off")
+		t.Fatal("quality gate must stay off")
 	}
 	c.SetCodingQualityGateEnabled(true)
-	if !c.IsCodingQualityGateEnabled() {
-		t.Fatal("expected quality gate on")
+	if c.IsCodingQualityGateEnabled() {
+		t.Fatal("quality gate is removed and must stay off even when legacy config sets true")
 	}
 	c.SetCodingQualityGateEnabled(false)
 	if c.IsCodingQualityGateEnabled() {

@@ -111,6 +111,64 @@ func TestGitHubReleaseCatalogRejectsUnsignedOrIncompleteRelease(t *testing.T) {
 	}
 }
 
+func TestGitHubReleaseCatalogSkipsRedownloadOnETagNotModified(t *testing.T) {
+	public, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyID := "hub-release-test"
+	assets := make(map[string][]byte)
+	for _, profile := range srvOfficialFirmwareProfiles {
+		assets[profile.assetName] = makeSrvSignedReleaseArchive(t, profile, "v8", 8, keyID, private, "payload-etag")
+	}
+	baseClient := srvReleaseTestClient(t, assets, "v8", 101)
+	releaseCalls := 0
+	assetCalls := 0
+	client := &http.Client{Transport: srvReleaseRoundTripper(func(request *http.Request) (*http.Response, error) {
+		if request.URL.String() == srvGitHubAPIBase+"/repos/RapidAI/MaClaw/releases/latest" {
+			releaseCalls++
+			if request.Header.Get("If-None-Match") == `"v8-etag"` {
+				return srvReleaseHTTPResponse(request, http.StatusNotModified, nil), nil
+			}
+			resp, err := baseClient.Transport.RoundTrip(request)
+			if err == nil && resp != nil {
+				resp.Header.Set("ETag", `"v8-etag"`)
+			}
+			return resp, err
+		}
+		assetCalls++
+		return baseClient.Transport.RoundTrip(request)
+	})}
+
+	catalog := newSrvDeviceUpdateCatalog(t.TempDir())
+	provider, err := newSrvGitHubReleaseCatalog(catalog, client, srvGitHubAPIBase, keyID, base64.StdEncoding.EncodeToString(public), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := provider.refresh(context.Background()); err != nil {
+		t.Fatalf("first refresh: %v", err)
+	}
+	before, ok := catalog.document()
+	if !ok {
+		t.Fatal("missing catalog snapshot after first refresh")
+	}
+	// Backdate VerifiedAt slightly to verify that 304 Not Modified renews freshness.
+	before.VerifiedAt -= 60_000
+	if err := catalog.replaceTrusted(before); err != nil {
+		t.Fatalf("backdate snapshot: %v", err)
+	}
+	if err := provider.refresh(context.Background()); err != nil {
+		t.Fatalf("second refresh (304): %v", err)
+	}
+	after, ok := catalog.document()
+	if !ok || after.VerifiedAt <= before.VerifiedAt {
+		t.Fatalf("expected 304 Not Modified to renew VerifiedAt: before=%d after=%d", before.VerifiedAt, after.VerifiedAt)
+	}
+	if releaseCalls != 2 || assetCalls != len(srvOfficialFirmwareProfiles) {
+		t.Fatalf("expected 2 release checks and %d total asset downloads, got releaseCalls=%d assetCalls=%d", len(srvOfficialFirmwareProfiles), releaseCalls, assetCalls)
+	}
+}
+
 func srvReleaseTestClient(t *testing.T, assets map[string][]byte, tag string, releaseID int64) *http.Client {
 	t.Helper()
 	return &http.Client{Transport: srvReleaseRoundTripper(func(request *http.Request) (*http.Response, error) {

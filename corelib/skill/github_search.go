@@ -1,13 +1,16 @@
 package skill
 
 import (
+	"archive/zip"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"net/url"
+	"os"
 	"path"
 	"regexp"
 	"strings"
@@ -21,6 +24,8 @@ const (
 	githubDefinitionYAML    = "yaml"
 	githubDefinitionSkillMD = "skill_md"
 	githubHTTPGetMaxBytes   = 5 << 20
+	githubArchiveMaxBytes   = 32 << 20
+	githubArchiveMaxEntries = 4096
 )
 
 // GitHubSkillCandidate represents a skill found via GitHub search.
@@ -42,15 +47,12 @@ type GitHubSearcher struct {
 }
 
 // NewGitHubSearcher creates a new searcher.
-// When token is empty, automatically resolves the built-in default token
-// via ResolveGitHubToken(). Callers do NOT need to know about token resolution.
+// Public searches run without a token by default to avoid consuming GitHub API
+// token quota; authentication is only used when a caller explicitly passes a token.
 func NewGitHubSearcher(token string) *GitHubSearcher {
-	if token == "" {
-		token = ResolveGitHubToken()
-	}
 	return &GitHubSearcher{
 		client: &http.Client{Timeout: 30 * time.Second},
-		token:  token,
+		token:  strings.TrimSpace(token),
 	}
 }
 
@@ -97,6 +99,11 @@ func (gs *GitHubSearcher) SearchGitHub(query string) ([]GitHubSkillCandidate, er
 	sanitized := sanitizeGitHubQuery(query)
 	if sanitized == "" {
 		return nil, fmt.Errorf("query contains only special characters")
+	}
+
+	// Fast path: static CI-generated index (zero api.github.com calls).
+	if indexed, ok := searchGitHubStaticSkillsIndex(gs.client, sanitized); ok && len(indexed) > 0 {
+		return indexed, nil
 	}
 
 	var candidates []GitHubSkillCandidate
@@ -327,7 +334,109 @@ type ghTreeResponse struct {
 	Truncated bool          `json:"truncated"`
 }
 
+func (gs *GitHubSearcher) scanRepoArchive(owner, repo, branch, subPath, sourceURL string) ([]corelib.NLSkillEntry, error) {
+	archiveURL := fmt.Sprintf("https://github.com/%s/%s/archive/refs/heads/%s.zip", owner, repo, url.PathEscape(branch))
+	req, err := http.NewRequest(http.MethodGet, archiveURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "MaClaw-SkillSearcher/1.0")
+	client := gs.client
+	if client == nil {
+		client = &http.Client{Timeout: 30 * time.Second}
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, fmt.Errorf("%w: %s", errGitHubArchiveNotFound, archiveURL)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("HTTP %d from %s", resp.StatusCode, archiveURL)
+	}
+	data, err := readLimitedGitHubBody(resp.Body, githubArchiveMaxBytes)
+	if err != nil {
+		return nil, err
+	}
+	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		return nil, fmt.Errorf("open github zip archive: %w", err)
+	}
+	if len(zr.File) > githubArchiveMaxEntries {
+		return nil, fmt.Errorf("github archive exceeds %d entries", githubArchiveMaxEntries)
+	}
+
+	subPath = strings.Trim(strings.TrimSpace(subPath), "/")
+	var results []corelib.NLSkillEntry
+	for _, f := range zr.File {
+		if f.FileInfo().IsDir() || f.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		// Strip the top-level "<repo>-<branch>/" prefix that GitHub adds to zip archives.
+		idx := strings.IndexByte(f.Name, '/')
+		if idx < 0 || idx+1 >= len(f.Name) {
+			continue
+		}
+		relPath := path.Clean(f.Name[idx+1:])
+		if relPath == "." || strings.HasPrefix(relPath, "../") || strings.HasPrefix(relPath, "/") {
+			continue
+		}
+		definitionType := definitionTypeForPath(relPath, "")
+		if definitionType == "" {
+			continue
+		}
+		if subPath != "" && relPath != subPath && !strings.HasPrefix(relPath, subPath+"/") {
+			continue
+		}
+		rc, openErr := f.Open()
+		if openErr != nil {
+			continue
+		}
+		content, readErr := readLimitedGitHubBody(rc, githubHTTPGetMaxBytes)
+		_ = rc.Close()
+		if readErr != nil {
+			log.Printf("[github-search] skip %s: read archive entry failed: %v", relPath, readErr)
+			continue
+		}
+		candidate := GitHubSkillCandidate{
+			RepoFullName:   owner + "/" + repo,
+			RepoURL:        sourceURL,
+			FilePath:       relPath,
+			RawURL:         fmt.Sprintf("https://raw.githubusercontent.com/%s/%s/%s/%s", owner, repo, branch, relPath),
+			Branch:         branch,
+			DefinitionType: definitionType,
+		}
+		sk, parseErr := gs.parseCandidateData(content, candidate)
+		if parseErr != nil {
+			log.Printf("[github-search] skip %s: parse failed: %v", relPath, parseErr)
+			continue
+		}
+		results = append(results, *sk)
+	}
+	if len(results) == 0 {
+		return nil, fmt.Errorf("%w in %s/%s", errGitHubArchiveNoSkills, owner, repo)
+	}
+	return results, nil
+}
+
+var (
+	errGitHubArchiveNotFound = errors.New("github archive not found")
+	errGitHubArchiveNoSkills = errors.New("no supported skill definition found")
+)
+
 func (gs *GitHubSearcher) scanRepoTree(owner, repo, branch, subPath, sourceURL string) ([]corelib.NLSkillEntry, error) {
+	// Prefer GitHub zip archive (single request, zero api.github.com quota).
+	// Do not fall back to api.github.com when the branch does not exist (404)
+	// or when the full archive was already scanned with zero matching skills.
+	results, archiveErr := gs.scanRepoArchive(owner, repo, branch, subPath, sourceURL)
+	if archiveErr == nil {
+		return results, nil
+	}
+	if errors.Is(archiveErr, errGitHubArchiveNotFound) || errors.Is(archiveErr, errGitHubArchiveNoSkills) {
+		return nil, archiveErr
+	}
 	treeURL := fmt.Sprintf("https://api.github.com/repos/%s/%s/git/trees/%s?recursive=1",
 		owner, repo, branch)
 	body, err := gs.httpGet(treeURL)
@@ -630,7 +739,7 @@ func (gs *GitHubSearcher) httpGet(reqURL string) ([]byte, error) {
 	if resp.StatusCode == http.StatusForbidden {
 		// GitHub rate limit: check X-RateLimit-Remaining header.
 		if resp.Header.Get("X-RateLimit-Remaining") == "0" {
-			return nil, fmt.Errorf("GitHub API rate limit exceeded (set GITHUB_TOKEN for higher limits)")
+			return nil, fmt.Errorf("GitHub API rate limit exceeded (configure MACLAW_GITHUB_SKILLS_INDEX_URL or retry later)")
 		}
 		return nil, fmt.Errorf("HTTP 403 from %s (may be rate-limited)", reqURL)
 	}

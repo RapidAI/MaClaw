@@ -1,6 +1,8 @@
 package skill
 
 import (
+	"archive/zip"
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -10,6 +12,8 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
+	"os"
 	"path"
 	"regexp"
 	"sort"
@@ -167,15 +171,102 @@ type ghCommitResponse struct {
 	SHA string `json:"sha"`
 }
 
-func (ri *RemoteImporter) scanGitHubTree(owner, repo, branch, subPath, sourceURL string) (*ImportResult, error) {
-	treeURL := fmt.Sprintf("https://api.github.com/repos/%s/%s/git/trees/%s?recursive=1", owner, repo, branch)
-	body, err := ri.httpGet(treeURL)
+func (ri *RemoteImporter) fetchGitHubArchiveFiles(owner, repo, branch, subPath string) (*ghTreeResponse, map[string][]byte, error) {
+	archiveURL := fmt.Sprintf("https://github.com/%s/%s/archive/refs/heads/%s.zip", owner, repo, url.PathEscape(branch))
+	data, err := ri.httpGet(archiveURL)
 	if err != nil {
-		return nil, fmt.Errorf("fetch tree: %w", err)
+		return nil, nil, err
 	}
+	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(zr.File) > 4096 {
+		return nil, nil, fmt.Errorf("GitHub archive exceeds entry limit")
+	}
+	const (
+		maxArchiveTotalBytes = int64(32 * 1024 * 1024)
+		maxAuxFileBytes      = int64(512 * 1024)
+	)
+	tree := &ghTreeResponse{}
+	if sha := strings.TrimSpace(zr.Comment); len(sha) == 40 {
+		if _, hexErr := hex.DecodeString(sha); hexErr == nil {
+			tree.SHA = sha
+		}
+	}
+	files := make(map[string][]byte)
+	var totalExtracted int64
+	for _, f := range zr.File {
+		idx := strings.IndexByte(f.Name, '/')
+		if idx < 0 || idx+1 >= len(f.Name) {
+			continue
+		}
+		relPath := path.Clean(f.Name[idx+1:])
+		if relPath == "." || strings.HasPrefix(relPath, "../") || strings.HasPrefix(relPath, "/") {
+			continue
+		}
+		if f.Mode()&os.ModeSymlink != 0 {
+			if isWithinImportSubpath(relPath, subPath) {
+				return nil, nil, fmt.Errorf("GitHub repository contains unsupported symbolic link: %s", relPath)
+			}
+			continue
+		}
+		if f.FileInfo().IsDir() {
+			continue
+		}
+		tree.Tree = append(tree.Tree, ghTreeEntry{Path: relPath, Type: "blob"})
+		if !isWithinImportSubpath(relPath, subPath) {
+			continue
+		}
+		base := path.Base(relPath)
+		fileLimit := maxAuxFileBytes
+		if base == "skill.yaml" || base == "skill.md" || base == "suite.yaml" || base == "skill-suite.yaml" {
+			fileLimit = remoteImportMaxBytes
+		}
+		if totalExtracted >= maxArchiveTotalBytes {
+			continue
+		}
+		rc, openErr := f.Open()
+		if openErr != nil {
+			continue
+		}
+		content, readErr := io.ReadAll(io.LimitReader(rc, fileLimit+1))
+		_ = rc.Close()
+		if readErr == nil && int64(len(content)) <= fileLimit && totalExtracted+int64(len(content)) <= maxArchiveTotalBytes {
+			files[relPath] = content
+			totalExtracted += int64(len(content))
+		}
+	}
+	return tree, files, nil
+}
+
+func (ri *RemoteImporter) scanGitHubTree(owner, repo, branch, subPath, sourceURL string) (*ImportResult, error) {
+	// Prefer GitHub zip archive (single request, zero api.github.com quota).
+	// Fall back to GitHub Trees API only when archive fetch fails.
 	var tree ghTreeResponse
-	if err := json.Unmarshal(body, &tree); err != nil {
-		return nil, fmt.Errorf("parse tree: %w", err)
+	var archiveFiles map[string][]byte
+	if zTree, zFiles, zErr := ri.fetchGitHubArchiveFiles(owner, repo, branch, subPath); zErr == nil {
+		tree = *zTree
+		archiveFiles = zFiles
+	} else if strings.Contains(zErr.Error(), "unsupported symbolic link") || strings.HasPrefix(zErr.Error(), "HTTP 404 ") {
+		return nil, zErr
+	} else {
+		treeURL := fmt.Sprintf("https://api.github.com/repos/%s/%s/git/trees/%s?recursive=1", owner, repo, branch)
+		body, err := ri.httpGet(treeURL)
+		if err != nil {
+			return nil, fmt.Errorf("fetch tree: %w", err)
+		}
+		if err := json.Unmarshal(body, &tree); err != nil {
+			return nil, fmt.Errorf("parse tree: %w", err)
+		}
+	}
+	readRepoFile := func(filePath string) ([]byte, error) {
+		if archiveFiles != nil {
+			if b, ok := archiveFiles[filePath]; ok {
+				return b, nil
+			}
+		}
+		return ri.httpGet(fmt.Sprintf("https://raw.githubusercontent.com/%s/%s/%s/%s", owner, repo, branch, filePath))
 	}
 	if tree.Truncated {
 		return nil, fmt.Errorf("GitHub repository tree is truncated; refusing partial Suite import")
@@ -212,7 +303,7 @@ func (ri *RemoteImporter) scanGitHubTree(owner, repo, branch, subPath, sourceURL
 	}
 	for _, entry := range tree.Tree {
 		if entry.Type == "blob" && (entry.Path == manifestPath || entry.Path == legacyManifestPath) {
-			data, fetchErr := ri.httpGet(fmt.Sprintf("https://raw.githubusercontent.com/%s/%s/%s/%s", owner, repo, branch, entry.Path))
+			data, fetchErr := readRepoFile(entry.Path)
 			if fetchErr != nil {
 				return nil, fmt.Errorf("fetch suite manifest: %w", fetchErr)
 			}
@@ -252,8 +343,7 @@ func (ri *RemoteImporter) scanGitHubTree(owner, repo, branch, subPath, sourceURL
 		skillDir := path.Dir(entry.Path)
 		yamlDirs[skillDir] = true
 
-		rawContentURL := fmt.Sprintf("https://raw.githubusercontent.com/%s/%s/%s/%s", owner, repo, branch, entry.Path)
-		yamlData, err := ri.httpGet(rawContentURL)
+		yamlData, err := readRepoFile(entry.Path)
 		if err != nil {
 			result.Errors = append(result.Errors, fmt.Sprintf("fetch %s: %v", entry.Path, err))
 			continue
@@ -269,7 +359,7 @@ func (ri *RemoteImporter) scanGitHubTree(owner, repo, branch, subPath, sourceURL
 		}
 		applyManifestIdentity(sm, skillDir, sk)
 
-		ri.collectFiles(sk, &tree, skillDir, owner, repo, branch)
+		ri.collectFiles(sk, &tree, skillDir, owner, repo, branch, archiveFiles)
 		// 把 skill.yaml 本身也放入 Files，客户端 scanner 需要它
 		sk.Files["skill.yaml"] = base64.StdEncoding.EncodeToString(yamlData)
 		result.Skills = append(result.Skills, *sk)
@@ -294,8 +384,7 @@ func (ri *RemoteImporter) scanGitHubTree(owner, repo, branch, subPath, sourceURL
 			continue // 同目录已有 skill.yaml，跳过
 		}
 
-		rawContentURL := fmt.Sprintf("https://raw.githubusercontent.com/%s/%s/%s/%s", owner, repo, branch, entry.Path)
-		mdData, err := ri.httpGet(rawContentURL)
+		mdData, err := readRepoFile(entry.Path)
 		if err != nil {
 			result.Errors = append(result.Errors, fmt.Sprintf("fetch %s: %v", entry.Path, err))
 			continue
@@ -311,7 +400,7 @@ func (ri *RemoteImporter) scanGitHubTree(owner, repo, branch, subPath, sourceURL
 		}
 		applyManifestIdentity(sm, skillDir, sk)
 
-		ri.collectFiles(sk, &tree, skillDir, owner, repo, branch)
+		ri.collectFiles(sk, &tree, skillDir, owner, repo, branch, archiveFiles)
 		// skill.md 格式没有 skill.yaml，自动生成一个供客户端 scanner 识别
 		generatedYAML := ri.generateSkillYAML(sk)
 		sk.Files["skill.yaml"] = base64.StdEncoding.EncodeToString(generatedYAML)
@@ -354,10 +443,12 @@ func (ri *RemoteImporter) scanGitHubTree(owner, repo, branch, subPath, sourceURL
 		// required by the Suite source_revision contract. Resolve the branch
 		// ref to its commit; retain the tree SHA only as a last-resort fallback
 		// for compatibility with unusual GitHub responses.
-		if commitBody, commitErr := ri.httpGet(fmt.Sprintf("https://api.github.com/repos/%s/%s/commits/%s", owner, repo, branch)); commitErr == nil {
-			var commit ghCommitResponse
-			if json.Unmarshal(commitBody, &commit) == nil && strings.TrimSpace(commit.SHA) != "" {
-				revision = strings.TrimSpace(commit.SHA)
+		if archiveFiles == nil {
+			if commitBody, commitErr := ri.httpGet(fmt.Sprintf("https://api.github.com/repos/%s/%s/commits/%s", owner, repo, branch)); commitErr == nil {
+				var commit ghCommitResponse
+				if json.Unmarshal(commitBody, &commit) == nil && strings.TrimSpace(commit.SHA) != "" {
+					revision = strings.TrimSpace(commit.SHA)
+				}
 			}
 		}
 		if revision == branch && tree.SHA != "" {
@@ -502,7 +593,8 @@ func compareSuiteVersion(a, b string) int {
 }
 
 // collectFiles 抓取同目录下的附属文件（scripts 等），递归包含子目录。
-func (ri *RemoteImporter) collectFiles(sk *HubSkillFull, tree *ghTreeResponse, skillDir, owner, repo, branch string) {
+// 当 archiveFiles 非空时直接从内存 zip 读取，避免对每个附属文件单独发起 HTTP 请求。
+func (ri *RemoteImporter) collectFiles(sk *HubSkillFull, tree *ghTreeResponse, skillDir, owner, repo, branch string, archiveFiles map[string][]byte) {
 	sk.Files = make(map[string]string)
 	dirPrefix := skillDir + "/"
 	if skillDir == "." {
@@ -534,10 +626,20 @@ func (ri *RemoteImporter) collectFiles(sk *HubSkillFull, tree *ghTreeResponse, s
 		if cleanRel == "." || cleanRel == ".." || strings.HasPrefix(cleanRel, "../") || strings.HasPrefix(cleanRel, "/") {
 			continue
 		}
-		fileURL := fmt.Sprintf("https://raw.githubusercontent.com/%s/%s/%s/%s", owner, repo, branch, f.Path)
-		fileData, err := ri.httpGet(fileURL)
-		if err != nil {
-			continue
+		var fileData []byte
+		var err error
+		if archiveFiles != nil {
+			if cached, ok := archiveFiles[f.Path]; ok {
+				fileData = cached
+			} else {
+				continue
+			}
+		} else {
+			fileURL := fmt.Sprintf("https://raw.githubusercontent.com/%s/%s/%s/%s", owner, repo, branch, f.Path)
+			fileData, err = ri.httpGet(fileURL)
+			if err != nil {
+				continue
+			}
 		}
 		if len(fileData) <= 512*1024 && totalBytes+int64(len(fileData)) <= 10*1024*1024 {
 			sk.Files[cleanRel] = base64.StdEncoding.EncodeToString(fileData)

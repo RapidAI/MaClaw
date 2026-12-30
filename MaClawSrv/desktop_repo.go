@@ -56,13 +56,20 @@ func desktopRepoCall(ctx context.Context, call agentservice.RepoCall) (string, e
 		return desktopRepoGrant(scope, call.Args)
 	case "create_repo":
 		desktopRepoAwaitPendingAuth(ctx, desktopRepoBot(scope), repoService(stringArg(call.Args, "host")), 7*time.Second)
-		if err := refuseDesktopDanger(ctx, scope, "create_repo", map[string]any{"command": repoDangerCommand("create_repo", call.Args)}); err != nil {
+		dangerArgs := map[string]any{"command": repoDangerCommand("create_repo", call.Args)}
+		if err := refuseDesktopDanger(ctx, scope, "create_repo", dangerArgs); err != nil {
 			return "", err
 		}
-		return desktopRepoCreate(ctx, scope, call.Args)
+		out, err := desktopRepoCreate(ctx, scope, call.Args)
+		if err != nil {
+			refundDesktopDangerApproval(ctx, scope, "create_repo", dangerArgs)
+		}
+		return out, err
 	case "whoami", "issues", "issue", "search_issues", "create_issue", "update_issue", "comment", "edit_comment", "react", "runs", "run_log", "request", "update_pr", "review_pr", "delete_branch", "delete_repo", "dispatch", "release", "merge":
 		desktopRepoAwaitPendingAuth(ctx, desktopRepoBot(scope), repoService(stringArg(call.Args, "host")), 7*time.Second)
-		if action == "dispatch" || action == "release" || action == "merge" || action == "delete_repo" {
+		var dangerArgs map[string]any
+		dangerGated := action == "dispatch" || action == "release" || action == "merge" || action == "delete_repo"
+		if dangerGated {
 			if action == "release" {
 				if call.Args == nil {
 					call.Args = map[string]interface{}{}
@@ -71,21 +78,30 @@ func desktopRepoCall(ctx context.Context, call agentservice.RepoCall) (string, e
 					return "", err
 				}
 			}
-			if err := refuseDesktopDanger(ctx, scope, action, map[string]any{"command": repoDangerCommand(action, call.Args)}); err != nil {
+			dangerArgs = map[string]any{"command": repoDangerCommand(action, call.Args)}
+			if err := refuseDesktopDanger(ctx, scope, action, dangerArgs); err != nil {
 				return "", err
 			}
 		}
 		out, err := desktopRepoAPI(ctx, scope, action, call.Args)
+		if err != nil && dangerGated {
+			refundDesktopDangerApproval(ctx, scope, action, dangerArgs)
+		}
 		if err == nil && (action == "release" || action == "dispatch") {
 			desktopRecordForgePublishFact(scope.RunID, action, repoDangerCommand(action, call.Args))
 		}
 		return out, err
 	case "pr":
 		desktopRepoAwaitPendingAuth(ctx, desktopRepoBot(scope), repoService(stringArg(call.Args, "host")), 7*time.Second)
-		if err := refuseDesktopDanger(ctx, scope, "pr", map[string]any{"command": repoDangerCommand("pr", call.Args)}); err != nil {
+		dangerArgs := map[string]any{"command": repoDangerCommand("pr", call.Args)}
+		if err := refuseDesktopDanger(ctx, scope, "pr", dangerArgs); err != nil {
 			return "", err
 		}
-		return desktopRepoPR(ctx, scope, call.Args)
+		out, err := desktopRepoPR(ctx, scope, call.Args)
+		if err != nil {
+			refundDesktopDangerApproval(ctx, scope, "pr", dangerArgs)
+		}
+		return out, err
 	case "clone", "pull", "status", "commit", "push", "branch", "diff", "log", "sync":
 		desktopRepoAwaitPendingAuth(ctx, desktopRepoBot(scope), repoService(stringArg(call.Args, "host")), 7*time.Second)
 		if action == "push" {
@@ -153,7 +169,17 @@ func desktopRecordForgePublishFact(runID, action, target string) {
 	if runID == "" {
 		return
 	}
-	label := "已发布 " + strings.TrimSpace(action)
+	var label string
+	switch strings.ToLower(strings.TrimSpace(action)) {
+	case "push":
+		label = "已推送代码"
+	case "release":
+		label = "已发布 Release"
+	case "dispatch":
+		label = "已触发工作流"
+	default:
+		label = "已完成仓库操作 " + strings.TrimSpace(action)
+	}
 	if t := strings.TrimSpace(target); t != "" {
 		label += " " + t
 	}

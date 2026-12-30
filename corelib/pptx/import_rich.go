@@ -38,22 +38,31 @@ func validateImportedOutlineRich(outline Outline) error {
 }
 
 type richSlideState struct {
-	files          map[string][]byte
-	rels           []byte
-	nextRel        int
-	pkg            *importPackage
-	consumedTables int
-	consumedCharts int
-	consumedImages int
-	orphanParts    []string
+	files           map[string][]byte
+	rels            []byte
+	nextRel         int
+	pkg             *importPackage
+	inheritedDarkBg bool
+	consumedTables  int
+	consumedCharts  int
+	consumedImages  int
+	orphanParts     []string
 }
 
 // applyImportedRichContent fills the template's native tables, charts, and
 // pictures from the outline page and injects any rich content the template
 // has no slot for. Text was already replaced by fillSlideXML.
 func applyImportedRichContent(files map[string][]byte, rels, slideXML []byte, spec ImportedSlideSlot, values fillValues, pkg *importPackage) ([]byte, []byte, []string, error) {
+	var pkgFiles map[string][]byte
+	if pkg != nil {
+		pkgFiles = pkg.files
+	}
 	st := &richSlideState{
-		files: files, rels: rels, nextRel: nextRelationshipID(rels), pkg: pkg,
+		files:           files,
+		rels:            rels,
+		nextRel:         nextRelationshipID(rels),
+		pkg:             pkg,
+		inheritedDarkBg: layoutOrMasterBackgroundTone(rels, pkgFiles) == bgToneDark,
 	}
 	raw := slideXML
 	var err error
@@ -328,7 +337,7 @@ func (st *richSlideState) fillTables(raw []byte, spec ImportedSlideSlot, values 
 			continue
 		}
 		oldElements = append(oldElements, raw[op.tbl.start:op.tbl.end])
-		newTbl, err := rebuildImportedTable(raw, op.frame, op.tbl, *op.data)
+		newTbl, err := rebuildImportedTableWithDark(raw, op.frame, op.tbl, *op.data, st.inheritedDarkBg)
 		if err != nil {
 			return nil, err
 		}
@@ -343,6 +352,10 @@ func (st *richSlideState) fillTables(raw []byte, spec ImportedSlideSlot, values 
 // changes), cell fills, borders, and text-run formatting. Row count and cell
 // text come from the outline table.
 func rebuildImportedTable(raw []byte, frame, tbl *xElem, data OutlineTable) ([]byte, error) {
+	return rebuildImportedTableWithDark(raw, frame, tbl, data, false)
+}
+
+func rebuildImportedTableWithDark(raw []byte, frame, tbl *xElem, data OutlineTable, inheritedDarkBg bool) ([]byte, error) {
 	matrix := tableMatrix(data)
 	if len(matrix) == 0 {
 		return nil, fmt.Errorf("pptx_table_rows_required")
@@ -427,6 +440,11 @@ func rebuildImportedTable(raw []byte, frame, tbl *xElem, data OutlineTable) ([]b
 	if bodyCell == nil {
 		bodyCell = headerCell
 	}
+	slideTone := bgToneUnknown
+	if root, err := documentElement(raw); err == nil && root != nil {
+		slideTone = slideBackgroundTone(root)
+	}
+	slideDark := slideTone == bgToneDark || (slideTone == bgToneUnknown && inheritedDarkBg)
 	for r := 0; r < rows; r++ {
 		fmt.Fprintf(&b, "<%str h=\"%d\">", ap, heights[r])
 		for c := 0; c < cols; c++ {
@@ -438,7 +456,7 @@ func rebuildImportedTable(raw []byte, frame, tbl *xElem, data OutlineTable) ([]b
 			if r == 0 && len(data.Headers) > 0 {
 				tpl = headerCell
 			}
-			b.WriteString(buildImportedTableCell(raw, tpl, ap, text))
+			b.WriteString(buildImportedTableCellWithDark(raw, tpl, ap, text, slideDark))
 		}
 		b.WriteString("</" + ap + "tr>")
 	}
@@ -533,6 +551,16 @@ func distributeTableSpan(total int64, count int, old []int64) []int64 {
 }
 
 func buildImportedTableCell(raw []byte, tpl *xElem, ap, text string) string {
+	slideDark := false
+	if len(raw) > 0 {
+		if root, err := documentElement(raw); err == nil && root != nil {
+			slideDark = slideHasDarkBackground(root)
+		}
+	}
+	return buildImportedTableCellWithDark(raw, tpl, ap, text, slideDark)
+}
+
+func buildImportedTableCellWithDark(raw []byte, tpl *xElem, ap, text string, slideDark bool) string {
 	text = sanitizeXMLText(strings.TrimSpace(text))
 	if tpl == nil || tpl.selfClose {
 		p := "<" + ap + "p>"
@@ -591,7 +619,11 @@ func buildImportedTableCell(raw []byte, tpl *xElem, ap, text string) string {
 		pPr = "<" + cp + "pPr/>"
 	}
 	if rPr == "" {
-		rPr = "<" + cp + "rPr lang=\"zh-CN\" dirty=\"0\"/>"
+		if tableCellNeedsLightText(tcPr, slideDark) {
+			rPr = "<" + cp + `rPr lang="zh-CN" dirty="0"><` + cp + `solidFill><` + cp + `srgbClr val="FFFFFF"/></` + cp + `solidFill></` + cp + "rPr>"
+		} else {
+			rPr = "<" + cp + "rPr lang=\"zh-CN\" dirty=\"0\"/>"
+		}
 	}
 	// A cell can carry line breaks from the outline; each line becomes its own
 	// paragraph so PowerPoint renders it as a line break instead of dropping
@@ -614,6 +646,22 @@ func buildImportedTableCell(raw []byte, tpl *xElem, ap, text string) string {
 	b.WriteString(tcPr)
 	b.WriteString("</" + cp + "tc>")
 	return b.String()
+}
+
+func tableCellNeedsLightText(tcPr string, slideDark bool) bool {
+	if tcPr != "" {
+		if root, err := documentElement([]byte(tcPr)); err == nil && root != nil {
+			// Inspect only direct cell fill (solidFill/gradFill) so dark cell
+			// borders (<a:lnL>/<a:lnR>/...) on a white cell never trigger white text.
+			switch directFillTone(root) {
+			case bgToneDark:
+				return true
+			case bgToneLight:
+				return false
+			}
+		}
+	}
+	return slideDark
 }
 
 func (st *richSlideState) fillCharts(raw []byte, spec ImportedSlideSlot, values fillValues) ([]byte, error) {

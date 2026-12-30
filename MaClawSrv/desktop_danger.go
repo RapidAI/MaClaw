@@ -106,6 +106,20 @@ func refuseDesktopDanger(ctx context.Context, scope agentruntime.Scope, action s
 	return fmt.Errorf("%s", result.Error)
 }
 
+// refundDesktopDangerApproval restores a one-shot approval when a user-approved
+// protected action fails before completing (e.g., GitHub API rate limit or
+// transient network error), so the next scheduled retry for the exact same
+// action and command does not pester the user for confirmation a second time.
+func refundDesktopDangerApproval(ctx context.Context, scope agentruntime.Scope, action string, args map[string]any) {
+	call := desktopbot.DangerCall{
+		Action:  action,
+		Command: desktopDangerCommand(action, args),
+		Helper:  desktopComputerHelper(ctx),
+	}
+	key := desktopDangerKey(scope, call)
+	desktopbot.PreApproveDanger(key, desktopbot.DangerNow())
+}
+
 func desktopDangerCommand(action string, args map[string]any) string {
 	if action != "install" {
 		return desktopArg(args, "command")

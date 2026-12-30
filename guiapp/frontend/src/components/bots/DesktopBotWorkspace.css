@@ -2049,6 +2049,25 @@
     }
 }
 
+.desktop-bot-chat__time-divider {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    width: 100%;
+    margin: 10px 0 4px;
+    user-select: none;
+}
+
+.desktop-bot-chat__time-divider > span {
+    font-size: 11px;
+    line-height: 1.4;
+    letter-spacing: 0.01em;
+    color: var(--theme-text-muted, #6b7280);
+    background: color-mix(in srgb, var(--theme-text, #111827) 6%, transparent);
+    padding: 2px 10px;
+    border-radius: 999px;
+}
+
 .desktop-bot-chat__entry {
     display: flex;
     flex-direction: column;
@@ -2382,24 +2401,69 @@
     display: flex;
     flex-direction: column;
     gap: 10px;
-    margin-top: 2px;
-    padding: 12px;
-    border-radius: var(--radius-xl);
-    background: var(--theme-surface-muted, #eef1f6);
+    margin-top: 6px;
+    padding: 12px 14px;
+    width: min(520px, 100%);
+    border-radius: 14px;
+    border: 1px solid color-mix(in srgb, var(--theme-border, #d9e1ec) 92%, transparent);
+    background: var(--theme-surface, #fff);
+    box-shadow: 0 2px 10px rgba(15, 23, 42, 0.05), 0 1px 2px rgba(15, 23, 42, 0.03);
     color: inherit;
 }
 
-.desktop-bot-chat__inquiry-prompt {
-    font-size: 14px;
+.desktop-bot-chat__inquiry.is-submitted {
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+    width: fit-content;
+    padding: 6px 12px;
+    border-radius: 999px;
+    font-size: 12px;
+    color: var(--theme-text-muted, #667085);
+    background: color-mix(in srgb, var(--theme-surface-muted, #f4f6fa) 85%, transparent);
+    box-shadow: none;
+}
+
+.desktop-bot-chat__inquiry-done-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    background: #16a34a;
+    flex: 0 0 auto;
+}
+
+.desktop-bot-chat__inquiry-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.desktop-bot-chat__inquiry-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    background: var(--mc-accent, #2f6fbc);
+    flex: 0 0 auto;
+}
+
+.desktop-bot-chat__inquiry-eyebrow {
+    font-size: 11px;
     font-weight: 600;
-    line-height: 1.4;
+    letter-spacing: 0.03em;
+    color: var(--theme-text-muted, #667085);
+}
+
+.desktop-bot-chat__inquiry-prompt {
+    font-size: 13.5px;
+    font-weight: 500;
+    line-height: 1.5;
     color: var(--theme-text-primary, #101828);
 }
 
 .desktop-bot-chat__inquiry-options {
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 7px;
 }
 
 .desktop-bot-chat__inquiry-option {
@@ -2407,47 +2471,109 @@
     align-items: center;
     gap: 10px;
     width: 100%;
-    border: 1px solid transparent;
-    border-radius: var(--radius-lg);
-    background: var(--theme-surface, #fff);
-    color: inherit;
-    padding: 10px 12px;
+    border: 1px solid color-mix(in srgb, var(--theme-border, #d9e1ec) 85%, transparent);
+    border-radius: 10px;
+    background: color-mix(in srgb, var(--theme-surface-muted, #f8fafc) 55%, var(--theme-surface, #fff));
+    color: var(--theme-text-primary, #101828);
+    padding: 9px 12px;
     text-align: left;
     cursor: pointer;
     font: inherit;
+    font-size: 13px;
+    line-height: 1.45;
+    transition: background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease, transform 100ms ease;
 }
 
 .desktop-bot-chat__inquiry-option:hover {
-    background: color-mix(in srgb, var(--theme-surface, #fff) 88%, var(--theme-text-primary, #101828));
+    border-color: color-mix(in srgb, var(--mc-accent, #2f6fbc) 48%, transparent);
+    background: color-mix(in srgb, var(--mc-accent, #2f6fbc) 6%, var(--theme-surface, #fff));
+    box-shadow: 0 2px 6px color-mix(in srgb, var(--mc-accent, #2f6fbc) 10%, transparent);
+}
+
+.desktop-bot-chat__inquiry-option:active {
+    transform: scale(0.992);
+}
+
+.desktop-bot-chat__inquiry-option:hover .desktop-bot-chat__choice-key {
+    background: color-mix(in srgb, var(--mc-accent, #2f6fbc) 14%, var(--theme-surface, #fff));
+    border-color: color-mix(in srgb, var(--mc-accent, #2f6fbc) 38%, transparent);
+    color: var(--mc-accent, #2f6fbc);
+}
+
+.desktop-bot-chat__inquiry-option:hover .desktop-bot-chat__choice-mark {
+    color: var(--mc-accent, #2f6fbc);
+    transform: translateX(2px);
 }
 
 .desktop-bot-chat__inquiry-option.is-selected {
-    border-color: color-mix(in srgb, var(--mc-accent, #2f6fbc) 55%, transparent);
-    background: color-mix(in srgb, var(--mc-accent, #2f6fbc) 10%, var(--theme-surface, #fff));
+    border-color: color-mix(in srgb, var(--mc-accent, #2f6fbc) 60%, transparent);
+    background: color-mix(in srgb, var(--mc-accent, #2f6fbc) 8%, var(--theme-surface, #fff));
 }
 
-.desktop-bot-chat__inquiry-option span:nth-child(2) {
+.desktop-bot-chat__inquiry-label {
     flex: 1;
     min-width: 0;
+}
+
+.desktop-bot-chat__inquiry-check {
+    flex: 0 0 auto;
+    width: 16px;
+    height: 16px;
+    border-radius: 5px;
+    border: 1.5px solid color-mix(in srgb, var(--theme-text-muted, #98a2b3) 55%, transparent);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: #fff;
+    transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.desktop-bot-chat__inquiry-check.is-checked {
+    background: var(--mc-accent, #2f6fbc);
+    border-color: var(--mc-accent, #2f6fbc);
+}
+
+.desktop-bot-chat__inquiry-option .desktop-bot-chat__choice-key {
+    width: 21px;
+    height: 21px;
+    border-radius: 6px;
+    border: 1px solid color-mix(in srgb, var(--theme-border, #d9e1ec) 90%, transparent);
+    background: var(--theme-surface, #fff);
+    font-size: 11px;
+    font-weight: 600;
+    transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.desktop-bot-chat__inquiry-option .desktop-bot-chat__choice-mark {
+    display: inline-flex;
+    align-items: center;
+    color: color-mix(in srgb, var(--theme-text-muted, #98a2b3) 80%, transparent);
+    transition: color 140ms ease, transform 140ms ease;
 }
 
 .desktop-bot-chat__inquiry-actions {
     display: flex;
     justify-content: flex-end;
+    padding-top: 2px;
 }
 
 .desktop-bot-chat__inquiry-submit {
     appearance: none;
-    min-height: 34px;
-    padding: 6px 14px;
+    min-height: 32px;
+    padding: 5px 16px;
     border: 0;
-    border-radius: var(--radius-lg);
+    border-radius: 8px;
     background: var(--mc-accent, #2f6fbc);
     color: var(--theme-on-primary, #fff);
     font: inherit;
-    font-size: 13px;
+    font-size: 12.5px;
     font-weight: 600;
     cursor: pointer;
+    transition: opacity 140ms ease, filter 140ms ease;
+}
+
+.desktop-bot-chat__inquiry-submit:hover:not(:disabled) {
+    filter: brightness(1.06);
 }
 
 .desktop-bot-chat__inquiry-submit:disabled {

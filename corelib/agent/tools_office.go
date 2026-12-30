@@ -12,6 +12,7 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -305,12 +306,14 @@ func WriteDocxDetailed(args map[string]interface{}) (string, error) {
 func WritePPTXDetailed(args map[string]interface{}) (string, error) {
 	filePath := officeFilePathArg(args)
 	if filePath == "" {
+		log.Printf("[office-write-pptx] failed stage=path_required")
 		return "缺少 file_path 参数（也可用 path）", fmt.Errorf("office_write_path_required")
 	}
 	filePath = resolveOfficeToolPath(filePath)
 
 	rawData, ok := args["data"]
 	if !ok || rawData == nil {
+		log.Printf("[office-write-pptx] failed stage=data_required file=%q", filePath)
 		return "缺少 data 参数（格式: {\"title\": \"...\", \"subtitle\": \"...\", \"purpose\": \"用途原文\", \"theme\": \"auto|clean|magazine|eink|dashboard|retro|sketch|whiteboard|handmade|research|mckinsey|official|course|finance|aurora|marketing|medical|boardroom|emerald|summit|violet|nova|graphite\", \"slides\": [{\"title\": \"...\", \"kicker\": \"...\", \"layout\": \"auto|bullets|cards|timeline|comparison|section|agenda|kpi|quote|closing\", \"bullets\": [\"...\"], \"notes\": \"...\", \"images\": [...], \"charts\": [...], \"tables\": [...]}]}）", fmt.Errorf("office_write_data_required")
 	}
 
@@ -322,16 +325,23 @@ func WritePPTXDetailed(args map[string]interface{}) (string, error) {
 		var err error
 		jsonBytes, err = json.Marshal(v)
 		if err != nil {
+			log.Printf("[office-write-pptx] failed stage=data_marshal file=%q err=%v", filePath, err)
 			return fmt.Sprintf("data 参数格式错误: %v", err), fmt.Errorf("office_write_data_malformed: %v", err)
 		}
 	}
 
 	var outline pptx.Outline
 	if err := json.Unmarshal(jsonBytes, &outline); err != nil {
+		log.Printf("[office-write-pptx] failed stage=data_unmarshal file=%q data_bytes=%d err=%v", filePath, len(jsonBytes), err)
 		return fmt.Sprintf("data 参数格式错误: %v", err), fmt.Errorf("office_write_data_malformed: %v", err)
 	}
 
+	imageCount := 0
+	for _, sl := range outline.Slides {
+		imageCount += len(sl.Images)
+	}
 	if err := pptx.WriteFile(filePath, outline); err != nil {
+		log.Printf("[office-write-pptx] failed stage=write_file file=%q theme=%q slides=%d images=%d err=%v", filePath, outline.Theme, len(outline.Slides), imageCount, err)
 		return err.Error(), fmt.Errorf("office_write_failed: %v", err)
 	}
 	if !strings.EqualFold(filepath.Ext(filePath), ".pptx") {

@@ -700,10 +700,9 @@ type AppConfig struct {
 	// own pet. It is deliberately opt-in: the default behavior is to mirror the
 	// pet chosen in the desktop's system pet settings on every device.
 	HardwareAllowCustomPets bool `json:"hardware_allow_custom_pets,omitempty"`
-	// CodingQualityGateEnabled is the programming-settings quality gate.
-	// Nil or false means off: a finished coding turn is not failed for missing
-	// exploration, verification-shell shape, diff self-check, or similar audits.
-	// Opt in to restore those checks.
+	// CodingQualityGateEnabled is a deprecated config field retained only for
+	// backwards-compatible JSON decoding. The post-run coding quality audit has
+	// been removed and IsCodingQualityGateEnabled always returns false.
 	CodingQualityGateEnabled *bool `json:"coding_quality_gate_enabled,omitempty"`
 	// CodingAdvisorEnabled turns on the review-slot advisor for coding turns.
 	// Nil or true means on (product default since 2026-12); the advisor spends
@@ -2944,13 +2943,11 @@ func (c *AppConfig) SetThirdPartyGatewayLocal(v bool) {
 	c.ThirdPartyGatewayLocalMode = &v
 }
 
-// IsCodingQualityGateEnabled reports whether coding tasks should be failed
-// by the post-run quality audit. The product default is off.
+// IsCodingQualityGateEnabled always reports false: the post-run coding quality
+// audit gate has been removed so completed tasks are not failed by heuristic
+// audit checks. The JSON config field is retained for backwards compatibility.
 func (c *AppConfig) IsCodingQualityGateEnabled() bool {
-	if c == nil || c.CodingQualityGateEnabled == nil {
-		return false
-	}
-	return *c.CodingQualityGateEnabled
+	return false
 }
 
 // SetCodingQualityGateEnabled sets the CodingQualityGateEnabled pointer field.

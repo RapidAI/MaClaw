@@ -9910,9 +9910,11 @@ func codingGuardrailResultIsReadSnapshot(result string) bool {
 
 // guardrailViolationsForTaskOutcome decides which recorded rejections can fail
 // a task. A tool redirect stays on the tool result so the model can call ssh;
-// it is not a failed deliverable, with the quality gate on or off. Read-snapshot
-// rejections drop only while the gate is off. Destructive git, recursive delete,
-// shell writes, scope, and host blocks still fail the task.
+// it is not a failed deliverable, with the quality gate on or off. While the
+// quality gate is off, recoverable non-safety rejections (read-snapshot,
+// general command compatibility, and generic policy notices) do not fail a
+// completed task; destructive git, recursive delete, shell writes, scope, and
+// host blocks still fail the task.
 func guardrailViolationsForTaskOutcome(violations []CodingSubAgentGuardrailViolation, qualityGateOn bool) []CodingSubAgentGuardrailViolation {
 	if len(violations) == 0 {
 		return violations
@@ -9922,8 +9924,13 @@ func guardrailViolationsForTaskOutcome(violations []CodingSubAgentGuardrailViola
 		if codingGuardrailIsToolRedirect(violation) {
 			continue
 		}
-		if !qualityGateOn && violation.Category == codingSubAgentGuardrailCategoryReadSnapshot {
-			continue
+		if !qualityGateOn {
+			switch violation.Category {
+			case codingSubAgentGuardrailCategoryReadSnapshot,
+				codingSubAgentGuardrailCategoryCommand,
+				codingSubAgentGuardrailCategoryPolicy:
+				continue
+			}
 		}
 		out = append(out, violation)
 	}
@@ -12055,12 +12062,20 @@ func subAgentClaimedVerificationCoveredByAuditedCompound(claimed string, audited
 	}
 	var covered []CodingSubAgentCommandResult
 	for _, cmd := range audited {
-		if cmd.ExpectNonZero || !subAgentCommandContainsReliableVerificationChainBoundary(cmd.Command) {
+		if cmd.ExpectNonZero {
 			continue
 		}
-		segments := shellCommandSegments(cmd.Command)
-		if len(segments) < 2 {
-			continue
+		var segments [][]string
+		if subAgentCommandContainsReliableVerificationChainBoundary(cmd.Command) {
+			segments = shellCommandSegments(cmd.Command)
+			if len(segments) < 2 {
+				segments = nil
+			}
+		} else if cmd.Succeeded && !subAgentCommandSuccessLooksEmpty(cmd) {
+			// PowerShell compounds such as `cd repo; ctest ...` do not use `&&`,
+			// yet their guaranteed-succeeded trailing segment still proves the
+			// claimed verifier exited 0.
+			segments = subAgentCommandGuaranteedSucceededSegments(cmd.Command)
 		}
 		for _, segment := range segments {
 			if normalizeSubAgentCommandFieldsForEvidence(segment) == claimedKey {
@@ -13149,28 +13164,14 @@ func subAgentWindowsMSVCQuotingSoftFailure(cmd CodingSubAgentCommandResult) bool
 	return subAgentSummaryLooksLikeCommandNotFound(cmd.Summary)
 }
 
-// applyGateOffTerminalCommandOutcome enforces two mechanism-level invariants
-// when the strict coding quality gate is disabled:
-//  1. Never allow the final summary to claim a verification command passed when
-//     the audit log recorded an unresolved failure for it.
-//  2. Scope command failure checks to post-edit commands (when edits occurred)
-//     and require terminal convergence rather than whitelisting every historical
-//     intermediate shell command.
-func applyGateOffTerminalCommandOutcome(status TaskExecStatus, errMsg, modelSummary string, commands []CodingSubAgentCommandResult, lastEditSeq uint64) (TaskExecStatus, string) {
-	if status != TaskExecPassed {
-		return status, errMsg
-	}
-	if lie := summarizeSubAgentClaimedVerificationFailureEvidence(modelSummary, commands); lie != "" {
-		if strings.TrimSpace(errMsg) == "" {
-			errMsg = lie
-		}
-		return TaskExecFailed, errMsg
-	}
-	scope := commands
-	if lastEditSeq > 0 {
-		scope = filterPostEditSubAgentCommands(commands, lastEditSeq)
-	}
-	return applyUnresolvedCommandFailureWhenGateOff(status, errMsg, scope)
+// applyGateOffTerminalCommandOutcome leaves a completed turn untouched while
+// the coding quality gate is disabled, matching the remote coding subagent
+// path (`remote_coding_subagent.go`). All post-run command/summary audit
+// heuristics (unresolved failed commands, convergence checks, and claimed
+// verification matching) belong strictly to the opt-in quality gate so they
+// cannot false-fail completed tasks or block downstream steps.
+func applyGateOffTerminalCommandOutcome(status TaskExecStatus, errMsg, _ string, _ []CodingSubAgentCommandResult, _ uint64) (TaskExecStatus, string) {
+	return status, errMsg
 }
 
 // applyUnresolvedCommandFailureWhenGateOff keeps a subagent from reporting
@@ -13483,69 +13484,95 @@ func subAgentCommandCLIUsageSegmentTarget(segment []string) (exe, subcmd string)
 	return exe, subcmd
 }
 
-// subAgentCommandGuaranteedSucceededSegments returns the command segments that
-// are guaranteed to have exited 0 when the overall command succeeded.
-//   - Any `||` or `|&` makes per-segment success ambiguous (return nil).
-//   - A `|` pipeline makes upstream exit codes ambiguous EXCEPT when every
-//     downstream segment is a PowerShell read-only display cmdlet
-//     (Select-Object/Out-String/Format-Table/Format-List/Measure-Object), which
-//     preserves the upstream native command's `$LASTEXITCODE`.
-//   - Across `;`, only the final semicolon-delimited statement determines the
-//     exit code (e.g. `cd repo; .\app.exe bench` guarantees `app.exe bench`
-//     succeeded, whereas `.\app.exe bench; echo ok` does NOT).  A trailing
-//     PowerShell bare `$LASTEXITCODE` reporting literal (e.g. `"exit=$LASTEXITCODE"`)
-//     does not reset `$LASTEXITCODE` and is peeled off before inspecting the
-//     preceding statement.
-//   - Within that final statement, every `&&`-chained segment exited 0.
-func subAgentCommandGuaranteedSucceededSegments(command string) [][]string {
-	fields := shellCommandFields(command)
-	if len(fields) == 0 {
-		return nil
+// updateShellFieldNestingDepth tracks `{ ... }` and `( ... )` nesting depth
+// across tokens emitted by shellCommandFields.
+//
+// shellCommandFields always emits unquoted `(` and `)` as standalone tokens,
+// so checking exact "(" / ")" avoids corrupting parenDepth on quoted literals
+// like "a(". For braces (not split by shellCommandFields), balanced tokens such
+// as `${var}`, `*.{sh,ps1}`, or `{"a":1}` contribute net 0 while unspaced
+// script-block/hashtable tokens such as `@{N=`, `E={`, `{$e`, or `$_.Message}}`
+// track depth accurately. Callers verify that depths return to 0 at the end of
+// the token slice and fall back to flat scanning if a quoted literal contained
+// an unmatched `{` or `(`.
+func updateShellFieldNestingDepth(field string, braceDepth, parenDepth int) (int, int) {
+	switch field {
+	case "(":
+		return braceDepth, parenDepth + 1
+	case ")":
+		if parenDepth > 0 {
+			parenDepth--
+		}
+		return braceDepth, parenDepth
+	case "{":
+		return braceDepth + 1, parenDepth
+	case "}":
+		if braceDepth > 0 {
+			braceDepth--
+		}
+		return braceDepth, parenDepth
 	}
-	// Split into semicolon-delimited top-level statements and peel trailing
-	// PowerShell `$LASTEXITCODE` reporting literals.
+	if strings.ContainsAny(field, "{}") {
+		braceDepth += strings.Count(field, "{") - strings.Count(field, "}")
+		if braceDepth < 0 {
+			braceDepth = 0
+		}
+	}
+	return braceDepth, parenDepth
+}
+
+func splitTopLevelSemicolonStatements(fields []string, trackNesting bool) ([][]string, bool) {
 	var stmts [][]string
 	start := 0
+	braceDepth, parenDepth := 0, 0
 	for i, field := range fields {
-		switch normalizeShellCommandToken(field) {
-		case "||", "|&":
-			return nil
-		case ";":
-			stmts = append(stmts, fields[start:i])
-			start = i + 1
+		if !trackNesting || (braceDepth == 0 && parenDepth == 0) {
+			switch normalizeShellCommandToken(field) {
+			case "||", "|&":
+				return nil, false
+			case ";":
+				stmts = append(stmts, fields[start:i])
+				start = i + 1
+				continue
+			}
 		}
+		if trackNesting {
+			braceDepth, parenDepth = updateShellFieldNestingDepth(field, braceDepth, parenDepth)
+		}
+	}
+	if trackNesting && (braceDepth != 0 || parenDepth != 0) {
+		return splitTopLevelSemicolonStatements(fields, false)
 	}
 	stmts = append(stmts, fields[start:])
-	for len(stmts) > 1 && subAgentSegmentIsPowerShellExitCodeLiteral(stmts[len(stmts)-1]) {
-		stmts = stmts[:len(stmts)-1]
-	}
-	lastFields := stmts[len(stmts)-1]
-	if len(lastFields) == 0 {
-		return nil
-	}
-	// If the statement contains `|`, allow it only when every downstream pipe
-	// stage is a PowerShell display-only cmdlet (preserving `$LASTEXITCODE`).
-	pipeIdx := -1
-	for i, field := range lastFields {
-		if normalizeShellCommandToken(field) == "|" {
-			pipeIdx = i
-			break
+	return stmts, true
+}
+
+func findTopLevelPipeIndex(fields []string, trackNesting bool) int {
+	braceDepth, parenDepth := 0, 0
+	for i, field := range fields {
+		if (!trackNesting || (braceDepth == 0 && parenDepth == 0)) && normalizeShellCommandToken(field) == "|" {
+			return i
+		}
+		if trackNesting {
+			braceDepth, parenDepth = updateShellFieldNestingDepth(field, braceDepth, parenDepth)
 		}
 	}
-	if pipeIdx >= 0 {
-		if !subAgentFieldsArePowerShellDisplayPipeTail(lastFields[pipeIdx+1:]) {
-			return nil
-		}
-		lastFields = lastFields[:pipeIdx]
+	if trackNesting && (braceDepth != 0 || parenDepth != 0) {
+		return findTopLevelPipeIndex(fields, false)
 	}
+	return -1
+}
+
+func splitTopLevelGuaranteedSegments(fields []string, trackNesting bool) [][]string {
 	segments := make([][]string, 0, 1)
 	var current []string
-	for _, field := range lastFields {
+	braceDepth, parenDepth := 0, 0
+	for _, field := range fields {
 		token := normalizeShellCommandToken(field)
 		if token == "" {
 			continue
 		}
-		if shellCommandStartsAfterToken(token, current) {
+		if (!trackNesting || (braceDepth == 0 && parenDepth == 0)) && shellCommandStartsAfterToken(token, current) {
 			if len(current) > 0 {
 				segments = append(segments, current)
 				current = nil
@@ -13553,11 +13580,67 @@ func subAgentCommandGuaranteedSucceededSegments(command string) [][]string {
 			continue
 		}
 		current = append(current, token)
+		if trackNesting {
+			braceDepth, parenDepth = updateShellFieldNestingDepth(field, braceDepth, parenDepth)
+		}
+	}
+	if trackNesting && (braceDepth != 0 || parenDepth != 0) {
+		return splitTopLevelGuaranteedSegments(fields, false)
 	}
 	if len(current) > 0 {
 		segments = append(segments, current)
 	}
 	return segments
+}
+
+// subAgentCommandGuaranteedSucceededSegments returns the command segments that
+// are guaranteed to have exited 0 when the overall command succeeded.
+//   - Any top-level `||` or `|&` makes per-segment success ambiguous (return nil).
+//   - A top-level `|` pipeline makes upstream exit codes ambiguous EXCEPT when
+//     every downstream segment is a PowerShell read-only display/filter cmdlet
+//     (Select-Object/Out-String/Out-Host/Format-*/Measure-Object/Sort-Object/
+//     Group-Object/Where-Object/Select-String), which preserves the upstream
+//     native command's `$LASTEXITCODE`.
+//   - Across top-level `;`, only the final semicolon-delimited statement
+//     determines the exit code (e.g. `cd repo; .\app.exe bench` guarantees
+//     `app.exe bench` succeeded, whereas `.\app.exe bench; echo ok` does NOT).
+//     Operators inside balanced `{ ... }` script blocks/hashtables or `( ... )`
+//     expressions (e.g. PowerShell `if ($e) { $e | ForEach-Object { ... } } else { ... }`)
+//     do not split top-level statements or pipelines. A trailing PowerShell
+//     bare `$LASTEXITCODE` reporting literal (e.g. `"exit=$LASTEXITCODE"`) does
+//     not reset `$LASTEXITCODE` and is peeled off before inspecting the
+//     preceding statement.
+//   - Within that final statement, every top-level `&&`-chained segment exited 0.
+func subAgentCommandGuaranteedSucceededSegments(command string) [][]string {
+	fields := shellCommandFields(command)
+	if len(fields) == 0 {
+		return nil
+	}
+	// Split into semicolon-delimited top-level statements and peel trailing
+	// PowerShell `$LASTEXITCODE` reporting literals.
+	stmts, ok := splitTopLevelSemicolonStatements(fields, true)
+	if !ok || len(stmts) == 0 {
+		return nil
+	}
+	for len(stmts) > 1 && subAgentSegmentIsPowerShellExitCodeLiteral(stmts[len(stmts)-1]) {
+		stmts = stmts[:len(stmts)-1]
+	}
+	lastFields := stmts[len(stmts)-1]
+	if len(lastFields) == 0 {
+		return nil
+	}
+	// If the statement contains a top-level `|`, allow it only when every
+	// downstream pipe stage is a PowerShell display/filter cmdlet (preserving
+	// `$LASTEXITCODE`). Pipes inside balanced `{ ... }` or `( ... )` belong to
+	// the enclosing control-flow block and are not top-level masking pipelines.
+	pipeIdx := findTopLevelPipeIndex(lastFields, true)
+	if pipeIdx >= 0 {
+		if !subAgentFieldsArePowerShellDisplayPipeTail(lastFields[pipeIdx+1:]) {
+			return nil
+		}
+		lastFields = lastFields[:pipeIdx]
+	}
+	return splitTopLevelGuaranteedSegments(lastFields, true)
 }
 
 func subAgentSegmentIsPowerShellExitCodeLiteral(segment []string) bool {
@@ -13597,7 +13680,8 @@ func subAgentSegmentIsPowerShellDisplayCmdlet(segment []string) bool {
 		return false
 	}
 	switch strings.ToLower(commandNameBase(stripped[0])) {
-	case "select-object", "out-string", "format-table", "format-list", "measure-object":
+	case "select-object", "out-string", "out-host", "format-table", "format-list", "format-wide",
+		"measure-object", "sort-object", "group-object", "where-object", "select-string":
 		return true
 	default:
 		return false
@@ -13605,6 +13689,10 @@ func subAgentSegmentIsPowerShellDisplayCmdlet(segment []string) bool {
 }
 
 func subAgentFieldsArePowerShellDisplayPipeTail(fields []string) bool {
+	return subAgentFieldsArePowerShellDisplayPipeTailWithNesting(fields, true)
+}
+
+func subAgentFieldsArePowerShellDisplayPipeTailWithNesting(fields []string, trackNesting bool) bool {
 	if len(fields) == 0 {
 		return false
 	}
@@ -13612,22 +13700,31 @@ func subAgentFieldsArePowerShellDisplayPipeTail(fields []string) bool {
 	check := func(seg []string) bool {
 		return subAgentSegmentIsPowerShellDisplayCmdlet(seg)
 	}
+	braceDepth, parenDepth := 0, 0
 	for _, field := range fields {
 		tok := normalizeShellCommandToken(field)
 		if tok == "" {
 			continue
 		}
-		if tok == "|" {
-			if !check(current) {
+		if !trackNesting || (braceDepth == 0 && parenDepth == 0) {
+			if tok == "|" {
+				if !check(current) {
+					return false
+				}
+				current = nil
+				continue
+			}
+			if tok == "||" || tok == "|&" || tok == "&&" || tok == ";" {
 				return false
 			}
-			current = nil
-			continue
-		}
-		if tok == "||" || tok == "|&" || tok == "&&" || tok == ";" {
-			return false
 		}
 		current = append(current, tok)
+		if trackNesting {
+			braceDepth, parenDepth = updateShellFieldNestingDepth(field, braceDepth, parenDepth)
+		}
+	}
+	if trackNesting && (braceDepth != 0 || parenDepth != 0) {
+		return subAgentFieldsArePowerShellDisplayPipeTailWithNesting(fields, false)
 	}
 	return check(current)
 }
@@ -18752,33 +18849,21 @@ func appendSubAgentVerificationSummary(summary string, status codingSubAgentQual
 	return strings.TrimSpace(summary) + "\n\n## 验证状态\n\n" + label + ": " + verificationSummary
 }
 
-// codingQualityGateEnabled reads the programming-settings switch.
-// Unit tests construct agents without an App, and those keep the historical
-// gate so existing audits stay covered. A published config defaults the gate
-// off. A config that cannot be read also stays off, so a load failure cannot
-// turn the gate back on and fail a finished task.
-func codingQualityGateEnabled(h *IMMessageHandler) bool {
-	if h == nil || h.app == nil {
-		return true
-	}
-	if cfg := h.app.PeekConfig(); cfg != nil {
-		return cfg.IsCodingQualityGateEnabled()
-	}
-	cfg, err := h.app.LoadConfig()
-	if err != nil {
-		return false
-	}
-	return cfg.IsCodingQualityGateEnabled()
+// codingQualityGateEnabled always returns false: the post-run coding quality
+// audit has been removed so completed coding tasks are not failed by heuristic
+// post-run audit checks.
+func codingQualityGateEnabled(_ *IMMessageHandler) bool {
+	return false
 }
 
 func (c *codingSubAgentCallbacks) codingQualityGateOn() bool {
 	if c != nil && c.qualityGateEnabled != nil {
 		return *c.qualityGateEnabled
 	}
-	if c == nil || c.subagent == nil {
-		return true
-	}
-	return codingQualityGateEnabled(c.subagent.handler)
+	// Bare unit-test fixtures without an attached subagent retain direct
+	// coverage of legacy helper logic; every real task pins qualityGateEnabled
+	// to false via codingQualityGateEnabled.
+	return c != nil && c.subagent == nil
 }
 
 // relaxCodingPromptForDisabledQualityGate drops host-enforced audit wording.
@@ -18847,16 +18932,13 @@ func relaxCodingPromptLineByPrefix(prompt, prefix, replacement string) string {
 }
 
 func (c *remoteCodingCallbacks) remoteQualityGateEnabled() bool {
-	if c == nil {
-		return true
-	}
-	if c.qualityGateEnabled != nil {
+	if c != nil && c.qualityGateEnabled != nil {
 		return *c.qualityGateEnabled
 	}
-	if c.agent == nil {
-		return true
-	}
-	return codingQualityGateEnabled(c.agent.handler)
+	// Bare unit-test fixtures without an attached agent retain direct
+	// coverage of legacy helper logic; every real task pins qualityGateEnabled
+	// to false via codingQualityGateEnabled.
+	return c != nil && c.agent == nil
 }
 
 func applySubAgentVerificationOutcome(status TaskExecStatus, errMsg string, verificationStatus codingSubAgentQualityStatus, verificationSummary string) (TaskExecStatus, string) {

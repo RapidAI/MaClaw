@@ -24,6 +24,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 )
@@ -51,10 +52,16 @@ var srvOfficialFirmwareProfiles = []srvOfficialFirmwareProfile{
 	{assetName: "MaClaw-ESP32S3-Fangtang-4G-firmware.clawfw", boardID: "fangtang-4g-v1", profileID: "fangtang-4g"},
 }
 
+var errSrvGitHubReleaseNotModified = errors.New("github release not modified")
+
 type srvGitHubReleaseCatalog struct {
 	catalog      *srvDeviceUpdateCatalog
 	client       *http.Client
 	apiBase      string
+	manifestURL  string
+	etagMu       sync.Mutex
+	etag         string
+	etagSource   string
 	keyID        string
 	publicKey    ed25519.PublicKey
 	minimumMaker string
@@ -188,9 +195,20 @@ func newSrvGitHubReleaseCatalogFromEnv(catalog *srvDeviceUpdateCatalog) (*srvGit
 	if !srvEnvBool("MACLAW_GITHUB_RELEASE_CATALOG_ENABLED") {
 		return nil, nil
 	}
-	return newSrvGitHubReleaseCatalog(catalog, nil, srvGitHubAPIBase,
+	cat, err := newSrvGitHubReleaseCatalog(catalog, nil, srvGitHubAPIBase,
 		os.Getenv("CLAWMATE_FIRMWARE_SIGNING_KEY_ID"), os.Getenv("CLAWMATE_FIRMWARE_PUBLIC_KEY"),
 		os.Getenv("MACLAW_MINIMUM_MAKER_VERSION"))
+	if err != nil {
+		return nil, err
+	}
+	if rawManifest := strings.TrimSpace(os.Getenv("MACLAW_FIRMWARE_RELEASE_MANIFEST_URL")); rawManifest != "" {
+		parsed, err := url.Parse(rawManifest)
+		if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil || parsed.Fragment != "" {
+			return nil, errors.New("trusted release catalog has an invalid firmware release manifest URL")
+		}
+		cat.manifestURL = parsed.String()
+	}
+	return cat, nil
 }
 
 func srvEnvBool(name string) bool {
@@ -244,7 +262,18 @@ func (p *srvGitHubReleaseCatalog) refresh(ctx context.Context) error {
 	if p == nil || p.catalog == nil {
 		return errors.New("trusted release catalog is unavailable")
 	}
-	release, err := p.fetchLatestRelease(ctx)
+	release, nextETag, etagSource, err := p.fetchLatestRelease(ctx)
+	if errors.Is(err, errSrvGitHubReleaseNotModified) {
+		if previous, ok := p.catalog.document(); ok {
+			previous.VerifiedAt = time.Now().UTC().UnixMilli()
+			return p.catalog.replaceTrusted(previous)
+		}
+		p.etagMu.Lock()
+		p.etag = ""
+		p.etagSource = ""
+		p.etagMu.Unlock()
+		return errors.New("cached trusted release catalog missing on 304; cleared ETag for retry")
+	}
 	if err != nil {
 		return err
 	}
@@ -288,29 +317,72 @@ func (p *srvGitHubReleaseCatalog) refresh(ctx context.Context) error {
 	if err := validateSrvTrustedCatalogDocument(document, time.Now().UTC()); err != nil {
 		return err
 	}
-	return p.catalog.replaceTrusted(document)
+	if err := p.catalog.replaceTrusted(document); err != nil {
+		return err
+	}
+	// Commit ETag only after all signed archives have been verified and
+	// persisted, so a transient verification failure is retried next tick.
+	if nextETag != "" {
+		p.etagMu.Lock()
+		p.etag = nextETag
+		p.etagSource = etagSource
+		p.etagMu.Unlock()
+	}
+	return nil
 }
 
-func (p *srvGitHubReleaseCatalog) fetchLatestRelease(ctx context.Context) (srvGitHubReleaseResponse, error) {
-	var release srvGitHubReleaseResponse
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.apiBase+"/repos/"+srvOfficialFirmwareRepository+"/releases/latest", nil)
-	if err != nil {
-		return release, err
+func (p *srvGitHubReleaseCatalog) cachedETag(source string) string {
+	p.etagMu.Lock()
+	defer p.etagMu.Unlock()
+	if p.etagSource != source {
+		return ""
 	}
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	return p.etag
+}
+
+func (p *srvGitHubReleaseCatalog) fetchLatestReleaseFromURL(ctx context.Context, targetURL string, isStaticManifest bool) (srvGitHubReleaseResponse, string, error) {
+	var release srvGitHubReleaseResponse
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+	if err != nil {
+		return release, "", err
+	}
+	if isStaticManifest {
+		req.Header.Set("Accept", "application/json")
+	} else {
+		req.Header.Set("Accept", "application/vnd.github+json")
+		req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	}
+	if etag := p.cachedETag(targetURL); etag != "" {
+		req.Header.Set("If-None-Match", etag)
+	}
 	resp, err := p.client.Do(req)
 	if err != nil {
-		return release, err
+		return release, "", err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotModified {
+		return release, "", errSrvGitHubReleaseNotModified
+	}
 	if resp.StatusCode != http.StatusOK {
-		return release, fmt.Errorf("GitHub latest-release status %d", resp.StatusCode)
+		return release, "", fmt.Errorf("GitHub latest-release status %d", resp.StatusCode)
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 2*1024*1024)).Decode(&release); err != nil {
-		return release, fmt.Errorf("decode GitHub latest release: %w", err)
+		return release, "", fmt.Errorf("decode GitHub latest release: %w", err)
 	}
-	return release, nil
+	return release, strings.TrimSpace(resp.Header.Get("ETag")), nil
+}
+
+func (p *srvGitHubReleaseCatalog) fetchLatestRelease(ctx context.Context) (srvGitHubReleaseResponse, string, string, error) {
+	if manifestURL := strings.TrimSpace(p.manifestURL); manifestURL != "" {
+		release, etag, err := p.fetchLatestReleaseFromURL(ctx, manifestURL, true)
+		if err == nil || errors.Is(err, errSrvGitHubReleaseNotModified) {
+			return release, etag, manifestURL, err
+		}
+		// Fall back to GitHub API when static manifest is temporarily unavailable.
+	}
+	apiURL := p.apiBase + "/repos/" + srvOfficialFirmwareRepository + "/releases/latest"
+	release, etag, err := p.fetchLatestReleaseFromURL(ctx, apiURL, false)
+	return release, etag, apiURL, err
 }
 
 func validateSrvGitHubAssetURL(raw, tag, assetName string) error {
