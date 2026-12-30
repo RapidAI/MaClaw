@@ -13,16 +13,19 @@ import (
 )
 
 // AuthorizeScopes checks the scopes a person is about to approve.
-// An empty request uses the development set: code, issues, pull requests,
-// pipelines, and organization listing. Anything outside that set is refused.
+// An empty request uses the full development set for both GitHub and GitLab:
+// code/branches (read/write/delete), issues & PR/MR management (edit/reply/review),
+// CI workflows/pipelines, repository/org variables & secrets, webhooks, and
+// repository lifecycle.
 func AuthorizeScopes(service, requested string) (string, error) {
 	service = strings.ToLower(strings.TrimSpace(service))
-	defaults := []string{"read:user", "repo", "workflow", "read:org"}
+	defaults := []string{"read:user", "user:email", "repo", "workflow", "admin:org", "admin:repo_hook", "delete_repo"}
 	allowed := map[string]bool{
-		"read:user": true, "repo": true, "public_repo": true, "workflow": true, "read:org": true,
+		"read:user": true, "user:email": true, "repo": true, "public_repo": true, "workflow": true,
+		"read:org": true, "write:org": true, "admin:org": true, "admin:repo_hook": true, "delete_repo": true,
 	}
 	if service == GitLab {
-		defaults = []string{"read_user", "api"}
+		defaults = []string{"read_user", "api", "read_repository", "write_repository"}
 		allowed = map[string]bool{
 			"read_user": true, "api": true, "read_api": true, "read_repository": true, "write_repository": true,
 		}
@@ -46,10 +49,21 @@ func AuthorizeScopes(service, requested string) (string, error) {
 		seen[part] = true
 		out = append(out, part)
 	}
+	drop := map[string]bool{}
 	if seen["repo"] {
+		drop["public_repo"] = true
+	}
+	if seen["admin:org"] {
+		drop["read:org"] = true
+		drop["write:org"] = true
+	}
+	if seen["api"] {
+		drop["read_api"] = true
+	}
+	if len(drop) > 0 {
 		filtered := out[:0]
 		for _, part := range out {
-			if part != "public_repo" {
+			if !drop[part] {
 				filtered = append(filtered, part)
 			}
 		}

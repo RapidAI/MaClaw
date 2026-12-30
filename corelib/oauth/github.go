@@ -31,9 +31,15 @@ const (
 	// 用户可以在设置里粘贴自己的 OAuth App Client ID 覆盖授权页名称。
 	GitHubAccountClientID = "178c6fc778ccc68e1d6a"
 
-	// GitHubAccountScopes 是连接请求的默认 scope。read:user 读取账号信息，
-	// repo 允许读取/克隆私有仓库，并包含仓库 webhook。
-	GitHubAccountScopes = "read:user repo"
+	// GitHubAccountScopes 是连接请求的默认全功能 scope：
+	// read:user / user:email 读取账号信息与邮箱；
+	// repo 覆盖公私有仓库代码、分支读写删、Issues、Pull Requests（含回复/批注/合并）、
+	// Releases、webhook、Environments 以及仓库级 Actions variables/secrets 读写；
+	// workflow 允许推送与更新 .github/workflows/*.yml；
+	// admin:org 允许访问与管理组织仓库及组织级 Actions variables/secrets；
+	// admin:repo_hook 允许完整管理仓库 webhook；
+	// delete_repo 允许在用户确认后删除仓库。
+	GitHubAccountScopes = "read:user user:email repo workflow admin:org admin:repo_hook delete_repo"
 
 	// GitHubAPIBase 是 GitHub REST API 基础地址。
 	GitHubAPIBase = "https://api.github.com"

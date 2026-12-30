@@ -17,7 +17,7 @@ import {
     WaitGitHubOAuth,
 } from '../../../wailsjs/go/main/App';
 import { ConnectionStatusBadge } from './ConnectionStatusBadge';
-import { scopesHaveRepo } from '../../utils/githubScopes';
+import { gitLabScopesHaveApi, scopesHaveAdminOrg, scopesHaveRepo, scopesHaveWorkflow } from '../../utils/githubScopes';
 import { useDialog } from '../CustomDialog';
 import './GitHubSettingsPanel.css';
 
@@ -392,9 +392,9 @@ export const GitHubSettingsPanel = ({ config, lang, saveRemoteConfigField, showT
                     <ProviderHead mark={<GitHubMark />} name="GitHub" status={connected ? 'connected' : 'disconnected'} lang={lang} />
                     <p className="im-settings-description">
                         {t(lang,
-                            'Device-flow login. The token powers skill search, update checks and code cloning, and private repositories become reachable.',
-                            '设备码登录。令牌用于技能搜索、更新检测与代码克隆，并可访问私有仓库。',
-                            '裝置碼登入。權杖用於技能搜尋、更新檢測與程式碼複製，並可存取私有儲存庫。')}
+                            'Device-flow login with full permissions for repositories, PRs, Issues, Workflows, webhooks, and repository/org variables & secrets.',
+                            '设备码登录，请求全功能权限：仓库、PR、Issue、Workflow、webhook 以及仓库/组织变量与 Secret 读写。',
+                            '裝置碼登入，請求全功能權限：儲存庫、PR、Issue、Workflow、webhook 以及儲存庫/組織變數與 Secret 讀寫。')}
                     </p>
 
                     {connected && (
@@ -412,6 +412,22 @@ export const GitHubSettingsPanel = ({ config, lang, saveRemoteConfigField, showT
                                             'This token has no repository permission. Disconnect, then sign in again and keep Repositories checked on the authorization page — cloud coding instances need it for repository checkout and push.',
                                             '当前令牌没有仓库权限。请断开后重新登录，并在授权页勾选 Repositories 权限——云端编程实例检出和推送代码都需要它。',
                                             '目前權杖沒有倉庫權限。請中斷後重新登入，並在授權頁勾選 Repositories 權限——雲端編程實例檢出和推送程式碼都需要它。')}
+                                </p>
+                            )}
+                            {connection && !connection?.github_app_token && scopesHaveRepo(connection?.scopes) && !scopesHaveWorkflow(connection?.scopes) && (
+                                <p className="im-settings-description" style={{ color: 'var(--theme-danger)' }}>
+                                    {t(lang,
+                                        'This token is missing the workflow scope (required to push or edit .github/workflows/*.yml). Disconnect and sign in again to grant full permissions.',
+                                        '当前令牌缺少 workflow 权限（推送或修改 .github/workflows/*.yml 需要它）。请断开后重新登录以获取完整权限。',
+                                        '目前權杖缺少 workflow 權限（推送或修改 .github/workflows/*.yml 需要它）。請中斷後重新登入以取得完整權限。')}
+                                </p>
+                            )}
+                            {connection && !connection?.github_app_token && scopesHaveRepo(connection?.scopes) && scopesHaveWorkflow(connection?.scopes) && !scopesHaveAdminOrg(connection?.scopes) && (
+                                <p className="im-settings-description">
+                                    {t(lang,
+                                        'Tip: this token is missing admin:org (needed only for organization-level Actions variables/secrets). Reconnect if you need to manage org variables or secrets.',
+                                        '提示：当前令牌缺少 admin:org 权限（仅在配置组织级 Actions 变量/Secret 时需要）。如需管理组织级变量或 Secret，请断开后重新登录。',
+                                        '提示：目前權杖缺少 admin:org 權限（僅在設定組織級 Actions 變數/Secret 時需要）。如需管理組織級變數或 Secret，請中斷後重新登入。')}
                                 </p>
                             )}
                         </>
@@ -497,6 +513,14 @@ export const GitHubSettingsPanel = ({ config, lang, saveRemoteConfigField, showT
                             <AccountRow avatarUrl={gitlabConnection?.avatar_url} login={gitlabConnection?.login} name={gitlabConnection?.name} htmlUrl={gitlabConnection?.html_url} lang={lang} />
                             <InstanceChip origin={gitlabConnection?.origin} lang={lang} />
                             {gitlabConnection?.scopes ? <p className="im-settings-description">Scopes: {gitlabConnection.scopes}</p> : null}
+                            {gitlabConnection?.scopes && !gitLabScopesHaveApi(gitlabConnection.scopes) && (
+                                <p className="im-settings-description" style={{ color: 'var(--theme-danger)' }}>
+                                    {t(lang,
+                                        'This GitLab token is missing the api scope (required for MRs, Issues, CI/CD pipelines, variables/secrets, and creating repositories). Disconnect and paste a new PAT with the api scope.',
+                                        '当前 GitLab 令牌缺少 api 权限（MR、Issue、CI/CD 流水线、变量/Secret 配置以及创建仓库都需要它）。请断开后粘贴带 api 权限的新令牌。',
+                                        '目前 GitLab 權杖缺少 api 權限（MR、Issue、CI/CD 流水線、變數/Secret 設定以及建立儲存庫都需要它）。請中斷後貼上帶 api 權限的新權杖。')}
+                                </p>
+                            )}
                         </>
                     )}
 
@@ -543,9 +567,9 @@ export const GitHubSettingsPanel = ({ config, lang, saveRemoteConfigField, showT
                             </div>
                             <p className="im-settings-description">
                                 {t(lang,
-                                    '1. Open the token page and create a Personal Access Token with the api scope (minimal: read_user + read_repository + write_repository). 2. Paste it here.',
-                                    '1. 打开令牌页面，创建带 api 权限的访问令牌（最小权限：read_user + read_repository + write_repository）。2. 粘贴到这里。',
-                                    '1. 開啟權杖頁面，建立帶 api 權限的存取權杖（最小權限：read_user + read_repository + write_repository）。2. 貼到這裡。')}
+                                    '1. Open the token page and create a Personal Access Token with api + read_user + read_repository + write_repository (api is required for full repo, MR, Issue, CI/CD, and variables/secrets access). 2. Paste it here.',
+                                    '1. 打开令牌页面，创建带 api + read_user + read_repository + write_repository 权限的访问令牌（api 用于完整读写仓库、MR、Issue、CI/CD 及变量/Secret）。2. 粘贴到这里。',
+                                    '1. 開啟權杖頁面，建立帶 api + read_user + read_repository + write_repository 權限的存取權杖（api 用於完整讀寫儲存庫、MR、Issue、CI/CD 及變數/Secret）。2. 貼到這裡。')}
                             </p>
                             <input
                                 className="form-input"

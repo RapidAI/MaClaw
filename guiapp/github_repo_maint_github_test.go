@@ -19,7 +19,7 @@ import (
 )
 
 func TestGitHubRepoMaintClientAndGhostDir(t *testing.T) {
-	if oauth.GitHubAccountScopes != "read:user repo" {
+	if oauth.GitHubAccountScopes != "read:user user:email repo workflow admin:org admin:repo_hook delete_repo" {
 		t.Fatalf("oauth scope = %q", oauth.GitHubAccountScopes)
 	}
 	t.Logf("scope=%s", oauth.GitHubAccountScopes)

@@ -65,9 +65,28 @@ func TestGitLabScopesHaveRepo(t *testing.T) {
 
 func TestGitLabTokenPageURL(t *testing.T) {
 	got := GitLabTokenPageURL("https://gitlab.example.com/")
-	want := "https://gitlab.example.com/-/user_settings/personal_access_tokens?name=MaClaw&scopes=api"
+	want := "https://gitlab.example.com/-/user_settings/personal_access_tokens?name=MaClaw&scopes=api,read_user,read_repository,write_repository"
 	if got != want {
 		t.Fatalf("GitLabTokenPageURL = %q, want %q", got, want)
+	}
+}
+
+func TestGitLabScopesHaveAPI(t *testing.T) {
+	tests := []struct {
+		scopes string
+		want   bool
+	}{
+		{"", true},
+		{"api", true},
+		{"read_user,api,write_repository", true},
+		{"write_repository", false},
+		{"read_api", false},
+		{"read_user", false},
+	}
+	for _, tc := range tests {
+		if got := GitLabScopesHaveAPI(tc.scopes); got != tc.want {
+			t.Fatalf("GitLabScopesHaveAPI(%q) = %v, want %v", tc.scopes, got, tc.want)
+		}
 	}
 }
 

@@ -27,7 +27,7 @@ vi.mock('../../CustomDialog', () => ({
     useDialog: () => ({ showConfirm: vi.fn().mockResolvedValue(true) }),
 }));
 
-import { GetGitHubConnection } from '../../../../wailsjs/go/main/App';
+import { GetGitHubConnection, GetGitLabConnection } from '../../../../wailsjs/go/main/App';
 import { GitHubSettingsPanel } from '../GitHubSettingsPanel';
 
 function renderPanel() {
@@ -44,6 +44,8 @@ function renderPanel() {
 describe('GitHub settings scope warning', () => {
     beforeEach(() => {
         vi.mocked(GetGitHubConnection).mockReset();
+        vi.mocked(GetGitLabConnection).mockReset();
+        vi.mocked(GetGitLabConnection).mockResolvedValue({ connected: false });
     });
 
     afterEach(() => {
@@ -73,7 +75,7 @@ describe('GitHub settings scope warning', () => {
         expect(container.textContent).toContain('Repositories');
     });
 
-    it('stays quiet when the token carries the repo scope', async () => {
+    it('warns when the token has repo but is missing workflow', async () => {
         vi.mocked(GetGitHubConnection).mockResolvedValue({
             connected: true, login: 'ada', name: 'Ada', scopes: 'read:user,repo',
             client_id: '178c6fc778ccc68e1d6a', custom_client_id: false,
@@ -83,5 +85,43 @@ describe('GitHub settings scope warning', () => {
         expect(container.textContent).toContain('Scopes: read:user,repo');
         expect(container.textContent).not.toContain('没有仓库权限');
         expect(container.textContent).not.toContain('GitHub App 令牌');
+        expect(container.textContent).toContain('缺少 workflow 权限');
+    });
+
+    it('shows a soft tip when the token has repo and workflow but is missing admin:org', async () => {
+        vi.mocked(GetGitHubConnection).mockResolvedValue({
+            connected: true, login: 'ada', name: 'Ada', scopes: 'read:user,repo,workflow,read:org',
+            client_id: '178c6fc778ccc68e1d6a', custom_client_id: false,
+        });
+        const { container } = renderPanel();
+        await waitFor(() => expect(screen.getByText('@ada')).toBeTruthy());
+        expect(container.textContent).not.toContain('没有仓库权限');
+        expect(container.textContent).not.toContain('缺少 workflow 权限');
+        expect(container.textContent).toContain('缺少 admin:org 权限');
+    });
+
+    it('stays quiet when the token carries repo, workflow and admin:org scopes', async () => {
+        vi.mocked(GetGitHubConnection).mockResolvedValue({
+            connected: true, login: 'ada', name: 'Ada', scopes: 'read:user,repo,workflow,admin:org',
+            client_id: '178c6fc778ccc68e1d6a', custom_client_id: false,
+        });
+        const { container } = renderPanel();
+        await waitFor(() => expect(screen.getByText('@ada')).toBeTruthy());
+        expect(container.textContent).not.toContain('没有仓库权限');
+        expect(container.textContent).not.toContain('缺少 workflow 权限');
+        expect(container.textContent).not.toContain('缺少 admin:org 权限');
+        expect(container.textContent).not.toContain('GitHub App 令牌');
+    });
+
+    it('warns when a GitLab PAT is missing the api scope', async () => {
+        vi.mocked(GetGitHubConnection).mockResolvedValue({
+            connected: false, client_id: '178c6fc778ccc68e1d6a', custom_client_id: false,
+        });
+        vi.mocked(GetGitLabConnection).mockResolvedValue({
+            connected: true, login: 'tux', name: 'Tux', origin: 'https://gitlab.com', scopes: 'read_user,write_repository',
+        });
+        const { container } = renderPanel();
+        await waitFor(() => expect(screen.getByText('@tux')).toBeTruthy());
+        expect(container.textContent).toContain('缺少 api 权限');
     });
 });

@@ -135,6 +135,10 @@ func (a *App) GetGitLabConnection(refresh bool) GitLabConnectionStatus {
 		}
 		return status // transient error: keep the stored snapshot
 	}
+	scopes := ""
+	if info, infoErr := oauth.FetchGitLabTokenInfo(ctx, cred.BaseURL, strings.TrimSpace(cred.AccessToken)); infoErr == nil && info != nil && len(info.Scopes) > 0 {
+		scopes = strings.Join(info.Scopes, ",")
+	}
 	_ = a.credentialStore.Modify(oauth.GitLabAccountProviderID, func(old *oauth.StoredCredential) (*oauth.StoredCredential, error) {
 		if old == nil {
 			return nil, nil
@@ -145,6 +149,9 @@ func (a *App) GetGitLabConnection(refresh bool) GitLabConnectionStatus {
 		old.Email = strings.TrimSpace(user.Email)
 		old.AvatarURL = user.AvatarURL
 		old.HTMLURL = user.WebURL
+		if scopes != "" {
+			old.Scopes = scopes
+		}
 		return old, nil
 	})
 	return a.gitlabConnectionStatus()

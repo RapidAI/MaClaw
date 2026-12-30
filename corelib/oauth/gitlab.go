@@ -289,11 +289,9 @@ func FetchGitLabProjects(ctx context.Context, origin, token string, limit int) (
 	return out, nil
 }
 
-// GitLabScopesHaveRepo reports the token can clone and push over HTTPS:
-// api covers everything, write_repository covers pushes, and a stored empty
-// scope list means the scope could not be read — treated as OK because the
-// srv-side clone will surface a real permission error anyway.
-func GitLabScopesHaveRepo(scopeList string) bool {
+// gitLabScopeMatch returns true when scopeList is empty (scope unknown — stay
+// optimistic so the real API call surfaces any refusal) or any token matches.
+func gitLabScopeMatch(scopeList string, match func(string) bool) bool {
 	scopeList = strings.TrimSpace(scopeList)
 	if scopeList == "" {
 		return true
@@ -301,19 +299,30 @@ func GitLabScopesHaveRepo(scopeList string) bool {
 	for _, part := range strings.FieldsFunc(scopeList, func(r rune) bool {
 		return r == ',' || r == ' '
 	}) {
-		if part == "api" || part == "write_repository" {
+		if match(part) {
 			return true
 		}
 	}
 	return false
 }
 
+// GitLabScopesHaveRepo reports the token can clone and push over HTTPS:
+// api covers everything, write_repository covers pushes, and a stored empty
+// scope list means the scope could not be read — treated as OK because the
+// srv-side clone will surface a real permission error anyway.
+func GitLabScopesHaveRepo(scopeList string) bool {
+	return gitLabScopeMatch(scopeList, func(part string) bool {
+		return part == "api" || part == "write_repository"
+	})
+}
+
 // GitLabTokenPageURL is where the user mints a PAT. GitLab 16+ hosts it
 // under /-/user_settings; an older self-hosted instance renders a redirect
 // or a 404 the user can navigate from. The name/scopes query params prefill
 // the creation form (GitLab 15.5+); an older instance ignores them.
+// Full features (repos, MR, Issues, CI/CD pipelines, variables/secrets) need api.
 func GitLabTokenPageURL(origin string) string {
-	return strings.TrimSuffix(origin, "/") + "/-/user_settings/personal_access_tokens?name=MaClaw&scopes=api"
+	return strings.TrimSuffix(origin, "/") + "/-/user_settings/personal_access_tokens?name=MaClaw&scopes=api,read_user,read_repository,write_repository"
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -502,16 +511,15 @@ func CreateGitLabProject(ctx context.Context, origin, token, name, path string, 
 // not be read and stays optimistic, like GitLabScopesHaveRepo; the create
 // call surfaces a real permission error anyway.
 func GitLabScopesHaveCreate(scopeList string) bool {
-	scopeList = strings.TrimSpace(scopeList)
-	if scopeList == "" {
-		return true
-	}
-	for _, part := range strings.FieldsFunc(scopeList, func(r rune) bool {
-		return r == ',' || r == ' '
-	}) {
-		if part == "api" {
-			return true
-		}
-	}
-	return false
+	return GitLabScopesHaveAPI(scopeList)
+}
+
+// GitLabScopesHaveAPI reports the token carries full api access (required for
+// MRs, issues, pipelines, CI/CD variables/secrets, webhooks and project
+// settings). An empty stored scope list stays optimistic because older tokens
+// without read_api cannot introspect themselves.
+func GitLabScopesHaveAPI(scopeList string) bool {
+	return gitLabScopeMatch(scopeList, func(part string) bool {
+		return part == "api"
+	})
 }

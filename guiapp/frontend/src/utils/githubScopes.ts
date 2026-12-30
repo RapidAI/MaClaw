@@ -1,9 +1,37 @@
 import { localizeText } from '../i18n/langSelect';
 
+function splitScopes(scopes?: string): string[] {
+    const trimmed = String(scopes || '').trim();
+    if (!trimmed) return [];
+    return trimmed.split(/[\s,]+/);
+}
+
 // The exact OAuth scope "repo" — public_repo / repo:status do not grant
 // repository checkout or push on cloud coding instances.
 export function scopesHaveRepo(scopes?: string): boolean {
-    return String(scopes || '').split(/[\s,]+/).some((part) => part === 'repo');
+    return splitScopes(scopes).some((part) => part === 'repo');
+}
+
+// The exact OAuth scope "workflow" — required to push or edit
+// .github/workflows/*.yml files.
+export function scopesHaveWorkflow(scopes?: string): boolean {
+    return splitScopes(scopes).some((part) => part === 'workflow');
+}
+
+// The exact OAuth scope "admin:org" — required to manage organization-level
+// Actions variables/secrets, teams and org settings.
+export function scopesHaveAdminOrg(scopes?: string): boolean {
+    return splitScopes(scopes).some((part) => part === 'admin:org');
+}
+
+// GitLab "api" scope — required for MRs, issues, pipelines, CI/CD
+// variables/secrets, webhooks and project creation/settings. An empty scope
+// string means the token could not introspect itself (unknown), so stay
+// optimistic and do not falsely warn.
+export function gitLabScopesHaveApi(scopes?: string): boolean {
+    const parts = splitScopes(scopes);
+    if (parts.length === 0) return true;
+    return parts.some((part) => part === 'api');
 }
 
 // The signed-in account can lack repository permission for three different

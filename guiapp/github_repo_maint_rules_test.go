@@ -20,7 +20,7 @@ import (
 )
 
 func TestGitHubRepoMaintRuleLifecycle(t *testing.T) {
-	if oauth.GitHubAccountScopes != "read:user repo" {
+	if oauth.GitHubAccountScopes != "read:user user:email repo workflow admin:org admin:repo_hook delete_repo" {
 		t.Fatalf("oauth scope = %q", oauth.GitHubAccountScopes)
 	}
 	for _, raw := range []string{

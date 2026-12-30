@@ -11,11 +11,17 @@ import (
 
 func TestAuthorizeScopesAndLinkStayOnTheForge(t *testing.T) {
 	scopes, err := AuthorizeScopes(GitHub, "")
-	if err != nil || !strings.Contains(scopes, "workflow") || !strings.Contains(scopes, "read:org") {
+	if err != nil || !strings.Contains(scopes, "workflow") || !strings.Contains(scopes, "admin:org") || !strings.Contains(scopes, "admin:repo_hook") {
 		t.Fatalf("default scopes: %s %v", scopes, err)
 	}
-	if _, err := AuthorizeScopes(GitHub, "repo admin:org"); err == nil {
-		t.Fatal("admin scope was accepted")
+	if _, err := AuthorizeScopes(GitHub, "repo site_admin"); err == nil {
+		t.Fatal("unsupported scope was accepted")
+	}
+	if got, err := AuthorizeScopes(GitHub, "repo public_repo read:org write:org admin:org"); err != nil || got != "repo admin:org" {
+		t.Fatalf("subsumed github scopes = %q, %v; want %q", got, err, "repo admin:org")
+	}
+	if got, err := AuthorizeScopes(GitLab, "read_user api read_api write_repository"); err != nil || got != "read_user api write_repository" {
+		t.Fatalf("subsumed gitlab scopes = %q, %v; want %q", got, err, "read_user api write_repository")
 	}
 	link, err := AuthorizeLink(GitHub, "", "ABCD-EFGH")
 	if err != nil || link != "https://github.com/login/device?user_code=ABCD-EFGH" {

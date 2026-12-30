@@ -20,7 +20,7 @@ import (
 )
 
 func TestGitHubRepoMaintIntake(t *testing.T) {
-	if oauth.GitHubAccountScopes != "read:user repo" {
+	if oauth.GitHubAccountScopes != "read:user user:email repo workflow admin:org admin:repo_hook delete_repo" {
 		t.Fatalf("scope = %q", oauth.GitHubAccountScopes)
 	}
 	var mu sync.Mutex
