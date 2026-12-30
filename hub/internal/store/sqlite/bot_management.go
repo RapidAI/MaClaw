@@ -194,6 +194,91 @@ func (r *botManagementRepo) Load(ctx context.Context, tenantID string) (*store.B
 	}, true, nil
 }
 
+// LoadSrvVersion performs a single primary-key lookup of bot_management_meta's
+// monotonic version so callers can validate cached srv connections without
+// reading extra_json or decrypting secrets.
+func (r *botManagementRepo) LoadSrvVersion(ctx context.Context, tenantID string) (int64, bool, error) {
+	if r == nil || r.readDB == nil {
+		return 0, false, errors.New("bot management repository is not available")
+	}
+	tenantID = normalizeTenantID(tenantID)
+	var ver int64
+	err := r.readDB.QueryRowContext(ctx, `SELECT version FROM bot_management_meta WHERE tenant_id = ?`, tenantID).Scan(&ver)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	return ver, true, nil
+}
+
+// LoadSrvState loads only the tenant's maclawsrv connection metadata and the
+// srv-related secrets (admin_secret, node_link_secret, srv_link_secret),
+// avoiding reads/decrypts of bots, grants, desktop_state, and unrelated secrets.
+func (r *botManagementRepo) LoadSrvState(ctx context.Context, tenantID string) (*store.BotManagementSrvState, bool, error) {
+	if r == nil || r.readDB == nil {
+		return nil, false, errors.New("bot management repository is not available")
+	}
+	tenantID = normalizeTenantID(tenantID)
+	tx, err := r.readDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var out store.BotManagementSrvState
+	err = tx.QueryRowContext(ctx, `
+		SELECT version, base_url, extra_json
+		FROM bot_management_meta
+		WHERE tenant_id = ?`, tenantID).Scan(
+		&out.Version,
+		&out.BaseURL,
+		&out.ExtraJSON,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+
+	rows, err := tx.QueryContext(ctx, `
+		SELECT secret_kind, secret_key, ciphertext
+		FROM bot_management_secrets
+		WHERE tenant_id = ?
+		  AND secret_kind IN (?, ?, ?)
+		ORDER BY secret_kind ASC, secret_key ASC`,
+		tenantID,
+		store.BotSecretKindAdminSecret,
+		store.BotSecretKindNodeLinkSecret,
+		store.BotSecretKindSrvLinkSecret,
+	)
+	if err != nil {
+		return nil, false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var kind, key, ct string
+		if err := rows.Scan(&kind, &key, &ct); err != nil {
+			return nil, false, err
+		}
+		plain, err := decryptBotSecret(tenantID, kind, key, ct)
+		if err != nil {
+			return nil, false, err
+		}
+		out.Secrets = append(out.Secrets, store.BotManagementSecretRow{
+			SecretKind: kind,
+			SecretKey:  key,
+			Plaintext:  plain,
+		})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, err
+	}
+	return &out, true, nil
+}
+
 func queryBotManagementBots(ctx context.Context, q interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 }, tenantID string) ([]store.BotManagementBotRow, error) {

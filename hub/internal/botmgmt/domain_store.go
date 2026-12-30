@@ -17,13 +17,105 @@ import (
 // bot_management state between load and save.
 var ErrVersionConflict = store.ErrBotManagementVersionConflict
 
+// SrvConnectionDoc is the subset of a tenant's bot_management state that
+// cloudagent needs to dial maclawsrv (public connection, registered srv links,
+// edge node links, and per-owner cloud node pins).
+type SrvConnectionDoc struct {
+	Version        int64             `json:"-"`
+	BaseURL        string            `json:"base_url"`
+	AdminSecret    string            `json:"admin_secret"`
+	DialNode       string            `json:"dial_node"`
+	OwnerCloudNode map[string]string `json:"owner_cloud_node"`
+	NodeLinks      []SrvNodeLink     `json:"node_links"`
+	SrvLinks       []SrvDirectLink   `json:"srv_links"`
+}
+
+// SrvNodeLink is one edge-node maclawsrv connection record.
+type SrvNodeLink struct {
+	NodeID      string `json:"node_id"`
+	BaseURL     string `json:"base_url"`
+	AdminSecret string `json:"admin_secret"`
+}
+
+// SrvDirectLink is one admin-registered direct maclawsrv connection record.
+type SrvDirectLink struct {
+	ID          string `json:"id"`
+	BaseURL     string `json:"base_url"`
+	AdminSecret string `json:"admin_secret"`
+}
+
+// LoadSrvConnectionDoc loads a tenant's maclawsrv connection fields from the
+// domain-split bot_management repository. Returns (nil, false, nil) when the
+// tenant has no row in bot_management_meta yet.
+func LoadSrvConnectionDoc(ctx context.Context, repo store.BotManagementRepository, tenantID string) (*SrvConnectionDoc, bool, error) {
+	if repo == nil {
+		return nil, false, nil
+	}
+	if loader, ok := repo.(store.BotManagementSrvLoader); ok {
+		st, found, err := loader.LoadSrvState(ctx, tenantID)
+		if err != nil || !found || st == nil {
+			return nil, found, err
+		}
+		doc, err := decodeSrvConnectionDoc(st.Version, st.BaseURL, st.ExtraJSON, st.Secrets)
+		if err != nil {
+			return nil, false, err
+		}
+		return doc, true, nil
+	}
+	st, found, err := repo.Load(ctx, tenantID)
+	if err != nil || !found || st == nil {
+		return nil, found, err
+	}
+	doc, err := decodeSrvConnectionDoc(st.Version, st.Meta.BaseURL, st.Meta.ExtraJSON, st.Secrets)
+	if err != nil {
+		return nil, false, err
+	}
+	return doc, true, nil
+}
+
+func decodeSrvConnectionDoc(version int64, baseURL, extraJSON string, secrets []store.BotManagementSecretRow) (*SrvConnectionDoc, error) {
+	doc := &SrvConnectionDoc{}
+	if trimmed := strings.TrimSpace(extraJSON); trimmed != "" && trimmed != "{}" {
+		if err := json.Unmarshal([]byte(trimmed), doc); err != nil {
+			return nil, fmt.Errorf("%w: extra_json: %v", ErrSettingsCorrupt, err)
+		}
+	}
+	doc.Version = version
+	doc.BaseURL = baseURL
+	doc.AdminSecret = ""
+	nodeSecByID := map[string]string{}
+	srvSecByID := map[string]string{}
+	for _, sec := range secrets {
+		switch sec.SecretKind {
+		case secretKindAdminSecret:
+			doc.AdminSecret = sec.Plaintext
+		case secretKindNodeLinkSecret:
+			var payload struct {
+				AdminSecret string `json:"admin_secret"`
+			}
+			if err := json.Unmarshal([]byte(sec.Plaintext), &payload); err == nil {
+				nodeSecByID[sec.SecretKey] = payload.AdminSecret
+			}
+		case secretKindSrvLinkSecret:
+			srvSecByID[sec.SecretKey] = sec.Plaintext
+		}
+	}
+	for i := range doc.NodeLinks {
+		doc.NodeLinks[i].AdminSecret = nodeSecByID[doc.NodeLinks[i].NodeID]
+	}
+	for i := range doc.SrvLinks {
+		doc.SrvLinks[i].AdminSecret = srvSecByID[doc.SrvLinks[i].ID]
+	}
+	return doc, nil
+}
+
 const (
 	secretKindAccessToken      = "access_token"
-	secretKindAdminSecret      = "admin_secret"
+	secretKindAdminSecret      = store.BotSecretKindAdminSecret
 	secretKindConnection       = "connection"
 	secretKindPrincipal        = "principal"
-	secretKindNodeLinkSecret   = "node_link_secret"
-	secretKindSrvLinkSecret    = "srv_link_secret"
+	secretKindNodeLinkSecret   = store.BotSecretKindNodeLinkSecret
+	secretKindSrvLinkSecret    = store.BotSecretKindSrvLinkSecret
 	secretKindHubIdentityToken = "hub_identity_token"
 	secretKindLLMProviderKey   = "llm_provider_key"
 	secretKindLLMProviderAuth  = "llm_provider_auth"

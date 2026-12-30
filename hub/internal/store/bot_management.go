@@ -84,6 +84,14 @@ type BotManagementSecretRow struct {
 	Plaintext  string
 }
 
+// Secret kind constants shared between botmgmt and the SQLite repository so
+// narrow secret queries cannot drift from the writer.
+const (
+	BotSecretKindAdminSecret    = "admin_secret"
+	BotSecretKindNodeLinkSecret = "node_link_secret"
+	BotSecretKindSrvLinkSecret  = "srv_link_secret"
+)
+
 // BotManagementState is the full domain-split representation of a tenant's
 // bot_management state.
 type BotManagementState struct {
@@ -112,4 +120,22 @@ type BotManagementRepository interface {
 // the domain-split tables without breaking existing constructor signatures.
 type BotManagementRepositoryProvider interface {
 	BotManagementRepository() BotManagementRepository
+}
+
+// BotManagementSrvState is the minimal subset of a tenant's bot_management
+// domain state needed to resolve maclawsrv connections (meta + srv secrets
+// only, omitting bots, grants, desktop_state, and unrelated secrets).
+type BotManagementSrvState struct {
+	Version   int64
+	BaseURL   string
+	ExtraJSON string
+	Secrets   []BotManagementSecretRow
+}
+
+// BotManagementSrvLoader is an optional fast-path interface implemented by
+// BotManagementRepository backends to avoid loading bots, grants,
+// desktop_state, and unrelated secrets on every cloud-agent call.
+type BotManagementSrvLoader interface {
+	LoadSrvVersion(ctx context.Context, tenantID string) (version int64, found bool, err error)
+	LoadSrvState(ctx context.Context, tenantID string) (*BotManagementSrvState, bool, error)
 }

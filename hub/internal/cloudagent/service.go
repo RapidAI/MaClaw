@@ -69,7 +69,17 @@ type Service struct {
 	// can reach it. Nil or a nil client keeps node conns offline.
 	NodeHTTP func(nodeID string) *http.Client
 
-	startOnce sync.Once
+	startOnce  sync.Once
+	srvCacheMu sync.RWMutex
+	srvCache   map[string]cachedSrvRecord
+}
+
+const srvRecordCacheTTL = 5 * time.Second
+
+type cachedSrvRecord struct {
+	version  int64
+	rec      srvRecord
+	cachedAt time.Time
 }
 
 // New opens the cloud-agent tables. A nil database disables the feature.
@@ -1200,37 +1210,25 @@ func (r srvRecord) linkConn(pin string) (srvConn, error) {
 	return r.nodeConn(pin)
 }
 
-func (s *Service) srvRecord(ctx context.Context, tenantID string) (srvRecord, error) {
+func (r srvRecord) hasSecret() bool {
+	if strings.TrimSpace(r.adminSecret) != "" {
+		return true
+	}
+	for _, conn := range r.nodeLinks {
+		if strings.TrimSpace(conn.AdminSecret) != "" {
+			return true
+		}
+	}
+	for _, conn := range r.srvLinks {
+		if strings.TrimSpace(conn.AdminSecret) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func buildSrvRecord(doc botmgmt.SrvConnectionDoc) (srvRecord, error) {
 	rec := srvRecord{ownerCloudNode: map[string]string{}, nodeLinks: map[string]srvConn{}, srvLinks: map[string]srvConn{}}
-	if s == nil || s.settings == nil {
-		return rec, failOfflineDetail("settings store unavailable")
-	}
-	raw, err := s.settings.Get(ctx, SrvSettingsKey(tenantID))
-	if err != nil {
-		return rec, failOfflineDetail("srv settings read: " + err.Error())
-	}
-	if strings.TrimSpace(raw) == "" {
-		return rec, failOfflineDetail("no maclawsrv connection is configured for tenant " + tenantID)
-	}
-	var doc struct {
-		BaseURL        string            `json:"base_url"`
-		AdminSecret    string            `json:"admin_secret"`
-		DialNode       string            `json:"dial_node"`
-		OwnerCloudNode map[string]string `json:"owner_cloud_node"`
-		NodeLinks      []struct {
-			NodeID      string `json:"node_id"`
-			BaseURL     string `json:"base_url"`
-			AdminSecret string `json:"admin_secret"`
-		} `json:"node_links"`
-		SrvLinks []struct {
-			ID          string `json:"id"`
-			BaseURL     string `json:"base_url"`
-			AdminSecret string `json:"admin_secret"`
-		} `json:"srv_links"`
-	}
-	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
-		return rec, failOfflineDetail("maclawsrv record is not valid JSON")
-	}
 	if strings.TrimSpace(doc.DialNode) != "" {
 		return rec, failOfflineDetail("maclawsrv record delegates to dial_node")
 	}
@@ -1261,6 +1259,87 @@ func (s *Service) srvRecord(ctx context.Context, tenantID string) (srvRecord, er
 		}
 	}
 	return rec, nil
+}
+
+func (s *Service) srvRecord(ctx context.Context, tenantID string) (srvRecord, error) {
+	rec := srvRecord{ownerCloudNode: map[string]string{}, nodeLinks: map[string]srvConn{}, srvLinks: map[string]srvConn{}}
+	if s == nil || s.settings == nil {
+		return rec, failOfflineDetail("settings store unavailable")
+	}
+	normTenant := store.NormalizeTenantID(tenantID)
+	var doc botmgmt.SrvConnectionDoc
+	loadedFromDomain := false
+	cacheable := false
+	if provider, ok := s.settings.(store.BotManagementRepositoryProvider); ok {
+		if repo := provider.BotManagementRepository(); repo != nil {
+			if loader, ok := repo.(store.BotManagementSrvLoader); ok {
+				ver, found, err := loader.LoadSrvVersion(ctx, normTenant)
+				if err != nil {
+					return rec, failOfflineDetail("srv domain version read: " + err.Error())
+				}
+				if found {
+					now := s.now()
+					s.srvCacheMu.RLock()
+					entry, ok := s.srvCache[normTenant]
+					s.srvCacheMu.RUnlock()
+					if ok && entry.version == ver {
+						if age := now.Sub(entry.cachedAt); age >= 0 && age < srvRecordCacheTTL {
+							return entry.rec, nil
+						}
+					}
+					domainDoc, foundDoc, err := botmgmt.LoadSrvConnectionDoc(ctx, repo, normTenant)
+					if err != nil {
+						return rec, failOfflineDetail("srv domain settings read: " + err.Error())
+					}
+					if foundDoc && domainDoc != nil {
+						doc = *domainDoc
+						loadedFromDomain = true
+						cacheable = true
+					}
+				}
+			} else {
+				domainDoc, found, err := botmgmt.LoadSrvConnectionDoc(ctx, repo, normTenant)
+				if err != nil {
+					return rec, failOfflineDetail("srv domain settings read: " + err.Error())
+				}
+				if found && domainDoc != nil {
+					doc = *domainDoc
+					loadedFromDomain = true
+				}
+			}
+		}
+	}
+	if !loadedFromDomain {
+		raw, err := s.settings.Get(ctx, SrvSettingsKey(tenantID))
+		if err != nil {
+			return rec, failOfflineDetail("srv settings read: " + err.Error())
+		}
+		if strings.TrimSpace(raw) == "" {
+			return rec, failOfflineDetail("no maclawsrv connection is configured for tenant " + tenantID)
+		}
+		if err := json.Unmarshal([]byte(raw), &doc); err != nil {
+			return rec, failOfflineDetail("maclawsrv record is not valid JSON")
+		}
+	}
+	built, err := buildSrvRecord(doc)
+	if err != nil {
+		return rec, err
+	}
+	if cacheable && doc.Version > 0 && built.hasSecret() {
+		s.srvCacheMu.Lock()
+		if s.srvCache == nil {
+			s.srvCache = map[string]cachedSrvRecord{}
+		}
+		if existing, ok := s.srvCache[normTenant]; !ok || doc.Version >= existing.version {
+			s.srvCache[normTenant] = cachedSrvRecord{
+				version:  doc.Version,
+				rec:      built,
+				cachedAt: s.now(),
+			}
+		}
+		s.srvCacheMu.Unlock()
+	}
+	return built, nil
 }
 
 // srvConn resolves which maclawsrv a new instance provisions on. The chain
