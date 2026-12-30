@@ -3140,7 +3140,7 @@ export const UtilitiesPage = ({
                                                 <div className="utilities-deploy-record__retry-grid">
                                                     <label className="utilities-deploy-field utilities-deploy-field--full">
                                                         <span>{tailText(lang ?? '', 'SSH password', 'SSH 密码')}</span>
-                                                        <input className="utilities-input" type="password" value={botUpgradePassword} autoComplete="off" autoFocus onChange={(event) => { setBotUpgradePassword(event.target.value); if (botUpgradeError) setBotUpgradeError(''); }} required />
+                                                        <input className="utilities-input" type="password" value={botUpgradePassword} autoComplete="off" autoFocus onChange={(event) => { setBotUpgradePassword(event.target.value); if (botUpgradeError) setBotUpgradeError(''); }} onKeyDown={(event) => { if (event.key === 'Escape' && !botBusy) { setBotUpgradeOpenId(''); setBotUpgradePassword(''); setBotUpgradeError(''); } }} required />
                                                     </label>
                                                 </div>
                                                 <div className="utilities-deploy-record__retry-actions">
@@ -3175,6 +3175,7 @@ export const UtilitiesPage = ({
                                                 <button
                                                     type="button"
                                                     className="utilities-btn utilities-btn--quiet-danger utilities-deploy-record__remove"
+                                                    disabled={botBusy}
                                                     onClick={() => {
                                                         if (botUpgradeOpenId === row.id) {
                                                             setBotUpgradeOpenId('');

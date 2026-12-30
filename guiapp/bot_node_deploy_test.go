@@ -1,6 +1,7 @@
 package guiapp
 
 import (
+	"errors"
 	"strings"
 	"testing"
 )
@@ -367,6 +368,32 @@ func TestBotNodeUpgradeValidationAndOrphanHandling(t *testing.T) {
 	}
 	if err := botNodeUpgradeVerifyNodeID("node-1", "node-2"); err == nil || !strings.Contains(err.Error(), "节点 ID") {
 		t.Fatalf("expected node id drift error, got %v", err)
+	}
+	if err := botNodeUpgradeVerdictError("OK"); err != nil {
+		t.Fatalf("OK verdict rejected: %v", err)
+	}
+	for _, okVerdict := range []string{"ok", "OK.", "OK。", "OK，已完成", "OK: updated"} {
+		if err := botNodeUpgradeVerdictError(okVerdict); err != nil {
+			t.Fatalf("valid OK verdict %q rejected: %v", okVerdict, err)
+		}
+	}
+	if err := botNodeUpgradeVerdictError("OKAY_NOT_OK"); err == nil {
+		t.Fatal("non-delimiter OK prefix should fail")
+	}
+	if err := botNodeUpgradeVerdictError(""); err == nil || !strings.Contains(err.Error(), "BOTNODE_UPGRADE: OK") {
+		t.Fatalf("empty verdict should fail, got %v", err)
+	}
+	if err := botNodeUpgradeVerdictError("FAILED build error"); err == nil || !strings.Contains(err.Error(), "FAILED build error") {
+		t.Fatalf("failed verdict should fail, got %v", err)
+	}
+	if err := botNodeUpgradeVerdictError("正在重试但已超时"); err == nil || !strings.Contains(err.Error(), "更新未完成") {
+		t.Fatalf("non-OK error verdict should fail, got %v", err)
+	}
+	if got := botNodeUpgradeProbeError(errors.New("Bot 节点正在安装，SSH 暂不可用")).Error(); !strings.Contains(got, "正在重启验证") {
+		t.Fatalf("unexpected upgrade probe error: %s", got)
+	}
+	if got := botNodeUpgradeProbeError(errors.New("注册失败: 节点连的不是指定的 Hub")).Error(); !strings.Contains(got, "更新后验证失败:") {
+		t.Fatalf("unexpected upgrade probe error: %s", got)
 	}
 	if !botNodeHostBusy([]BotNodeRecord{{ID: "bn_a", Host: "10.0.0.1", Port: 0, Status: botNodeStatusUpgrading}}, "bn_b", "10.0.0.1", 22) {
 		t.Fatal("default port 0 and explicit port 22 on same host should collide")

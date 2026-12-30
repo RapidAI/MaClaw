@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/RapidAI/CodeClaw/corelib"
@@ -633,9 +634,7 @@ func (a *App) UpgradeBotNode(req BotNodeUpgradeRequest) (*BotNodeRecord, error) 
 		}
 		records[i].Status = botNodeStatusUpgrading
 		records[i].Message = "agent 正在更新节点软件"
-		if strings.TrimSpace(records[i].HubURL) == "" {
-			records[i].HubURL = docHub
-		}
+		records[i].HubURL = docHub
 		if records[i].HostKey == "" && hostKey != "" {
 			records[i].HostKey = hostKey
 		}
@@ -677,22 +676,20 @@ func (a *App) insertBotNode(rec BotNodeRecord) error {
 		return err
 	}
 	records, repaired := settleBotNodeJobs(records)
-	for _, old := range records {
-		if old.ID != rec.ID && old.Host == rec.Host && old.Port == rec.Port && botNodeBusy(old.Status) {
-			if repaired {
-				if err := a.saveBotNodes(records); err != nil {
-					botNodeMu.Unlock()
-					releaseBotNodeJob(rec.ID)
-					return err
-				}
+	if botNodeHostBusy(records, rec.ID, rec.Host, rec.Port) {
+		if repaired {
+			if err := a.saveBotNodes(records); err != nil {
+				botNodeMu.Unlock()
+				releaseBotNodeJob(rec.ID)
+				return err
 			}
-			botNodeMu.Unlock()
-			releaseBotNodeJob(rec.ID)
-			if repaired {
-				a.emitEvent(botNodeEvent, "")
-			}
-			return fmt.Errorf("这台机器正在安装 Bot 节点")
 		}
+		botNodeMu.Unlock()
+		releaseBotNodeJob(rec.ID)
+		if repaired {
+			a.emitEvent(botNodeEvent, "")
+		}
+		return fmt.Errorf("这台机器正在安装 Bot 节点")
 	}
 	records = append(records, rec)
 	err = a.saveBotNodes(records)
@@ -967,12 +964,12 @@ func (a *App) runBotNodeUpgrade(rec BotNodeRecord, password string, privilege de
 			if !agentDone {
 				return fmt.Errorf("Bot 节点正在更新")
 			}
-			if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(verdict)), "FAILED") {
-				return errors.New(strings.TrimSpace(verdict))
+			if err := botNodeUpgradeVerdictError(verdict); err != nil {
+				return err
 			}
 			id, err := a.probeBotNode(rec, password, privilege, true)
 			if err != nil {
-				return err
+				return botNodeUpgradeProbeError(err)
 			}
 			if err := botNodeUpgradeVerifyNodeID(rec.NodeID, id); err != nil {
 				return err
@@ -981,7 +978,7 @@ func (a *App) runBotNodeUpgrade(rec BotNodeRecord, password string, privilege de
 			return nil
 		},
 		Fatal: func(err error) bool {
-			return err != nil && !strings.Contains(err.Error(), "正在")
+			return err != nil && (errors.Is(err, errBotNodeUpgradeFatal) || !strings.Contains(err.Error(), "正在"))
 		},
 	})
 	if err != nil {
@@ -1010,11 +1007,51 @@ func botNodeUpgradeDisplay(user, host string) string {
 	return fmt.Sprintf("〔Bot 节点〕更新 %s@%s 上的节点软件", user, host)
 }
 
+var errBotNodeUpgradeFatal = errors.New("botnode upgrade failed")
+
+type botNodeUpgradeFatalError struct {
+	msg string
+}
+
+func (e botNodeUpgradeFatalError) Error() string { return e.msg }
+func (e botNodeUpgradeFatalError) Unwrap() error { return errBotNodeUpgradeFatal }
+
+func botNodeUpgradeVerdictError(verdict string) error {
+	trimmed := strings.TrimSpace(verdict)
+	upper := strings.ToUpper(trimmed)
+	if upper == "OK" {
+		return nil
+	}
+	if strings.HasPrefix(upper, "OK") {
+		next, _ := utf8.DecodeRuneInString(trimmed[2:])
+		if !unicode.IsLetter(next) && !unicode.IsDigit(next) && next != '_' {
+			return nil
+		}
+	}
+	if trimmed == "" {
+		return botNodeUpgradeFatalError{msg: "更新未完成: agent 未返回 BOTNODE_UPGRADE: OK 结论，请查看任务日志"}
+	}
+	if strings.HasPrefix(upper, "FAILED") {
+		return botNodeUpgradeFatalError{msg: trimmed}
+	}
+	return botNodeUpgradeFatalError{msg: "更新未完成: " + trimmed}
+}
+
+func botNodeUpgradeProbeError(err error) error {
+	if err == nil {
+		return nil
+	}
+	msg := err.Error()
+	msg = strings.Replace(msg, "Bot 节点正在安装", "Bot 节点正在重启验证", 1)
+	msg = strings.Replace(msg, "注册失败:", "更新后验证失败:", 1)
+	return errors.New(msg)
+}
+
 func botNodeUpgradeVerifyNodeID(expected, got string) error {
 	expected = strings.TrimSpace(expected)
 	got = strings.TrimSpace(got)
 	if expected != "" && got != "" && expected != got {
-		return fmt.Errorf("更新失败: 节点 ID 从 %s 变成了 %s，请检查 /var/lib/maclaw/botnode.json", expected, got)
+		return botNodeUpgradeFatalError{msg: fmt.Sprintf("更新失败: 节点 ID 从 %s 变成了 %s，请检查 /var/lib/maclaw/botnode.json", expected, got)}
 	}
 	return nil
 }
