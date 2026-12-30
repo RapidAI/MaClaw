@@ -610,7 +610,8 @@ motif：版式（根据主题气质多样化选择，不要总选 report），�
 cover_dark：封面主区域是否用深色底
 colors：6 位十六进制，不要带 #。必须包含 paper、ink、navy、navy2、accent、gold、white、mute、slate、card、on_dark、on_dark_mute
 配色审美要求：
-- 优先采用自然、有呼吸感的人文/纸媒/建筑/植物色系（如暖砂、陶土、苔藓绿、雾蓝、松烟、琥珀、靛青、葡萄灰、杏白、焦糖），避免刺眼的纯黑 #000000、生硬冷白 #FFFFFF 或廉价霓虹色。
+- 坚持少色克制的人类设计原则：60% 以上是干净的纸面底色与留白，文字采用中性色系，整套通常只用 1 个主色 + 1 个克制的点缀色；严禁彩虹配色、高饱和多色撞击、廉价霓虹色或紫蓝荧光渐变。
+- 优先采用自然、有呼吸感的人文/纸媒/建筑/植物色系（如暖砂、陶土、苔藓绿、雾蓝、松烟、琥珀、靛青、葡萄灰、杏白、焦糖），避免刺眼的纯黑 #000000 或生硬冷白 #FFFFFF。
 - paper 可使用柔和微暖/微冷的纸面底色（如 F8F6F1、F4F7F6、FAF7F4）；card 略亮于 paper 形成轻盈层次；ink/slate/mute 对比度充足且带色温倾向；on_dark 是深色区域上的柔和浅色字。`
 
 func (a *App) completePPTStyleJSON(request string) (string, error) {

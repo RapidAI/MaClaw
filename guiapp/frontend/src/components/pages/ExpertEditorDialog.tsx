@@ -640,7 +640,7 @@ export const ExpertEditorDialog = ({ lang, expert, optimizeDraft, onClose, onSav
         setIcon(tpl.icon);
         setDescription(tailText(lang ?? "", tpl.descEn, tpl.descZh));
         setIdea(tailText(lang ?? "", tpl.ideaEn, tpl.ideaZh));
-        // Prompt left empty so AI generate (or user) can fill a full system prompt.
+        setSystemPrompt(tailText(lang ?? "", tpl.promptEn, tpl.promptZh));
         void applyTier(tpl.tier, { openAdvanced: tpl.tier === 'custom' });
     };
 
