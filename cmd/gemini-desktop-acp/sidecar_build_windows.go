@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -37,6 +38,15 @@ func sidecarCacheDir() (string, error) {
 	return dir, os.MkdirAll(dir, 0o755)
 }
 
+// sidecarBuildMu serialises compilation inside this process so concurrent
+// first-use callers share one csc run instead of racing on the output file.
+var sidecarBuildMu sync.Mutex
+
+func sidecarExeReady(exe string) bool {
+	st, err := os.Stat(exe)
+	return err == nil && !st.IsDir() && st.Size() > 0
+}
+
 // sidecarExePath returns the compiled UIA sidecar, compiling it on first use
 // with the .NET Framework C# compiler that ships with Windows.
 func sidecarExePath() (string, error) {
@@ -46,13 +56,24 @@ func sidecarExePath() (string, error) {
 	}
 	hash := sidecarSourceHash()
 	exe := filepath.Join(dir, "gemini-desktop-acp-sidecar-"+hash+".exe")
-	if st, err := os.Stat(exe); err == nil && !st.IsDir() && st.Size() > 0 {
+	if sidecarExeReady(exe) {
 		return exe, nil
 	}
-	src := filepath.Join(dir, "gemini-desktop-acp-sidecar-"+hash+".cs")
+	// First run can race across goroutines and processes: serialise inside this
+	// process (re-checking once inside the lock), and compile from a
+	// per-process source file so another process's write can never truncate the
+	// source while csc is reading it. compileSidecar handles the cross-process
+	// rename race by accepting an already-installed exe.
+	sidecarBuildMu.Lock()
+	defer sidecarBuildMu.Unlock()
+	if sidecarExeReady(exe) {
+		return exe, nil
+	}
+	src := fmt.Sprintf("%s.%d.cs", filepath.Join(dir, "gemini-desktop-acp-sidecar-"+hash), os.Getpid())
 	if err := os.WriteFile(src, []byte(sidecarSource), 0o644); err != nil {
 		return "", fmt.Errorf("写入 sidecar 源码失败: %w", err)
 	}
+	defer os.Remove(src)
 	if err := compileSidecar(src, exe); err != nil {
 		return "", err
 	}

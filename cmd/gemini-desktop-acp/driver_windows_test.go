@@ -4,8 +4,10 @@ package main
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 // TestSidecarRoundTripsUTF8Text pins the sidecar pipe encoding: the Go driver
@@ -36,6 +38,20 @@ func TestSidecarRoundTripsUTF8Text(t *testing.T) {
 // TestSidecarRetriesReadOnlyOpAfterProcessDies pins the crash-recovery path:
 // when the sidecar process dies between calls, a read-only op (echo here) must
 // transparently start a fresh sidecar and answer instead of failing the turn.
+func TestClipTextKeepsValidUTF8(t *testing.T) {
+	s := strings.Repeat("中文", 200) // 1200 bytes, 400 runes
+	got := clipText(s, 301)
+	if !utf8.ValidString(got) {
+		t.Fatalf("clipText produced invalid UTF-8: %q", got)
+	}
+	if !strings.HasSuffix(got, "…") || len(got) > 301+len("…") {
+		t.Fatalf("clipText len=%d value=%q", len(got), got)
+	}
+	if short := clipText("  abc  ", 10); short != "abc" {
+		t.Fatalf("short clip=%q, want abc", short)
+	}
+}
+
 func TestSidecarRetriesReadOnlyOpAfterProcessDies(t *testing.T) {
 	if findCscExe() == "" || len(findSidecarRefAssemblies()) < 3 {
 		t.Skip("csc.exe or UIAutomation assemblies unavailable")

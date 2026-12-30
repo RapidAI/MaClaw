@@ -325,6 +325,141 @@ func TestTaskListOrderFilterLimitAndRetention(t *testing.T) {
 	}
 }
 
+func TestDesktopNewChatSuccessAndBusyRefusal(t *testing.T) {
+	fake := newFakeDriver()
+	tm := newTaskManager(testConfig(), fake, nil, 8, 8)
+	defer tm.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	if err := tm.DesktopNewChat(ctx); err != nil {
+		t.Fatalf("DesktopNewChat: %v", err)
+	}
+	if fake.newChatCount() != 1 || !fake.snapshot().NewChatPage {
+		t.Fatalf("newChats=%d state=%+v", fake.newChatCount(), fake.snapshot())
+	}
+
+	// A generating window refuses without clicking new chat.
+	fake.mu.Lock()
+	fake.idleBusy = true
+	fake.mu.Unlock()
+	err := tm.DesktopNewChat(ctx)
+	if err == nil || !strings.Contains(err.Error(), "忙于生成") {
+		t.Fatalf("err=%v, want busy refusal", err)
+	}
+	if fake.newChatCount() != 1 {
+		t.Fatalf("must not click new chat while busy: newChats=%d", fake.newChatCount())
+	}
+	fake.mu.Lock()
+	fake.idleBusy = false
+	fake.mu.Unlock()
+
+	// An active local task refuses immediately rather than wiping its chat.
+	dir := t.TempDir()
+	fake.choosePicked = true
+	fake.alwaysBusy = true
+	snap, err := tm.Submit(TaskRequest{Prompt: "长任务", Folder: dir})
+	if err != nil {
+		t.Fatalf("submit: %v", err)
+	}
+	waitForCondition(t, 5*time.Second, "task running", func() bool {
+		s, ok := tm.Get(snap.TaskID)
+		return ok && s.Status == taskStatusRunning && fake.hasCall("send")
+	})
+	before := fake.newChatCount()
+	if err := tm.DesktopNewChat(ctx); err == nil || !strings.Contains(err.Error(), "任务正在执行") {
+		t.Fatalf("err=%v, want active-task refusal", err)
+	}
+	if got := fake.newChatCount(); got != before {
+		t.Fatalf("must not click new chat while a task runs: newChats=%d, want %d", got, before)
+	}
+}
+
+func TestDesktopNewChatRestoreRefusalAndErrors(t *testing.T) {
+	fake := newFakeDriver()
+	tm := newTaskManager(testConfig(), fake, nil, 8, 8)
+	defer tm.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// A minimized window is restored for the click and minimized again after.
+	fake.mu.Lock()
+	fake.st.Iconic = true
+	fake.st.NewChatPage = false
+	fake.mu.Unlock()
+	if err := tm.DesktopNewChat(ctx); err != nil {
+		t.Fatalf("DesktopNewChat from minimized: %v", err)
+	}
+	fake.mu.Lock()
+	restores, minimizes, iconic := fake.restores, fake.minimizes, fake.st.Iconic
+	fake.mu.Unlock()
+	if restores != 1 || minimizes != 1 || !iconic {
+		t.Fatalf("restores=%d minimizes=%d iconic=%v, want 1/1/true", restores, minimizes, iconic)
+	}
+	if got := fake.newChatCount(); got != 1 {
+		t.Fatalf("newChats=%d, want 1", got)
+	}
+
+	// A missing window refuses before clicking.
+	fake.mu.Lock()
+	fake.st.Found = false
+	fake.mu.Unlock()
+	if err := tm.DesktopNewChat(ctx); err == nil || !strings.Contains(err.Error(), "未找到") {
+		t.Fatalf("err=%v, want missing-window refusal", err)
+	}
+
+	fake.mu.Lock()
+	fake.st.Found = true
+	fake.newChatErr = errors.New("click boom")
+	fake.mu.Unlock()
+	if err := tm.DesktopNewChat(ctx); err == nil || !strings.Contains(err.Error(), "新建 Gemini 对话失败：click boom") {
+		t.Fatalf("err=%v, want wrapped new-chat error", err)
+	}
+	if got := fake.newChatCount(); got != 1 {
+		t.Fatalf("failed click must not count as new chat: %d", got)
+	}
+
+	fake.mu.Lock()
+	fake.newChatErr = nil
+	fake.statusErr = errors.New("status boom")
+	fake.mu.Unlock()
+	if err := tm.DesktopNewChat(ctx); err == nil || !strings.Contains(err.Error(), "status boom") {
+		t.Fatalf("err=%v, want status error surfaced", err)
+	}
+}
+
+func TestLockWaitErrorMapping(t *testing.T) {
+	tm := &TaskManager{cfg: Config{LockWait: 10 * time.Minute}}
+
+	cctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := tm.lockWaitError(cctx, context.Canceled); !errors.Is(err, errTurnCancelled) {
+		t.Fatalf("cancelled ctx err=%v, want errTurnCancelled", err)
+	}
+
+	dctx, dcancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer dcancel()
+	err := tm.lockWaitError(dctx, context.DeadlineExceeded)
+	if err == nil || !strings.Contains(err.Error(), "超时") || errors.Is(err, errTurnCancelled) || strings.Contains(err.Error(), "10m") {
+		t.Fatalf("outer deadline err=%v, want timeout without LockWait duration", err)
+	}
+
+	err = tm.lockWaitError(context.Background(), context.DeadlineExceeded)
+	if err == nil || !strings.Contains(err.Error(), "超时（10m0s）") {
+		t.Fatalf("lock-wait deadline err=%v, want LockWait duration", err)
+	}
+
+	if err := tm.lockWaitError(context.Background(), context.Canceled); !errors.Is(err, errTurnCancelled) {
+		t.Fatalf("lock canceled err=%v, want errTurnCancelled", err)
+	}
+
+	boom := errors.New("boom")
+	err = tm.lockWaitError(context.Background(), boom)
+	if err == nil || !strings.Contains(err.Error(), "等待其它进程") || !errors.Is(err, boom) {
+		t.Fatalf("generic lock err=%v, want wrapped boom", err)
+	}
+}
+
 func TestTaskPanicFailsTaskAndWorkerSurvives(t *testing.T) {
 	dir := t.TempDir()
 	fake := newFakeDriver()

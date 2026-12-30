@@ -107,6 +107,7 @@ func run(args []string) int {
 		fmt.Fprintf(stderr, "init driver: %v\n", err)
 		return 1
 	}
+	defer func() { _ = drv.Close() }()
 
 	if *doctor {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)

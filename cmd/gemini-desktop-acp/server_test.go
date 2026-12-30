@@ -185,6 +185,11 @@ func TestACPSetModelAndConfigOption(t *testing.T) {
 		t.Fatalf("bogus model should fail")
 	}
 	if _, err := tc.client.Call(ctx, "session/set_config_option", map[string]any{
+		"sessionId": sess.SessionID, "configId": "model", "value": "bogus",
+	}); err == nil {
+		t.Fatal("invalid model config option should fail")
+	}
+	if _, err := tc.client.Call(ctx, "session/set_config_option", map[string]any{
 		"sessionId": sess.SessionID, "configId": "model", "value": "helium",
 	}); err != nil {
 		t.Fatalf("session/set_config_option: %v", err)
@@ -194,6 +199,18 @@ func TestACPSetModelAndConfigOption(t *testing.T) {
 	}
 	if len(fake.models) != 2 || fake.models[1] != "helium" {
 		t.Fatalf("models=%v, want second helium", fake.models)
+	}
+	// An empty model value is ignored (keeps the session's current model).
+	if _, err := tc.client.Call(ctx, "session/set_config_option", map[string]any{
+		"sessionId": sess.SessionID, "configId": "model", "value": "",
+	}); err != nil {
+		t.Fatalf("session/set_config_option empty model: %v", err)
+	}
+	if _, err := tc.client.SessionPrompt(ctx, sess.SessionID, []acpagent.ContentBlock{{Type: "text", Text: "once more"}}); err != nil {
+		t.Fatalf("prompt after empty model value: %v", err)
+	}
+	if len(fake.models) != 3 || fake.models[2] != "helium" {
+		t.Fatalf("models=%v, want helium kept", fake.models)
 	}
 }
 
@@ -457,6 +474,56 @@ func TestACPDesktopStop(t *testing.T) {
 	}
 }
 
+func TestACPDesktopNewChat(t *testing.T) {
+	fake := newFakeDriver()
+	tc := startTestServer(t, testConfig(), fake)
+	tc.initialize(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	raw, err := tc.client.Call(ctx, "gemini/desktop_new_chat", map[string]any{})
+	if err != nil {
+		t.Fatalf("gemini/desktop_new_chat: %v", err)
+	}
+	var res struct {
+		NewChat bool `json:"newChat"`
+	}
+	if err := json.Unmarshal(raw, &res); err != nil || !res.NewChat {
+		t.Fatalf("desktop_new_chat raw=%s err=%v", raw, err)
+	}
+	if fake.newChatCount() != 1 {
+		t.Fatalf("newChats=%d, want 1", fake.newChatCount())
+	}
+}
+
+func TestACPControlPanicBecomesErrorAndServerSurvives(t *testing.T) {
+	fake := newFakeDriver()
+	fake.setPanicStatus(true)
+	tc := startTestServer(t, testConfig(), fake)
+	tc.initialize(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	if _, err := tc.client.Call(ctx, "gemini/desktop_status", map[string]any{}); err == nil || !strings.Contains(err.Error(), "内部错误") {
+		t.Fatalf("desktop_status panic err=%v, want internal error", err)
+	}
+	if _, err := tc.client.Call(ctx, "gemini/desktop_new_chat", map[string]any{}); err == nil || !strings.Contains(err.Error(), "内部错误") {
+		t.Fatalf("desktop_new_chat panic err=%v, want internal error", err)
+	}
+
+	fake.setPanicStatus(false)
+	raw, err := tc.client.Call(ctx, "gemini/desktop_new_chat", map[string]any{})
+	if err != nil {
+		t.Fatalf("server did not survive panic: %v", err)
+	}
+	var res struct {
+		NewChat bool `json:"newChat"`
+	}
+	if err := json.Unmarshal(raw, &res); err != nil || !res.NewChat {
+		t.Fatalf("new_chat after panic raw=%s err=%v", raw, err)
+	}
+}
+
 func TestACPTaskWaitDoesNotBlockOtherRequests(t *testing.T) {
 	dir := t.TempDir()
 	fake := newFakeDriver()
@@ -544,5 +611,31 @@ func TestACPServerShutdownIdempotentAndCancelsTask(t *testing.T) {
 	final, ok := tc.srv.tasks.Get(snap.TaskID)
 	if !ok || final.Status != taskStatusCancelled {
 		t.Fatalf("task after shutdown=%+v ok=%v, want cancelled", final, ok)
+	}
+}
+
+func TestACPServerShutdownCancelsTrackedRequests(t *testing.T) {
+	srv := NewServer(testConfig(), newFakeDriver(), nil)
+	reqCtx, done := srv.trackRequest(context.Background())
+	defer done()
+
+	srv.mu.Lock()
+	tracked := len(srv.reqCancels)
+	srv.mu.Unlock()
+	if tracked != 1 {
+		t.Fatalf("tracked requests=%d, want 1", tracked)
+	}
+	srv.Shutdown()
+	select {
+	case <-reqCtx.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("Shutdown did not cancel the tracked request")
+	}
+	done()
+	srv.mu.Lock()
+	remaining := len(srv.reqCancels)
+	srv.mu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("cleanup left %d tracked requests", remaining)
 	}
 }

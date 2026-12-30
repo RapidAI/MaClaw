@@ -35,6 +35,9 @@ const (
 var (
 	ErrTaskNotFound  = errors.New("任务不存在")
 	ErrTaskQueueFull = errors.New("任务队列已满，请稍后重试")
+
+	errNewChatTasksActive = errors.New("本服务有任务正在执行或排队，无法新建对话；请等待完成或先取消任务")
+	errNewChatWindowBusy  = errors.New("Gemini 桌面端正忙于生成，无法新建对话（请先停止生成或等待完成）")
 )
 
 // TaskRequest is one unit of work submitted to the Gemini desktop app. All
@@ -317,6 +320,92 @@ func (m *TaskManager) execute(t *taskEntry) {
 	} else {
 		m.log.Printf("task %s %s in %s", id, status, elapsed)
 	}
+}
+
+// refuseNewChatWhileTasksActive fails when this process has a running or queued
+// task, because clicking new chat would wipe the conversation it is using.
+func (m *TaskManager) refuseNewChatWhileTasksActive() error {
+	if stats := m.Stats(); stats.Running > 0 || stats.Queued > 0 {
+		return errNewChatTasksActive
+	}
+	return nil
+}
+
+// DesktopNewChat clicks "new chat" on the Gemini window without submitting a
+// prompt. It refuses while tasks are active locally or the window is busy
+// generating, and holds the cross-process turn lock for the click so it can
+// never wipe a conversation another process is using.
+func (m *TaskManager) DesktopNewChat(ctx context.Context) error {
+	if err := m.refuseNewChatWhileTasksActive(); err != nil {
+		return err
+	}
+	if m.cfg.LockName != "" {
+		unlock, lerr := m.acquireTurnLock(ctx)
+		if lerr != nil {
+			return m.lockWaitError(ctx, lerr)
+		}
+		defer unlock()
+	}
+	// Re-check after taking the turn lock: a task submitted between the first
+	// check and the lock acquisition must not have its chat wiped.
+	if err := m.refuseNewChatWhileTasksActive(); err != nil {
+		return err
+	}
+	st, err := m.driver.Status(ctx)
+	if err != nil {
+		return fmt.Errorf("读取 Gemini 桌面端窗口失败：%w", err)
+	}
+	if !st.Found {
+		return errors.New("未找到 Gemini 桌面端窗口：请先启动 Gemini for Windows 并保持登录")
+	}
+	if st.Busy {
+		return errNewChatWindowBusy
+	}
+	// Restore/raise even when the window is not minimized: Chromium stops
+	// rendering an occluded window, so the fresh-chat page may never paint (and
+	// UIA serves stale state) unless the window is brought up without focus.
+	wasMinimized := st.Iconic
+	if _, err := m.driver.RestoreNoActivate(ctx); err != nil {
+		return fmt.Errorf("恢复 Gemini 窗口失败：%w", err)
+	}
+	if wasMinimized && m.cfg.MinimizeAfterTurn {
+		defer func() {
+			minCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = m.driver.Minimize(minCtx)
+		}()
+	}
+	st, err = m.driver.Status(ctx)
+	if err != nil {
+		return fmt.Errorf("读取 Gemini 桌面端窗口失败：%w", err)
+	}
+	if !st.Found {
+		return errors.New("Gemini 桌面端窗口已关闭")
+	}
+	if st.Busy {
+		return errNewChatWindowBusy
+	}
+	var lastErr error
+	for attempt := 0; attempt < 2; attempt++ {
+		if err := m.driver.NewChat(ctx); err != nil {
+			return fmt.Errorf("新建 Gemini 对话失败：%w", err)
+		}
+		wait := 5 * time.Second
+		if attempt == 1 {
+			wait = 10 * time.Second
+		}
+		lastErr = m.waitNewChatReadyFor(ctx, wait)
+		if lastErr == nil {
+			return nil
+		}
+		if err := ctx.Err(); err != nil {
+			if errors.Is(err, context.DeadlineExceeded) {
+				return errors.New("新建 Gemini 对话超时")
+			}
+			return errTurnCancelled
+		}
+	}
+	return lastErr
 }
 
 // runTurnSafe runs one turn and converts a panic into a task error. A panic in

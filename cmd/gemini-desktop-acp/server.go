@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -28,7 +30,10 @@ type Server struct {
 	mu           sync.Mutex
 	sessions     map[string]*sessionState
 	sessionTasks map[string]string
+	reqCancels   map[int64]context.CancelFunc
+	reqSeq       int64
 
+	handlers  sync.WaitGroup
 	closeOnce sync.Once
 }
 
@@ -51,6 +56,7 @@ func NewServer(cfg Config, driver UIDriver, logger *log.Logger) *Server {
 		tasks:        NewTaskManager(cfg, driver, logger),
 		sessions:     map[string]*sessionState{},
 		sessionTasks: map[string]string{},
+		reqCancels:   map[int64]context.CancelFunc{},
 	}
 }
 
@@ -75,11 +81,21 @@ func (s *Server) ServeStdio(ctx context.Context, r io.Reader, w io.Writer) error
 		switch req.Method {
 		case "session/prompt":
 			reqCopy := req
-			go s.answerPrompt(ctx, reqCopy)
-		case "gemini/task_wait", "gemini/desktop_stop":
-			reqCopy := req
+			reqCtx, done := s.trackRequest(ctx)
+			s.handlers.Add(1)
 			go func() {
-				if err := s.handle(ctx, reqCopy); err != nil {
+				defer s.handlers.Done()
+				defer done()
+				s.answerPrompt(reqCtx, reqCopy)
+			}()
+		case "gemini/task_wait", "gemini/desktop_status", "gemini/desktop_stop", "gemini/desktop_new_chat":
+			reqCopy := req
+			reqCtx, done := s.trackRequest(ctx)
+			s.handlers.Add(1)
+			go func() {
+				defer s.handlers.Done()
+				defer done()
+				if err := s.handle(reqCtx, reqCopy); err != nil {
 					s.log.Printf("handle %s: %v", reqCopy.Method, err)
 				}
 			}()
@@ -117,9 +133,56 @@ func (s *Server) cancelSessionTasks() {
 func (s *Server) Shutdown() {
 	s.closeOnce.Do(func() {
 		s.cancelSessionTasks()
+		s.cancelRequests()
 		s.tasks.Close()
 		_ = s.driver.Close()
+		stopped := make(chan struct{})
+		go func() {
+			s.handlers.Wait()
+			close(stopped)
+		}()
+		select {
+		case <-stopped:
+		case <-time.After(10 * time.Second):
+			s.log.Printf("acp handlers did not finish within 10s")
+		}
 	})
+}
+
+// trackRequest derives a cancelable context for one in-flight request and
+// registers its cancel so Shutdown can abort pending handlers before closing
+// the UI driver. The returned cleanup cancels and unregisters the request.
+func (s *Server) trackRequest(parent context.Context) (context.Context, func()) {
+	ctx, cancel := context.WithCancel(parent)
+	s.mu.Lock()
+	s.reqSeq++
+	id := s.reqSeq
+	if s.reqCancels == nil {
+		s.reqCancels = map[int64]context.CancelFunc{}
+	}
+	s.reqCancels[id] = cancel
+	s.mu.Unlock()
+	return ctx, func() {
+		cancel()
+		s.mu.Lock()
+		delete(s.reqCancels, id)
+		s.mu.Unlock()
+	}
+}
+
+// cancelRequests aborts every in-flight request context.
+func (s *Server) cancelRequests() {
+	s.mu.Lock()
+	cancels := make([]context.CancelFunc, 0, len(s.reqCancels))
+	for _, cancel := range s.reqCancels {
+		if cancel != nil {
+			cancels = append(cancels, cancel)
+		}
+	}
+	s.mu.Unlock()
+	for _, cancel := range cancels {
+		cancel()
+	}
 }
 
 func (s *Server) handle(ctx context.Context, req acpagent.Request) error {
@@ -128,44 +191,56 @@ func (s *Server) handle(ctx context.Context, req acpagent.Request) error {
 		res    any
 		rpcErr *acpagent.RPCError
 	)
-	switch req.Method {
-	case "initialize":
-		res = s.initializeResult()
-	case "session/new":
-		res, rpcErr = s.onSessionNew(req.Params)
-	case "session/set_model":
-		res, rpcErr = s.onSessionSetModel(req.Params)
-	case "session/set_config_option":
-		res, rpcErr = s.onSessionSetConfigOption(req.Params)
-	case "gemini/task_submit":
-		res, rpcErr = s.onTaskSubmit(req.Params)
-	case "gemini/task_status":
-		res, rpcErr = s.onTaskStatus(req.Params)
-	case "gemini/task_list":
-		res, rpcErr = s.onTaskList(req.Params)
-	case "gemini/task_cancel":
-		res, rpcErr = s.onTaskCancel(req.Params)
-	case "gemini/task_wait":
-		res, rpcErr = s.onTaskWait(ctx, req.Params)
-	case "gemini/desktop_status":
-		res, rpcErr = s.onDesktopStatus()
-	case "gemini/desktop_stop":
-		res, rpcErr = s.onDesktopStop(ctx)
-	case "session/load":
-		rpcErr = acpagent.NewRPCError(acpagent.CodeMethodNotFound, "session/load is not supported")
-	case "authenticate":
-		rpcErr = acpagent.NewRPCError(acpagent.CodeMethodNotFound, "authenticate is not supported")
-	case "authenticated", mcp.MethodNotificationsInit, "initialized":
-		if !isNotif {
-			res = map[string]any{}
+	// Control-plane handlers call into the UI driver directly; a panic there
+	// must become one RPC error instead of killing the long-lived stdio server.
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				s.log.Printf("panic handling %s: %v\n%s", req.Method, r, debug.Stack())
+				res, rpcErr = nil, acpagent.NewRPCError(acpagent.CodeInternalError, fmt.Sprintf("内部错误：%v", r))
+			}
+		}()
+		switch req.Method {
+		case "initialize":
+			res = s.initializeResult()
+		case "session/new":
+			res, rpcErr = s.onSessionNew(req.Params)
+		case "session/set_model":
+			res, rpcErr = s.onSessionSetModel(req.Params)
+		case "session/set_config_option":
+			res, rpcErr = s.onSessionSetConfigOption(req.Params)
+		case "gemini/task_submit":
+			res, rpcErr = s.onTaskSubmit(req.Params)
+		case "gemini/task_status":
+			res, rpcErr = s.onTaskStatus(req.Params)
+		case "gemini/task_list":
+			res, rpcErr = s.onTaskList(req.Params)
+		case "gemini/task_cancel":
+			res, rpcErr = s.onTaskCancel(req.Params)
+		case "gemini/task_wait":
+			res, rpcErr = s.onTaskWait(ctx, req.Params)
+		case "gemini/desktop_status":
+			res, rpcErr = s.onDesktopStatus(ctx)
+		case "gemini/desktop_stop":
+			res, rpcErr = s.onDesktopStop(ctx)
+		case "gemini/desktop_new_chat":
+			res, rpcErr = s.onDesktopNewChat(ctx)
+		case "session/load":
+			rpcErr = acpagent.NewRPCError(acpagent.CodeMethodNotFound, "session/load is not supported")
+		case "authenticate":
+			rpcErr = acpagent.NewRPCError(acpagent.CodeMethodNotFound, "authenticate is not supported")
+		case "authenticated", mcp.MethodNotificationsInit, "initialized":
+			if !isNotif {
+				res = map[string]any{}
+			}
+		default:
+			if isNotif {
+				s.log.Printf("ignore notification %q", req.Method)
+				return
+			}
+			rpcErr = acpagent.NewRPCError(acpagent.CodeMethodNotFound, "method not found: "+req.Method)
 		}
-	default:
-		if isNotif {
-			s.log.Printf("ignore notification %q", req.Method)
-			return nil
-		}
-		rpcErr = acpagent.NewRPCError(acpagent.CodeMethodNotFound, "method not found: "+req.Method)
-	}
+	}()
 	return s.reply(req, res, rpcErr)
 }
 
@@ -287,13 +362,17 @@ func (s *Server) onSessionSetConfigOption(raw json.RawMessage) (any, *acpagent.R
 	switch strings.ToLower(strings.TrimSpace(params.ConfigID)) {
 	case "model":
 		model := normalizeModelID(params.Value)
-		if isKnownModel(model) {
-			s.mu.Lock()
-			if sess := s.sessions[sid]; sess != nil {
-				sess.Model = model
-			}
-			s.mu.Unlock()
+		if model == "" {
+			break
 		}
+		if !isKnownModel(model) {
+			return nil, acpagent.NewRPCError(acpagent.CodeInvalidParams, "unknown model: "+params.Value+"（可选 auto / helium / neon / carbon）")
+		}
+		s.mu.Lock()
+		if sess := s.sessions[sid]; sess != nil {
+			sess.Model = model
+		}
+		s.mu.Unlock()
 	case "mode":
 		mode := strings.ToLower(strings.TrimSpace(params.Value))
 		if mode != "task" && mode != "chat" {
@@ -326,7 +405,19 @@ func (s *Server) onSessionCancel(raw json.RawMessage) {
 }
 
 func (s *Server) answerPrompt(ctx context.Context, req acpagent.Request) {
-	result, rpcErr := s.handlePrompt(ctx, req.Params)
+	var (
+		result any
+		rpcErr *acpagent.RPCError
+	)
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				s.log.Printf("panic handling session/prompt: %v\n%s", r, debug.Stack())
+				result, rpcErr = nil, acpagent.NewRPCError(acpagent.CodeInternalError, fmt.Sprintf("内部错误：%v", r))
+			}
+		}()
+		result, rpcErr = s.handlePrompt(ctx, req.Params)
+	}()
 	if err := s.reply(req, result, rpcErr); err != nil {
 		s.log.Printf("reply session/prompt: %v", err)
 	}
@@ -524,8 +615,20 @@ func (s *Server) onDesktopStop(ctx context.Context) (any, *acpagent.RPCError) {
 	return map[string]any{"stopped": stopped}, nil
 }
 
-func (s *Server) onDesktopStatus() (any, *acpagent.RPCError) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+// onDesktopNewChat clicks "new chat" on the Gemini window without submitting a
+// prompt. It runs asynchronously (ServeStdio dispatches it in a goroutine) and
+// serialises through the task manager's cross-process turn lock.
+func (s *Server) onDesktopNewChat(ctx context.Context) (any, *acpagent.RPCError) {
+	opCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	if err := s.tasks.DesktopNewChat(opCtx); err != nil {
+		return nil, acpagent.NewRPCError(acpagent.CodeInternalError, err.Error())
+	}
+	return map[string]any{"newChat": true}, nil
+}
+
+func (s *Server) onDesktopStatus(parent context.Context) (any, *acpagent.RPCError) {
+	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
 	defer cancel()
 	st, err := s.driver.Status(ctx)
 	payload := map[string]any{

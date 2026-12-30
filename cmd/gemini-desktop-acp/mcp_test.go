@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"strconv"
 	"strings"
 	"sync"
@@ -285,7 +286,7 @@ func TestMCPInitializeAndToolsList(t *testing.T) {
 	want := []string{
 		"gemini_start_task", "gemini_task_status", "gemini_task_list",
 		"gemini_task_wait", "gemini_task_cancel", "gemini_prompt", "gemini_desktop_status",
-		"gemini_desktop_stop",
+		"gemini_desktop_stop", "gemini_desktop_new_chat",
 	}
 	got := map[string]bool{}
 	for _, tool := range list.Tools {
@@ -653,6 +654,50 @@ func TestMCPDesktopStop(t *testing.T) {
 	}
 }
 
+func TestMCPDesktopNewChat(t *testing.T) {
+	fake := newFakeDriver()
+	c := startMCPTest(t, testConfig(), fake)
+	c.initialize(mcpProtocol20250618)
+
+	res := c.mustTool("gemini_desktop_new_chat", map[string]any{})
+	if res.IsError {
+		t.Fatalf("desktop_new_chat error: %s", res.text())
+	}
+	var payload struct {
+		NewChat bool `json:"newChat"`
+	}
+	if err := json.Unmarshal(res.StructuredContent, &payload); err != nil || !payload.NewChat {
+		t.Fatalf("payload=%+v err=%v", payload, err)
+	}
+	if fake.newChatCount() != 1 {
+		t.Fatalf("newChats=%d, want 1", fake.newChatCount())
+	}
+}
+
+func TestMCPDispatchPanicReturnsRPCErrorAndServerSurvives(t *testing.T) {
+	fake := newFakeDriver()
+	fake.setPanicStatus(true)
+	c := startMCPTest(t, testConfig(), fake)
+	c.initialize(mcpProtocol20250618)
+
+	_, rpcErr, err := c.call("tools/call", map[string]any{
+		"name":      "gemini_desktop_status",
+		"arguments": map[string]any{},
+	}, 5*time.Second)
+	if err != nil {
+		t.Fatalf("call after panic should still receive a response: %v", err)
+	}
+	if rpcErr == nil || !strings.Contains(rpcErr.Message, "内部错误") {
+		t.Fatalf("rpcErr=%v, want internal error", rpcErr)
+	}
+
+	fake.setPanicStatus(false)
+	res := c.mustTool("gemini_desktop_status", map[string]any{})
+	if res.IsError {
+		t.Fatalf("server did not survive panic: %s", res.text())
+	}
+}
+
 func TestMCPNotificationsCancelledAbortsWaits(t *testing.T) {
 	dir := t.TempDir()
 	fake := newFakeDriver()
@@ -734,6 +779,51 @@ func TestMCPNotificationsCancelledAbortsWaits(t *testing.T) {
 	}
 	if final := waitTask(t, c.srv.tasks, snap.TaskID, 5*time.Second); final.Status != taskStatusCancelled {
 		t.Fatalf("cancelled prompt task status=%q, want cancelled", final.Status)
+	}
+}
+
+func TestMCPInflightCleanupKeepsReplacement(t *testing.T) {
+	s := &MCPServer{inflight: map[string]*inflightRequest{}, log: log.New(io.Discard, "", 0)}
+	cancelled1, cancelled2 := 0, 0
+	inv1 := &inflightRequest{cancel: func() { cancelled1++ }}
+	inv2 := &inflightRequest{cancel: func() { cancelled2++ }}
+	s.mu.Lock()
+	s.inflight["7"] = inv1
+	s.inflight["7"] = inv2 // a retried request reuses the same id
+	s.mu.Unlock()
+
+	// The first handler finishing must not delete the replacement entry.
+	s.clearInflight("7", inv1)
+	s.mu.Lock()
+	got := s.inflight["7"]
+	s.mu.Unlock()
+	if got != inv2 {
+		t.Fatalf("old handler removed the replacement request: got=%p want=%p", got, inv2)
+	}
+
+	s.handleNotification(acpagent.Request{Method: "notifications/cancelled", Params: json.RawMessage(`{"requestId":7}`)})
+	if cancelled2 != 1 || cancelled1 != 0 {
+		t.Fatalf("cancel counts: inv1=%d inv2=%d, want 0/1", cancelled1, cancelled2)
+	}
+
+	s.clearInflight("7", inv2)
+	s.mu.Lock()
+	_, still := s.inflight["7"]
+	s.mu.Unlock()
+	if still {
+		t.Fatal("current entry should be cleared by its own handler")
+	}
+}
+
+func TestMCPCancelInflightCancelsPendingRequests(t *testing.T) {
+	s := &MCPServer{inflight: map[string]*inflightRequest{}}
+	c1, c2 := 0, 0
+	s.inflight["1"] = &inflightRequest{cancel: func() { c1++ }}
+	s.inflight["2"] = &inflightRequest{}
+	s.inflight["3"] = &inflightRequest{cancel: func() { c2++ }}
+	s.cancelInflight()
+	if c1 != 1 || c2 != 1 {
+		t.Fatalf("cancel calls: c1=%d c2=%d, want 1/1", c1, c2)
 	}
 }
 

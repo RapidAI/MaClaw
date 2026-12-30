@@ -45,6 +45,7 @@ const helpTemplate = `gemini-desktop-acp %s — 通过本机 Gemini for Windows 
               gemini/task_cancel {taskId}                       → 任务快照（幂等）
               gemini/desktop_status {}                          → 桌面端状态 + 队列统计
               gemini/desktop_stop {}                            → 停止桌面端当前生成 {stopped}
+              gemini/desktop_new_chat {}                        → 新建空白 Gemini 对话 {newChat}
 
   MCP 模式（-mcp）：
     协议方法  initialize、ping、tools/list、tools/call、resources/list、
@@ -57,6 +58,7 @@ const helpTemplate = `gemini-desktop-acp %s — 通过本机 Gemini for Windows 
               gemini_prompt          同步提交并等待，成功直接返回回复文本
               gemini_desktop_status  桌面端窗口 UI 状态 + 队列统计
               gemini_desktop_stop    停止桌面端当前生成（点击停止按钮）
+              gemini_desktop_new_chat 新建空白 Gemini 对话（串行、有任务或生成中时拒绝）
 
 任务快照字段：
   taskId, status（queued / running / succeeded / failed / cancelled）,

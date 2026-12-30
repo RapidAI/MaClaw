@@ -15,6 +15,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 )
 
 // boundedBuffer keeps the tail of a child process's stderr for error messages.
@@ -71,11 +72,14 @@ func (d *sidecarDriver) startLocked() error {
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
+		_ = stdin.Close()
 		return fmt.Errorf("打开 sidecar stdout 失败: %w", err)
 	}
 	errBuf := &boundedBuffer{}
 	cmd.Stderr = errBuf
 	if err := cmd.Start(); err != nil {
+		_ = stdin.Close()
+		_ = stdout.Close()
 		return fmt.Errorf("启动 UIA sidecar 失败: %w", err)
 	}
 	lines := make(chan string, 8)
@@ -376,8 +380,14 @@ func (d *sidecarDriver) ClipboardSet(ctx context.Context, text string) error {
 
 func clipText(s string, max int) string {
 	s = strings.TrimSpace(s)
-	if len(s) <= max {
+	if max <= 0 || len(s) <= max {
 		return s
 	}
-	return s[:max] + "…"
+	// Cut on a UTF-8 rune boundary so a truncated Chinese error message stays
+	// valid UTF-8 instead of ending in a partial multi-byte sequence.
+	cut := max
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + "…"
 }

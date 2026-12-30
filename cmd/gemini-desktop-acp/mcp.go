@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -27,6 +28,12 @@ const (
 	defaultPromptWaitMs = int64(10 * 60 * 1000)
 )
 
+// inflightRequest is one pending JSON-RPC request; the pointer identity keeps
+// a finishing handler from deleting a newer request that reuses the same id.
+type inflightRequest struct {
+	cancel context.CancelFunc
+}
+
 // MCPServer serves MCP JSON-RPC 2.0 over stdio (one NDJSON message per line).
 // stdout is reserved for protocol messages; logs go to stderr.
 type MCPServer struct {
@@ -37,7 +44,7 @@ type MCPServer struct {
 	conn   *acpagent.Conn
 
 	mu        sync.Mutex
-	inflight  map[string]context.CancelFunc
+	inflight  map[string]*inflightRequest
 	handlers  sync.WaitGroup
 	closeOnce sync.Once
 }
@@ -52,7 +59,7 @@ func NewMCPServer(cfg Config, driver UIDriver, logger *log.Logger) *MCPServer {
 		driver:   driver,
 		log:      logger,
 		tasks:    NewTaskManager(cfg, driver, logger),
-		inflight: map[string]context.CancelFunc{},
+		inflight: map[string]*inflightRequest{},
 	}
 }
 
@@ -88,17 +95,16 @@ func (s *MCPServer) ServeStdio(ctx context.Context, r io.Reader, w io.Writer) er
 		}
 		reqCtx, cancel := context.WithCancel(ctx)
 		key := requestIDKey(req.ID)
+		inv := &inflightRequest{cancel: cancel}
 		s.mu.Lock()
-		s.inflight[key] = cancel
+		s.inflight[key] = inv
 		s.mu.Unlock()
 		s.handlers.Add(1)
 		go func() {
 			defer s.handlers.Done()
 			defer func() {
 				cancel()
-				s.mu.Lock()
-				delete(s.inflight, key)
-				s.mu.Unlock()
+				s.clearInflight(key, inv)
 			}()
 			s.handleRequest(reqCtx, req)
 		}()
@@ -109,7 +115,9 @@ func (s *MCPServer) ServeStdio(ctx context.Context, r io.Reader, w io.Writer) er
 // closes the UI driver. It is idempotent and safe to call from any goroutine.
 func (s *MCPServer) Shutdown() {
 	s.closeOnce.Do(func() {
+		s.cancelInflight()
 		s.tasks.Close()
+		_ = s.driver.Close()
 		stopped := make(chan struct{})
 		go func() {
 			s.handlers.Wait()
@@ -120,8 +128,23 @@ func (s *MCPServer) Shutdown() {
 		case <-time.After(15 * time.Second):
 			s.log.Printf("mcp handlers did not finish within 15s")
 		}
-		_ = s.driver.Close()
 	})
+}
+
+// cancelInflight aborts every pending request context so handlers blocked in a
+// task wait or sidecar call finish before Shutdown returns.
+func (s *MCPServer) cancelInflight() {
+	s.mu.Lock()
+	cancels := make([]context.CancelFunc, 0, len(s.inflight))
+	for _, inv := range s.inflight {
+		if inv != nil && inv.cancel != nil {
+			cancels = append(cancels, inv.cancel)
+		}
+	}
+	s.mu.Unlock()
+	for _, cancel := range cancels {
+		cancel()
+	}
 }
 
 // handleNotification supports notifications/cancelled: a client aborts a
@@ -141,13 +164,23 @@ func (s *MCPServer) handleNotification(req acpagent.Request) {
 	}
 	key := requestIDKey(params.RequestID)
 	s.mu.Lock()
-	cancel := s.inflight[key]
+	inv := s.inflight[key]
 	s.mu.Unlock()
-	if cancel == nil {
+	if inv == nil || inv.cancel == nil {
 		return
 	}
 	s.log.Printf("cancel mcp request %s: %s", key, strings.TrimSpace(params.Reason))
-	cancel()
+	inv.cancel()
+}
+
+// clearInflight removes key only when it still points at inv, so a finishing
+// handler never deletes a newer request that reused the same request id.
+func (s *MCPServer) clearInflight(key string, inv *inflightRequest) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.inflight[key] == inv {
+		delete(s.inflight, key)
+	}
 }
 
 func requestIDKey(id json.RawMessage) string {
@@ -155,7 +188,21 @@ func requestIDKey(id json.RawMessage) string {
 }
 
 func (s *MCPServer) handleRequest(ctx context.Context, req acpagent.Request) {
-	res, rpcErr := s.dispatch(ctx, req)
+	var (
+		res    any
+		rpcErr *acpagent.RPCError
+	)
+	// A panic inside one tool call must become a JSON-RPC error instead of
+	// killing the long-lived MCP stdio process.
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				s.log.Printf("panic handling %s: %v\n%s", req.Method, r, debug.Stack())
+				res, rpcErr = nil, acpagent.NewRPCError(acpagent.CodeInternalError, fmt.Sprintf("内部错误：%v", r))
+			}
+		}()
+		res, rpcErr = s.dispatch(ctx, req)
+	}()
 	if err := s.conn.WriteResponse(req.ID, res, rpcErr); err != nil {
 		s.log.Printf("write response %s: %v", req.Method, err)
 	}
@@ -208,7 +255,8 @@ func (s *MCPServer) onInitialize(raw json.RawMessage) any {
 			"所有任务在同一个 Gemini 窗口中排队、串行执行：" +
 			"gemini_start_task 异步提交任务并返回 taskId，用 gemini_task_status / gemini_task_wait / gemini_task_list 查询，gemini_task_cancel 取消；" +
 			"gemini_prompt 一次性同步提交并等待回答；gemini_desktop_status 查看桌面端窗口与队列状态；" +
-			"gemini_desktop_stop 立即停止桌面端当前正在进行的生成。" +
+			"gemini_desktop_stop 立即停止桌面端当前正在进行的生成；" +
+			"gemini_desktop_new_chat 新建空白对话（串行，有任务在跑或桌面端生成中时拒绝）。" +
 			"任务模式（mode=task，默认）需要 folder 工作目录；对话模式（mode=chat）不需要。",
 	}
 }
@@ -251,6 +299,8 @@ func (s *MCPServer) onToolsCall(ctx context.Context, raw json.RawMessage) (any, 
 		return s.toolDesktopStatus(ctx), nil
 	case "gemini_desktop_stop":
 		return s.toolDesktopStop(ctx), nil
+	case "gemini_desktop_new_chat":
+		return s.toolDesktopNewChat(ctx), nil
 	default:
 		return nil, acpagent.NewRPCError(acpagent.CodeInvalidParams, "unknown tool: "+params.Name)
 	}
@@ -397,6 +447,19 @@ func (s *MCPServer) toolDesktopStop(ctx context.Context) any {
 		return errToolResult("停止 Gemini 桌面端生成失败：" + err.Error())
 	}
 	payload := map[string]any{"stopped": stopped}
+	return okToolResult(marshalJSON(payload), payload)
+}
+
+// toolDesktopNewChat starts a fresh Gemini conversation without sending a
+// prompt. DesktopNewChat refuses while tasks are active or the window is busy
+// and holds the cross-process turn lock for the click.
+func (s *MCPServer) toolDesktopNewChat(ctx context.Context) any {
+	opCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	if err := s.tasks.DesktopNewChat(opCtx); err != nil {
+		return errToolResult(err.Error())
+	}
+	payload := map[string]any{"newChat": true}
 	return okToolResult(marshalJSON(payload), payload)
 }
 
@@ -593,6 +656,14 @@ func mcpToolDefinitions() []map[string]any {
 			"title": "停止 Gemini 桌面端生成",
 			"description": "立即点击 Gemini 桌面端的停止按钮，中止当前正在进行的回答生成（生成卡住或需要打断时使用）。" +
 				"若本服务有任务正在执行，该任务会很快以失败（已停止生成）结束；要按 taskId 精确取消任务请用 gemini_task_cancel。",
+			"inputSchema": objectSchema(map[string]any{}),
+			"annotations": map[string]any{"readOnlyHint": false, "destructiveHint": true, "openWorldHint": false},
+		},
+		{
+			"name":  "gemini_desktop_new_chat",
+			"title": "新建 Gemini 对话",
+			"description": "点击 Gemini 桌面端的“发起新对话”，开启一个空白对话以重置上下文（不发送任何提示词）。" +
+				"操作通过跨进程回合锁串行；本服务有任务正在执行/排队或桌面端正忙于生成时会拒绝，避免清掉正在使用的对话。",
 			"inputSchema": objectSchema(map[string]any{}),
 			"annotations": map[string]any{"readOnlyHint": false, "destructiveHint": true, "openWorldHint": false},
 		},

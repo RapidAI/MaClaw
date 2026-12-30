@@ -59,13 +59,7 @@ func (m *TaskManager) runTurn(ctx context.Context, in TurnInput, progress func(s
 	if cfg.LockName != "" {
 		unlock, lerr := m.acquireTurnLock(ctx)
 		if lerr != nil {
-			if ctx.Err() != nil || errors.Is(lerr, context.Canceled) || errors.Is(lerr, errTurnCancelled) {
-				return "", errTurnCancelled
-			}
-			if errors.Is(lerr, context.DeadlineExceeded) {
-				return "", fmt.Errorf("等待其它进程的 Gemini 桌面端任务结束超时（%s）", cfg.LockWait.Round(time.Second))
-			}
-			return "", fmt.Errorf("等待其它进程的 Gemini 桌面端任务结束失败：%w", lerr)
+			return "", m.lockWaitError(ctx, lerr)
 		}
 		defer unlock()
 		if waited := time.Since(t0); waited > time.Second {
@@ -338,12 +332,21 @@ func (m *TaskManager) runTurn(ctx context.Context, in TurnInput, progress func(s
 
 func (m *TaskManager) waitNewChatReadyFor(ctx context.Context, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
+	var lastErr error
 	for {
 		st, err := m.driver.Status(ctx)
 		if err == nil && st.NewChatPage && st.HasComposer && !st.Busy {
 			return nil
 		}
+		if err != nil {
+			lastErr = err
+		} else {
+			lastErr = nil
+		}
 		if time.Now().After(deadline) {
+			if lastErr != nil {
+				return fmt.Errorf("新建 Gemini 对话后未出现新对话页面（最近状态错误：%v）", lastErr)
+			}
 			return errors.New("新建 Gemini 对话后未出现新对话页面")
 		}
 		if err := sleepCtx(ctx, 120*time.Millisecond); err != nil {
@@ -512,6 +515,29 @@ func isKnownModel(m string) bool {
 		return true
 	}
 	return false
+}
+
+// lockWaitError maps a failed turn-lock acquisition to the caller-facing
+// error. A caller context deadline is reported as a timeout rather than a
+// cancellation (a 30s control-plane timeout can wrap a much longer LockWait),
+// and LockWait is only named when LockWait itself expired.
+func (m *TaskManager) lockWaitError(ctx context.Context, lerr error) error {
+	if ctx.Err() != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return errors.New("等待其它进程的 Gemini 桌面端任务结束超时")
+		}
+		return errTurnCancelled
+	}
+	if errors.Is(lerr, context.Canceled) || errors.Is(lerr, errTurnCancelled) {
+		return errTurnCancelled
+	}
+	if errors.Is(lerr, context.DeadlineExceeded) {
+		if m.cfg.LockWait > 0 {
+			return fmt.Errorf("等待其它进程的 Gemini 桌面端任务结束超时（%s）", m.cfg.LockWait.Round(time.Second))
+		}
+		return errors.New("等待其它进程的 Gemini 桌面端任务结束超时")
+	}
+	return fmt.Errorf("等待其它进程的 Gemini 桌面端任务结束失败：%w", lerr)
 }
 
 // acquireTurnLock takes the cross-process turn mutex, bounded by Config.LockWait.

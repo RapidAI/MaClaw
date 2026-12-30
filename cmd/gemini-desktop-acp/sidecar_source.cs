@@ -147,10 +147,12 @@ static class Program
         pid = 0;
         IntPtr found = IntPtr.Zero;
         Process best = null;
+        var geminiPids = new HashSet<uint>();
         foreach (var p in Process.GetProcessesByName("Gemini"))
         {
             try
             {
+                geminiPids.Add((uint)p.Id);
                 IntPtr h = p.MainWindowHandle;
                 if (h == IntPtr.Zero) continue;
                 if (best == null) { best = p; found = h; }
@@ -163,8 +165,39 @@ static class Program
             }
             catch { }
         }
-        if (best != null) { try { pid = best.Id; } catch { } }
-        return found;
+        if (best != null) { try { pid = best.Id; } catch { } return found; }
+        // MainWindowHandle can be zero (window not yet promoted, hidden owner
+        // process, multiple top-level windows). Fall back to a visible top-level
+        // Chromium window owned by any Gemini process, preferring a title that
+        // names Gemini.
+        IntPtr fallback = IntPtr.Zero;
+        int fallbackPid = 0;
+        if (geminiPids.Count > 0)
+        {
+            EnumWindows(delegate(IntPtr h, IntPtr l)
+            {
+                if (!IsWindowVisible(h)) return true;
+                uint wpid = 0;
+                GetWindowThreadProcessId(h, out wpid);
+                if (!geminiPids.Contains(wpid)) return true;
+                var cls = new StringBuilder(128);
+                GetClassName(h, cls, 128);
+                if (!cls.ToString().StartsWith("Chrome_WidgetWin", StringComparison.OrdinalIgnoreCase)) return true;
+                var title = new StringBuilder(256);
+                GetWindowText(h, title, 256);
+                if (title.Length == 0) return true;
+                string t = title.ToString();
+                if (t.IndexOf("Gemini", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    fallback = h; fallbackPid = (int)wpid;
+                    return false;
+                }
+                if (fallback == IntPtr.Zero) { fallback = h; fallbackPid = (int)wpid; }
+                return true;
+            }, IntPtr.Zero);
+        }
+        if (fallback != IntPtr.Zero) { pid = fallbackPid; return fallback; }
+        return IntPtr.Zero;
     }
 
     sealed class Ui
@@ -602,83 +635,101 @@ static class Program
         return false;
     }
 
+    static bool WaitModelSelected(string model, int polls, out string label)
+    {
+        label = "";
+        for (int i = 0; i < polls; i++)
+        {
+            Thread.Sleep(160);
+            var u = LoadUi();
+            var b = FindModelButton(u);
+            string l = b != null ? SafeName(b) : "";
+            if (!string.IsNullOrEmpty(l)) label = l;
+            if (LabelMatchesModel(l, model) && !HasVisibleRadio(u)) return true;
+        }
+        return false;
+    }
+
+    static void CollapseModelMenu()
+    {
+        var u = LoadUi();
+        var b = FindModelButton(u);
+        if (b == null) return;
+        var ep = Pat<ExpandCollapsePattern>(b, ExpandCollapsePattern.Pattern);
+        try { if (ep != null && ep.Current.ExpandCollapseState == ExpandCollapseState.Expanded) ep.Collapse(); } catch { }
+    }
+
     static Dictionary<string, object> OpSelectModel(string model)
     {
         model = (model ?? "").Trim().ToLowerInvariant();
         if (model.Length == 0) return Err("model 不能为空");
-        var ui = LoadUi();
-        if (ui.Root == null) return Err("Gemini 窗口未找到");
-        AutomationElement btn = FindModelButton(ui);
-        if (btn == null) return Err("未找到模型选择器按钮");
-        string label = SafeName(btn);
-        if (LabelMatchesModel(label, model))
+        string lastLabel = "";
+        for (int attempt = 0; attempt < 2; attempt++)
         {
-            var d = Ok(); d["changed"] = false; d["label"] = label; return d;
-        }
-        var ep = Pat<ExpandCollapsePattern>(btn, ExpandCollapsePattern.Pattern);
-        bool expanded = false;
-        if (ep != null)
-        {
-            try { if (ep.Current.ExpandCollapseState == ExpandCollapseState.Expanded) expanded = true; } catch { }
-        }
-        if (!expanded && !PostClick(btn, ui.Hwnd))
-        {
-            try { if (ep != null) ep.Expand(); } catch (Exception ex) { return Err("展开模型选择器失败: " + ex.Message); }
-        }
-
-        AutomationElement target = null;
-        for (int i = 0; i < 25 && target == null; i++)
-        {
-            Thread.Sleep(150);
-            var u2 = LoadUi();
-            foreach (var el in u2.All)
+            var ui = LoadUi();
+            if (ui.Root == null) return Err("Gemini 窗口未找到");
+            AutomationElement btn = FindModelButton(ui);
+            if (btn == null) return Err("未找到模型选择器按钮");
+            string label = SafeName(btn);
+            if (LabelMatchesModel(label, model))
             {
-                try
+                var d = Ok(); d["changed"] = attempt > 0; d["label"] = label; return d;
+            }
+            lastLabel = label;
+            var ep = Pat<ExpandCollapsePattern>(btn, ExpandCollapsePattern.Pattern);
+            bool expanded = false;
+            if (ep != null)
+            {
+                try { if (ep.Current.ExpandCollapseState == ExpandCollapseState.Expanded) expanded = true; } catch { }
+            }
+            if (!expanded && !PostClick(btn, ui.Hwnd))
+            {
+                try { if (ep != null) ep.Expand(); } catch (Exception ex) { return Err("展开模型选择器失败: " + ex.Message); }
+            }
+
+            AutomationElement target = null;
+            for (int i = 0; i < 25 && target == null; i++)
+            {
+                Thread.Sleep(150);
+                var u2 = LoadUi();
+                foreach (var el in u2.All)
                 {
-                    var c = el.Current;
-                    if (c.ControlType != ControlType.RadioButton) continue;
-                    if (!LabelMatchesModel(c.Name, model)) continue;
-                    target = el; break;
+                    try
+                    {
+                        var c = el.Current;
+                        if (c.ControlType != ControlType.RadioButton) continue;
+                        if (!LabelMatchesModel(c.Name, model)) continue;
+                        target = el; break;
+                    }
+                    catch { }
                 }
-                catch { }
             }
-        }
-        if (target == null)
-        {
-            try { ep.Collapse(); } catch { }
-            return Err("模型菜单中没有找到模型: " + model);
-        }
-        bool selected = PostClick(target, ui.Hwnd);
-        if (!selected)
-        {
-            var sp = Pat<SelectionItemPattern>(target, SelectionItemPattern.Pattern);
-            if (sp != null) { try { sp.Select(); selected = true; } catch { } }
-        }
-        if (!selected) selected = InvokeEl(target);
-        if (!selected) return Err("选择模型失败: " + model);
-
-        for (int i = 0; i < 30; i++)
-        {
-            Thread.Sleep(160);
-            var u3 = LoadUi();
-            var b3 = FindModelButton(u3);
-            string l3 = b3 != null ? SafeName(b3) : "";
-            if (LabelMatchesModel(l3, model) && !HasVisibleRadio(u3))
+            if (target == null)
             {
-                var d = Ok(); d["changed"] = true; d["label"] = l3; return d;
+                // Collapse through a fresh tree: the old element may already be
+                // stale after the menu re-rendered while polling.
+                CollapseModelMenu();
+                return Err("模型菜单中没有找到模型: " + model);
             }
+            bool selected = PostClick(target, ui.Hwnd);
+            if (!selected)
+            {
+                var sp = Pat<SelectionItemPattern>(target, SelectionItemPattern.Pattern);
+                if (sp != null) { try { sp.Select(); selected = true; } catch { } }
+            }
+            if (!selected) selected = InvokeEl(target);
+            if (!selected) return Err("选择模型失败: " + model);
+
+            if (WaitModelSelected(model, 30, out lastLabel))
+            {
+                var d = Ok(); d["changed"] = true; d["label"] = lastLabel; return d;
+            }
+            // Not confirmed: collapse a still-open menu, then retry the whole
+            // selection once (re-finding the radio in a fresh tree) instead of
+            // reporting success while the button still names the old model.
+            CollapseModelMenu();
         }
-        // Best effort: collapse the menu if it is still open.
-        var u4 = LoadUi();
-        var b4 = FindModelButton(u4);
-        if (b4 != null)
-        {
-            var ep2 = Pat<ExpandCollapsePattern>(b4, ExpandCollapsePattern.Pattern);
-            try { if (ep2.Current.ExpandCollapseState == ExpandCollapseState.Expanded) ep2.Collapse(); } catch { }
-        }
-        var u5 = LoadUi();
-        var b5 = FindModelButton(u5);
-        var ok = Ok(); ok["changed"] = true; ok["label"] = b5 != null ? SafeName(b5) : ""; return ok;
+        return Err("模型切换未生效: 期望 " + model + "，当前标签“" + (lastLabel ?? "") + "”");
     }
 
     static Dictionary<string, object> OpFolderMenu()
@@ -1109,7 +1160,7 @@ static class Program
         }
         catch { }
         double mainLeft = winLeft + (winRight - winLeft) * 0.30;
-        double composerTop = winBottom * 0.80;
+        double composerTop = winTop + (winBottom - winTop) * 0.80;
         double promptBottom = winTop;
 
         foreach (var el in ui.All)

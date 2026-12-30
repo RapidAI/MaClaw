@@ -39,6 +39,7 @@ type fakeDriver struct {
 	panicStatus        bool
 	stopWithoutReply   bool
 	statusErrAfterSend bool
+	idleBusy           bool
 
 	// recorded calls
 	calls         []string
@@ -95,7 +96,7 @@ func (f *fakeDriver) Status(ctx context.Context) (UIStatus, error) {
 			f.busyPolls--
 			f.st.Busy = true
 		} else {
-			f.st.Busy = false
+			f.st.Busy = f.idleBusy
 		}
 	}
 	if f.sendCount > 0 && f.st.Busy {
@@ -347,6 +348,12 @@ func (f *fakeDriver) stopCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.stopCalls
+}
+
+func (f *fakeDriver) newChatCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.newChats
 }
 
 func (f *fakeDriver) snapshot() UIStatus {
