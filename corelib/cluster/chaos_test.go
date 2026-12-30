@@ -1555,6 +1555,31 @@ func TestFQDNStaticCatalogSeedingAndHandlerHardening(t *testing.T) {
 	if err != nil || gResp.StatusCode != http.StatusOK || strings.TrimSpace(string(gResp.Body)) != "[]" {
 		t.Fatalf("expected non-null [] JSON from empty mesh gossip, got status=%v body=%q err=%v", gResp, string(gResp.Body), err)
 	}
+
+	// 4. gossipSoftState MUST filter spoofed OwnerNodeID in peer replies and reject non-JSON 200 responses.
+	spoofSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[{"ns":"device_presence","key":"m-spoof","owner_node_id":"hub3.example.com","epoch":5,"ttl_ms":30000},{"ns":"device_presence","key":"m-ok","owner_node_id":"hub2.example.com","epoch":1,"ttl_ms":30000}]`))
+	}))
+	defer spoofSrv.Close()
+	if err := e.gossipSoftState(ctx, coord.NodeRecord{NodeID: "hub2.example.com", AdvertiseURL: spoofSrv.URL}); err != nil {
+		t.Fatalf("gossipSoftState valid reply failed: %v", err)
+	}
+	if _, ok := e.SoftState().Get("device_presence", "m-spoof"); ok {
+		t.Fatalf("gossipSoftState accepted spoofed OwnerNodeID from peer reply")
+	}
+	if owner := e.SoftState().OwnerNode("device_presence", "m-ok"); owner != "hub2.example.com" {
+		t.Fatalf("expected legitimate peer-owned soft state entry m-ok, got owner=%q", owner)
+	}
+
+	badSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`<html>proxy</html>`))
+	}))
+	defer badSrv.Close()
+	if err := e.gossipSoftState(ctx, coord.NodeRecord{NodeID: "hub2.example.com", AdvertiseURL: badSrv.URL}); err == nil {
+		t.Fatalf("expected gossipSoftState to reject malformed non-JSON 200 body")
+	}
 }
 
 

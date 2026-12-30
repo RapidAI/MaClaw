@@ -453,3 +453,72 @@ func TestHubClusterNormalizationWitnessIsolationAndScoring(t *testing.T) {
 	}
 }
 
+func TestPartialHeartbeatPreservesRoleAndShard(t *testing.T) {
+	ctx := context.Background()
+	clk := wire.NewFakeClock(1_700_000_000_000)
+	p, err := sqlitex.NewProvider(sqlitex.Config{
+		DSN: filepath.Join(t.TempDir(), "hc_partial_hb.db"), WAL: true, BusyTimeoutMS: 5000,
+		MaxWriteOpenConns: 1, MaxWriteIdleConns: 1, MaxReadOpenConns: 4, MaxReadIdleConns: 2,
+		DisableCheckpointer: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+
+	st, err := NewStore(ctx, p.Write, p.Read, clk)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := st.BindClusterRegistration(ctx, ClusterRegistrationBinding{
+		HubID: "hub_part", ClusterID: "cls_part", NodeID: "sb-2", ShardID: "shard-2",
+		Role: "standby", BaseURL: "https://sb2.example.com",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.BindClusterRegistration(ctx, ClusterRegistrationBinding{
+		HubID: "hub_part", ClusterID: "cls_part", NodeID: "wit-1", ShardID: "shard-3",
+		Role: "witness", BaseURL: "https://wit1.example.com",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Partial heartbeat omitting Role and ShardID MUST preserve standby/shard-2/priority=50 and witness/shard-3/quality=0!
+	if err := st.RecordNodeHeartbeat(ctx, "hub_part", NodeHeartbeatInput{
+		NodeID: "sb-2", Status: "online", QualityScore: 92,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordNodeHeartbeat(ctx, "hub_part", NodeHeartbeatInput{
+		NodeID: "wit-1", BaseURL: "https://wit1.example.com", Status: "online", QualityScore: 99,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	eps, err := st.ListEndpoints(ctx, "hub_part")
+	if err != nil || len(eps) != 2 {
+		t.Fatalf("ListEndpoints: %+v err=%v", eps, err)
+	}
+	byID := make(map[string]EndpointRecord, len(eps))
+	for _, ep := range eps {
+		byID[ep.NodeID] = ep
+	}
+	if sb := byID["sb-2"]; sb.Role != "standby" || sb.ShardID != "shard-2" || sb.Priority != 50 || sb.QualityScore != 92 {
+		t.Fatalf("partial heartbeat clobbered standby node: %+v", sb)
+	}
+	if wit := byID["wit-1"]; wit.Role != "witness" || wit.ShardID != "shard-3" || wit.QualityScore != 0 || wit.Routable {
+		t.Fatalf("partial heartbeat clobbered witness node: %+v", wit)
+	}
+	doms, err := st.ListDomains(ctx, "hub_part")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range doms {
+		if d.NodeID == "wit-1" {
+			t.Fatalf("witness node must not be inserted into hub_cluster_domains on partial heartbeat: %+v", d)
+		}
+	}
+}
+
+

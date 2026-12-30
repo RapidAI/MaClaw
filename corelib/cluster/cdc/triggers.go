@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -255,6 +256,9 @@ func InstallTriggers(ctx context.Context, db *sql.DB, metas map[string]*TableMet
 
 		var existingHash []byte
 		err := tx.QueryRowContext(ctx, `SELECT spec_hash FROM cluster_trigger_registry WHERE table_name = ?`, name).Scan(&existingHash)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("read trigger registry for %s: %w", name, err)
+		}
 		if err == nil && bytes.Equal(existingHash, specHash[:]) {
 			continue
 		}

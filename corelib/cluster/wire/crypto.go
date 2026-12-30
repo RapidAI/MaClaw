@@ -61,7 +61,8 @@ func GenerateEphemeralKeyPair() (*NodeKeyMaterial, error) {
 
 // EnsureNodeKeyPair loads an Ed25519 PKCS#8 private key from path or generates one.
 func EnsureNodeKeyPair(path string) (*NodeKeyMaterial, error) {
-	if strings.TrimSpace(path) == "" {
+	path = strings.TrimSpace(path)
+	if path == "" {
 		return nil, errors.New("private key path is required")
 	}
 	if data, err := os.ReadFile(path); err == nil {
@@ -245,6 +246,7 @@ func NewSigner(clusterID, nodeID, secret string, keys *NodeKeyMaterial, clk Cloc
 
 // SetPeerPublicKey registers or updates a peer node's Ed25519 public key.
 func (s *Signer) SetPeerPublicKey(nodeID string, pub ed25519.PublicKey) {
+	nodeID = strings.TrimSpace(nodeID)
 	if s == nil || nodeID == "" || len(pub) != ed25519.PublicKeySize {
 		return
 	}

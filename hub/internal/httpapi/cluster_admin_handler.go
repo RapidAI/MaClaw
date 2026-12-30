@@ -9,11 +9,13 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -230,10 +232,10 @@ func (h *ClusterAdminHandlers) suggestedURLs(ctx context.Context) (publicURL, ad
 			if port <= 0 {
 				port = 9388
 			}
-			advertiseURL = fmt.Sprintf("%s://%s:%d", scheme, host, port)
+			advertiseURL = scheme + "://" + net.JoinHostPort(host, strconv.Itoa(port))
 		}
 	}
-	if publicURL != "" && (strings.Contains(advertiseURL, "127.0.0.1") || advertiseURL == "") {
+	if publicURL != "" && (advertiseURL == "" || isLoopbackSeedURL(advertiseURL)) {
 		advertiseURL = publicURL
 	}
 	return publicURL, advertiseURL

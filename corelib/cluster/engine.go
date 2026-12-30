@@ -484,10 +484,18 @@ func (e *Engine) exchangeKeyWithPeer(ctx context.Context, peer coord.NodeRecord)
 		return
 	}
 	for _, n := range nodes {
+		n.NodeID = strings.TrimSpace(n.NodeID)
 		if n.NodeID == "" || n.NodeID == e.cfg.NodeID {
 			continue
 		}
+		if n.ClusterID != "" && n.ClusterID != e.cfg.ClusterID {
+			continue
+		}
 		if len(n.PublicKeyDER) > 0 {
+			if _, err := wire.ParsePublicKeyDER(n.PublicKeyDER); err != nil {
+				continue
+			}
+			n.ClusterID = e.cfg.ClusterID
 			_ = e.membership.UpsertNode(ctx, n)
 		}
 	}
@@ -592,18 +600,20 @@ func (e *Engine) syncWithPageBudget(ctx context.Context, maxPages int) error {
 		_, _, _ = dom.ReplayPendingFK(ctx)
 	}
 
-	// Count shard voters (self only if voter + remote shard voters + optional witness).
+	// Count shard voters (self only if voter + deduplicated remote shard voters + optional witness).
 	var reachableVoters atomic.Int32
-	totalVoters := 0
+	seenVoters := make(map[string]struct{})
 	if coord.NodeRole(e.cfg.Role).IsVoter() && e.lifecycle.State() != coord.StateJoining {
 		reachableVoters.Store(1)
-		totalVoters = 1
+		seenVoters[e.cfg.NodeID] = struct{}{}
 	}
 	for _, v := range e.shardVoters() {
-		if v.NodeID != e.cfg.NodeID {
-			totalVoters++
+		if v.NodeID == "" || v.NodeID == e.cfg.NodeID {
+			continue
 		}
+		seenVoters[v.NodeID] = struct{}{}
 	}
+	totalVoters := len(seenVoters)
 
 	// Sync peers concurrently so one slow/unreachable peer never stalls healthy peers.
 	var peerWG sync.WaitGroup
@@ -694,6 +704,7 @@ func (e *Engine) pullFromPeer(ctx context.Context, dom *cdc.Domain, peer coord.N
 		}
 		batch, err := wire.DecodeBatch(resp.Body)
 		if err != nil {
+			_, _ = dom.UpdatePeerCursor(ctx, peer.NodeID, plane, peer.ShardID, prevInc, afterSeq, "decode batch: "+err.Error())
 			return err
 		}
 		// Detect peer backup/restore incarnation reset: rewind cursor to 0 and continue loop!
@@ -758,8 +769,19 @@ func (e *Engine) gossipSoftState(ctx context.Context, peer coord.NodeRecord) err
 		return fmt.Errorf("gossip status %d", resp.StatusCode)
 	}
 	var remote []mesh.SoftEntry
-	if err := json.Unmarshal(resp.Body, &remote); err == nil && len(remote) > 0 {
-		e.softState.MergeRemote(remote)
+	if err := json.Unmarshal(resp.Body, &remote); err != nil {
+		return fmt.Errorf("decode gossip response: %w", err)
+	}
+	if len(remote) > 0 {
+		filtered := remote[:0]
+		for _, entry := range remote {
+			if entry.OwnerNodeID == peer.NodeID {
+				filtered = append(filtered, entry)
+			}
+		}
+		if len(filtered) > 0 {
+			e.softState.MergeRemote(filtered)
+		}
 	}
 	return nil
 }
@@ -909,6 +931,13 @@ func (e *Engine) JoinViaSeed(ctx context.Context, seedURL string) ([]coord.NodeR
 		return nil, err
 	}
 	for _, n := range nodes {
+		if strings.TrimSpace(n.NodeID) == "" || n.NodeID == e.cfg.NodeID {
+			continue
+		}
+		if n.ClusterID != "" && n.ClusterID != e.cfg.ClusterID {
+			continue
+		}
+		n.ClusterID = e.cfg.ClusterID
 		_ = e.membership.UpsertNode(ctx, n)
 	}
 	e.refreshPeerKeys(ctx)
@@ -1126,7 +1155,7 @@ func (e *Engine) Start(ctx context.Context) {
 			backoff := time.Second
 			for {
 				for _, seed := range seeds {
-					if runCtx.Err() != nil {
+					if runCtx.Err() != nil || e.lifecycle.State() == coord.StateDraining {
 						return
 					}
 					joinCtx, cancel := context.WithTimeout(runCtx, 10*time.Second)

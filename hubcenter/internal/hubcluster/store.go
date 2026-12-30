@@ -324,11 +324,13 @@ func (s *Store) RecordNodeHeartbeat(ctx context.Context, hubID string, in NodeHe
 	if status == "" {
 		status = "online"
 	}
-	shardID := strings.TrimSpace(in.ShardID)
+	rawShard := strings.TrimSpace(in.ShardID)
+	shardID := rawShard
 	if shardID == "" {
 		shardID = "shard-0"
 	}
-	role := strings.ToLower(strings.TrimSpace(in.Role))
+	rawRole := strings.ToLower(strings.TrimSpace(in.Role))
+	role := rawRole
 	if role == "" {
 		role = "active"
 	}
@@ -387,21 +389,24 @@ func (s *Store) RecordNodeHeartbeat(ctx context.Context, hubID string, in NodeHe
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(hub_id, node_id) DO UPDATE SET
 			cluster_id = CASE WHEN excluded.cluster_id <> '' THEN excluded.cluster_id ELSE hub_cluster_endpoints.cluster_id END,
-			shard_id = excluded.shard_id,
+			shard_id = CASE WHEN ? <> '' THEN excluded.shard_id ELSE hub_cluster_endpoints.shard_id END,
 			fqdn = CASE WHEN excluded.fqdn <> '' THEN excluded.fqdn ELSE hub_cluster_endpoints.fqdn END,
 			base_url = CASE WHEN excluded.base_url <> '' THEN excluded.base_url ELSE hub_cluster_endpoints.base_url END,
 			region = CASE WHEN excluded.region <> '' THEN excluded.region ELSE hub_cluster_endpoints.region END,
-			role = excluded.role,
+			role = CASE WHEN ? <> '' THEN excluded.role ELSE hub_cluster_endpoints.role END,
 			weight = CASE WHEN ? > 0 THEN excluded.weight ELSE hub_cluster_endpoints.weight END,
 			priority = CASE
 				WHEN ? > 0 THEN excluded.priority
-				WHEN excluded.role = 'standby' AND hub_cluster_endpoints.priority = 100 THEN 50
-				WHEN excluded.role = 'active' AND hub_cluster_endpoints.priority = 50 THEN 100
+				WHEN ? = 'standby' AND hub_cluster_endpoints.priority = 100 THEN 50
+				WHEN ? = 'active' AND hub_cluster_endpoints.priority = 50 THEN 100
 				ELSE hub_cluster_endpoints.priority
 			END,
 			status = excluded.status,
 			draining = excluded.draining,
-			quality_score = excluded.quality_score,
+			quality_score = CASE
+				WHEN (CASE WHEN ? <> '' THEN excluded.role ELSE hub_cluster_endpoints.role END) IN ('witness', 'worker') THEN 0
+				ELSE excluded.quality_score
+			END,
 			active_conns = excluded.active_conns,
 			max_conns = excluded.max_conns,
 			app_version = CASE WHEN excluded.app_version <> '' THEN excluded.app_version ELSE hub_cluster_endpoints.app_version END,
@@ -409,12 +414,18 @@ func (s *Store) RecordNodeHeartbeat(ctx context.Context, hubID string, in NodeHe
 			updated_at_ms = excluded.updated_at_ms
 	`, hubID, strings.TrimSpace(in.ClusterID), nodeID, shardID, fqdn, baseURL, strings.TrimSpace(in.Region), role,
 		weight, prio, status, draining, qScore, activeConns, maxConns, strings.TrimSpace(in.AppVersion), nowMs, nowMs, nowMs,
-		in.Weight, in.Priority); err != nil {
+		rawShard, rawRole, in.Weight, in.Priority, rawRole, rawRole, rawRole); err != nil {
 		return err
 	}
 
 	// Keep hub_cluster_domains in sync automatically for dynamically Seed-Joined Hub nodes.
-	if baseURL != "" && fqdn != "" && !isNonTrafficRole(role) {
+	// When rawRole is omitted on an existing witness/worker node, check its persisted role first.
+	effectiveRole := role
+	if rawRole == "" {
+		_ = tx.QueryRowContext(ctx, `SELECT role FROM hub_cluster_endpoints WHERE hub_id = ? AND node_id = ?`, hubID, nodeID).Scan(&effectiveRole)
+	}
+	if baseURL != "" && fqdn != "" && !isNonTrafficRole(effectiveRole) {
+		domShard := rawShard
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO hub_cluster_domains (hub_id, domain, base_url, shard_id, node_id, is_primary, enabled, created_at_ms, updated_at_ms)
 			VALUES (?, ?, ?, ?, ?, 0, 1, ?, ?)
@@ -424,7 +435,7 @@ func (s *Store) RecordNodeHeartbeat(ctx context.Context, hubID string, in NodeHe
 				node_id = CASE WHEN excluded.node_id <> '' THEN excluded.node_id ELSE hub_cluster_domains.node_id END,
 				enabled = 1,
 				updated_at_ms = excluded.updated_at_ms
-		`, hubID, fqdn, baseURL, shardID, nodeID, nowMs, nowMs); err != nil {
+		`, hubID, fqdn, baseURL, domShard, nodeID, nowMs, nowMs); err != nil {
 			return err
 		}
 	}

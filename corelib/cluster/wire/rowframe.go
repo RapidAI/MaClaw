@@ -476,6 +476,9 @@ func DecodeBatch(data []byte) (*BatchWireFrame, error) {
 		if fr.HLC.WallMs, err = readVarint(r); err != nil {
 			return nil, err
 		}
+		if fr.HLC.WallMs < 0 {
+			return nil, fmt.Errorf("invalid negative HLC wall_ms %d", fr.HLC.WallMs)
+		}
 		logic64, err := readVarint(r)
 		if err != nil {
 			return nil, err

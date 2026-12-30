@@ -169,4 +169,21 @@ func TestHubCenterClusterAdminHandlersConfigAndJoinBundle(t *testing.T) {
 	if badRec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for scheme-less seed_url, got %d (%s)", badRec.Code, badRec.Body.String())
 	}
+
+	// 8. IPv6 listen host produces valid bracketed URL and falls back to PublicBaseURL when loopback.
+	cfgV6 := &config.Config{}
+	cfgV6.Server.ListenHost = "fd00::1"
+	cfgV6.Server.ListenPort = 9398
+	hV6 := NewClusterAdminHandlers(cfgV6, cfgPath, nil)
+	if _, adv := hV6.suggestedURLs(); adv != "http://[fd00::1]:9398" {
+		t.Fatalf("expected bracketed IPv6 suggested advertiseURL http://[fd00::1]:9398, got %q", adv)
+	}
+	cfgV6Loop := &config.Config{}
+	cfgV6Loop.Server.ListenHost = "::1"
+	cfgV6Loop.Server.ListenPort = 9398
+	cfgV6Loop.Server.PublicBaseURL = "https://hc.example.com"
+	hV6Loop := NewClusterAdminHandlers(cfgV6Loop, cfgPath, nil)
+	if _, adv := hV6Loop.suggestedURLs(); adv != "https://hc.example.com" {
+		t.Fatalf("expected IPv6 loopback advertiseURL to prefer PublicBaseURL, got %q", adv)
+	}
 }
