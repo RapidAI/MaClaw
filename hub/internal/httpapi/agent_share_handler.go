@@ -234,7 +234,7 @@ func registerAgentShare(
 		agentShareNotifier{svc: notifSvc},
 		agentShareBroadcaster{devices: deviceSvc},
 	)
-	registerHubBusAgentShareService(svc)
+	registerHubBusAgentShareService(svc, identity)
 
 	h := &agentShareHTTPHandler{svc: svc, ident: identity, idSvc: identity}
 

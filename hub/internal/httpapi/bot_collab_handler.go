@@ -25,6 +25,9 @@ import (
 //	GET    /api/v1/bot-collab/notifications
 //	POST   /api/v1/bot-collab/notifications/read            {seen_at, invite_id?, bot_id?}
 func BotCollabHandler(svc *botmgmt.Service, ident botAuthenticator, idSvc *auth.IdentityService) http.HandlerFunc {
+	if svc != nil {
+		registerHubBusCollabService(svc, idSvc)
+	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		principal, ok := botMachine(w, r, ident)
 		if !ok || svc == nil {

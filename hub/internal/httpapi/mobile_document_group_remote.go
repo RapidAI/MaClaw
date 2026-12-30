@@ -425,6 +425,9 @@ func companionRelayGroupInvite(ctx context.Context, group companionDocGroup, con
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	dualRunDocGroupEvent(ctx, "invite", group.ID, group.Name, group.OwnerID, group.OwnerLabel, homeURL, contact)
+	if !legacyFederationEnabled() {
+		return
+	}
 	status, raw, err := companionPostJSON(ctx, homeURL+"/api/mobile/documents/groups/remote-invites", map[string]string{
 		"group_id":   group.ID,
 		"name":       group.Name,
@@ -450,6 +453,9 @@ func companionRelayGroupRevoke(ctx context.Context, homeURL, groupID, contact, s
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	dualRunDocGroupEvent(ctx, "revoke", groupID, "", "", "", homeURL, contact)
+	if !legacyFederationEnabled() {
+		return
+	}
 	status, _, err := companionPostJSON(ctx, homeURL+"/api/mobile/documents/groups/remote-invites/revoke", map[string]string{
 		"group_id":   groupID,
 		"contact":    contact,

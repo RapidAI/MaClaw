@@ -452,6 +452,10 @@ func (h remoteControlHandler) relayTargetDecision(ctx context.Context, grant rem
 	if grant.ControllerHub == "" {
 		return nil
 	}
+	_ = emitRemoteControlDecisionViaHubBus(ctx, grant, grant.ControllerHub, action, false)
+	if !legacyFederationEnabled() {
+		return nil
+	}
 	_, err := remoteControlRelayPost(ctx, grant.ControllerHub+"/api/remote-control/federation/grants/"+grant.ID+"/decision", remoteControlFederationRequest{
 		GrantID: grant.ID, OriginHub: grant.ControllerHub, Secret: grant.FederationSecret, Action: action, Permission: grant.Permission,
 		TargetMachineID: grant.TargetMachineID, TargetMachineName: grant.TargetMachineName,
@@ -461,6 +465,10 @@ func (h remoteControlHandler) relayTargetDecision(ctx context.Context, grant rem
 
 func (h remoteControlHandler) relayControllerRevoke(ctx context.Context, grant remotecontrol.Grant) error {
 	if grant.TargetHub == "" {
+		return nil
+	}
+	_ = emitRemoteControlDecisionViaHubBus(ctx, grant, grant.TargetHub, "revoke", true)
+	if !legacyFederationEnabled() {
 		return nil
 	}
 	_, err := remoteControlRelayPost(ctx, grant.TargetHub+"/api/remote-control/federation/grants/"+grant.ID+"/decision", remoteControlFederationRequest{

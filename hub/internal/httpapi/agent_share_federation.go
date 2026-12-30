@@ -168,9 +168,6 @@ func (h *agentShareHTTPHandler) relayEventToProviderHub(ctx context.Context, rel
 }
 
 func (h *agentShareHTTPHandler) createFederatedRequest(ctx context.Context, tenantID, consumerUserID, contact, note string) (*agentshare.Relation, error) {
-	if !legacyFederationEnabled() {
-		return nil, errors.New("旧的跨 Hub 直连 HTTP 联邦接口已下线，请通过 HubBus 消息总线通信")
-	}
 	home, ok := companionDiscoverHomeHub(ctx, contact)
 	if !ok || strings.TrimSpace(home.BaseURL) == "" {
 		return nil, agentshare.ErrUserNotFound
@@ -189,6 +186,17 @@ func (h *agentShareHTTPHandler) createFederatedRequest(ctx context.Context, tena
 	rel, err := h.svc.CreateFederatedRequestOut(ctx, tenantID, consumerUserID, contact, note, origin, home.BaseURL, home.Tenant, secret)
 	if err != nil {
 		return nil, err
+	}
+	if !legacyFederationEnabled() {
+		dstHub := strings.TrimSpace(home.HubID)
+		if dstHub == "" {
+			dstHub = home.BaseURL
+		}
+		if berr := emitAgentShareRequestViaHubBus(ctx, rel, dstHub, contact); berr != nil {
+			_, _ = h.svc.DeleteConsumed(context.Background(), tenantID, consumerUserID, rel.ID)
+			return nil, berr
+		}
+		return rel, nil
 	}
 	endpoint := strings.TrimRight(home.BaseURL, "/") + "/api/v1/agent-share/federation/requests"
 	raw, err := agentShareFederationPost(ctx, endpoint, agentShareFedRequest{

@@ -1909,9 +1909,9 @@ func (a *hubCenterCredsAdapter) NodeID() string {
 
 type hubbusCollabLogHandler struct{}
 
-func (hubbusCollabLogHandler) HandleCollabEvent(_ context.Context, authz cb.AuthzContext, env cb.BusEnvelope, p cb.CollabMsgPayload) (cb.BusResponse, error) {
-	log.Printf("[hubbus-collab] kind=%s scope=%s from=%s/%s to=%s/%s text_len=%d", env.Kind, env.ScopeID, authz.VerifiedActor.HubID, authz.VerifiedActor.UserID, env.To.HubID, env.To.UserID, len(p.Text))
-	return cb.BusResponse{OK: true}, nil
+func (hubbusCollabLogHandler) HandleCollabEvent(ctx context.Context, authz cb.AuthzContext, env cb.BusEnvelope, p cb.CollabMsgPayload) (cb.BusResponse, error) {
+	env.Payload = p
+	return httpapi.HandleHubBusCollabEvent(ctx, authz, env)
 }
 
 func hubbusNoopHandler(_ context.Context, _ cb.AuthzContext, _ cb.BusEnvelope) (cb.BusResponse, error) {
