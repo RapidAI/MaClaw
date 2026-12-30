@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -924,7 +926,30 @@ func BootstrapWithOptions(cfg *config.Config, configPath string, opts BootstrapO
 	busDataClient := hubbus.NewDataClient(busCreds)
 	localBus := hubbus.NewLocalBus(busCreds.HubID(), busStore, busTransport)
 	_ = localBus.ReloadSnapshot(context.Background())
-	busDataServer := hubbus.NewDataServer(busCreds.HubID(), strings.TrimRight(strings.TrimSpace(cfg.Server.PublicBaseURL), "/"), busStore, nil)
+	busDataDir := filepath.Join(hubRuntimeDataDir(cfg, configPath), "hubbus-assets")
+	busAssetOpener := func(_ context.Context, assetKind, assetID string) (io.ReadSeekCloser, hubbus.AssetMeta, error) {
+		kind := filepath.Base(strings.TrimSpace(assetKind))
+		id := filepath.Base(strings.TrimSpace(assetID))
+		if kind == "" || kind == "." || id == "" || id == "." {
+			return nil, hubbus.AssetMeta{}, fmt.Errorf("invalid asset reference")
+		}
+		target := filepath.Join(busDataDir, kind, id)
+		relPath, err := filepath.Rel(busDataDir, target)
+		if err != nil || strings.HasPrefix(relPath, "..") {
+			return nil, hubbus.AssetMeta{}, fmt.Errorf("asset path rejected")
+		}
+		f, err := os.Open(target)
+		if err != nil {
+			return nil, hubbus.AssetMeta{}, err
+		}
+		fi, err := f.Stat()
+		if err != nil || fi.IsDir() {
+			_ = f.Close()
+			return nil, hubbus.AssetMeta{}, fmt.Errorf("asset unavailable")
+		}
+		return f, hubbus.AssetMeta{Name: id, SizeBytes: fi.Size()}, nil
+	}
+	busDataServer := hubbus.NewDataServer(busCreds.HubID(), strings.TrimRight(strings.TrimSpace(cfg.Server.PublicBaseURL), "/"), busStore, busAssetOpener)
 	_ = localBus.Mount(hubbus.NewCenterControlExecutorAll(hubbus.CenterControlCallbacks{
 		UserExists: func(ctx context.Context, tenantID, email string) (bool, error) {
 			if identityService == nil || identityService.UsersRepo() == nil {
@@ -938,6 +963,42 @@ func BootstrapWithOptions(cfg *config.Config, configPath string, opts BootstrapO
 				return false, err
 			}
 			return u != nil, nil
+		},
+		SkillMarketAuth: func(ctx context.Context, tenantID, machineID, token string) (bool, string, error) {
+			if identityService == nil || strings.TrimSpace(machineID) == "" || strings.TrimSpace(token) == "" {
+				return false, "", fmt.Errorf("invalid machine credentials")
+			}
+			_, err := identityService.AuthenticateMachine(ctx, machineID, token)
+			if err != nil {
+				return false, "", err
+			}
+			return true, "ok", nil
+		},
+		UserExport: func(ctx context.Context, tenantID, email string) (string, error) {
+			if identityService == nil || identityService.UsersRepo() == nil {
+				return "", fmt.Errorf("user repository unavailable")
+			}
+			if tenantID == "" {
+				tenantID = store.DefaultTenantID
+			}
+			u, err := identityService.UsersRepo().GetByTenantEmail(ctx, tenantID, email)
+			if err != nil {
+				return "", err
+			}
+			if u == nil {
+				return "", fmt.Errorf("user not found")
+			}
+			return fmt.Sprintf("tenant=%s email=%s id=%s", u.TenantID, u.Email, u.ID), nil
+		},
+		UserImport: func(_ context.Context, tenantID, detail string) error {
+			if identityService == nil || identityService.UsersRepo() == nil {
+				return fmt.Errorf("user repository unavailable")
+			}
+			if strings.TrimSpace(detail) == "" {
+				return fmt.Errorf("import detail required")
+			}
+			log.Printf("[hubbus-center] user_import requested tenant=%s detail_len=%d", tenantID, len(detail))
+			return nil
 		},
 		UserDelete: func(ctx context.Context, tenantID, email string) error {
 			if identityService == nil || identityService.UsersRepo() == nil {

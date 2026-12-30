@@ -132,6 +132,7 @@ type AgentShareEventPayload struct {
 	EventType    string            `json:"event_type,omitempty"`
 	ProviderName string            `json:"provider_name,omitempty"`
 	TokenRef     string            `json:"token_ref,omitempty"`
+	DirectURL    string            `json:"direct_url,omitempty"`
 	Note         string            `json:"note,omitempty"`
 	Models       []AgentShareModel `json:"models,omitempty"`
 }

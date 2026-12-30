@@ -126,6 +126,7 @@ func CommonSchemaStatements(queueTable string) []string {
 			event_type TEXT NOT NULL DEFAULT '',
 			provider_name TEXT NOT NULL DEFAULT '',
 			token_ref TEXT NOT NULL DEFAULT '',
+			direct_url TEXT NOT NULL DEFAULT '',
 			note TEXT NOT NULL DEFAULT ''
 		)`,
 		`CREATE TABLE IF NOT EXISTS hub_bus_agent_share_models (
@@ -262,6 +263,45 @@ func RunMigrations(ctx context.Context, db *sql.DB, stmts []string) error {
 			return fmt.Errorf("hubbus migration failed: %w", err)
 		}
 	}
+	// Idempotent column backfill for existing installations created before direct_url was added.
+	if err := ensureTableColumn(ctx, db, "hub_bus_agent_share_events", "direct_url", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	return nil
+}
+
+func ensureTableColumn(ctx context.Context, db *sql.DB, table, column, decl string) error {
+	rows, err := db.QueryContext(ctx, "PRAGMA table_info("+table+")")
+	if err != nil {
+		return fmt.Errorf("hubbus pragma %s: %w", table, err)
+	}
+	exists := false
+	foundTable := false
+	for rows.Next() {
+		foundTable = true
+		var cid int
+		var name, colType string
+		var notNull, pk int
+		var dflt sql.NullString
+		if serr := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); serr != nil {
+			_ = rows.Close()
+			return serr
+		}
+		if name == column {
+			exists = true
+		}
+	}
+	rerr := rows.Err()
+	_ = rows.Close()
+	if rerr != nil {
+		return rerr
+	}
+	if !foundTable || exists {
+		return nil
+	}
+	if _, err := db.ExecContext(ctx, fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s", table, column, decl)); err != nil {
+		return fmt.Errorf("hubbus alter %s.%s: %w", table, column, err)
+	}
 	return nil
 }
 
@@ -295,9 +335,9 @@ func WriteEnvelopePayloadTx(ctx context.Context, tx *sql.Tx, env BusEnvelope) er
 		return err
 	case AgentShareEventPayload:
 		if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO hub_bus_agent_share_events
-			(envelope_id, share_id, event_type, provider_name, token_ref, note)
-			VALUES (?,?,?,?,?,?)`,
-			env.EnvelopeID, p.ShareID, p.EventType, p.ProviderName, p.TokenRef, p.Note); err != nil {
+			(envelope_id, share_id, event_type, provider_name, token_ref, direct_url, note)
+			VALUES (?,?,?,?,?,?,?)`,
+			env.EnvelopeID, p.ShareID, p.EventType, p.ProviderName, p.TokenRef, p.DirectURL, p.Note); err != nil {
 			return err
 		}
 		for _, m := range p.Models {
@@ -408,9 +448,9 @@ func ReadEnvelopePayload(ctx context.Context, db *sql.DB, envelopeID string, top
 		return p, err
 	case TopicAgentShare:
 		var p AgentShareEventPayload
-		err := db.QueryRowContext(ctx, `SELECT share_id, event_type, provider_name, token_ref, note
+		err := db.QueryRowContext(ctx, `SELECT share_id, event_type, provider_name, token_ref, direct_url, note
 			FROM hub_bus_agent_share_events WHERE envelope_id=?`, envelopeID).
-			Scan(&p.ShareID, &p.EventType, &p.ProviderName, &p.TokenRef, &p.Note)
+			Scan(&p.ShareID, &p.EventType, &p.ProviderName, &p.TokenRef, &p.DirectURL, &p.Note)
 		if err == sql.ErrNoRows {
 			return nil, nil
 		}

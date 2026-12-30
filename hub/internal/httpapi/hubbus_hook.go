@@ -136,6 +136,10 @@ func HandleHubBusAgentShareEvent(ctx context.Context, _ cb.AuthzContext, env cb.
 				providerName = info.Name
 			}
 		}
+		consumerHubURL := strings.TrimSpace(p.DirectURL)
+		if consumerHubURL == "" {
+			consumerHubURL = env.From.HubID
+		}
 		if _, err := svc.ReceiveFederatedRequest(ctx, agentshare.Relation{
 			ID:              shareID,
 			TenantID:        tenantID,
@@ -146,7 +150,7 @@ func HandleHubBusAgentShareEvent(ctx context.Context, _ cb.AuthzContext, env cb.
 			ProviderContact: providerContact,
 			ProviderName:    providerName,
 			Note:            p.Note,
-			ConsumerHubURL:  env.From.HubID,
+			ConsumerHubURL:  consumerHubURL,
 			ProviderHubURL:  env.To.HubID,
 		}); err != nil {
 			return cb.BusResponse{OK: false, ErrorMsg: err.Error()}, err
@@ -426,6 +430,7 @@ func emitAgentShareRequestViaHubBus(ctx context.Context, rel *agentshare.Relatio
 			ShareID:      rel.ID,
 			EventType:    "request",
 			ProviderName: rel.ConsumerName,
+			DirectURL:    companionLocalOrigin(),
 			Note:         rel.Note,
 		},
 	})
