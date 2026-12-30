@@ -937,6 +937,7 @@ func BootstrapWithOptions(cfg *config.Config, configPath string, opts BootstrapO
 		return u != nil, nil
 	}))
 	hubBusCtx, hubBusCancel := context.WithCancel(context.Background())
+	httpapi.ConfigureHubBus(localBus)
 	go hubbus.RunWorkers(hubBusCtx, localBus, busTransport, hubbus.WorkerConfig{})
 
 	return &App{

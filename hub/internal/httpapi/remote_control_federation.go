@@ -117,6 +117,7 @@ func (h remoteControlHandler) inviteAcrossHub(ctx context.Context, tenantID, use
 		_ = h.svc.Revoke(context.Background(), tenantID, userID, machineID, grant.ID)
 		return remotecontrol.Grant{}, err
 	}
+	dualRunRemoteControlInvite(ctx, grant, home.HubID, account)
 	return grant, nil
 }
 

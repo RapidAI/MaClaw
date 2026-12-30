@@ -175,6 +175,15 @@ func BotCollabHandler(svc *botmgmt.Service, ident botAuthenticator, idSvc *auth.
 			}
 			toUserID := companionContactUserID(r.Context(), idSvc, tenantID, contact)
 			if toUserID == "" {
+				fromContact := botCollabContact(r.Context(), idSvc, userID)
+				if crossInv, found, cerr := trySendCrossHubCollabInvite(r.Context(), tenantID, userID, fromContact, contact); found {
+					if cerr != nil {
+						writeBotCollabError(w, r, principal, cerr)
+						return
+					}
+					writeJSON(w, http.StatusOK, map[string]any{"invite": crossInv, "cross_hub": true})
+					return
+				}
 				writeError(w, http.StatusNotFound, "COLLAB_USER_NOT_FOUND", "没有找到这个用户，请确认对方已在 MaClaw 注册")
 				return
 			}

@@ -92,6 +92,9 @@ func (h *agentShareHTTPHandler) relayEventToConsumerHub(ctx context.Context, rel
 	if origin != "" && agentShareSameOrigin(rel.ConsumerHubURL, origin) {
 		return
 	}
+	// Dual-run: also persist high-priority revokes/updates onto HubBus outbox
+	// so they survive Hub restarts and outages longer than the 4s legacy retry.
+	dualRunAgentShareEvent(ctx, rel, event, rel.ConsumerHubURL, rel.ConsumerUserID, models)
 	endpoint := strings.TrimRight(rel.ConsumerHubURL, "/") + "/api/v1/agent-share/federation/events"
 	payload := agentShareFedRequest{
 		ShareID:         rel.ID,
@@ -131,6 +134,7 @@ func (h *agentShareHTTPHandler) relayEventToProviderHub(ctx context.Context, rel
 	if origin != "" && agentShareSameOrigin(rel.ProviderHubURL, origin) {
 		return
 	}
+	dualRunAgentShareEvent(ctx, rel, event, rel.ProviderHubURL, rel.ProviderUserID, nil)
 	endpoint := strings.TrimRight(rel.ProviderHubURL, "/") + "/api/v1/agent-share/federation/events"
 	payload := agentShareFedRequest{
 		ShareID:   rel.ID,
