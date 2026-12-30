@@ -6,6 +6,23 @@
 - **严禁在 SQLite 中以整对象 JSON Blob 存储或通过 `json_extract` / `json_each` 检索**：数据库表必须按业务字段拆分为强类型关系列及规范化子表，按字段读写、建索引与排序；禁止新增 `payload_json` / `data_json` / `state_json` / `entry_json` / `v BLOB` 等整结构体序列化列，禁止在 `WHERE` / `JOIN` / `ORDER BY` 中使用 `json_extract()` 或 `json_each()`。二进制数据（如向量 embedding、附件载荷）使用原生 `BLOB` 列，不得用 JSON 数组或 Base64 文本存储。
 - **唯一例外（临时网络传输）**：仅当外部 HTTP / WebSocket / RPC / MCP 等**网络协议本身要求**时，才允许使用 JSON 作为**临时网络传输序列化格式**；收到协议载荷后在服务端/客户端落盘必须立即拆解为关系表字段存储，不得将网络协议 JSON 原样写入数据库或本地文件作为持久化或检索载体。
 
+## 禁止使用自然语言关键字/正则匹配进行语义判断（全局硬性规范，2026-12-30）
+
+- **严禁使用自然语言关键字列表或正则匹配来做语义判断**：不得在业务分支、意图识别、回复过滤、状态判定、去重或路由逻辑中新增基于中文/英文自然语言短语的 `strings.Contains` / `strings.HasPrefix` / 词表 / 正则（例如判断用户是否在确认/取消/提问、判断模型回复是否表达了“已完成/后台在跑/无变化/需要人工确认”等）。自然语言关键字匹配换一种说法或换一门语言（英文、日文、韩文等）立即失效，且会不断膨胀成脆弱补丁。
+- **正确做法（优先级顺序）**：
+  1. **结构化信号优先**：通过协议字段、状态枚举、工具调用参数、显式 metadata（如 `status == "cancelled"`、`outcome_next`、`source_run_id`、`send_to_user` vs 静默、`NO_UPDATE` 协议标记）直接表达和判定状态，不从自然语言文本中反推。
+  2. **大模型语义判断**：当确实需要对自由文本做语义理解、意图分类、总结或决策时，直接交给大模型处理（或复用当前轮次的大模型输出结构化字段），确保跨语言、跨表达方式一致生效。
+- **唯一例外（协议/运行时固定标识）**：仅允许匹配**系统自身或外部协议/运行时定义的固定机器标识**（如协议保留 token、HTTP 状态码、错误码或结构化前缀，且仅在结构化状态缺失时作兜底），不得扩展为自然语言词表。
+
+## 所有跨 Hub 协作与任务必须走 HubBus（全局硬性规范，2026-12-30）
+
+- **严禁新增任何绕过 HubBus 的跨 Hub 直连 HTTP 控制面调用或私有联邦协议**：所有跨 Hub 协作、邀请、授权、状态同步、撤销、委派与控制任务（`collab`、`agent_share`、`doc_group`、`remote_control`、`asset_share`、`center_control`、`authz`、`feature`、`notify`、`directory` 等）必须通过统一消息总线 **HubBus**（`corelib/hubbus` + `hubcenter/internal/hubbus` + `hub/internal/hubbus`）进行路由、四维权限校验、审计与可靠投递。
+- **控制面与数据面严格分离**：
+  - **控制面（强制走 HubBus）**：关系建立、邀请/响应、授权/撤销、模型同步、票据签发（`DataGrantTicket` / `direct_url`）与管理回调必须经由 HubCenter HubBus 协调，禁止各业务私自维护 `OriginHub + Secret` 或 `invite-proof` 回调。
+  - **数据面（直连优先、降级中转）**：高带宽或流式载荷（如 `AgentShare` OpenAI 推理流、知识库/文件大载荷下载、远控音视频/屏幕流）由 HubBus 下发短时效票据与源 Hub `DirectURL`，默认**直连源 Hub**（不占 HubCenter 带宽）；仅当源 Hub 位于 NAT 后无法直连时，降级经 HubCenter 受限流（`relaySem`）的 `io.Pipe` 通道中转。
+- **位置透明与默认关闭旧路径**：业务执行体挂载在总线 `Executor` 上，通过 `AuthzContext` 与作用域边界（`scope_id`）判定权限，不得在业务执行体内分支 `if isRemoteHub`；旧直连 HTTP 联邦开关 `MACLAW_HUB_LEGACY_FEDERATION` 默认保持关闭（`false`），返回 `410 Gone`（`LEGACY_FEDERATION_DISABLED`）。
+- **设计文档**：详见 [cross-hub-message-bus-design-zh.md](docs/cross-hub-message-bus-design-zh.md)。
+
 ## 故障报告默认开启 (corelib/app_config + guiapp)
 
 - `bug_report_enabled` 默认开启 (2026-12-22): 关于面板「故障报告」开关绑定
