@@ -346,3 +346,38 @@ func (f *restartDurableFixture) countCommitmentNotices(t *testing.T) int {
 	}
 	return n
 }
+
+func TestSessionEndsWithRestartNoticeDeduplicatesConsecutiveRestarts(t *testing.T) {
+	svc, principal, inst := setupCaptureAgentService(t, EchoExecutor{})
+	defer svc.Close()
+	sess, err := svc.CreateSession(context.Background(), principal, inst.ID, CreateSessionInput{Title: "dedup"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if svc.sessionEndsWithRestartNotice(sess.ID, restartNoticeContinue) {
+		t.Fatal("empty session must not report existing restart notice")
+	}
+	run := Run{ID: NewID("run"), TenantID: principal.TenantID, UserID: principal.UserID, InstanceID: inst.ID, SessionID: sess.ID}
+	svc.writeRestartNotice(principal, run, 1, restartNoticeContinue)
+	// Simulate the synthetic restart_resume user message saved by PostMessageAsync.
+	if err := svc.store.SaveMessage(Message{
+		ID: NewID("msg"), SessionID: sess.ID, TenantID: principal.TenantID, UserID: principal.UserID, InstanceID: inst.ID,
+		Role: MessageRoleUser, OutputType: "text/plain", Content: restartNoticeContinue,
+		Metadata: map[string]string{"restart_resume": "1"}, CreatedAt: svc.now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !svc.sessionEndsWithRestartNotice(sess.ID, restartNoticeContinue) {
+		t.Fatal("consecutive restart after synthetic resume message must deduplicate")
+	}
+	// Once the assistant posts a real progress reply, a later restart should notify again.
+	if err := svc.store.SaveMessage(Message{
+		ID: NewID("msg"), SessionID: sess.ID, TenantID: principal.TenantID, UserID: principal.UserID, InstanceID: inst.ID,
+		Role: MessageRoleAssistant, OutputType: "text/plain", Content: "构建已完成一半。", CreatedAt: svc.now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if svc.sessionEndsWithRestartNotice(sess.ID, restartNoticeContinue) {
+		t.Fatal("real assistant reply should allow a future restart notice")
+	}
+}
