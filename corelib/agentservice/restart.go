@@ -646,7 +646,8 @@ func (s *Service) resumeOneWithOptions(ctx context.Context, p Principal, inst In
 	notice := run
 	notice.InstanceID = cp.InstanceID
 	notice.SessionID = cp.SessionID
-	if !isScheduledRestartRun(run) {
+	alreadyNoticed := s.sessionEndsWithRestartNotice(cp.SessionID, restartNoticeContinue)
+	if !isScheduledRestartRun(run) && !alreadyNoticed {
 		s.writeRestartNotice(p, notice, cp.Attempts, restartNoticeContinue)
 	}
 	meta := map[string]string{"restart_resume": "1", "restart_from": run.ID}
@@ -727,7 +728,7 @@ func (s *Service) resumeOneWithOptions(ctx context.Context, p Principal, inst In
 	// carries on. Before this point the line is only a session receipt: a
 	// promise the person must not read as a fact, because an admission
 	// that fails leaves the stop line as the only true sentence.
-	if !isScheduledRestartRun(run) {
+	if !isScheduledRestartRun(run) && !alreadyNoticed {
 		s.offerRestartNotice(notice, cp.Attempts, restartNoticeContinue)
 	}
 	return true
@@ -1051,6 +1052,32 @@ func commitmentEnvironmentRecoveryBrief(raw string) string {
 // The receipt is written when the restart is ATTEMPTED, not when it works:
 // the transcript says what the service tried. The chat only ever says what
 // is true.
+// sessionEndsWithRestartNotice reports whether the latest non-synthetic message
+// in sessionID is already the exact same host restart notice (structured via
+// Metadata["restart_notice"] == "1"). Consecutive restarts during a deploy
+// window must not stack duplicate "服务刚重启，这项任务接着做。" bubbles in chat.
+func (s *Service) sessionEndsWithRestartNotice(sessionID, text string) bool {
+	if s == nil || s.store == nil || strings.TrimSpace(sessionID) == "" {
+		return false
+	}
+	msgs, err := s.store.ListMessages(sessionID)
+	if err != nil || len(msgs) == 0 {
+		return false
+	}
+	want := strings.TrimSpace(text)
+	for i := len(msgs) - 1; i >= 0; i-- {
+		m := msgs[i]
+		if m.Metadata != nil && m.Metadata["restart_resume"] == "1" {
+			continue
+		}
+		if m.Role == MessageRoleAssistant && m.Metadata != nil && m.Metadata["restart_notice"] == "1" && strings.TrimSpace(m.Content) == want {
+			return true
+		}
+		return false
+	}
+	return false
+}
+
 func (s *Service) writeRestartNotice(p Principal, run Run, attempt int, text string) {
 	msg := Message{
 		ID: NewID("msg"), SessionID: run.SessionID, TenantID: p.TenantID, UserID: p.UserID, InstanceID: run.InstanceID,
