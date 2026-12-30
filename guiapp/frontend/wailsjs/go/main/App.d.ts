@@ -2443,8 +2443,6 @@ export function QuitApp():Promise<void>;
 
 export function RateHubSkill(arg1:string,arg2:number):Promise<void>;
 
-export function ReadBBS():Promise<string>;
-
 export function ForgetDesktopBotFiles(arg1:string):Promise<void>;
 
 export function FetchDesktopBotAttachment(arg1:string,arg2:string):Promise<{ mime?: string; data?: string; attachment_id?: string }>;
@@ -2458,10 +2456,6 @@ export function ReadDesktopBotShot(arg1:string):Promise<{ mime?: string; data?: 
 export function ReadErrorLog():Promise<Array<string>>;
 
 export function ReadLansengerWatchTranscript(arg1:string):Promise<string>;
-
-export function ReadThanks():Promise<string>;
-
-export function ReadTutorial():Promise<string>;
 
 export function ReclaimVirtualEmployee(arg1:string):Promise<main.VirtualEmployeeEntry>;
 

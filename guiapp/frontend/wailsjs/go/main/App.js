@@ -4878,10 +4878,6 @@ export function RateHubSkill(arg1, arg2) {
   return window['go']['main']['App']['RateHubSkill'](arg1, arg2);
 }
 
-export function ReadBBS() {
-  return window['go']['main']['App']['ReadBBS']();
-}
-
 export function ForgetDesktopBotFiles(arg1) {
   return window['go']['main']['App']['ForgetDesktopBotFiles'](arg1);
 }
@@ -4908,14 +4904,6 @@ export function ReadErrorLog() {
 
 export function ReadLansengerWatchTranscript(arg1) {
   return window['go']['main']['App']['ReadLansengerWatchTranscript'](arg1);
-}
-
-export function ReadThanks() {
-  return window['go']['main']['App']['ReadThanks']();
-}
-
-export function ReadTutorial() {
-  return window['go']['main']['App']['ReadTutorial']();
 }
 
 export function ReclaimVirtualEmployee(arg1) {

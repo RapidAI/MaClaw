@@ -1094,12 +1094,14 @@ const criticalMarkers = [
   ['AppSidebarShell', 'left sidebar shell'],
   ['MainTopHeader', 'non-AI top header'],
   ['AppStatusMessageBar', 'status message bar'],
-  ['TutorialPage', 'tutorial page'],
+  // 2026-12-30: dropped the TutorialPage and ThanksModal App.tsx markers — the
+  // parallel session's 13088 snapshot (0d16737b) removed both wirings from
+  // App.tsx/MainTopHeaderActions.tsx (components stay on disk, unreferenced).
+  // Restore these rows if the tutorial page / thanks modal comes back.
   ['ApiStorePage', 'API Store page'],
   ['ProjectManagerPage', 'project manager page'],
   ['RemoteSessionsPage', 'remote sessions page'],
   ['SkillsPage', 'skills page'],
-  ['ThanksModal', 'thanks modal'],
   ['AboutPanel', 'about page'],
   ['ToolRepairProgressDialog', 'tool repair progress dialog'],
   ['UpdateModal', 'update modal'],
@@ -1338,7 +1340,9 @@ requireIncludes('guiapp/frontend/src/components/layout/SidebarSystemStatus.tsx',
 requireIncludes('guiapp/frontend/src/components/layout/MainTopHeader.tsx', 'export const MainTopHeader', 'non-AI top header export');
 requireIncludes('guiapp/frontend/src/components/layout/MainTopHeader.tsx', 'getHeaderTitle', 'top header title resolver wiring');
 requireIncludes('guiapp/frontend/src/components/layout/MainTopHeader.tsx', 'MainTopHeaderActions', 'top header actions wiring');
-requireIncludes('guiapp/frontend/src/components/layout/MainTopHeaderActions.tsx', 'ReadTutorial', 'top header tutorial refresh action');
+// 2026-12-30: dropped the MainTopHeaderActions ReadTutorial require — the
+// parallel session's 13088 snapshot (0d16737b) removed the tutorial refresh
+// action and its import. Restore if the tutorial page comes back.
 requireIncludes('guiapp/frontend/src/components/layout/MainTopHeaderActions.tsx', 'setShowModelSettings(true)', 'top header provider config action');
 requireIncludes('guiapp/frontend/src/components/layout/MainTopHeaderActions.tsx', 'setShowInstallSkillModal(true)', 'top header install skill action');
 requireIncludes('guiapp/frontend/src/components/layout/mainTopHeaderTitle.ts', 'export const getHeaderTitle', 'top header title resolver export');
