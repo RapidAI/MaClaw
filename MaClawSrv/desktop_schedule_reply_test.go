@@ -263,6 +263,30 @@ func TestDesktopScheduleCleanLastRoundDropsTheCompletionWord(t *testing.T) {
 	}
 }
 
+func TestDesktopScheduleReplyRewriteSyncsCleanedSendToUserOnEarlyReturn(t *testing.T) {
+	origCfg := desktopScheduleReplyModelConfig
+	origCompose := desktopScheduleReplyCompose
+	t.Cleanup(func() {
+		desktopScheduleReplyModelConfig = origCfg
+		desktopScheduleReplyCompose = origCompose
+	})
+	desktopScheduleReplyModelConfig = func(context.Context, *agentservice.Service, agentruntime.Scope, *agentservice.Run) (corelib.MaclawLLMConfig, bool) {
+		return corelib.MaclawLLMConfig{}, false
+	}
+	run := &agentservice.Run{ID: "run_early_strip", Metadata: map[string]string{"bot_origin": "schedule"}}
+	msg := &agentservice.Message{
+		Content:  "GitHub 上的 v1.0.1 标签和发布页这一轮还是没能建成。",
+		Metadata: map[string]string{"send_to_user": "做成了。\nGitHub 上的 v1.0.1 标签和发布页这一轮还是没能建成。"},
+	}
+	desktopScheduleReplyRewrite(context.Background(), &agentservice.Service{}, agentruntime.Scope{}, run, msg)
+	if strings.HasPrefix(msg.Metadata["send_to_user"], "做成了。") {
+		t.Fatalf("stale 做成了。 prefix leaked into send_to_user on early return: %q", msg.Metadata["send_to_user"])
+	}
+	if msg.Metadata["send_to_user"] != "GitHub 上的 v1.0.1 标签和发布页这一轮还是没能建成。" {
+		t.Fatalf("unexpected send_to_user: %q", msg.Metadata["send_to_user"])
+	}
+}
+
 func TestDesktopScheduleCleanLastRoundDropsTheHostLine(t *testing.T) {
 	got := desktopScheduleCleanLastRound("这件还不能确认已经完成，请以实际结果为准。\n我看了下，还在跑")
 	if got != "我看了下，还在跑" {

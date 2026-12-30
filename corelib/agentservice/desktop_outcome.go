@@ -76,7 +76,7 @@ func (c *coreAgentCallbacks) ReviewDesktopOutcome(userText, draft string, histor
 	// reads it only as the answer text: a chat answer is judged on it, a
 	// desktop result never is.
 	used, ask, remoteOnly, sawSSH, evidence := desktopOutcomeEvidence(history)
-	if ask {
+	if ask || strings.TrimSpace(c.connectorAsk.Text) != "" {
 		return agent.DesktopOutcomeDecision{}
 	}
 	if !used {
@@ -155,14 +155,14 @@ func desktopOutcomeEvidence(history []agent.ConversationEntry) (used, ask, remot
 		}
 		name := strings.TrimSpace(entry.ToolName)
 		body := strings.TrimSpace(fmt.Sprint(entry.Content))
+		if agent.IsAskUserResult(body) {
+			ask = true
+			continue
+		}
 		switch name {
 		case "desktop":
 			used = true
 			sawDesktop = true
-			if agent.IsAskUserResult(body) {
-				ask = true
-				continue
-			}
 			if desktopOutcomeDeliverBody(body) {
 				deliverIndexes = append(deliverIndexes, len(desktopParts))
 			}
@@ -171,7 +171,7 @@ func desktopOutcomeEvidence(history []agent.ConversationEntry) (used, ask, remot
 			used = true
 			sawSSH = true
 			sshParts = append(sshParts, formatDesktopOutcomeEvidence("ssh", body))
-		case "web_search", "web_fetch", "bot_generate_pdf", "send_to_user":
+		case "web_search", "web_fetch", "bot_generate_pdf", "send_to_user", "repo":
 			// A Hub bot can satisfy a file or research request without touching
 			// the screen: web_search/web_fetch carry the source evidence and
 			// bot_generate_pdf/send_to_user carry the delivery. Restricting the

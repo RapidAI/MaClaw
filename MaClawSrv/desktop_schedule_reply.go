@@ -252,6 +252,13 @@ func desktopScheduleReplyRewrite(ctx context.Context, svc *agentservice.Service,
 		desktopScheduleReplyLog(run, "the draft was only the host's own line")
 	}
 	msg.Content = draft
+	if msg.Metadata != nil && strings.TrimSpace(msg.Metadata["send_to_user"]) != "" {
+		// Keep send_to_user synced with the cleaned draft so early exits
+		// (modelSpoke, unavailable model, rewrite failure, empty rewrite)
+		// never leak a stale "做成了。\n..." host shell or command text into
+		// notification_outbox.
+		msg.Metadata["send_to_user"] = draft
+	}
 	if modelSpoke {
 		// The model already sent its own sentence to the person during the
 		// round. That sentence is on the surface already; a second version

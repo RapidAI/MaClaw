@@ -119,6 +119,27 @@ func TestDesktopOutcomeDeliveredRecognizesBotPDF(t *testing.T) {
 	}
 }
 
+func TestDesktopOutcomeStopsImmediatelyWhenConnectorAskPendingAndKeepsRepoEvidence(t *testing.T) {
+	history := []agent.ConversationEntry{
+		{Role: "tool", ToolName: "desktop", Content: "Delivered app-v1.0.1.apk (45 MB) on this chat reply."},
+		{Role: "tool", ToolName: "repo", Content: "Error: awaiting user confirmation to push tag v1.0.1"},
+	}
+	used, ask, _, _, text := desktopOutcomeEvidence(history)
+	if !used || ask {
+		t.Fatalf("used=%v ask=%v, want used=true ask=false", used, ask)
+	}
+	if !strings.Contains(text, "repo: Error: awaiting user confirmation to push tag v1.0.1") {
+		t.Fatalf("expected repo tool evidence to be included, got: %s", text)
+	}
+
+	cb := judgeCallbacks(t, `{"ok":false,"gap":"v1.0.1 还没推送"}`)
+	cb.connectorAsk.Text = "要现在推送 v1.0.1 并发布 Release 吗？"
+	d := cb.ReviewDesktopOutcome("发布 v1.0.1", "等你确认推送。", history, nil)
+	if d.Continue || d.Replace != "" {
+		t.Fatalf("expected pending connectorAsk to stop outcome nudging immediately, got %+v", d)
+	}
+}
+
 func TestDesktopOutcomeJudgeSeesWebAndBotPDFEvidence(t *testing.T) {
 	var body string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

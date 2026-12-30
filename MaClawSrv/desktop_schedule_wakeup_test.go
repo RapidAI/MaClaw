@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -490,4 +491,40 @@ func TestScheduleTimerWakeupSelfHealsRestartManualReview(t *testing.T) {
 			t.Fatalf("expected genuine manual_review schedule to stay skipped, admitted=%v", *admitted)
 		}
 	})
+}
+
+func TestDesktopScheduleTimerWakeupRetiresOrphanedInstance(t *testing.T) {
+	svc, db := newDesktopScheduleWakeupTestService(t)
+	mgr := newDesktopScheduleWakeupTestManager(t)
+	hour, minute, due := recentSlotSpec(30 * time.Second)
+	taskID := addDesktopWakeupTestRow(t, mgr, hour, minute)
+	commitmentID := agentservice.ScheduleCommitmentID(taskID)
+
+	if _, err := svc.EnsureScheduleCommitment(context.Background(), scheduleCommitmentInputForTask(*mgr.Get(taskID))); err != nil {
+		t.Fatalf("EnsureScheduleCommitment: %v", err)
+	}
+
+	orig := admitDesktopScheduleOccurrence
+	admitDesktopScheduleOccurrence = func(context.Context, *agentservice.Service, *scheduler.ScheduledTask, agentservice.Commitment, time.Time) error {
+		return fmt.Errorf("admit scheduled bot message: %w", agentservice.ErrInstanceNotFound)
+	}
+	t.Cleanup(func() { admitDesktopScheduleOccurrence = orig })
+
+	c, err := db.GetCommitment(context.Background(), commitmentID)
+	if err != nil {
+		t.Fatalf("GetCommitment: %v", err)
+	}
+	if err := handleDesktopScheduleTimerWakeup(context.Background(), svc, mgr, c, desktopScheduleWakeupForTest(t, taskID, due)); err != nil {
+		t.Fatalf("expected orphaned wakeup to be consumed cleanly, got err=%v", err)
+	}
+	if got := mgr.Get(taskID); got != nil {
+		t.Fatalf("expected orphaned scheduler row to be deleted, still got %+v", got)
+	}
+	updated, err := db.GetCommitment(context.Background(), commitmentID)
+	if err != nil {
+		t.Fatalf("GetCommitment after retire: %v", err)
+	}
+	if updated.Status != agentservice.CommitmentStatusClosed {
+		t.Fatalf("expected orphaned commitment status=closed, got %q", updated.Status)
+	}
 }

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"strconv"
@@ -246,6 +247,21 @@ func handleDesktopScheduleTimerWakeup(ctx context.Context, svc *agentservice.Ser
 		return nil
 	}
 	if err := admitDesktopScheduleOccurrence(ctx, svc, task, c, due); err != nil {
+		// If the owning bot instance or session has been permanently deleted,
+		// retrying the wakeup every minute will spin forever. Retire the
+		// orphaned schedule row and close its commitment silently.
+		if errors.Is(err, agentservice.ErrInstanceNotFound) || errors.Is(err, agentservice.ErrSessionNotFound) {
+			log.Printf("[desktop-schedule] retire orphaned task=%s commitment=%s: %v", task.ID, c.ID, err)
+			if svc != nil {
+				if closeErr := svc.CloseScheduleCommitment(ctx, c.ID, "orphaned schedule: bot instance or session deleted"); closeErr != nil {
+					log.Printf("[desktop-schedule] close orphaned commitment=%s failed: %v", c.ID, closeErr)
+				}
+			}
+			if delErr := mgr.ForceDelete(task.ID); delErr != nil && !strings.Contains(delErr.Error(), "not found") {
+				log.Printf("[desktop-schedule] delete orphaned task=%s failed: %v", task.ID, delErr)
+			}
+			return nil
+		}
 		return err
 	}
 	if err := mgr.RecordFired(task.ID, due); err != nil {
