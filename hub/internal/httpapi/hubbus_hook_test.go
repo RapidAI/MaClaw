@@ -3,6 +3,9 @@ package httpapi
 import (
 	"context"
 	"database/sql"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -125,5 +128,37 @@ func TestTrySendCrossHubCollabInviteSingleAndAmbiguous(t *testing.T) {
 	amb, found, err := trySendCrossHubCollabInvite(ctx, "t1", "alice", "alice@a", "bob@b")
 	if err != nil || !found || amb["ambiguous"] != true {
 		t.Fatalf("expected ambiguous candidates response, res=%+v found=%v err=%v", amb, found, err)
+	}
+}
+
+func TestLegacyFederationDisabledReturns410(t *testing.T) {
+	SetLegacyFederationEnabled(false)
+	defer SetLegacyFederationEnabled(true)
+
+	// Agent share inbound request returns 410 Gone.
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/agent-share/federation/requests", strings.NewReader("{}"))
+	(&agentShareHTTPHandler{}).handleFederationRequest(rec, req)
+	if rec.Code != http.StatusGone || !strings.Contains(rec.Body.String(), "LEGACY_FEDERATION_DISABLED") {
+		t.Fatalf("expected 410 LEGACY_FEDERATION_DISABLED on agent-share request, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Agent share inbound event returns 410 Gone.
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/agent-share/federation/events", strings.NewReader("{}"))
+	(&agentShareHTTPHandler{}).handleFederationEvent(rec, req)
+	if rec.Code != http.StatusGone {
+		t.Fatalf("expected 410 on agent-share event, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Remote control federation control endpoints return 410 Gone.
+	rc := remoteControlHandler{}
+	for _, fn := range []http.HandlerFunc{rc.federationInvite, rc.federationProof, rc.federationDecision, rc.federationOp} {
+		rec = httptest.NewRecorder()
+		req = httptest.NewRequest(http.MethodPost, "/api/remote-control/federation/test", strings.NewReader("{}"))
+		fn(rec, req)
+		if rec.Code != http.StatusGone {
+			t.Fatalf("expected 410 on remote-control federation endpoint, got %d %s", rec.Code, rec.Body.String())
+		}
 	}
 }

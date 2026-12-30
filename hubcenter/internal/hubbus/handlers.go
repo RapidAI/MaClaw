@@ -54,10 +54,23 @@ func (s *Service) handleSend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, cb.MaxBatchRequestBytes)
+	var bodyReader io.Reader = r.Body
+	if strings.EqualFold(strings.TrimSpace(r.Header.Get("Content-Encoding")), "zstd") {
+		dec, err := cb.DecompressZstdReader(r.Body)
+		if err != nil {
+			code := cb.ErrorCodeOf(err)
+			if code == "" {
+				code = cb.ErrCodeInvalidInput
+			}
+			writeBusJSON(w, cb.HTTPStatusForCode(code), map[string]any{"code": code, "message": err.Error()})
+			return
+		}
+		bodyReader = dec
+	}
 	var req struct {
 		Envelopes []cb.WireEnvelope `json:"envelopes"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(bodyReader).Decode(&req); err != nil {
 		writeBusJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"code": cb.ErrCodePayloadTooLarge, "message": err.Error()})
 		return
 	}
@@ -164,7 +177,11 @@ func (s *Service) handleRequest(w http.ResponseWriter, r *http.Request) {
 	timeout := time.Duration(req.TimeoutSec) * time.Second
 	resp, err := s.Request(r.Context(), hubID, env, timeout)
 	if err != nil {
-		writeBusJSON(w, http.StatusGatewayTimeout, map[string]any{"code": cb.ErrCodeTargetOffline, "message": err.Error()})
+		code := cb.ErrorCodeOf(err)
+		if code == "" {
+			code = cb.ErrCodeTargetOffline
+		}
+		writeBusJSON(w, cb.HTTPStatusForCode(code), map[string]any{"code": code, "message": err.Error()})
 		return
 	}
 	var payloadRaw json.RawMessage
@@ -228,7 +245,11 @@ func (s *Service) handleDataDownload(w http.ResponseWriter, r *http.Request) {
 	}
 	sess, err := s.OpenRelayStream(r.Context(), dstHubID, grantID, srcHubID, r.Header.Get("Range"), "/api/v1/hub-bus/data/"+grantID+"/upload")
 	if err != nil {
-		writeBusJSON(w, http.StatusInternalServerError, map[string]any{"code": "INTERNAL", "message": err.Error()})
+		code := cb.ErrorCodeOf(err)
+		if code == "" {
+			code = "INTERNAL"
+		}
+		writeBusJSON(w, cb.HTTPStatusForCode(code), map[string]any{"code": code, "message": err.Error()})
 		return
 	}
 	defer s.closeRelayStream(sess)
@@ -248,7 +269,11 @@ func (s *Service) handleDataUpload(w http.ResponseWriter, r *http.Request) {
 	token := strings.TrimSpace(r.Header.Get("X-Upload-Token"))
 	sess, err := s.ConsumeUploadStream(sessID, grantID, srcHubID, token)
 	if err != nil {
-		writeBusJSON(w, cb.HTTPStatusForCode(cb.ErrorCodeOf(err)), map[string]any{"code": cb.ErrorCodeOf(err), "message": err.Error()})
+		code := cb.ErrorCodeOf(err)
+		if code == "" {
+			code = cb.ErrCodeAuthzDenied
+		}
+		writeBusJSON(w, cb.HTTPStatusForCode(code), map[string]any{"code": code, "message": err.Error()})
 		return
 	}
 	_, err = io.Copy(sess.pw, r.Body)

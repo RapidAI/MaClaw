@@ -69,9 +69,13 @@ func (t *HTTPTransport) SendBatch(ctx context.Context, envs []cb.BusEnvelope) ([
 	if err != nil {
 		return nil, err
 	}
-	req, err := t.newReq(ctx, http.MethodPost, "/api/v1/hub-bus/send", bytes.NewReader(raw))
+	payloadBytes, compressed := cb.MaybeCompressZstd(raw)
+	req, err := t.newReq(ctx, http.MethodPost, "/api/v1/hub-bus/send", bytes.NewReader(payloadBytes))
 	if err != nil {
 		return nil, err
+	}
+	if compressed {
+		req.Header.Set("Content-Encoding", "zstd")
 	}
 	resp, err := t.client.Do(req)
 	if err != nil {
@@ -183,6 +187,9 @@ func (t *HTTPTransport) AckBatch(ctx context.Context, acks []cb.AckItem) error {
 		return err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("hub-bus ack status %d", resp.StatusCode)
+	}
 	return nil
 }
 
@@ -210,6 +217,9 @@ func (t *HTTPTransport) Reply(ctx context.Context, env cb.BusEnvelope, br cb.Bus
 		return err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("hub-bus reply status %d", resp.StatusCode)
+	}
 	return nil
 }
 

@@ -71,3 +71,53 @@ func TestRunWorkersGracefulStop(t *testing.T) {
 		t.Fatal("RunWorkers did not exit cleanly after cancel")
 	}
 }
+
+func TestCenterControlExecutorAllCallbacks(t *testing.T) {
+	var deletedEmail, importedDetail string
+	exec := NewCenterControlExecutorAll(CenterControlCallbacks{
+		SkillMarketAuth: func(_ context.Context, tenantID, machineID, token string) (bool, string, error) {
+			return tenantID == "t1" && machineID == "m1" && token == "tok", "verified", nil
+		},
+		UserExport: func(_ context.Context, tenantID, email string) (string, error) {
+			return tenantID + ":" + email, nil
+		},
+		UserImport: func(_ context.Context, _, detail string) error {
+			importedDetail = detail
+			return nil
+		},
+		UserDelete: func(_ context.Context, _, email string) error {
+			deletedEmail = email
+			return nil
+		},
+	})
+	bus := NewLocalBus("hub_b", nil, nil)
+	if err := bus.Mount(exec); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	send := func(kind string, p cb.CenterControlPayload) cb.BusResponse {
+		env := cb.BusEnvelope{
+			Topic: cb.TopicCenterControl, Kind: kind,
+			From: cb.BusAddress{HubID: cb.HubCenterID}, To: cb.BusAddress{HubID: "hub_b"},
+			Payload: p,
+		}
+		env.Normalize(now)
+		return bus.DispatchInboundRequest(context.Background(), env)
+	}
+
+	if r := send(cb.KindCenterSkillMarketAuth, cb.CenterControlPayload{TenantID: "t1", MachineID: "m1", Token: "tok"}); !r.OK {
+		t.Fatalf("skillmarket_auth failed: %+v", r)
+	}
+	if r := send(cb.KindCenterUserExport, cb.CenterControlPayload{TenantID: "t1", Email: "Alice@Example.com"}); !r.OK || r.Payload.(cb.CenterControlPayload).Detail != "t1:alice@example.com" {
+		t.Fatalf("user_export unexpected: %+v", r)
+	}
+	if r := send(cb.KindCenterUserImport, cb.CenterControlPayload{TenantID: "t1", Detail: "blob-1"}); !r.OK || importedDetail != "blob-1" {
+		t.Fatalf("user_import unexpected: %+v detail=%q", r, importedDetail)
+	}
+	if r := send(cb.KindCenterUserDelete, cb.CenterControlPayload{TenantID: "t1", Email: "Bob@Example.com"}); !r.OK || deletedEmail != "bob@example.com" {
+		t.Fatalf("user_delete unexpected: %+v email=%q", r, deletedEmail)
+	}
+	if r := send("center.unknown", cb.CenterControlPayload{}); r.OK || r.ErrorCode != cb.ErrCodeScopeDenied {
+		t.Fatalf("expected unknown kind fail-closed BUS_SCOPE_DENIED, got %+v", r)
+	}
+}

@@ -1,8 +1,10 @@
 package hubbus
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"io"
 	"testing"
 	"time"
 
@@ -162,5 +164,31 @@ func TestMarshalWireEnforcesPayloadLimit(t *testing.T) {
 	}
 	if _, err := MarshalWire(env); ErrorCodeOf(err) != ErrCodePayloadTooLarge {
 		t.Fatalf("expected BUS_PAYLOAD_TOO_LARGE, got %v", err)
+	}
+}
+
+func TestZstdCompressRoundTripAndThreshold(t *testing.T) {
+	small := bytes.Repeat([]byte("a"), 256)
+	out, compressed := MaybeCompressZstd(small)
+	if compressed || !bytes.Equal(out, small) {
+		t.Fatalf("expected small payload to skip compression, compressed=%v len=%d", compressed, len(out))
+	}
+
+	large := bytes.Repeat([]byte("hubbus-zstd-payload-"), 200)
+	comp, ok := MaybeCompressZstd(large)
+	if !ok || len(comp) >= len(large) {
+		t.Fatalf("expected large repetitive payload to compress, ok=%v compLen=%d rawLen=%d", ok, len(comp), len(large))
+	}
+
+	dr, err := DecompressZstdReader(bytes.NewReader(comp))
+	if err != nil {
+		t.Fatalf("DecompressZstdReader error: %v", err)
+	}
+	got, err := io.ReadAll(dr)
+	if err != nil {
+		t.Fatalf("ReadAll error: %v", err)
+	}
+	if !bytes.Equal(got, large) {
+		t.Fatalf("decompressed mismatch: got %d bytes, want %d", len(got), len(large))
 	}
 }

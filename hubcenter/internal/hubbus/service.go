@@ -5,6 +5,7 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	cb "github.com/RapidAI/CodeClaw/corelib/hubbus"
@@ -27,7 +28,31 @@ type Service struct {
 	pending  map[string]chan cb.BusResponse // correlation/envelopeID -> sync RPC reply
 	requests map[string][]cb.BusEnvelope    // dstHubID -> pending sync RPC requests for pull
 	rates    map[string]*rateWindow
+	spam     map[string]*rateWindow // srcHubID|srcUserID -> ScopeCreate anti-spam window
 	streams  map[string]*dataStreamSession
+	relaySem chan struct{}
+
+	// Atomic metrics counters for /api/admin/hub-bus/metrics.
+	mSentAccepted   int64
+	mSentDenied     int64
+	mPulled         int64
+	mRateLimited    int64
+	mSpamBlocked    int64
+	mRelayOpened    int64
+	mRelayRejected  int64
+}
+
+// BusMetrics exposes live operational counters for HubCenter HubBus.
+type BusMetrics struct {
+	SentAccepted   int64 `json:"sent_accepted"`
+	SentDenied     int64 `json:"sent_denied"`
+	Pulled         int64 `json:"pulled"`
+	RateLimited    int64 `json:"rate_limited"`
+	SpamBlocked    int64 `json:"scope_spam_blocked"`
+	RelayOpened    int64 `json:"relay_opened"`
+	RelayRejected  int64 `json:"relay_rejected"`
+	PolicyVersion  int64 `json:"policy_version"`
+	ScopeVersion   int64 `json:"scope_version"`
 }
 
 type rateWindow struct {
@@ -47,6 +72,7 @@ type dataStreamSession struct {
 	pr              *io.PipeReader
 	pw              *io.PipeWriter
 	done            chan struct{}
+	releaseOnce     sync.Once
 }
 
 // NewService constructs a HubCenter bus coordinator.
@@ -60,9 +86,53 @@ func NewService(store *Store, auth HubAuthenticator) *Service {
 		pending:  map[string]chan cb.BusResponse{},
 		requests: map[string][]cb.BusEnvelope{},
 		rates:    map[string]*rateWindow{},
+		spam:     map[string]*rateWindow{},
 		streams:  map[string]*dataStreamSession{},
+		relaySem: make(chan struct{}, 32),
 	}
 	return s
+}
+
+// Metrics returns a snapshot of HubCenter bus counters.
+func (s *Service) Metrics() BusMetrics {
+	snap := s.policy.Snapshot()
+	return BusMetrics{
+		SentAccepted:  atomic.LoadInt64(&s.mSentAccepted),
+		SentDenied:    atomic.LoadInt64(&s.mSentDenied),
+		Pulled:        atomic.LoadInt64(&s.mPulled),
+		RateLimited:   atomic.LoadInt64(&s.mRateLimited),
+		SpamBlocked:   atomic.LoadInt64(&s.mSpamBlocked),
+		RelayOpened:   atomic.LoadInt64(&s.mRelayOpened),
+		RelayRejected: atomic.LoadInt64(&s.mRelayRejected),
+		PolicyVersion: snap.PolicyVersion,
+		ScopeVersion:  snap.ScopeVersion,
+	}
+}
+
+// allowScopeCreate enforces stricter anti-spam limits on unsolicited invites (30/hr per user).
+func (s *Service) allowScopeCreate(srcHubID, srcUserID string) bool {
+	const maxInvitesPerHour = 30
+	now := s.now()
+	key := srcHubID + "|" + srcUserID
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	w, ok := s.spam[key]
+	if !ok || now.Sub(w.start) >= time.Hour {
+		if len(s.spam) > 4096 {
+			for k, ex := range s.spam {
+				if now.Sub(ex.start) >= time.Hour {
+					delete(s.spam, k)
+				}
+			}
+		}
+		s.spam[key] = &rateWindow{start: now, count: 1}
+		return true
+	}
+	if w.count >= maxInvitesPerHour {
+		return false
+	}
+	w.count++
+	return true
 }
 
 func (s *Service) now() time.Time {
@@ -172,8 +242,17 @@ func (s *Service) SendBatch(ctx context.Context, authHubID string, envs []cb.Bus
 		}
 		decision := s.policy.Check(env, now)
 		if !decision.Allowed {
+			atomic.AddInt64(&s.mSentDenied, 1)
 			results[i] = cb.EnvelopeResult{EnvelopeID: env.EnvelopeID, Status: "denied", ErrorCode: decision.ErrorCode, ErrorMsg: decision.Reason}
 			s.store.RecordAudit(ctx, env, "denied", decision.ErrorCode, now)
+			continue
+		}
+		// Enforce stricter anti-spam limit on unsolicited ScopeCreate invites.
+		if s.policy.SpecFor(env.Kind).ScopeReq == cb.ScopeCreate && !s.allowScopeCreate(env.From.HubID, env.From.UserID) {
+			atomic.AddInt64(&s.mSpamBlocked, 1)
+			atomic.AddInt64(&s.mSentDenied, 1)
+			results[i] = cb.EnvelopeResult{EnvelopeID: env.EnvelopeID, Status: "denied", ErrorCode: cb.ErrCodeRateLimited, ErrorMsg: "invite rate limit exceeded"}
+			s.store.RecordAudit(ctx, env, "denied", cb.ErrCodeRateLimited, now)
 			continue
 		}
 		// Enforce rate limit and max TTL per policy.
@@ -187,6 +266,8 @@ func (s *Service) SendBatch(ctx context.Context, authHubID string, envs []cb.Bus
 			}
 		}
 		if !s.allowRate(env.From.HubID, string(env.Topic), limit) {
+			atomic.AddInt64(&s.mRateLimited, 1)
+			atomic.AddInt64(&s.mSentDenied, 1)
 			results[i] = cb.EnvelopeResult{EnvelopeID: env.EnvelopeID, Status: "denied", ErrorCode: cb.ErrCodeRateLimited, ErrorMsg: "rate limit exceeded"}
 			s.store.RecordAudit(ctx, env, "denied", cb.ErrCodeRateLimited, now)
 			continue
@@ -208,6 +289,7 @@ func (s *Service) SendBatch(ctx context.Context, authHubID string, envs []cb.Bus
 			}
 			results[idx] = cb.EnvelopeResult{EnvelopeID: env.EnvelopeID, Status: st}
 			if st == "accepted" {
+				atomic.AddInt64(&s.mSentAccepted, 1)
 				dstWake[env.To.HubID] = true
 				s.applyScopeLifecycle(ctx, env, now)
 			}
@@ -287,6 +369,7 @@ func (s *Service) Pull(ctx context.Context, dstHubID, nodeID string, limit int, 
 		}
 		reqs := s.takePendingRequests(dstHubID)
 		if len(envs) > 0 || len(reqs) > 0 {
+			atomic.AddInt64(&s.mPulled, int64(len(envs)))
 			return envs, reqs, nil
 		}
 		select {
@@ -415,7 +498,15 @@ func (s *Service) Reply(replyTo string, resp cb.BusResponse) bool {
 
 // OpenRelayStream creates a single-use upload_token session for a NAT source Hub
 // and pushes a high-priority data.stream_open instruction over the Pull channel.
+// Bounded by relaySem so fallback data transfers never starve the control plane.
 func (s *Service) OpenRelayStream(ctx context.Context, dstHubID, grantID, srcHubID, rangeHeader, uploadURL string) (*dataStreamSession, error) {
+	select {
+	case s.relaySem <- struct{}{}:
+		atomic.AddInt64(&s.mRelayOpened, 1)
+	default:
+		atomic.AddInt64(&s.mRelayRejected, 1)
+		return nil, cb.NewBusError(cb.ErrCodeRateLimited, "relay concurrency limit reached")
+	}
 	sessID := cb.NewID("str_")
 	token := cb.NewID("up_")
 	pr, pw := io.Pipe()
@@ -468,11 +559,21 @@ func (s *Service) ConsumeUploadStream(sessID, grantID, srcHubID, token string) (
 	}
 	if !sess.expiresAt.After(s.now()) {
 		delete(s.streams, sessID)
+		s.releaseRelaySlot(sess)
 		_ = sess.pw.CloseWithError(cb.NewBusError(cb.ErrCodeTTLExpired, "upload token expired"))
 		return nil, cb.NewBusError(cb.ErrCodeTTLExpired, "upload token expired")
 	}
 	sess.used = true
 	return sess, nil
+}
+
+func (s *Service) releaseRelaySlot(sess *dataStreamSession) {
+	sess.releaseOnce.Do(func() {
+		select {
+		case <-s.relaySem:
+		default:
+		}
+	})
 }
 
 func (s *Service) closeRelayStream(sess *dataStreamSession) {
@@ -482,6 +583,7 @@ func (s *Service) closeRelayStream(sess *dataStreamSession) {
 	s.mu.Lock()
 	delete(s.streams, sess.streamSessionID)
 	s.mu.Unlock()
+	s.releaseRelaySlot(sess)
 	_ = sess.pr.Close()
 	_ = sess.pw.Close()
 }

@@ -92,9 +92,12 @@ func (h *agentShareHTTPHandler) relayEventToConsumerHub(ctx context.Context, rel
 	if origin != "" && agentShareSameOrigin(rel.ConsumerHubURL, origin) {
 		return
 	}
-	// Dual-run: also persist high-priority revokes/updates onto HubBus outbox
-	// so they survive Hub restarts and outages longer than the 4s legacy retry.
+	// Persist high-priority revokes/updates onto HubBus outbox so they survive
+	// Hub restarts and outages longer than the legacy 4s HTTP retry.
 	dualRunAgentShareEvent(ctx, rel, event, rel.ConsumerHubURL, rel.ConsumerUserID, models)
+	if !legacyFederationEnabled() {
+		return
+	}
 	endpoint := strings.TrimRight(rel.ConsumerHubURL, "/") + "/api/v1/agent-share/federation/events"
 	payload := agentShareFedRequest{
 		ShareID:         rel.ID,
@@ -135,6 +138,9 @@ func (h *agentShareHTTPHandler) relayEventToProviderHub(ctx context.Context, rel
 		return
 	}
 	dualRunAgentShareEvent(ctx, rel, event, rel.ProviderHubURL, rel.ProviderUserID, nil)
+	if !legacyFederationEnabled() {
+		return
+	}
 	endpoint := strings.TrimRight(rel.ProviderHubURL, "/") + "/api/v1/agent-share/federation/events"
 	payload := agentShareFedRequest{
 		ShareID:   rel.ID,
@@ -162,6 +168,9 @@ func (h *agentShareHTTPHandler) relayEventToProviderHub(ctx context.Context, rel
 }
 
 func (h *agentShareHTTPHandler) createFederatedRequest(ctx context.Context, tenantID, consumerUserID, contact, note string) (*agentshare.Relation, error) {
+	if !legacyFederationEnabled() {
+		return nil, errors.New("旧的跨 Hub 直连 HTTP 联邦接口已下线，请通过 HubBus 消息总线通信")
+	}
 	home, ok := companionDiscoverHomeHub(ctx, contact)
 	if !ok || strings.TrimSpace(home.BaseURL) == "" {
 		return nil, agentshare.ErrUserNotFound
@@ -217,6 +226,9 @@ func (h *agentShareHTTPHandler) createFederatedRequest(ctx context.Context, tena
 }
 
 func (h *agentShareHTTPHandler) handleFederationRequest(w http.ResponseWriter, r *http.Request) {
+	if !requireLegacyFederation(w) {
+		return
+	}
 	defer r.Body.Close()
 	var in agentShareFedRequest
 	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&in); err != nil {
@@ -282,6 +294,9 @@ func (h *agentShareHTTPHandler) handleFederationRequest(w http.ResponseWriter, r
 }
 
 func (h *agentShareHTTPHandler) handleFederationEvent(w http.ResponseWriter, r *http.Request) {
+	if !requireLegacyFederation(w) {
+		return
+	}
 	defer r.Body.Close()
 	var in agentShareFedRequest
 	if err := json.NewDecoder(io.LimitReader(r.Body, 512<<10)).Decode(&in); err != nil {

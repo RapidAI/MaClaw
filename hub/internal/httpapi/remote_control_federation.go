@@ -107,6 +107,10 @@ func (h remoteControlHandler) inviteAcrossHub(ctx context.Context, tenantID, use
 	if err != nil {
 		return remotecontrol.Grant{}, err
 	}
+	if !legacyFederationEnabled() {
+		dualRunRemoteControlInvite(ctx, grant, home.HubID, account)
+		return grant, nil
+	}
 	_, err = remoteControlRelayPost(ctx, home.BaseURL+"/api/remote-control/federation/invites", remoteControlFederationRequest{
 		GrantID: grant.ID, OriginHub: origin, Secret: grant.FederationSecret, Contact: account,
 		Permission: grant.Permission, ControllerUserID: grant.ControllerUserID,
@@ -147,6 +151,9 @@ func remoteControlInviteProofMatches(invite, proof remoteControlFederationReques
 }
 
 func (h remoteControlHandler) federationInvite(w http.ResponseWriter, r *http.Request) {
+	if !requireLegacyFederation(w) {
+		return
+	}
 	body, origin, ok := decodeRemoteControlFederation(w, r)
 	if !ok {
 		return
@@ -198,6 +205,9 @@ func (h remoteControlHandler) federationInvite(w http.ResponseWriter, r *http.Re
 }
 
 func (h remoteControlHandler) federationProof(w http.ResponseWriter, r *http.Request) {
+	if !requireLegacyFederation(w) {
+		return
+	}
 	body, origin, ok := decodeRemoteControlFederation(w, r)
 	if !ok {
 		return
@@ -215,6 +225,9 @@ func (h remoteControlHandler) federationProof(w http.ResponseWriter, r *http.Req
 }
 
 func (h remoteControlHandler) federationDecision(w http.ResponseWriter, r *http.Request) {
+	if !requireLegacyFederation(w) {
+		return
+	}
 	body, origin, ok := decodeRemoteControlFederation(w, r)
 	if !ok {
 		return
@@ -242,6 +255,9 @@ func (h remoteControlHandler) federationDecision(w http.ResponseWriter, r *http.
 }
 
 func (h remoteControlHandler) federationOp(w http.ResponseWriter, r *http.Request) {
+	if !requireLegacyFederation(w) {
+		return
+	}
 	body, origin, ok := decodeRemoteControlFederation(w, r)
 	if !ok {
 		return

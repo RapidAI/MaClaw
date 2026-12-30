@@ -134,6 +134,7 @@ func registerRemoteControl(mux *http.ServeMux, db *sql.DB, identity *auth.Identi
 	if svc == nil {
 		return nil
 	}
+	registerHubBusRemoteControlService(svc, identity)
 	ws.OnRemoteControlResult = svc.Complete
 	h := remoteControlHandler{svc: svc, devices: devices, identity: identity, streams: newAccountStreamBroker()}
 	ws.OnRemoteControlStream = h.relayControlledStream

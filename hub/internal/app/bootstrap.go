@@ -14,6 +14,7 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/bgsched"
 	"github.com/RapidAI/CodeClaw/corelib/cluster"
+	cb "github.com/RapidAI/CodeClaw/corelib/hubbus"
 	"github.com/RapidAI/CodeClaw/corelib/remote"
 	"github.com/RapidAI/CodeClaw/hub/internal/auth"
 	"github.com/RapidAI/CodeClaw/hub/internal/center"
@@ -923,19 +924,51 @@ func BootstrapWithOptions(cfg *config.Config, configPath string, opts BootstrapO
 	busDataClient := hubbus.NewDataClient(busCreds)
 	localBus := hubbus.NewLocalBus(busCreds.HubID(), busStore, busTransport)
 	_ = localBus.ReloadSnapshot(context.Background())
-	_ = localBus.Mount(hubbus.NewCenterControlExecutor(func(ctx context.Context, tenantID, email string) (bool, error) {
-		if identityService == nil || identityService.UsersRepo() == nil {
-			return false, fmt.Errorf("user repository unavailable")
-		}
-		if tenantID == "" {
-			tenantID = store.DefaultTenantID
-		}
-		u, err := identityService.UsersRepo().GetByTenantEmail(ctx, tenantID, email)
-		if err != nil {
-			return false, err
-		}
-		return u != nil, nil
+	busDataServer := hubbus.NewDataServer(busCreds.HubID(), strings.TrimRight(strings.TrimSpace(cfg.Server.PublicBaseURL), "/"), busStore, nil)
+	_ = localBus.Mount(hubbus.NewCenterControlExecutorAll(hubbus.CenterControlCallbacks{
+		UserExists: func(ctx context.Context, tenantID, email string) (bool, error) {
+			if identityService == nil || identityService.UsersRepo() == nil {
+				return false, fmt.Errorf("user repository unavailable")
+			}
+			if tenantID == "" {
+				tenantID = store.DefaultTenantID
+			}
+			u, err := identityService.UsersRepo().GetByTenantEmail(ctx, tenantID, email)
+			if err != nil {
+				return false, err
+			}
+			return u != nil, nil
+		},
+		UserDelete: func(ctx context.Context, tenantID, email string) error {
+			if identityService == nil || identityService.UsersRepo() == nil {
+				return fmt.Errorf("user repository unavailable")
+			}
+			if tenantID == "" {
+				tenantID = store.DefaultTenantID
+			}
+			return identityService.UsersRepo().DeleteByTenantEmail(ctx, tenantID, email)
+		},
 	}))
+	_ = localBus.Mount(hubbus.NewFileGrantExecutor(busDataServer, busTransport))
+	_ = hubbus.MountStandardExecutors(localBus, hubbus.StandardHandlers{
+		Collab:                hubbusCollabLogHandler{},
+		AgentShare:            httpapi.HandleHubBusAgentShareEvent,
+		DocGroup:              httpapi.HandleHubBusDocGroupEvent,
+		RemoteControl:         httpapi.HandleHubBusRemoteControlEvent,
+		ValidateRemoteControl: hubbus.ValidateRemoteControlOutbound,
+		AssetShare:            hubbusNoopHandler,
+		Notify:                hubbusNoopHandler,
+	})
+	busDirectMux := http.NewServeMux()
+	busDataServer.RegisterDirectRoutes(busDirectMux)
+	prevHandler := finalHandler
+	finalHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/v1/hub-bus/direct-data/") {
+			busDirectMux.ServeHTTP(w, r)
+			return
+		}
+		prevHandler.ServeHTTP(w, r)
+	})
 	hubBusCtx, hubBusCancel := context.WithCancel(context.Background())
 	httpapi.ConfigureHubBus(localBus)
 	go hubbus.RunWorkers(hubBusCtx, localBus, busTransport, hubbus.WorkerConfig{})
@@ -1872,4 +1905,15 @@ func (a *hubCenterCredsAdapter) NodeID() string {
 		return ""
 	}
 	return strings.Trim(strings.TrimSpace(raw), `"`)
+}
+
+type hubbusCollabLogHandler struct{}
+
+func (hubbusCollabLogHandler) HandleCollabEvent(_ context.Context, authz cb.AuthzContext, env cb.BusEnvelope, p cb.CollabMsgPayload) (cb.BusResponse, error) {
+	log.Printf("[hubbus-collab] kind=%s scope=%s from=%s/%s to=%s/%s text_len=%d", env.Kind, env.ScopeID, authz.VerifiedActor.HubID, authz.VerifiedActor.UserID, env.To.HubID, env.To.UserID, len(p.Text))
+	return cb.BusResponse{OK: true}, nil
+}
+
+func hubbusNoopHandler(_ context.Context, _ cb.AuthzContext, _ cb.BusEnvelope) (cb.BusResponse, error) {
+	return cb.BusResponse{OK: true}, nil
 }

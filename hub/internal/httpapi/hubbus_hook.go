@@ -3,15 +3,50 @@ package httpapi
 import (
 	"context"
 	"log"
+	"net/http"
+	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	cb "github.com/RapidAI/CodeClaw/corelib/hubbus"
 	"github.com/RapidAI/CodeClaw/hub/internal/agentshare"
+	"github.com/RapidAI/CodeClaw/hub/internal/auth"
 	"github.com/RapidAI/CodeClaw/hub/internal/hubbus"
 	"github.com/RapidAI/CodeClaw/hub/internal/remotecontrol"
 )
+
+var legacyFederationOverride atomic.Pointer[bool]
+
+// SetLegacyFederationEnabled overrides whether legacy direct-HTTP cross-Hub
+// federation control endpoints remain active. When disabled, control-plane
+// federation routes return 410 Gone and outbound events flow solely via HubBus.
+func SetLegacyFederationEnabled(enabled bool) {
+	v := enabled
+	legacyFederationOverride.Store(&v)
+}
+
+func legacyFederationEnabled() bool {
+	if p := legacyFederationOverride.Load(); p != nil {
+		return *p
+	}
+	raw := strings.ToLower(strings.TrimSpace(os.Getenv("MACLAW_HUB_LEGACY_FEDERATION")))
+	switch raw {
+	case "0", "false", "off", "disabled":
+		return false
+	default:
+		return true
+	}
+}
+
+func requireLegacyFederation(w http.ResponseWriter) bool {
+	if legacyFederationEnabled() {
+		return true
+	}
+	writeError(w, http.StatusGone, "LEGACY_FEDERATION_DISABLED", "旧的跨 Hub 直连 HTTP 联邦接口已下线，请通过 HubBus 消息总线通信")
+	return false
+}
 
 var httpHubBus = struct {
 	sync.RWMutex
@@ -22,7 +57,132 @@ var httpHubBus = struct {
 	rc         *hubbus.RemoteControlBridge
 	assetShare *hubbus.AssetShareBridge
 	fileGrant  *hubbus.FileGrantBridge
+
+	agentShareSvc    *agentshare.Service
+	remoteControlSvc *remotecontrol.Service
+	remoteControlID  *auth.IdentityService
 }{}
+
+func registerHubBusAgentShareService(svc *agentshare.Service) {
+	httpHubBus.Lock()
+	httpHubBus.agentShareSvc = svc
+	httpHubBus.Unlock()
+}
+
+func registerHubBusRemoteControlService(svc *remotecontrol.Service, id *auth.IdentityService) {
+	httpHubBus.Lock()
+	httpHubBus.remoteControlSvc = svc
+	httpHubBus.remoteControlID = id
+	httpHubBus.Unlock()
+}
+
+// HandleHubBusAgentShareEvent dispatches inbound cross-Hub Agent Share events
+// from HubBus directly into the local agentshare.Service.
+func HandleHubBusAgentShareEvent(ctx context.Context, _ cb.AuthzContext, env cb.BusEnvelope) (cb.BusResponse, error) {
+	httpHubBus.RLock()
+	svc := httpHubBus.agentShareSvc
+	httpHubBus.RUnlock()
+	if svc == nil {
+		return cb.BusResponse{OK: true}, nil
+	}
+	p, ok := env.Payload.(cb.AgentShareEventPayload)
+	if !ok {
+		return cb.BusResponse{OK: true}, nil
+	}
+	shareID := strings.TrimSpace(p.ShareID)
+	if shareID == "" {
+		shareID = strings.TrimSpace(env.ScopeID)
+	}
+	if shareID == "" {
+		return cb.BusResponse{OK: true}, nil
+	}
+	event := ""
+	switch env.Kind {
+	case cb.KindAgentShareTokenIssue:
+		event = "accept"
+	case cb.KindAgentShareTokenRevoke:
+		switch strings.ToLower(strings.TrimSpace(p.Note)) {
+		case "pause":
+			event = "pause"
+		case "revoke_by_consumer":
+			event = "revoke_by_consumer"
+		default:
+			event = "revoke"
+		}
+	case cb.KindAgentShareModelsSync:
+		event = "models_updated"
+	default:
+		return cb.BusResponse{OK: true}, nil
+	}
+	models := make([]agentshare.ExposedModel, 0, len(p.Models))
+	for _, m := range p.Models {
+		models = append(models, agentshare.ExposedModel{
+			ExposedModelID: m.ModelID,
+			DisplayName:    m.DisplayName,
+		})
+	}
+	if _, err := svc.ApplyFederatedEvent(ctx, shareID, event, env.From.UserID, p.ProviderName, "", p.TokenRef, models); err != nil {
+		return cb.BusResponse{OK: false, ErrorMsg: err.Error()}, err
+	}
+	return cb.BusResponse{OK: true}, nil
+}
+
+// HandleHubBusRemoteControlEvent dispatches inbound cross-Hub remote-control
+// invites from HubBus into remotecontrol.Service.
+func HandleHubBusRemoteControlEvent(ctx context.Context, _ cb.AuthzContext, env cb.BusEnvelope) (cb.BusResponse, error) {
+	httpHubBus.RLock()
+	svc := httpHubBus.remoteControlSvc
+	idSvc := httpHubBus.remoteControlID
+	httpHubBus.RUnlock()
+	if svc == nil || idSvc == nil {
+		return cb.BusResponse{OK: true}, nil
+	}
+	p, ok := env.Payload.(cb.RemoteControlEventPayload)
+	if !ok || env.Kind != cb.KindRCInvite {
+		return cb.BusResponse{OK: true}, nil
+	}
+	grantID := strings.TrimSpace(p.GrantID)
+	if grantID == "" {
+		grantID = strings.TrimSpace(env.ScopeID)
+	}
+	targetUserID := companionContactUserIDAcrossTenants(ctx, idSvc, env.To.UserID)
+	if targetUserID == "" || grantID == "" {
+		return cb.BusResponse{OK: true}, nil
+	}
+	now := time.Now().UTC()
+	expiresAt := now.Add(7 * 24 * time.Hour)
+	if parsed, err := time.Parse(time.RFC3339, strings.TrimSpace(p.ExpiresAt)); err == nil {
+		expiresAt = parsed.UTC()
+	}
+	if err := svc.ImportFederatedInvite(ctx, remotecontrol.Grant{
+		ID:                    grantID,
+		TenantID:              env.From.TenantID,
+		ControllerUserID:      env.From.UserID,
+		ControllerMachineID:   env.From.MachineID,
+		ControllerMachineName: p.TargetMachineName,
+		TargetUserID:          targetUserID,
+		TargetAccount:         env.To.UserID,
+		Permission:            p.Permission,
+		ControllerHub:         env.From.HubID,
+		TargetHub:             env.To.HubID,
+		CreatedAt:             now,
+		ExpiresAt:             expiresAt,
+		UpdatedAt:             now,
+	}); err != nil {
+		return cb.BusResponse{OK: false, ErrorMsg: err.Error()}, err
+	}
+	return cb.BusResponse{OK: true}, nil
+}
+
+// HandleHubBusDocGroupEvent handles inbound cross-Hub document-group events.
+func HandleHubBusDocGroupEvent(_ context.Context, _ cb.AuthzContext, env cb.BusEnvelope) (cb.BusResponse, error) {
+	p, ok := env.Payload.(cb.DocGroupEventPayload)
+	if !ok {
+		return cb.BusResponse{OK: true}, nil
+	}
+	log.Printf("[hubbus-docgroup] kind=%s group=%s from=%s/%s to=%s action=%s", env.Kind, p.GroupID, env.From.HubID, env.From.UserID, env.To.UserID, p.Action)
+	return cb.BusResponse{OK: true}, nil
+}
 
 // ConfigureHubBus wires the Hub-local message bus into httpapi handlers for
 // zero-churn dual-run migration of legacy direct-federation endpoints.
@@ -53,6 +213,24 @@ func currentAgentShareBridge() (*hubbus.LocalBus, *hubbus.AgentShareBridge) {
 	return httpHubBus.bus, httpHubBus.agentShare
 }
 
+// resolveLogicalHubID maps a raw hub ID or hub URL to a logical hub_id using
+// companionDiscoverHomeHub when a URL is passed.
+func resolveLogicalHubID(ctx context.Context, rawHubOrURL, contact string) string {
+	raw := strings.TrimSpace(rawHubOrURL)
+	if raw == "" {
+		return ""
+	}
+	if !strings.Contains(raw, "://") {
+		return raw
+	}
+	if contact != "" {
+		if home, ok := companionDiscoverHomeHub(ctx, contact); ok && strings.TrimSpace(home.HubID) != "" {
+			return strings.TrimSpace(home.HubID)
+		}
+	}
+	return ""
+}
+
 // dualRunAgentShareEvent persists a durable Agent Share event into HubBus outbox
 // alongside the legacy HTTP relay so revocations and model updates survive
 // Hub restarts and transient network outages.
@@ -64,7 +242,7 @@ func dualRunAgentShareEvent(ctx context.Context, rel *agentshare.Relation, event
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	dstHubID := strings.TrimSpace(dstHubURL)
+	dstHubID := resolveLogicalHubID(ctx, dstHubURL, dstUserID)
 	if dstHubID == "" {
 		return
 	}
@@ -184,10 +362,11 @@ func dualRunDocGroupEvent(ctx context.Context, action, groupID, groupName, owner
 	if bus == nil || dg == nil {
 		return
 	}
-	dstHubID = strings.TrimSpace(dstHubID)
-	if dstHubID == "" {
+	resolved := resolveLogicalHubID(ctx, dstHubID, targetContact)
+	if resolved == "" {
 		return
 	}
+	dstHubID = resolved
 	from := cb.BusAddress{HubID: bus.SelfHubID(), UserID: ownerUserID}
 	to := cb.BusAddress{HubID: dstHubID, UserID: targetContact}
 	var err error

@@ -23,6 +23,11 @@ func RegisterAdminRoutes(mux *http.ServeMux, svc *Service, requireAdmin func(htt
 	mux.HandleFunc("GET /api/admin/hub-bus/policies", wrap(svc.handleAdminListPolicies))
 	mux.HandleFunc("POST /api/admin/hub-bus/policies", wrap(svc.handleAdminUpsertPolicy))
 	mux.HandleFunc("GET /api/admin/hub-bus/audit", wrap(svc.handleAdminListAudit))
+	mux.HandleFunc("GET /api/admin/hub-bus/metrics", wrap(svc.handleAdminMetrics))
+}
+
+func (s *Service) handleAdminMetrics(w http.ResponseWriter, _ *http.Request) {
+	writeBusJSON(w, http.StatusOK, s.Metrics())
 }
 
 func (s *Service) handleAdminListPolicies(w http.ResponseWriter, r *http.Request) {
@@ -41,7 +46,11 @@ func (s *Service) handleAdminUpsertPolicy(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if err := s.UpsertPolicy(r.Context(), rule); err != nil {
-		writeBusJSON(w, cb.HTTPStatusForCode(cb.ErrorCodeOf(err)), map[string]any{"code": cb.ErrorCodeOf(err), "message": err.Error()})
+		code := cb.ErrorCodeOf(err)
+		if code == "" {
+			code = "INTERNAL"
+		}
+		writeBusJSON(w, cb.HTTPStatusForCode(code), map[string]any{"code": code, "message": err.Error()})
 		return
 	}
 	writeBusJSON(w, http.StatusOK, map[string]any{"ok": true, "policy_version": s.policy.Snapshot().PolicyVersion})
