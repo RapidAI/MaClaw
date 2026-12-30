@@ -69,6 +69,13 @@ const (
 	// task spec never thrashes compaction on every single tool call.
 	subAgentCompactionHysteresisTokens = 16_000
 
+	// MicroCompact guards: folding older tool outputs invalidates the LLM's
+	// KV prefix cache, so skip micro-compaction unless it reclaims meaningful
+	// headroom and enforce a high-water cooldown between consecutive folds.
+	subAgentMicroMinSavedTokens = 4_000
+	subAgentMicroMinSavedPct    = 8
+	subAgentMicroCooldownDelta  = 12_000
+
 	// subAgentCompactionRecencyWindow: keep last N complete assistant turns intact
 	subAgentCompactionRecencyWindow = 5
 
@@ -109,6 +116,9 @@ type SubAgentCompactor struct {
 	// ShouldCompact stays quiet until the conversation grows past it, unless
 	// the provider prompt already fills the known window.
 	sealedEstimate int
+	// microHighWater prevents Stage 1 MicroCompact from firing on every turn
+	// with 0-3% savings once the conversation settles above microTrigger.
+	microHighWater int
 	// lastPromptTokens is the provider-reported prompt size of the latest
 	// accepted request. The byte estimate is not the only occupancy signal.
 	// A shrink that lands under the trigger clears it so a missing usage
@@ -497,26 +507,52 @@ func (c *SubAgentCompactor) MicroCompact(conversation []interface{}) ([]interfac
 	if !c.forceCompact && !overPrompt && beforeTokens < microTrigger {
 		return conversation, false
 	}
+	if !c.forceCompact && c.microHighWater > 0 && beforeTokens < c.microHighWater && (!overPrompt || c.lastPromptTokens < c.microHighWater) {
+		return conversation, false
+	}
+	cooldownDelta := subAgentMicroCooldownDelta
+	if window/5 > 0 && window/5 < cooldownDelta {
+		cooldownDelta = window / 5
+	}
+	observedTokens := beforeTokens
+	if overPrompt && c.lastPromptTokens > observedTokens {
+		observedTokens = c.lastPromptTokens
+	}
 	pruned, didPrune := agent.FoldOldToolOutputs(conversation, agent.FoldToolOutputsOptions{
 		KeepRecentGroups: 6,
 		MinPayloadBytes:  1024,
 	})
 	if !didPrune {
+		c.microHighWater = observedTokens + cooldownDelta
 		return conversation, false
 	}
 	afterTokens := estimateConversationTokensForSubAgent(pruned)
 	if afterTokens >= beforeTokens {
+		c.microHighWater = observedTokens + cooldownDelta
+		return conversation, false
+	}
+	savedTokens := beforeTokens - afterTokens
+	savedPct := 0
+	if beforeTokens > 0 {
+		savedPct = savedTokens * 100 / beforeTokens
+	}
+	if !c.forceCompact && savedPct < subAgentMicroMinSavedPct && savedTokens < subAgentMicroMinSavedTokens {
+		// Avoid mutating the conversation prefix for trivial savings (0-3%),
+		// which would invalidate the LLM's KV prefix cache on every turn.
+		c.microHighWater = observedTokens + cooldownDelta
 		return conversation, false
 	}
 	c.sealedEstimate = 0
 	c.forceCompact = false
+	afterObserved := afterTokens
 	if afterTokens <= c.effectiveTriggerThreshold(pruned) {
 		c.lastPromptTokens = 0
+	} else if c.lastPromptTokens > 0 {
+		if estPromptAfter := c.lastPromptTokens - savedTokens; estPromptAfter > afterObserved {
+			afterObserved = estPromptAfter
+		}
 	}
-	savedPct := 0
-	if beforeTokens > 0 {
-		savedPct = (beforeTokens - afterTokens) * 100 / beforeTokens
-	}
+	c.microHighWater = afterObserved + cooldownDelta
 	log.Printf("[coding-subagent-compaction] stage=micro before=%d after=%d saved_pct=%d%%",
 		beforeTokens, afterTokens, savedPct)
 	return pruned, true
@@ -731,6 +767,7 @@ func (c *SubAgentCompactor) finishCompact(before, after []interface{}, middle in
 		return after
 	}
 	c.sealedEstimate = 0
+	c.microHighWater = 0
 	c.stalled = false
 	c.forceCompact = false
 	// Drop the stale size so a missing usage report does not compact again

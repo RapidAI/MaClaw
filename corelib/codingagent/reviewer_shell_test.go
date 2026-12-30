@@ -533,3 +533,52 @@ func TestReviewerShellToolPolicyGate(t *testing.T) {
 		t.Fatal("nil allow-list must fail closed")
 	}
 }
+
+func TestReviewerShell_QuotedPipePowerShellAndPythonSelfTest(t *testing.T) {
+	allowed := []string{
+		`grep -n "def \|--self-test\|cpp_surface_missing" scripts/check_sdk_exports.py`,
+		`git status --porcelain=v1 | Select-Object -First 60`,
+		`Get-ChildItem -Force | Format-Table -AutoSize`,
+		`Select-String -Path sdk/include/qmstamp_reg.h -Pattern "QMSTAMP"`,
+		`python scripts/check_sdk_exports.py --self-test`,
+		`python3 scripts/check_sdk_exports.py --check`,
+		`ctest --output-on-failure`,
+		`ctest --test-dir build --output-on-failure`,
+		`go test -run "TestA | TestB" ./...`,
+	}
+	for _, cmd := range allowed {
+		if ok, reason := ReviewerShellGateAllows(map[string]interface{}{"command": cmd}); !ok {
+			t.Errorf("expected reviewer shell to allow %q, got rejected: %s", cmd, reason)
+		}
+	}
+
+	denied := []string{
+		`python -c "import os; os.remove('x')"`,
+		`python ../outside.py --self-test`,
+		`python scripts/check_sdk_exports.py --self-test --fix`,
+		`python scripts/check_sdk_exports.py --self-test --save-report out.json`,
+		`python scripts/check_sdk_exports.py --self-test --junitxml=out.xml`,
+		`python scripts/check_sdk_exports.py --self-test -w`,
+		`python scripts/check_sdk_exports.py --self-test | tail -n 5`,
+		`ctest --output-on-failure | tail -n 5`,
+		`ctest -S evil.cmake`,
+		`ctest -O out.log`,
+		`ctest --output-junit report.xml`,
+		`ctest --build-and-test . build --test-command rm`,
+		"go test ./...\necho ok",
+		`Remove-Item foo.txt`,
+		`Set-Content foo.txt "bar"`,
+		`Where-Object { Remove-Item $_ }`,
+		`Select-Object -Property @{N='x';E={Remove-Item foo}}`,
+		`Format-Table @{E={Remove-Item foo}}`,
+		`Select-Object @(Remove-Item foo)`,
+		`grep -n "foo ; rm -rf /`,
+		`echo 'unterminated`,
+		`echo trailing\`,
+	}
+	for _, cmd := range denied {
+		if ok, _ := ReviewerShellGateAllows(map[string]interface{}{"command": cmd}); ok {
+			t.Errorf("expected reviewer shell to reject %q, but it was allowed", cmd)
+		}
+	}
+}

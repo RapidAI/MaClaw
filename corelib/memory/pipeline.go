@@ -59,15 +59,18 @@ type Pipeline struct {
 	emitter      corelib.EventEmitter
 	autoCompress atomic.Bool
 
-	mu           sync.Mutex
-	runMu        sync.Mutex
-	running      bool
-	ctx          context.Context
-	cancelFn     context.CancelFunc
-	triggerTimer *time.Timer
-	lastRun      time.Time
-	lastResult   *PipelineResult
-	startDelay   time.Duration
+	mu                      sync.Mutex
+	runMu                   sync.Mutex
+	running                 bool
+	ctx                     context.Context
+	cancelFn                context.CancelFunc
+	triggerTimer            *time.Timer
+	triggerGen              uint64
+	triggerFirstScheduledAt time.Time
+	triggerNextFireAt       time.Time
+	lastRun                 time.Time
+	lastResult              *PipelineResult
+	startDelay              time.Duration
 }
 
 // NewPipeline creates a Pipeline. Any component can be nil (skipped).
@@ -286,6 +289,20 @@ func (p *Pipeline) RunOnce(ctx context.Context) *PipelineResult {
 		}
 	}
 
+	// Step 7: SQLite WAL checkpoint & periodic space reclamation (M-7).
+	if ctx.Err() == nil && p.store != nil {
+		if maint, ok := p.store.backend.(sqliteMaintenanceBackend); ok {
+			if err := maint.MaintainSpace(ctx); err != nil {
+				log.Printf("[pipeline] sqlite memory maintenance warning: %v", err)
+			}
+		}
+		if p.store.archive != nil {
+			if err := p.store.archive.MaintainSpace(ctx); err != nil {
+				log.Printf("[pipeline] sqlite archive maintenance warning: %v", err)
+			}
+		}
+	}
+
 	result.Duration = fmt.Sprintf("%.1fs", time.Since(start).Seconds())
 
 	p.mu.Lock()
@@ -328,16 +345,19 @@ func (p *Pipeline) start(initialDelay time.Duration) {
 	go p.loop(ctx)
 }
 
-// Stop halts the background loop.
+// Stop halts the background loop and cancels any pending TriggerSoon timer.
 func (p *Pipeline) Stop() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if !p.running {
-		return
-	}
+	p.triggerGen++
 	if p.triggerTimer != nil {
 		p.triggerTimer.Stop()
 		p.triggerTimer = nil
+	}
+	p.triggerFirstScheduledAt = time.Time{}
+	p.triggerNextFireAt = time.Time{}
+	if !p.running {
+		return
 	}
 	p.cancelFn()
 	p.running = false
@@ -345,8 +365,8 @@ func (p *Pipeline) Stop() {
 }
 
 // TriggerSoon schedules one maintenance cycle after an idle debounce window.
-// Repeated calls reset the timer, so bursts of memory writes collapse into a
-// single background pass.
+// Repeated calls coalesce bursts while enforcing a bounded maxWait and
+// earliest-wins semantics so continuous writes cannot starve maintenance.
 func (p *Pipeline) TriggerSoon(delay time.Duration) {
 	if p == nil {
 		return
@@ -354,14 +374,50 @@ func (p *Pipeline) TriggerSoon(delay time.Duration) {
 	if delay < 0 {
 		delay = 0
 	}
+	maxWait := 2 * delay
+	if maxWait < 10*time.Millisecond {
+		maxWait = 10 * time.Millisecond
+	}
+	if maxWait > 20*time.Minute {
+		maxWait = 20 * time.Minute
+	}
+
 	p.mu.Lock()
+	now := time.Now()
+	if p.triggerFirstScheduledAt.IsZero() {
+		p.triggerFirstScheduledAt = now
+	}
+	targetAt := now.Add(delay)
+	if capAt := p.triggerFirstScheduledAt.Add(maxWait); capAt.Before(targetAt) {
+		targetAt = capAt
+	}
+	if targetAt.Before(now) {
+		targetAt = now
+	}
+	if p.triggerTimer != nil && !p.triggerNextFireAt.IsZero() && !targetAt.Before(p.triggerNextFireAt) {
+		p.mu.Unlock()
+		return
+	}
 	if p.triggerTimer != nil {
 		p.triggerTimer.Stop()
 	}
-	p.triggerTimer = time.AfterFunc(delay, func() {
+	p.triggerGen++
+	gen := p.triggerGen
+	p.triggerNextFireAt = targetAt
+	fireDelay := time.Until(targetAt)
+	if fireDelay < 0 {
+		fireDelay = 0
+	}
+	p.triggerTimer = time.AfterFunc(fireDelay, func() {
 		p.mu.Lock()
+		if p.triggerGen != gen {
+			p.mu.Unlock()
+			return
+		}
 		ctx := p.ctx
 		p.triggerTimer = nil
+		p.triggerFirstScheduledAt = time.Time{}
+		p.triggerNextFireAt = time.Time{}
 		p.mu.Unlock()
 		if ctx == nil {
 			ctx = context.Background()

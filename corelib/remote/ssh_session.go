@@ -10,6 +10,18 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
+// defaultSSHNonInteractiveEnv disables interactive pagers in PTY shells so
+// commands like git log, systemctl status, journalctl, and man print to
+// completion instead of blocking on less/more. Callers can still override any
+// key via spec.Env.
+var defaultSSHNonInteractiveEnv = [][2]string{
+	{"PAGER", "cat"},
+	{"GIT_PAGER", "cat"},
+	{"SYSTEMD_PAGER", "cat"},
+	{"MANPAGER", "cat"},
+	{"LESS", "-FRX"},
+}
+
 // SSHPTYSession 通过 SSH channel 实现 ExecutionHandle 接口，
 // 提供与本地 ConPTY 完全一致的交互模型。
 type SSHPTYSession struct {
@@ -58,6 +70,13 @@ func (s *SSHPTYSession) Start(spec SSHSessionSpec) error {
 		return fmt.Errorf("new ssh session: %w", err)
 	}
 
+	// 默认禁用交互式分页器（less/more），避免 git log / systemctl / journalctl
+	// 等命令在 PTY 里停在 (END) 等待按键。调用方在 spec.Env 中显式指定的值优先。
+	for _, kv := range defaultSSHNonInteractiveEnv {
+		if _, exists := spec.Env[kv[0]]; !exists {
+			_ = session.Setenv(kv[0], kv[1]) // 部分 sshd 不允许 setenv，忽略错误
+		}
+	}
 	// 设置环境变量
 	for k, v := range spec.Env {
 		_ = session.Setenv(k, v) // 部分 sshd 不允许 setenv，忽略错误

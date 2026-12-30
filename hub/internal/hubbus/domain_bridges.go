@@ -18,7 +18,7 @@ func NewDocGroupBridge(bus *LocalBus) *DocGroupBridge {
 	return &DocGroupBridge{bus: bus}
 }
 
-func (b *DocGroupBridge) Invite(ctx context.Context, groupID, groupName string, from, to cb.BusAddress, actorContact string) (cb.DeliveryAck, error) {
+func (b *DocGroupBridge) Invite(ctx context.Context, groupID, groupName string, from, to cb.BusAddress, actorContact, originURL, secret string) (cb.DeliveryAck, error) {
 	return b.bus.Emit(ctx, cb.BusEnvelope{
 		Topic:    cb.TopicDocGroup,
 		Kind:     cb.KindDocGroupInvite,
@@ -31,6 +31,8 @@ func (b *DocGroupBridge) Invite(ctx context.Context, groupID, groupName string, 
 			GroupName:    groupName,
 			Action:       "invite",
 			ActorContact: actorContact,
+			OriginURL:    strings.TrimSpace(originURL),
+			Secret:       strings.TrimSpace(secret),
 		},
 	})
 }
@@ -51,7 +53,7 @@ func (b *DocGroupBridge) PublishShare(ctx context.Context, groupID, docToken str
 	})
 }
 
-func (b *DocGroupBridge) Revoke(ctx context.Context, groupID string, from, to cb.BusAddress, actorContact string) (cb.DeliveryAck, error) {
+func (b *DocGroupBridge) Revoke(ctx context.Context, groupID string, from, to cb.BusAddress, actorContact, originURL string) (cb.DeliveryAck, error) {
 	return b.bus.Emit(ctx, cb.BusEnvelope{
 		Topic:    cb.TopicDocGroup,
 		Kind:     cb.KindDocGroupRevoke,
@@ -63,6 +65,7 @@ func (b *DocGroupBridge) Revoke(ctx context.Context, groupID string, from, to cb
 			GroupID:      strings.TrimSpace(groupID),
 			Action:       "revoke",
 			ActorContact: actorContact,
+			OriginURL:    strings.TrimSpace(originURL),
 		},
 	})
 }
@@ -100,7 +103,7 @@ func ValidateRemoteControlOutbound(_ context.Context, authz cb.AuthzContext, env
 	return nil
 }
 
-func (b *RemoteControlBridge) Invite(ctx context.Context, grantID string, from, to cb.BusAddress, permission, targetMachineName, expiresAt string) (cb.DeliveryAck, error) {
+func (b *RemoteControlBridge) Invite(ctx context.Context, grantID string, from, to cb.BusAddress, permission, targetMachineName, expiresAt, streamTicket, relayURL string) (cb.DeliveryAck, error) {
 	return b.bus.Emit(ctx, cb.BusEnvelope{
 		Topic:    cb.TopicRemoteControl,
 		Kind:     cb.KindRCInvite,
@@ -114,6 +117,8 @@ func (b *RemoteControlBridge) Invite(ctx context.Context, grantID string, from, 
 			Action:            "invite",
 			TargetMachineName: targetMachineName,
 			ExpiresAt:         expiresAt,
+			StreamTicket:      strings.TrimSpace(streamTicket),
+			RelayURL:          strings.TrimSpace(relayURL),
 		},
 	})
 }

@@ -1,6 +1,7 @@
 package guiapp
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,7 +18,213 @@ import (
 	"github.com/zalando/go-keyring"
 )
 
-const virtualRepositoryKeyringService = "MaClaw Virtual Repository"
+const (
+	virtualRepositoryKeyringService  = "MaClaw Virtual Repository"
+	virtualRepositoryAccountGitHubID = "account:github"
+	virtualRepositoryAccountGitLabID = "account:gitlab"
+)
+
+func isVirtualRepositoryAccountCredentialID(id string) bool {
+	switch strings.TrimSpace(id) {
+	case virtualRepositoryAccountGitHubID, virtualRepositoryAccountGitLabID:
+		return true
+	default:
+		return false
+	}
+}
+
+// VirtualRepositoryAccountCredentialView exposes safe metadata for a logged-in
+// GitHub or GitLab settings account so virtual repository nodes can bind to it
+// without duplicating passwords or tokens.
+type VirtualRepositoryAccountCredentialView struct {
+	ID          string `json:"id"`
+	Provider    string `json:"provider"`
+	Login       string `json:"login,omitempty"`
+	DisplayName string `json:"display_name,omitempty"`
+	Origin      string `json:"origin,omitempty"`
+	Host        string `json:"host,omitempty"`
+	Connected   bool   `json:"connected"`
+	Usable      bool   `json:"usable"`
+	Reason      string `json:"reason,omitempty"`
+}
+
+// ListVirtualRepositoryAccountCredentials returns the logged-in GitHub and
+// GitLab settings accounts available for virtual repository Git operations.
+func (a *App) ListVirtualRepositoryAccountCredentials() (string, error) {
+	items := []VirtualRepositoryAccountCredentialView{}
+	if cred := a.loadGitHubCredential(); cred != nil && strings.TrimSpace(cred.AccessToken) != "" {
+		usable := oauth.GitHubScopesHaveRepo(cred.Scopes)
+		reason := ""
+		if !usable {
+			reason = "GitHub 账号缺少 repo 仓库权限，请在设置中断开后重新登录"
+		}
+		items = append(items, VirtualRepositoryAccountCredentialView{
+			ID:          virtualRepositoryAccountGitHubID,
+			Provider:    "github",
+			Login:       strings.TrimSpace(cred.Login),
+			DisplayName: strings.TrimSpace(cred.DisplayName),
+			Origin:      "https://github.com",
+			Host:        "github.com",
+			Connected:   true,
+			Usable:      usable,
+			Reason:      reason,
+		})
+	}
+	if cred := a.gitlabCredential(); cred != nil && strings.TrimSpace(cred.AccessToken) != "" {
+		origin := strings.TrimSpace(cred.BaseURL)
+		if origin == "" {
+			origin = oauth.GitLabDefaultOrigin
+		}
+		host := repositoryRemoteHostname(origin)
+		usable := accountHTTPSRootOrigin(origin) && host != "" && oauth.GitLabScopesHaveRepo(cred.Scopes)
+		reason := ""
+		if !accountHTTPSRootOrigin(origin) || host == "" {
+			reason = "GitLab 账号缺少有效的 HTTPS 站点地址，请在设置中重新连接"
+		} else if !oauth.GitLabScopesHaveRepo(cred.Scopes) {
+			reason = "GitLab 令牌缺少仓库读写权限，请在设置中改用含 write_repository 或 api 权限的令牌"
+		}
+		items = append(items, VirtualRepositoryAccountCredentialView{
+			ID:          virtualRepositoryAccountGitLabID,
+			Provider:    "gitlab",
+			Login:       strings.TrimSpace(cred.Login),
+			DisplayName: strings.TrimSpace(cred.DisplayName),
+			Origin:      origin,
+			Host:        host,
+			Connected:   true,
+			Usable:      usable,
+			Reason:      reason,
+		})
+	}
+	data, err := json.Marshal(items)
+	return string(data), err
+}
+
+func (a *App) resolveVirtualRepositoryAccountCredential(credentialID, repositoryKind, repositoryRemote string) (*RepositoryCredentialMetadata, string, error) {
+	if strings.ToLower(strings.TrimSpace(repositoryKind)) != "git" {
+		return nil, "", errors.New("logged-in GitHub/GitLab account credentials can only be used with Git repositories")
+	}
+	if strings.TrimSpace(repositoryRemote) != "" && !isHTTPSRepositoryURL(repositoryRemote) {
+		return nil, "", errors.New("已登录 GitHub/GitLab 账号凭据仅支持 HTTPS 仓库地址；SSH 地址请使用本机 SSH 密钥或改为 HTTPS 地址")
+	}
+	switch strings.TrimSpace(credentialID) {
+	case virtualRepositoryAccountGitHubID:
+		cred := a.loadGitHubCredential()
+		if cred == nil || strings.TrimSpace(cred.AccessToken) == "" {
+			return nil, "", errors.New("GitHub 账号尚未登录，请先在设置中连接 GitHub")
+		}
+		if !oauth.GitHubScopesHaveRepo(cred.Scopes) {
+			return nil, "", errors.New("当前 GitHub 登录缺少 repo 权限，请在设置中断开后重新登录")
+		}
+		if !repositoryCredentialScopeAllowsRemote("github.com", repositoryRemote) {
+			return nil, "", errors.New("GitHub 账号凭据仅允许用于 github.com 仓库")
+		}
+		login := strings.TrimSpace(cred.Login)
+		name := "GitHub"
+		if login != "" {
+			name = "GitHub (@" + login + ")"
+		}
+		return &RepositoryCredentialMetadata{
+			ID:       virtualRepositoryAccountGitHubID,
+			Name:     name,
+			Kind:     "git",
+			Username: "x-access-token",
+			Scope:    "github.com",
+			Provider: "github",
+		}, strings.TrimSpace(cred.AccessToken), nil
+	case virtualRepositoryAccountGitLabID:
+		cred := a.gitlabCredential()
+		if cred == nil || strings.TrimSpace(cred.AccessToken) == "" {
+			return nil, "", errors.New("GitLab 账号尚未登录，请先在设置中连接 GitLab")
+		}
+		refreshCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		cred = a.ensureFreshGitLabCredential(refreshCtx, cred)
+		cancel()
+		if cred == nil || strings.TrimSpace(cred.AccessToken) == "" {
+			return nil, "", errors.New("GitLab 令牌已失效或刷新失败，请在设置中重新连接 GitLab")
+		}
+		if !oauth.GitLabScopesHaveRepo(cred.Scopes) {
+			return nil, "", errors.New("当前 GitLab 令牌缺少仓库读写权限，请在设置中更新令牌")
+		}
+		origin := strings.TrimSpace(cred.BaseURL)
+		if origin == "" {
+			origin = oauth.GitLabDefaultOrigin
+		}
+		host := repositoryRemoteHostname(origin)
+		if !accountHTTPSRootOrigin(origin) || host == "" {
+			return nil, "", errors.New("GitLab 连接缺少有效的 HTTPS 站点地址，请在设置中重新连接")
+		}
+		if !repositoryCredentialScopeAllowsRemote(host, repositoryRemote) {
+			return nil, "", fmt.Errorf("GitLab 账号凭据仅允许用于 %s 仓库", host)
+		}
+		login := strings.TrimSpace(cred.Login)
+		name := "GitLab"
+		if login != "" {
+			name = "GitLab (@" + login + ")"
+		}
+		return &RepositoryCredentialMetadata{
+			ID:       virtualRepositoryAccountGitLabID,
+			Name:     name,
+			Kind:     "git",
+			Username: "oauth2",
+			Scope:    host,
+			Provider: "gitlab",
+			Origin:   origin,
+		}, strings.TrimSpace(cred.AccessToken), nil
+	default:
+		return nil, "", errors.New("unknown account credential")
+	}
+}
+
+// virtualRepositoryAccountGitAuthorFallback returns fallback Git commit author
+// name and email from the signed-in GitHub/GitLab account when the target repo
+// or machine has no git user.name/user.email configured.
+func (a *App) virtualRepositoryAccountGitAuthorFallback(credentialID string) (string, string) {
+	if a == nil {
+		return "", ""
+	}
+	switch strings.TrimSpace(credentialID) {
+	case virtualRepositoryAccountGitHubID:
+		cred := a.loadGitHubCredential()
+		if cred == nil {
+			return "", ""
+		}
+		login := strings.TrimSpace(cred.Login)
+		name := strings.TrimSpace(cred.DisplayName)
+		if name == "" {
+			name = login
+		}
+		email := strings.TrimSpace(cred.Email)
+		if email == "" && login != "" {
+			email = login + "@users.noreply.github.com"
+		}
+		return name, email
+	case virtualRepositoryAccountGitLabID:
+		cred := a.gitlabCredential()
+		if cred == nil {
+			return "", ""
+		}
+		login := strings.TrimSpace(cred.Login)
+		name := strings.TrimSpace(cred.DisplayName)
+		if name == "" {
+			name = login
+		}
+		email := strings.TrimSpace(cred.Email)
+		if email == "" && login != "" {
+			origin := strings.TrimSpace(cred.BaseURL)
+			if origin == "" {
+				origin = oauth.GitLabDefaultOrigin
+			}
+			host := repositoryRemoteHostname(origin)
+			if host == "" {
+				host = "gitlab.com"
+			}
+			email = login + "@users.noreply." + host
+		}
+		return name, email
+	default:
+		return "", ""
+	}
+}
 
 type RepositoryCredentialMetadata struct {
 	ID       string `json:"id"`
@@ -209,7 +416,10 @@ func (a *App) pruneRepositoryCredentialBindingsLocked(repo *VirtualRepository) e
 			valid[node.ID] = node.Repository.Kind
 		}
 	}
-	credentialKinds := map[string]string{}
+	credentialKinds := map[string]string{
+		virtualRepositoryAccountGitHubID: "git",
+		virtualRepositoryAccountGitLabID: "git",
+	}
 	credentials, err := a.loadRepositoryCredentials()
 	if err != nil {
 		return err
@@ -459,7 +669,7 @@ func (a *App) SetRepositoryCredentialBinding(repositoryID, nodeID, credentialID 
 	if repositoryID == "" || nodeID == "" {
 		return errors.New("repository id and node id are required")
 	}
-	var boundKind string
+	var boundKind, boundRemote string
 	stateLocked := false
 	if credentialID != "" {
 		var indexItem *virtualRepositoryIndexEntry
@@ -497,6 +707,7 @@ func (a *App) SetRepositoryCredentialBinding(repositoryID, nodeID, credentialID 
 		for _, node := range repo.Nodes {
 			if node.ID == nodeID && node.Repository != nil {
 				boundKind = node.Repository.Kind
+				boundRemote = node.Repository.RemoteURL
 				break
 			}
 		}
@@ -519,6 +730,14 @@ func (a *App) SetRepositoryCredentialBinding(repositoryID, nodeID, credentialID 
 	key := repositoryID + ":" + nodeID
 	if credentialID == "" {
 		delete(bindings.Bindings, key)
+	} else if isVirtualRepositoryAccountCredentialID(credentialID) {
+		if boundKind != "git" {
+			return fmt.Errorf("git account credential cannot be bound to %s repository", boundKind)
+		}
+		if _, _, resolveErr := a.resolveVirtualRepositoryAccountCredential(credentialID, boundKind, boundRemote); resolveErr != nil {
+			return resolveErr
+		}
+		bindings.Bindings[key] = credentialID
 	} else {
 		found := false
 		file, err := a.loadRepositoryCredentials()
@@ -586,6 +805,9 @@ func (a *App) repositoryCredentialForNode(repositoryID, nodeID, repositoryKind, 
 	credentialID := bindings.Bindings[strings.TrimSpace(repositoryID)+":"+strings.TrimSpace(nodeID)]
 	if credentialID == "" {
 		return nil, "", nil
+	}
+	if isVirtualRepositoryAccountCredentialID(credentialID) {
+		return a.resolveVirtualRepositoryAccountCredential(credentialID, repositoryKind, repositoryRemote)
 	}
 	file, err := a.loadRepositoryCredentials()
 	if err != nil {

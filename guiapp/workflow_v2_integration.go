@@ -4734,6 +4734,10 @@ func (h *IMMessageHandler) runCodingTemplateSubAgent(userID, userText, projectPa
 			RequestKind:           requestKind,
 			OperationalAcceptance: decision.Acceptance,
 		}
+		vrepoEnvVars := h.resolveStickyVirtualRepositoryEnvVars(userID, sessionMem.VRepoID, sessionMem.VRepoMappingID)
+		if loopCtx != nil {
+			loopCtx.SetExtraEnv(virtualRepositoryEnvVarsToMap(vrepoEnvVars))
+		}
 		// Snapshot prevOutputs under lock so parallel waves don't race the slice.
 		usageMu.Lock()
 		// The active plan is a full recipe. localCodingPlanStepReqCtx already
@@ -4742,6 +4746,9 @@ func (h *IMMessageHandler) runCodingTemplateSubAgent(userID, userText, projectPa
 		stepPrev := codingPrevOutputsForExecutorStep(prevOutputs)
 		if note := codingSessionWriteContractContext(requestKind, sessionMem); note != "" {
 			stepPrev = append(stepPrev, note)
+		}
+		if envNote := formatVirtualRepositoryEnvPromptSection(vrepoEnvVars); envNote != "" {
+			stepPrev = append(stepPrev, envNote)
 		}
 		usageMu.Unlock()
 		var v1Result *CodingSubAgentResult
@@ -6190,6 +6197,7 @@ func defaultRemoteCodingTemplateRunner(h *IMMessageHandler, cfg corelib.MaclawLL
 	// Wire approval BEFORE SetCallbacks so we never briefly install a
 	// prompt-everything state that could race with the first tool call.
 	// Input-box "完全控制" (full) skips path + high-risk prompts.
+	envTaskContext := ""
 	if h != nil && h.app != nil {
 		globalFull := h.app.isSubAgentFullAccessGranted()
 		userID := ""
@@ -6204,10 +6212,14 @@ func defaultRemoteCodingTemplateRunner(h *IMMessageHandler, cfg corelib.MaclawLL
 		}
 		subAgent.SetKnowledgeStores(h.app.ensureCodingKnowledgeStore(), getAutoRecallStoreForApp(h.app, false))
 		subAgent.SetMemoryStore(h.currentMemoryStore())
+		if vrepoEnvVars := h.resolveStickyVirtualRepositoryEnvVars(userID, remoteCtx.VRepoID, remoteCtx.VRepoMappingID); len(vrepoEnvVars) > 0 {
+			subAgent.extraEnv = virtualRepositoryEnvVarsToMap(vrepoEnvVars)
+			envTaskContext = formatVirtualRepositoryEnvPromptSection(vrepoEnvVars)
+		}
 	}
 	// SetCallbacks after approval config: highRiskApprovalExplicit blocks overwrite.
 	subAgent.SetCallbacks(wrapCodingAgentReasoningToken(onToken), onProgress)
-	return subAgent.ExecuteTask(userText, "")
+	return subAgent.ExecuteTask(userText, envTaskContext)
 }
 
 func remoteCodingShouldEnableSourcePreview(kind codingRequestKind) bool {
@@ -6526,6 +6538,8 @@ type remoteCodingTemplateContext struct {
 	SessionID             string
 	WorkDir               string
 	ProjectDir            string
+	VRepoID               string
+	VRepoMappingID        string
 	RequestKind           codingRequestKind
 	RequestNeedsPlan      bool
 	OperationalAcceptance codingOperationalAcceptance

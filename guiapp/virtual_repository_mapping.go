@@ -555,6 +555,7 @@ func (a *App) UpdateVirtualRepositoryMapping(inputJSON string) (string, error) {
 			}
 			mapping.IsDefault = true
 		}
+		mapping.EnvVars = cloneVirtualRepositoryEnvVars(stored.EnvVars)
 		mapping.LastStatus, mapping.LastError, mapping.LastCheckedAt = stored.LastStatus, stored.LastError, stored.LastCheckedAt
 		if mapping.IsDefault {
 			for i := range entry.Mappings {

@@ -20,10 +20,13 @@ function installBackend() {
 		DeleteVirtualRepository: vi.fn().mockResolvedValue(undefined),
         InspectVirtualRepository: vi.fn().mockResolvedValue('[]'),
 		ListRepositoryCredentials: vi.fn().mockResolvedValue('[]'),
+		ListVirtualRepositoryAccountCredentials: vi.fn().mockResolvedValue('[]'),
 		SaveRepositoryCredential: vi.fn().mockImplementation(async (raw: string) => JSON.stringify({ ...JSON.parse(raw), id: 'cred_1' })),
 		DeleteRepositoryCredential: vi.fn().mockResolvedValue(undefined),
 		ListRepositoryCredentialBindings: vi.fn().mockResolvedValue('{}'),
 		SetRepositoryCredentialBinding: vi.fn().mockResolvedValue(undefined),
+		SaveVirtualRepositoryEnvVar: vi.fn().mockResolvedValue('[]'),
+		DeleteVirtualRepositoryEnvVar: vi.fn().mockResolvedValue('[]'),
         OpenVirtualRepository: vi.fn(),
 		BindVirtualRepositoryRoot: vi.fn(),
 		PreviewVirtualRepositoryRootMigration: vi.fn(),
@@ -867,12 +870,15 @@ describe('Virtual repository utility', () => {
 		const repositoryButton = await screen.findByRole('button', { name: /Product workspace/ });
 		fireEvent.contextMenu(repositoryButton, { clientX: 120, clientY: 120 });
 		const deleteAction = screen.getByRole('menuitem', { name: 'Delete virtual repository' });
+		const startCodingAction = screen.getByRole('menuitem', { name: 'Start coding task' });
 		expect(deleteAction).toBeTruthy();
 		expect(deleteAction.className).toContain('vrepo-repository-menu__delete');
+		expect(screen.getByRole('menuitem', { name: 'Machine mapping' })).toBeTruthy();
+		expect(screen.getByRole('menuitem', { name: 'Variable mapping' })).toBeTruthy();
 		expect(within(screen.getByRole('menu')).getByText('Product workspace')).toBeTruthy();
-		await waitFor(() => expect(document.activeElement).toBe(deleteAction));
+		await waitFor(() => expect(document.activeElement).toBe(startCodingAction));
 		expect(repositoryButton.getAttribute('aria-expanded')).toBe('true');
-		fireEvent.keyDown(deleteAction, { key: 'Escape' });
+		fireEvent.keyDown(startCodingAction, { key: 'Escape' });
 		await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
 		await waitFor(() => expect(document.activeElement).toBe(repositoryButton));
 		fireEvent.contextMenu(repositoryButton, { clientX: 120, clientY: 120 });
@@ -3015,5 +3021,75 @@ describe('Virtual repository utility', () => {
 		const mapping = saved.nodes.find((node: any) => node.name === 'source2');
 		expect(mapping.parent_id).toBe('bin');
 		expect(mapping.id).not.toBe('bin');
+	});
+
+	it('adds and deletes a machine-bound variable mapping from the repository context menu', async () => {
+		const backend = (window as any).go.main.App;
+		const repository = { version: 1, id: 'vrepo_1', name: 'CMake workspace', root_path: 'D:\\workspace', nodes: [] };
+		const initialMappings = [
+			{ id: 'default', label: 'Local', kind: 'local', root_path: 'D:\\workspace', is_default: true, env_vars: [] },
+		];
+		const updatedMappings = [
+			{
+				id: 'default',
+				label: 'Local',
+				kind: 'local',
+				root_path: 'D:\\workspace',
+				is_default: true,
+				env_vars: [{ name: 'CMAKE_INSTALL_PREFIX', path: 'D:\\install\\cmake', description: 'Install dir' }],
+			},
+		];
+		backend.ListVirtualRepositories.mockResolvedValue(JSON.stringify([repository]));
+		backend.OpenVirtualRepository.mockResolvedValue(JSON.stringify(repository));
+		backend.ListVirtualRepositoryMappings = vi.fn().mockResolvedValue(JSON.stringify(initialMappings));
+		backend.SaveVirtualRepositoryEnvVar.mockResolvedValue(JSON.stringify(updatedMappings));
+		backend.DeleteVirtualRepositoryEnvVar.mockResolvedValue(JSON.stringify(initialMappings));
+		render(<UtilitiesPage lang="en" />);
+		fireEvent.click(screen.getByTestId('utilities-virtual-repository-card'));
+		const repoBtn = await screen.findByRole('button', { name: /CMake workspace/ });
+		fireEvent.contextMenu(repoBtn, { clientX: 80, clientY: 80 });
+		fireEvent.click(screen.getByRole('menuitem', { name: 'Variable mapping' }));
+		const dialog = await screen.findByRole('dialog', { name: 'Add variable mapping' });
+		fireEvent.change(within(dialog).getByLabelText('Variable name'), { target: { value: 'PATH' } });
+		expect(within(dialog).getByRole('alert').textContent).toMatch(/protected system variable/i);
+		expect((within(dialog).getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(true);
+		fireEvent.click(within(dialog).getByRole('button', { name: 'CMAKE_INSTALL_PREFIX' }));
+		expect((within(dialog).getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(false);
+		fireEvent.change(within(dialog).getByLabelText('Path on target machine'), { target: { value: 'D:\\install\\cmake' } });
+		fireEvent.change(within(dialog).getByLabelText('Description (optional)'), { target: { value: 'Install dir' } });
+		fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+		await waitFor(() => expect(backend.SaveVirtualRepositoryEnvVar).toHaveBeenCalledTimes(1));
+		const savePayload = JSON.parse(backend.SaveVirtualRepositoryEnvVar.mock.calls[0][0]);
+		expect(savePayload.repository_id).toBe('vrepo_1');
+		expect(savePayload.mapping_id).toBe('default');
+		expect(savePayload.env_var).toEqual({ name: 'CMAKE_INSTALL_PREFIX', path: 'D:\\install\\cmake', description: 'Install dir' });
+		expect(await screen.findByText('1 ENV')).toBeTruthy();
+		const envSection = screen.getByRole('group', { name: 'Variable mappings' });
+		expect(within(envSection).getByText('D:\\install\\cmake')).toBeTruthy();
+		fireEvent.click(within(envSection).getByRole('button', { name: 'Remove' }));
+		const confirmDialog = await screen.findByRole('dialog');
+		fireEvent.click(within(confirmDialog).getByRole('button', { name: 'Remove' }));
+		await waitFor(() => expect(backend.DeleteVirtualRepositoryEnvVar).toHaveBeenCalledWith('vrepo_1', 'default', 'CMAKE_INSTALL_PREFIX'));
+	});
+
+	it('lists logged-in platform accounts in Git node credentials and warns on SSH URLs', async () => {
+		const backend = (window as any).go.main.App;
+		const repository = { version: 1, id: 'vrepo_1', name: 'Workspace', root_path: 'D:\\workspace', nodes: [] };
+		backend.ListVirtualRepositories.mockResolvedValue(JSON.stringify([repository]));
+		backend.OpenVirtualRepository.mockResolvedValue(JSON.stringify(repository));
+		backend.ListVirtualRepositoryAccountCredentials.mockResolvedValue(JSON.stringify([
+			{ id: 'account:github', provider: 'github', login: 'octocat', display_name: 'Octocat', host: 'github.com', connected: true, usable: true },
+		]));
+		render(<UtilitiesPage lang="en" />);
+		fireEvent.click(screen.getByTestId('utilities-virtual-repository-card'));
+		fireEvent.click(await screen.findByText('Workspace'));
+		fireEvent.click(await screen.findByLabelText('Add mapping'));
+		const dialog = await screen.findByRole('dialog', { name: 'Add mapping' });
+		const credSelect = within(dialog).getByLabelText('Credentials') as HTMLSelectElement;
+		fireEvent.change(credSelect, { target: { value: 'account:github' } });
+		expect(credSelect.value).toBe('account:github');
+		const urlInput = within(dialog).getByLabelText('Repository URL');
+		fireEvent.change(urlInput, { target: { value: 'git@github.com:octocat/demo.git' } });
+		expect(await within(dialog).findByText(/authenticate over HTTPS/i)).toBeTruthy();
 	});
 });

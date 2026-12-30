@@ -74,18 +74,29 @@ const (
 // this machine; remote SSH mappings are portable and ride the Hub sync
 // package. The manifest on disk never stores mappings: they are machine
 // coordinates and live in the desktop index instead.
+// VirtualRepositoryEnvVar maps an environment variable name (such as
+// CMAKE_INSTALL_PREFIX) to a machine-specific path on the owning
+// VirtualRepositoryMapping. Injected into Agent tool execution environments
+// when developing against that machine mapping.
+type VirtualRepositoryEnvVar struct {
+	Name        string `json:"name"`
+	Path        string `json:"path"`
+	Description string `json:"description,omitempty"`
+}
+
 type VirtualRepositoryMapping struct {
-	ID            string     `json:"id"`
-	Label         string     `json:"label"`
-	Kind          string     `json:"kind"`
-	RootPath      string     `json:"root_path"`
-	Host          string     `json:"host,omitempty"`
-	Port          int        `json:"port,omitempty"`
-	User          string     `json:"user,omitempty"`
-	IsDefault     bool       `json:"is_default,omitempty"`
-	LastStatus    string     `json:"last_status,omitempty"`
-	LastError     string     `json:"last_error,omitempty"`
-	LastCheckedAt *time.Time `json:"last_checked_at,omitempty"`
+	ID            string                    `json:"id"`
+	Label         string                    `json:"label"`
+	Kind          string                    `json:"kind"`
+	RootPath      string                    `json:"root_path"`
+	Host          string                    `json:"host,omitempty"`
+	Port          int                       `json:"port,omitempty"`
+	User          string                    `json:"user,omitempty"`
+	IsDefault     bool                      `json:"is_default,omitempty"`
+	EnvVars       []VirtualRepositoryEnvVar `json:"env_vars,omitempty"`
+	LastStatus    string                    `json:"last_status,omitempty"`
+	LastError     string                    `json:"last_error,omitempty"`
+	LastCheckedAt *time.Time                `json:"last_checked_at,omitempty"`
 }
 
 type VirtualRepositoryRemote struct {
@@ -169,12 +180,20 @@ func cloneVirtualRepository(repo *VirtualRepository) *VirtualRepository {
 	return &copy
 }
 
+func cloneVirtualRepositoryEnvVars(vars []VirtualRepositoryEnvVar) []VirtualRepositoryEnvVar {
+	if len(vars) == 0 {
+		return nil
+	}
+	return append([]VirtualRepositoryEnvVar(nil), vars...)
+}
+
 func cloneVirtualRepositoryMappings(mappings []VirtualRepositoryMapping) []VirtualRepositoryMapping {
 	if len(mappings) == 0 {
 		return nil
 	}
 	copy := append([]VirtualRepositoryMapping(nil), mappings...)
 	for i := range copy {
+		copy[i].EnvVars = cloneVirtualRepositoryEnvVars(mappings[i].EnvVars)
 		if mappings[i].LastCheckedAt != nil {
 			checkedAt := *mappings[i].LastCheckedAt
 			copy[i].LastCheckedAt = &checkedAt
@@ -869,6 +888,13 @@ func validateVirtualRepositoryMappings(mappings []VirtualRepositoryMapping) erro
 			}
 		default:
 			return fmt.Errorf("virtual repository mapping %q has unsupported kind %q", m.Label, m.Kind)
+		}
+		if len(m.EnvVars) > 0 {
+			normalizedVars, err := validateVirtualRepositoryEnvVars(m.EnvVars, m.Kind == virtualRepositoryMappingKindLocal)
+			if err != nil {
+				return fmt.Errorf("virtual repository mapping %q: %w", m.Label, err)
+			}
+			m.EnvVars = normalizedVars
 		}
 		if m.IsDefault {
 			if defaultFound {

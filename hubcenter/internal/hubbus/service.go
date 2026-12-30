@@ -228,9 +228,39 @@ func (s *Service) SendBatch(ctx context.Context, authHubID string, envs []cb.Bus
 	}
 	now := s.now()
 	results := make([]cb.EnvelopeResult, len(envs))
+	dstWake := map[string]bool{}
+
+	// Flush in sub-batches that end right after any UpdatesScope envelope so
+	// subsequent envelopes in the same 10ms micro-batch (e.g. accept followed
+	// immediately by models_sync, or request followed by revoke) see the
+	// updated Scope state instead of getting falsely denied.
 	var accepted []cb.BusEnvelope
 	acceptedIdx := make([]int, 0, len(envs))
-	dstWake := map[string]bool{}
+	flushAccepted := func() error {
+		if len(accepted) == 0 {
+			return nil
+		}
+		statuses, err := s.store.EnqueueBatch(ctx, accepted, now)
+		if err != nil {
+			return err
+		}
+		for j, env := range accepted {
+			idx := acceptedIdx[j]
+			st := statuses[env.EnvelopeID]
+			if st == "" {
+				st = "accepted"
+			}
+			results[idx] = cb.EnvelopeResult{EnvelopeID: env.EnvelopeID, Status: st}
+			if st == "accepted" {
+				atomic.AddInt64(&s.mSentAccepted, 1)
+				dstWake[env.To.HubID] = true
+				s.applyScopeLifecycle(ctx, env, now)
+			}
+		}
+		accepted = accepted[:0]
+		acceptedIdx = acceptedIdx[:0]
+		return nil
+	}
 
 	for i, env := range envs {
 		env.Normalize(now)
@@ -247,8 +277,9 @@ func (s *Service) SendBatch(ctx context.Context, authHubID string, envs []cb.Bus
 			s.store.RecordAudit(ctx, env, "denied", decision.ErrorCode, now)
 			continue
 		}
+		spec := s.policy.SpecFor(env.Kind)
 		// Enforce stricter anti-spam limit on unsolicited ScopeCreate invites.
-		if s.policy.SpecFor(env.Kind).ScopeReq == cb.ScopeCreate && !s.allowScopeCreate(env.From.HubID, env.From.UserID) {
+		if spec.ScopeReq == cb.ScopeCreate && !s.allowScopeCreate(env.From.HubID, env.From.UserID) {
 			atomic.AddInt64(&s.mSpamBlocked, 1)
 			atomic.AddInt64(&s.mSentDenied, 1)
 			results[i] = cb.EnvelopeResult{EnvelopeID: env.EnvelopeID, Status: "denied", ErrorCode: cb.ErrCodeRateLimited, ErrorMsg: "invite rate limit exceeded"}
@@ -274,29 +305,18 @@ func (s *Service) SendBatch(ctx context.Context, authHubID string, envs []cb.Bus
 		}
 		accepted = append(accepted, env)
 		acceptedIdx = append(acceptedIdx, i)
+		if spec.UpdatesScope {
+			if err := flushAccepted(); err != nil {
+				return nil, err
+			}
+		}
 	}
 
-	if len(accepted) > 0 {
-		statuses, err := s.store.EnqueueBatch(ctx, accepted, now)
-		if err != nil {
-			return nil, err
-		}
-		for j, env := range accepted {
-			idx := acceptedIdx[j]
-			st := statuses[env.EnvelopeID]
-			if st == "" {
-				st = "accepted"
-			}
-			results[idx] = cb.EnvelopeResult{EnvelopeID: env.EnvelopeID, Status: st}
-			if st == "accepted" {
-				atomic.AddInt64(&s.mSentAccepted, 1)
-				dstWake[env.To.HubID] = true
-				s.applyScopeLifecycle(ctx, env, now)
-			}
-		}
-		for hubID := range dstWake {
-			s.notifyHub(hubID)
-		}
+	if err := flushAccepted(); err != nil {
+		return nil, err
+	}
+	for hubID := range dstWake {
+		s.notifyHub(hubID)
 	}
 	return results, nil
 }
@@ -331,11 +351,27 @@ func (s *Service) applyScopeLifecycle(ctx context.Context, env cb.BusEnvelope, n
 				status = cb.ScopeStatusRevoked
 			}
 		}
-		snap := s.policy.Snapshot()
+		if ap, ok := env.Payload.(cb.AgentShareEventPayload); ok {
+			d := strings.ToLower(strings.TrimSpace(ap.EventType))
+			if d == "" {
+				d = strings.ToLower(strings.TrimSpace(ap.Note))
+			}
+			if d == "reject" || d == "rejected" || d == "ignore" || d == "ignored" {
+				status = cb.ScopeStatusRevoked
+			}
+		}
+		if rp, ok := env.Payload.(cb.RemoteControlEventPayload); ok {
+			d := strings.ToLower(strings.TrimSpace(rp.Action))
+			if d == "decline" || d == "declined" || d == "reject" || d == "rejected" || d == "ignore" || d == "ignored" {
+				status = cb.ScopeStatusRevoked
+			}
+		}
 		sc := cb.ScopeRecord{ScopeID: env.ScopeID, Topic: env.Topic, Status: status, UpdatedAt: stamp}
-		_ = snap
 		_ = s.UpsertScope(ctx, sc, nil)
 	case cb.ScopeRevoke:
+		if ap, ok := env.Payload.(cb.AgentShareEventPayload); ok && strings.EqualFold(strings.TrimSpace(ap.Note), "pause") {
+			return
+		}
 		sc := cb.ScopeRecord{ScopeID: env.ScopeID, Topic: env.Topic, Status: cb.ScopeStatusRevoked, UpdatedAt: stamp}
 		_ = s.UpsertScope(ctx, sc, nil)
 	}

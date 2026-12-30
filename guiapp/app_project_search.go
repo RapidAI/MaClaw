@@ -1161,7 +1161,11 @@ func (a *App) CreateTask(name, workingDir string) ProjectSearchResult {
 // optional execution mode. mode="coding_dev" / "remote_coding_dev" (or aliases)
 // tags the task for coding-agent routing when the GUI reopens it.
 func (a *App) CreateTaskWithMode(name, workingDir, mode string) ProjectSearchResult {
-	result := a.createTaskWithMode(name, workingDir, mode, false)
+	return a.createTaskWithModeWithTags(name, workingDir, mode)
+}
+
+func (a *App) createTaskWithModeWithTags(name, workingDir, mode string, extraTags ...string) ProjectSearchResult {
+	result := a.createTaskWithMode(name, workingDir, mode, false, extraTags...)
 	if result.ProjectPath != "" {
 		a.scheduleTaskTitleSummarization(result.ProjectPath, taskNameForCreate(name, false))
 	}
@@ -1170,7 +1174,7 @@ func (a *App) CreateTaskWithMode(name, workingDir, mode string) ProjectSearchRes
 
 // createTaskWithMode keeps a non-empty explicit title when keepExplicit is set.
 // Automatic callers still drop generic phrases such as "继续" or "ok".
-func (a *App) createTaskWithMode(name, workingDir, mode string, keepExplicit bool) ProjectSearchResult {
+func (a *App) createTaskWithMode(name, workingDir, mode string, keepExplicit bool, extraTags ...string) ProjectSearchResult {
 	taskName := taskNameForCreate(name, keepExplicit)
 	if taskName == "" {
 		return ProjectSearchResult{}
@@ -1179,6 +1183,11 @@ func (a *App) createTaskWithMode(name, workingDir, mode string, keepExplicit boo
 	normalized := NormalizeCreateTaskMode(mode)
 	if normalized != "" {
 		tags = append(tags, normalized)
+	}
+	for _, rawTag := range extraTags {
+		if tag := strings.TrimSpace(rawTag); tag != "" {
+			tags = append(tags, tag)
+		}
 	}
 	normalizedWorkingDir := normalizeRecentTaskWorkingDir(workingDir)
 	// Local coding tasks inherit the current working directory. Users treat the
@@ -2636,9 +2645,25 @@ func (a *App) updateRemoteCodingTaskMeta(projectPath, sshHost, sshUser, workDir 
 	newRemoteTags := buildRemoteCodingMetaTags(host, user, remoteWorkDir, sshPort)
 	updatedTags := append([]string(nil), identity...)
 	seen := map[string]struct{}{identity[0]: {}, identity[1]: {}, identity[2]: {}}
+	hasExtraVRepoID := false
+	hasExtraVRepoMappingID := false
+	for _, tag := range extraTags {
+		t := strings.TrimSpace(tag)
+		if strings.HasPrefix(t, "vrepo_id:") {
+			hasExtraVRepoID = true
+		} else if strings.HasPrefix(t, "vrepo_mapping_id:") {
+			hasExtraVRepoMappingID = true
+		}
+	}
 	for _, tag := range rec.Tags {
 		tag = strings.TrimSpace(tag)
 		if !shouldKeepTaskTagOnRemoteMetaUpdate(tag) {
+			continue
+		}
+		if hasExtraVRepoID && strings.HasPrefix(tag, "vrepo_id:") {
+			continue
+		}
+		if hasExtraVRepoMappingID && strings.HasPrefix(tag, "vrepo_mapping_id:") {
 			continue
 		}
 		if _, ok := seen[tag]; ok {

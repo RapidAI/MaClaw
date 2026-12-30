@@ -322,23 +322,54 @@ func (b *LocalBus) DispatchInbound(ctx context.Context, env cb.BusEnvelope) cb.A
 		return cb.AckItem{EnvelopeID: env.EnvelopeID, Status: "rejected", ErrorCode: cb.ErrCodeNoExecutor, ErrorMsg: "no executor mounted"}
 	}
 	// Lightweight revocation re-check to close the in-flight race window.
-	// Note: for ScopePendingInvitee, HubCenter may have already advanced the
-	// synced scope to "accepted" before the recipient Hub pulls the respond
-	// envelope; allow that case while still rejecting revoked/expired/missing scopes.
+	// HubCenter advances the synced scope on enqueue (to "accepted" on accept,
+	// or to "revoked" on reject/decline/revoke). If the recipient Hub pulls the
+	// updated scope snapshot before pulling the corresponding decision/revoke
+	// envelope, allow that envelope through so local state and streams converge
+	// instead of silently dropping the notification.
 	decision := b.policy.Check(env, now)
 	if !decision.Allowed {
 		spec := b.policy.SpecFor(env.Kind)
-		if spec.ScopeReq == cb.ScopePendingInvitee && decision.ErrorCode == cb.ErrCodeScopeDenied {
-			snap := b.policy.Snapshot()
-			if sc, ok := snap.MatchScope(env.ScopeID); ok && sc.Status == cb.ScopeStatusAccepted {
-				decision = cb.AuthzDecision{
-					Allowed: true,
-					AuthzCtx: cb.AuthzContext{
-						VerifiedActor: env.From,
-						Target:        env.To,
-						ScopeID:       env.ScopeID,
-						GrantRole:     "invitee",
-					},
+		snap := b.policy.Snapshot()
+		if sc, ok := snap.MatchScope(env.ScopeID); ok {
+			allowPendingDecision := spec.ScopeReq == cb.ScopePendingInvitee &&
+				(decision.ErrorCode == cb.ErrCodeScopeDenied || decision.ErrorCode == cb.ErrCodeScopeRevoked) &&
+				(sc.Status == cb.ScopeStatusAccepted || sc.Status == cb.ScopeStatusRevoked)
+			allowRevokeDelivery := spec.ScopeReq == cb.ScopeRevoke &&
+				decision.ErrorCode == cb.ErrCodeScopeRevoked &&
+				sc.Status == cb.ScopeStatusRevoked
+			if allowPendingDecision || allowRevokeDelivery {
+				fromHub := strings.TrimSpace(env.From.HubID)
+				if fromHub == "" {
+					fromHub = b.selfHubID
+				}
+				isMember := sc.OwnerHubID == fromHub && sc.OwnerUserID == env.From.UserID
+				if !isMember {
+					for _, m := range b.policy.ScopeMembersForFanOut(env.ScopeID, env.To) {
+						mHub := strings.TrimSpace(m.HubID)
+						if mHub == "" {
+							mHub = b.selfHubID
+						}
+						if mHub == fromHub && (m.UserID == "" || m.UserID == env.From.UserID) {
+							isMember = true
+							break
+						}
+					}
+				}
+				if isMember {
+					role := "member"
+					if spec.ScopeReq == cb.ScopePendingInvitee {
+						role = "invitee"
+					}
+					decision = cb.AuthzDecision{
+						Allowed: true,
+						AuthzCtx: cb.AuthzContext{
+							VerifiedActor: env.From,
+							Target:        env.To,
+							ScopeID:       env.ScopeID,
+							GrantRole:     role,
+						},
+					}
 				}
 			}
 		}
@@ -351,6 +382,9 @@ func (b *LocalBus) DispatchInbound(ctx context.Context, env cb.BusEnvelope) cb.A
 		code := cb.ErrorCodeOf(err)
 		if code == cb.ErrCodeScopeRevoked || code == cb.ErrCodeAuthzDenied || code == cb.ErrCodeScopeDenied {
 			return cb.AckItem{EnvelopeID: env.EnvelopeID, Status: "rejected", ErrorCode: code, ErrorMsg: err.Error()}
+		}
+		if b.store != nil {
+			_ = b.store.DeleteDedup(ctx, env.EnvelopeID)
 		}
 		return cb.AckItem{EnvelopeID: env.EnvelopeID, Status: "retryable", ErrorCode: code, ErrorMsg: err.Error()}
 	}
@@ -412,8 +446,26 @@ func (b *LocalBus) applyScopeLifecycleLocal(ctx context.Context, env cb.BusEnvel
 				status = cb.ScopeStatusRevoked
 			}
 		}
+		if ap, ok := env.Payload.(cb.AgentShareEventPayload); ok {
+			d := strings.ToLower(strings.TrimSpace(ap.EventType))
+			if d == "" {
+				d = strings.ToLower(strings.TrimSpace(ap.Note))
+			}
+			if d == "reject" || d == "rejected" || d == "ignore" || d == "ignored" {
+				status = cb.ScopeStatusRevoked
+			}
+		}
+		if rp, ok := env.Payload.(cb.RemoteControlEventPayload); ok {
+			d := strings.ToLower(strings.TrimSpace(rp.Action))
+			if d == "decline" || d == "declined" || d == "reject" || d == "rejected" || d == "ignore" || d == "ignored" {
+				status = cb.ScopeStatusRevoked
+			}
+		}
 		_ = b.UpsertScope(ctx, cb.ScopeRecord{ScopeID: env.ScopeID, Topic: env.Topic, Status: status, UpdatedAt: stamp}, nil)
 	case cb.ScopeRevoke:
+		if ap, ok := env.Payload.(cb.AgentShareEventPayload); ok && strings.EqualFold(strings.TrimSpace(ap.Note), "pause") {
+			return
+		}
 		_ = b.UpsertScope(ctx, cb.ScopeRecord{ScopeID: env.ScopeID, Topic: env.Topic, Status: cb.ScopeStatusRevoked, UpdatedAt: stamp}, nil)
 	}
 }

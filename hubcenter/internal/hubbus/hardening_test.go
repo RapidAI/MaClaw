@@ -64,3 +64,81 @@ func TestScopeCreateAntiSpamAndMetricsAndRelayLimit(t *testing.T) {
 	}
 	svc.closeRelayStream(s)
 }
+
+func TestSendBatchUpdatesScopeWithinSameBatchAndPauseKeepsScope(t *testing.T) {
+	ctx := context.Background()
+	svc, _ := newTestCenterService(t)
+	_ = svc.UpsertPolicy(ctx, cb.PolicyRule{SrcHubID: "hub_a", DstHubID: "hub_b", Topic: "*", Enabled: true, RequireMutualTrust: true, RateLimitPerMin: 1000})
+	_ = svc.UpsertPolicy(ctx, cb.PolicyRule{SrcHubID: "hub_b", DstHubID: "hub_a", Topic: "*", Enabled: true, RequireMutualTrust: true, RateLimitPerMin: 1000})
+
+	now := time.Now().UTC()
+	stamp := now.Format(time.RFC3339Nano)
+	_ = svc.UpsertScope(ctx,
+		cb.ScopeRecord{ScopeID: "share_batch_1", Topic: cb.TopicAgentShare, OwnerHubID: "hub_a", OwnerUserID: "alice", Status: cb.ScopeStatusPending, UpdatedAt: stamp},
+		[]cb.ScopeMember{
+			{ScopeID: "share_batch_1", HubID: "hub_a", UserID: "alice", Role: "inviter", Permissions: "read", Status: cb.MemberActive, UpdatedAt: stamp},
+			{ScopeID: "share_batch_1", HubID: "hub_b", UserID: "bob", Role: "invitee", Permissions: "provide", Status: cb.MemberActive, UpdatedAt: stamp},
+		},
+	)
+
+	// 1. Same-batch [accept, models_sync]: accept must advance Scope to accepted
+	// before models_sync is checked in the same SendBatch call.
+	res, err := svc.SendBatch(ctx, "hub_b", []cb.BusEnvelope{
+		{
+			EnvelopeID: "env_batch_accept",
+			Topic:      cb.TopicAgentShare,
+			Kind:       cb.KindAgentShareDecision,
+			ScopeID:    "share_batch_1",
+			From:       cb.BusAddress{HubID: "hub_b", UserID: "bob"},
+			To:         cb.BusAddress{HubID: "hub_a", UserID: "alice"},
+			CreatedAt:  now,
+			Payload:    cb.AgentShareEventPayload{ShareID: "share_batch_1", EventType: "accept"},
+		},
+		{
+			EnvelopeID: "env_batch_models",
+			Topic:      cb.TopicAgentShare,
+			Kind:       cb.KindAgentShareModelsSync,
+			ScopeID:    "share_batch_1",
+			From:       cb.BusAddress{HubID: "hub_b", UserID: "bob"},
+			To:         cb.BusAddress{HubID: "hub_a", UserID: "alice"},
+			CreatedAt:  now,
+			Payload:    cb.AgentShareEventPayload{ShareID: "share_batch_1"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res[0].Status != "accepted" || res[1].Status != "accepted" {
+		t.Fatalf("expected same-batch [accept, models_sync] both accepted, got %+v", res)
+	}
+
+	// 2. Same-batch [pause, resume]: pause must NOT revoke the Scope so resume succeeds.
+	res2, err := svc.SendBatch(ctx, "hub_b", []cb.BusEnvelope{
+		{
+			EnvelopeID: "env_batch_pause",
+			Topic:      cb.TopicAgentShare,
+			Kind:       cb.KindAgentShareTokenRevoke,
+			ScopeID:    "share_batch_1",
+			From:       cb.BusAddress{HubID: "hub_b", UserID: "bob"},
+			To:         cb.BusAddress{HubID: "hub_a", UserID: "alice"},
+			CreatedAt:  now,
+			Payload:    cb.AgentShareEventPayload{ShareID: "share_batch_1", Note: "pause"},
+		},
+		{
+			EnvelopeID: "env_batch_resume",
+			Topic:      cb.TopicAgentShare,
+			Kind:       cb.KindAgentShareTokenIssue,
+			ScopeID:    "share_batch_1",
+			From:       cb.BusAddress{HubID: "hub_b", UserID: "bob"},
+			To:         cb.BusAddress{HubID: "hub_a", UserID: "alice"},
+			CreatedAt:  now,
+			Payload:    cb.AgentShareEventPayload{ShareID: "share_batch_1", Note: "resume"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res2[0].Status != "accepted" || res2[1].Status != "accepted" {
+		t.Fatalf("expected same-batch [pause, resume] both accepted, got %+v", res2)
+	}
+}

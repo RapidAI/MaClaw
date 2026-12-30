@@ -126,9 +126,12 @@ type Qwen3Embedder struct {
 
 	// Vulkan GPU backend (qwen3_vulkan.go); nil = not in use. Only one of gpu
 	// and vkGPU is ever non-nil (Metal is darwin-only, Vulkan is win/linux).
-	vkGPU       atomic.Pointer[qwen3VKGPU]
-	vkSpeedProf atomic.Pointer[vkSpeedProfile] // per-sequence speed profile; nil = allow up to hard caps
-	embedLog    atomic.Pointer[embedAccelLogState]
+	vkGPU            atomic.Pointer[qwen3VKGPU]
+	vkSpeedProf      atomic.Pointer[vkSpeedProfile] // per-sequence speed profile; nil = allow up to hard caps
+	vkLowMemRejected atomic.Bool
+	vkRecovering     atomic.Bool
+	lastVKRetryUnix  atomic.Int64
+	embedLog         atomic.Pointer[embedAccelLogState]
 
 	// NPU backend (device_select.go); nil unless a provider was registered, the
 	// hardware was present and the numeric self-check passed. It sits ahead of
@@ -564,6 +567,7 @@ func (q *Qwen3Embedder) embed(ctx context.Context, text string, maxWorkers int) 
 		return nil, ErrEmbedderClosed
 	}
 	defer q.inflight.release()
+	q.maybeTriggerVulkanRecovery()
 	ids := q.Tokenize(text)
 	if len(ids) == 0 {
 		return nil, fmt.Errorf("qwen3: empty token sequence")
@@ -721,6 +725,15 @@ func (q *Qwen3Embedder) GPUReason() string {
 	q.gpuMu.Lock()
 	defer q.gpuMu.Unlock()
 	return q.gpuReason
+}
+
+// IsCPUFallback reports true when no hardware accelerator (Vulkan, GPU, or NPU)
+// is currently active and embedding inference runs on CPU-SIMD.
+func (q *Qwen3Embedder) IsCPUFallback() bool {
+	if q == nil {
+		return false
+	}
+	return q.vkGPU.Load() == nil && q.gpu.Load() == nil && q.npu.Load() == nil
 }
 
 // closeMu serialises Close: a second concurrent caller must wait for the first

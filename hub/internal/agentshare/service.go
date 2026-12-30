@@ -835,6 +835,11 @@ func (s *Service) ApplyFederatedEvent(
 		if err := s.store.UpdateRelation(ctx, rel); err != nil {
 			return nil, err
 		}
+		if len(models) > 0 {
+			if err := s.store.ReplaceExposedModels(ctx, rel.ID, models); err == nil {
+				rel.Models = models
+			}
+		}
 		if s.notifier != nil {
 			s.notifier.NotifyResult(ctx, rel, "accept")
 		}

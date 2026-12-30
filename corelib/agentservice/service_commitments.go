@@ -3321,10 +3321,15 @@ func (s *Service) executeUserInputReminder(ctx context.Context, db *SQLiteStore,
 	}
 	body := strings.TrimSpace(c.OpenQuestion)
 	if body == "" && c.WaitReason == CommitmentWaitManualReview {
+		// When a commitment paused for manual_review with no OpenQuestion
+		// (e.g. rate limit, timeout, or restart interruption), any PendingAsk
+		// lingering in the session belongs to an older unrelated turn — never
+		// append stale option labels onto a blocker reminder.
+		reminderOptions = nil
 		if blocker := humanizeManualReviewBlocker(c.Blocker); blocker != "" {
-			body = "这项任务需要人工确认后才能安全继续。原因：" + blocker + "\n如果确认可以继续，请直接回复；如果不需要继续，也可以明确说取消。"
+			body = "这项任务暂时停住了（" + blocker + "）。回复「继续」我就接着做，不需要的话直接说取消。"
 		} else {
-			body = "这项任务需要人工确认后才能安全继续。请回复是否继续，或明确说取消。"
+			body = "这项任务暂时停住了，需要你确认一下：回复「继续」我就接着做，不需要的话直接说取消。"
 		}
 	}
 	if body == "" && c.WaitReason == CommitmentWaitUserInput && !hasPendingAsk {

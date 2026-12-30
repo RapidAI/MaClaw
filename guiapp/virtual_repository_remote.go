@@ -1406,7 +1406,23 @@ func (a *App) executeRemoteVirtualRepositoryOperationWithClient(parent context.C
 		case "sync":
 			commands = append(commands, gitPrefix+"git -C "+workingDir+" pull --ff-only")
 		case "commit", "commit_push":
-			commands = append(commands, "git -C "+workingDir+" add -A", "if git -C "+workingDir+" diff --cached --quiet; then echo 'nothing to commit' >&2; exit 44; fi", "git -C "+workingDir+" commit -m "+remoteShellQuote(req.Message))
+			commitCmd := "git -C " + workingDir + " commit -m " + remoteShellQuote(req.Message)
+			if credential != nil && isVirtualRepositoryAccountCredentialID(credential.ID) {
+				authorName, authorEmail := a.virtualRepositoryAccountGitAuthorFallback(credential.ID)
+				if authorName != "" || authorEmail != "" {
+					var parts []string
+					if authorName != "" {
+						qName := remoteShellQuote(authorName)
+						parts = append(parts, `[ -z "$(git -C `+workingDir+` config --get user.name 2>/dev/null)" ] && export GIT_AUTHOR_NAME=`+qName+` GIT_COMMITTER_NAME=`+qName)
+					}
+					if authorEmail != "" {
+						qEmail := remoteShellQuote(authorEmail)
+						parts = append(parts, `[ -z "$(git -C `+workingDir+` config --get user.email 2>/dev/null)" ] && export GIT_AUTHOR_EMAIL=`+qEmail+` GIT_COMMITTER_EMAIL=`+qEmail)
+					}
+					commitCmd = "( " + strings.Join(parts, "; ") + "; " + commitCmd + " )"
+				}
+			}
+			commands = append(commands, "git -C "+workingDir+" add -A", "if git -C "+workingDir+" diff --cached --quiet; then echo 'nothing to commit' >&2; exit 44; fi", commitCmd)
 			if req.Action == "commit_push" {
 				commitOutput, commitErr := runRemoteRepositoryCommand(ctx, client, strings.Join(commands, " && "))
 				if commitErr != nil {

@@ -75,6 +75,22 @@ var reviewerShellReadOnlyHeads = map[string]bool{
 	// (see the scoping note above) but expose no shell grammar of their own.
 	"make":   true,
 	"pytest": true,
+	"ctest":  true,
+}
+
+// reviewerShellPowerShellReadOnlyHeads are pure read-only Windows PowerShell
+// cmdlets (matched case-insensitively) that inspect files/directories or slice
+// pipeline output without accepting scriptblocks or writing to disk.
+var reviewerShellPowerShellReadOnlyHeads = map[string]bool{
+	"get-childitem":  true,
+	"select-object":  true,
+	"select-string":  true,
+	"measure-object": true,
+	"format-table":   true,
+	"format-list":    true,
+	"get-content":    true,
+	"get-location":   true,
+	"test-path":      true,
 }
 
 // reviewerShellSubcommandHeads require the first non-flag argument to be one
@@ -173,6 +189,17 @@ var reviewerShellDeniedSubFlags = map[string]map[string]bool{
 	//     token twin of the GOWORK/GOENV denials).
 	"tree": {"-o": true},
 	"file": {"-C": true, "--compile": true},
+	// ctest write/script/exec channels:
+	//   - -O/--output-log and --output-junit write files at model-chosen paths;
+	//   - -S/-SP/--script/--script-new-process execute arbitrary CMake scripts;
+	//   - --build-and-test accepts --test-command (arbitrary command execution);
+	//   - -D/--dashboard, -T/--test-action, --overwrite can mutate/submit.
+	"ctest": {
+		"-O": true, "--output-log": true, "--output-junit": true,
+		"-S": true, "-SP": true, "--script": true, "--script-new-process": true,
+		"--build-and-test": true, "--overwrite": true,
+		"-D": true, "--dashboard": true, "-T": true, "--test-action": true,
+	},
 	// seventeenth pass (flag twins of already-denied env / staged targets):
 	//   - make -t/--touch touches every target's mtime in the workspace
 	//     (the touch head is denied, but this form would bypass it);
@@ -283,6 +310,9 @@ func reviewerShellInvocationAllowed(args map[string]interface{}) (bool, string) 
 	command, _ := raw.(string)
 	if strings.TrimSpace(command) == "" {
 		return false, "reviewer shell command is empty"
+	}
+	if reviewerShellHasUnbalancedQuotes(command) {
+		return false, "reviewer shell rejected command: unbalanced quotes or trailing escape"
 	}
 	// nineteenth pass: a command carrying an unquoted "||" dispatches to
 	// cmd.exe on Windows hosts, where %VAR% percent expansion rewrites words
@@ -438,9 +468,8 @@ const reviewerShellFdDupSentinel = "\x00FD\x00"
 const reviewerShellFdDupErrSentinel = "\x00FDE\x00"
 
 // splitReviewerShellSegments breaks a command into independently checked
-// segments. Quoted text is NOT respected on purpose: splitting inside a quote
-// can only produce extra segments, and every segment must pass on its own, so
-// the failure direction is always closed.
+// segments using quote-aware splitting (unbalanced quotes are rejected
+// fail-closed upfront by reviewerShellHasUnbalancedQuotes).
 //
 // Separators handled: newline, &&, ||, |, and BARE &. The last one is critical:
 // the host runs the command via sh -c / bash -c, where "&" is a command
@@ -460,40 +489,111 @@ func splitReviewerShellSegments(command string) []string {
 	return segments
 }
 
-// splitReviewerShellPipeGroups applies the same separator normalization as
-// splitReviewerShellSegments but keeps each |-joined run together, so callers
-// can reason about pipe topology (what is piped into what).
-func splitReviewerShellPipeGroups(command string) [][]string {
-	command = strings.ReplaceAll(command, "\r\n", ";")
-	command = strings.ReplaceAll(command, "\n", ";")
-	command = strings.ReplaceAll(command, "&&", ";")
-	command = strings.ReplaceAll(command, "||", ";")
-	// twenty-first pass: "|&" is bash's stdout+stderr pipe ("a |& b" ==
-	// "a 2>&1 | b") — a PIPE, not two independent commands. Tearing it into
-	// two single-segment groups let "go test ./... |& tail -20" escape the
-	// validation-pipe denial (both halves pass segment checks on their own)
-	// while the evidence gate flags the pipe post-execution; normalizing to
-	// "|" keeps the pipe-group view intact, and the malicious-payload
-	// separator matrix stays green because both halves are still checked.
-	command = strings.ReplaceAll(command, "|&", "|")
-	command = strings.ReplaceAll(command, "2>&1", reviewerShellFdDupSentinel)
-	command = strings.ReplaceAll(command, "1>&2", reviewerShellFdDupErrSentinel)
-	command = strings.ReplaceAll(command, "&", ";")
-	command = strings.ReplaceAll(command, reviewerShellFdDupSentinel, "2>&1")
-	command = strings.ReplaceAll(command, reviewerShellFdDupErrSentinel, "1>&2")
-	groups := make([][]string, 0, 4)
-	for _, semi := range strings.Split(command, ";") {
-		group := make([]string, 0, 2)
-		for _, pipe := range strings.Split(semi, "|") {
-			segment := strings.TrimSpace(pipe)
-			if segment != "" {
-				group = append(group, segment)
-			}
+// reviewerShellHasUnbalancedQuotes reports whether a command ends inside an
+// unclosed single/double quote or trailing escape so quote-aware splitting
+// always fails closed on malformed quoting.
+func reviewerShellHasUnbalancedQuotes(command string) bool {
+	inSingle, inDouble, escaped := false, false, false
+	for i := 0; i < len(command); i++ {
+		c := command[i]
+		if escaped {
+			escaped = false
+			continue
 		}
-		if len(group) > 0 {
-			groups = append(groups, group)
+		if c == '\\' && !inSingle {
+			escaped = true
+			continue
+		}
+		if c == '\'' && !inDouble {
+			inSingle = !inSingle
+		} else if c == '"' && !inSingle {
+			inDouble = !inDouble
 		}
 	}
+	return inSingle || inDouble || escaped
+}
+
+// splitReviewerShellPipeGroups applies quote-aware separator splitting while
+// keeping each |-joined run together, so callers can reason about pipe
+// topology without tearing quoted regexes (e.g. grep "a\|b") into bogus
+// command segments.
+func splitReviewerShellPipeGroups(command string) [][]string {
+	groups := make([][]string, 0, 4)
+	var currentGroup []string
+	var buf strings.Builder
+	flushSegment := func() {
+		if seg := strings.TrimSpace(buf.String()); seg != "" {
+			currentGroup = append(currentGroup, seg)
+		}
+		buf.Reset()
+	}
+	flushGroup := func() {
+		flushSegment()
+		if len(currentGroup) > 0 {
+			groups = append(groups, currentGroup)
+			currentGroup = nil
+		}
+	}
+	inSingle, inDouble, escaped := false, false, false
+	for i := 0; i < len(command); i++ {
+		c := command[i]
+		if escaped {
+			buf.WriteByte(c)
+			escaped = false
+			continue
+		}
+		if c == '\\' && !inSingle {
+			buf.WriteByte(c)
+			escaped = true
+			continue
+		}
+		if c == '\'' && !inDouble {
+			inSingle = !inSingle
+			buf.WriteByte(c)
+			continue
+		}
+		if c == '"' && !inSingle {
+			inDouble = !inDouble
+			buf.WriteByte(c)
+			continue
+		}
+		if inSingle || inDouble {
+			buf.WriteByte(c)
+			continue
+		}
+		if strings.HasPrefix(command[i:], "2>&1") || strings.HasPrefix(command[i:], "1>&2") {
+			buf.WriteString(command[i : i+4])
+			i += 3
+			continue
+		}
+		switch c {
+		case '\r':
+			if i+1 < len(command) && command[i+1] == '\n' {
+				i++
+			}
+			flushGroup()
+		case '\n', ';':
+			flushGroup()
+		case '&':
+			if i+1 < len(command) && command[i+1] == '&' {
+				i++
+			}
+			flushGroup()
+		case '|':
+			if i+1 < len(command) && command[i+1] == '|' {
+				i++
+				flushGroup()
+			} else if i+1 < len(command) && command[i+1] == '&' {
+				i++
+				flushSegment()
+			} else {
+				flushSegment()
+			}
+		default:
+			buf.WriteByte(c)
+		}
+	}
+	flushGroup()
 	return groups
 }
 
@@ -574,22 +674,74 @@ func reviewerShellValidationOrChainDenied(command string) (bool, string) {
 // duplications "2>&1"/"1>&2" are shielded from the split: they are plumbing
 // words, and their allow/deny verdicts live in the segment check.
 func reviewerShellChainFields(command string) []string {
-	command = strings.ReplaceAll(command, "2>&1", "\x00FDIN\x00")
-	command = strings.ReplaceAll(command, "1>&2", "\x00FDOUT\x00")
-	command = strings.ReplaceAll(command, "|&", " | ")
-	// compound operators are sentinel-protected BEFORE the single-character
-	// pass spaces them out — otherwise "&&" becomes "& &" and "||" becomes
-	// "| |" (two neutral boundaries), erasing the chain semantics.
-	command = strings.ReplaceAll(command, "&&", "\x00OPA\x00")
-	command = strings.ReplaceAll(command, "||", "\x00OPO\x00")
-	command = strings.ReplaceAll(command, "&", " & ")
-	command = strings.ReplaceAll(command, "|", " | ")
-	command = strings.ReplaceAll(command, ";", " ; ")
-	command = strings.ReplaceAll(command, "\x00OPA\x00", " && ")
-	command = strings.ReplaceAll(command, "\x00OPO\x00", " || ")
-	command = strings.ReplaceAll(command, "\x00FDIN\x00", "2>&1")
-	command = strings.ReplaceAll(command, "\x00FDOUT\x00", "1>&2")
-	return strings.Fields(command)
+	fields := make([]string, 0, 8)
+	var tok strings.Builder
+	flush := func() {
+		if tok.Len() > 0 {
+			fields = append(fields, tok.String())
+			tok.Reset()
+		}
+	}
+	inSingle, inDouble, escaped := false, false, false
+	for i := 0; i < len(command); i++ {
+		c := command[i]
+		if escaped {
+			tok.WriteByte(c)
+			escaped = false
+			continue
+		}
+		if c == '\\' && !inSingle {
+			tok.WriteByte(c)
+			escaped = true
+			continue
+		}
+		if c == '\'' && !inDouble {
+			inSingle = !inSingle
+			tok.WriteByte(c)
+			continue
+		}
+		if c == '"' && !inSingle {
+			inDouble = !inDouble
+			tok.WriteByte(c)
+			continue
+		}
+		if inSingle || inDouble {
+			tok.WriteByte(c)
+			continue
+		}
+		if strings.HasPrefix(command[i:], "2>&1") || strings.HasPrefix(command[i:], "1>&2") {
+			flush()
+			fields = append(fields, command[i:i+4])
+			i += 3
+			continue
+		}
+		switch {
+		case c == ' ' || c == '\t' || c == '\r':
+			flush()
+		case c == '\n':
+			flush()
+			fields = append(fields, ";")
+		case strings.HasPrefix(command[i:], "&&"):
+			flush()
+			fields = append(fields, "&&")
+			i++
+		case strings.HasPrefix(command[i:], "||"):
+			flush()
+			fields = append(fields, "||")
+			i++
+		case strings.HasPrefix(command[i:], "|&"):
+			flush()
+			fields = append(fields, "|")
+			i++
+		case c == '&' || c == '|' || c == ';':
+			flush()
+			fields = append(fields, string(c))
+		default:
+			tok.WriteByte(c)
+		}
+	}
+	flush()
+	return fields
 }
 
 // reviewerShellSegmentIsValidationHead reports whether a raw segment resolves
@@ -665,7 +817,7 @@ func reviewerShellValidationPipeDenied(groups [][]string) (bool, string) {
 // (go env | grep, go list | wc -l) stay pipeable.
 func reviewerShellValidationPipeHead(head string, fields []string) bool {
 	switch head {
-	case "make", "pytest":
+	case "make", "pytest", "ctest":
 		return true
 	case "go":
 		sub := reviewerShellSubcommand(fields, 6)
@@ -677,7 +829,8 @@ func reviewerShellValidationPipeHead(head string, fields []string) bool {
 		sub := reviewerShellSubcommand(fields, 6)
 		return sub == "test" || sub == "run"
 	case "python", "python3":
-		return len(fields) >= 3 && fields[1] == "-m" && (fields[2] == "pytest" || fields[2] == "unittest")
+		return (len(fields) >= 3 && fields[1] == "-m" && (fields[2] == "pytest" || fields[2] == "unittest")) ||
+			reviewerShellPythonSelfTestAllowed(fields)
 	}
 	return false
 }
@@ -745,7 +898,16 @@ func reviewerShellSegmentAllowed(segment string) (bool, string) {
 			return false, reason
 		}
 	}
-	if reviewerShellReadOnlyHeads[head] {
+	isPowerShellHead := reviewerShellPowerShellReadOnlyHeads[strings.ToLower(head)]
+	if reviewerShellReadOnlyHeads[head] || isPowerShellHead {
+		if isPowerShellHead {
+			// PowerShell read-only cmdlets (e.g. Select-Object, Format-Table)
+			// evaluate scriptblocks `{ ... }`, calculated properties `@{E={...}}`,
+			// and array subexpressions `@(...)` as arbitrary code; fail closed.
+			if strings.ContainsAny(segment, "{}") || strings.Contains(segment, "@(") {
+				return false, fmt.Sprintf("reviewer shell rejected %q: PowerShell scriptblocks and subexpressions are not allowed in read-only mode", segment)
+			}
+		}
 		if head == "find" {
 			for _, tok := range fields[1:] {
 				if reviewerShellFindWriteFlags[tok] {
@@ -826,9 +988,58 @@ func reviewerShellSegmentAllowed(segment string) (bool, string) {
 			}
 			return true, ""
 		}
-		return false, fmt.Sprintf("reviewer shell rejected %q: only python -m pytest/unittest is allowed", segment)
+		if reviewerShellPythonSelfTestAllowed(fields) {
+			return true, ""
+		}
+		return false, fmt.Sprintf("reviewer shell rejected %q: only python -m pytest/unittest or a workspace .py --self-test/--check/--verify script is allowed", segment)
 	}
 	return false, fmt.Sprintf("reviewer shell rejected %q: %s is not in the reviewer validation vocabulary", segment, head)
+}
+
+// reviewerShellPythonSelfTestAllowed permits running a workspace-relative
+// Python validation script (e.g. `python scripts/check_sdk_exports.py --self-test`)
+// with an explicit read-only self-test/check flag and no write/output flags.
+func reviewerShellPythonSelfTestAllowed(fields []string) bool {
+	if len(fields) < 3 {
+		return false
+	}
+	script := fields[1]
+	lowerScript := strings.ToLower(script)
+	if !strings.HasSuffix(lowerScript, ".py") ||
+		strings.HasPrefix(script, "-") ||
+		strings.HasPrefix(script, "/") ||
+		strings.HasPrefix(script, "\\") ||
+		strings.Contains(script, "..") ||
+		strings.Contains(script, ":") {
+		return false
+	}
+	hasCheckFlag := false
+	for _, tok := range fields[2:] {
+		low := strings.ToLower(tok)
+		switch low {
+		case "--self-test", "--selftest", "--check", "--verify", "--dry-run", "--test":
+			hasCheckFlag = true
+		case "-o", "-w", "-i", "-u", "--out", "--output", "--write", "--save", "--fix", "--in-place", "--inplace", "--update", "--junit", "--junitxml", "--report", "--log-file", "--cache-dir":
+			return false
+		default:
+			if strings.HasPrefix(low, "-o=") ||
+				strings.HasPrefix(low, "-w=") ||
+				strings.HasPrefix(low, "--out") ||
+				strings.HasPrefix(low, "--write") ||
+				strings.HasPrefix(low, "--save") ||
+				strings.HasPrefix(low, "--fix") ||
+				strings.HasPrefix(low, "--in-place") ||
+				strings.HasPrefix(low, "--inplace") ||
+				strings.HasPrefix(low, "--update") ||
+				strings.HasPrefix(low, "--junit") ||
+				strings.HasPrefix(low, "--report") ||
+				strings.HasPrefix(low, "--log-file") ||
+				strings.HasPrefix(low, "--cache-dir") {
+				return false
+			}
+		}
+	}
+	return hasCheckFlag
 }
 
 // reviewerShellGitFlagsAllowed rejects git --output (diff machinery writes the

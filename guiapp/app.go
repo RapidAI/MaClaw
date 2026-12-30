@@ -525,13 +525,19 @@ type App struct {
 	memoryPipelineMu                  sync.RWMutex // guards memPipeline replacement and use
 	memPipeline                       *memory.Pipeline
 	memoryPipelineDebounce            time.Duration
+	memoryPipelineMaxWait             time.Duration
 	disableBackgroundEmbeddingForTest bool
 	memoryPipelineScheduleMu          sync.Mutex
 	memoryPipelineTimer               *time.Timer
 	memoryPipelineScheduleSeq         uint64
+	memoryPipelineFirstScheduledAt    time.Time
+	memoryPipelineNextFireAt          time.Time
+	memoryPipelinePeriodic            bool
+	memoryPipelineRetryActive         bool
 	memoryPipelineRunCancel           context.CancelFunc
 	memoryPipelineRunSeq              uint64
 	memoryPipelineRunActive           bool
+	memoryEvolutionLLMFingerprint     string
 	foregroundAgentLoops              atomic.Int64
 	repoWikiMu                        sync.Mutex
 	repoWikiRuns                      map[string]*repoWikiRun
@@ -1706,27 +1712,110 @@ func (a *App) memoryPipelineStartupDelay() time.Duration {
 	return 10 * time.Minute
 }
 
+func (a *App) memoryPipelineMaxWaitDuration() time.Duration {
+	if a != nil && a.memoryPipelineMaxWait > 0 {
+		return a.memoryPipelineMaxWait
+	}
+	if a != nil && a.memoryPipelineDebounce > 0 {
+		return 2 * a.memoryPipelineDebounce
+	}
+	return 20 * time.Minute
+}
+
 func (a *App) triggerMemoryPipelineSoon(delay time.Duration) {
+	a.triggerMemoryPipelineSoonWithReason(delay, "")
+}
+
+func (a *App) triggerMemoryPipelineSoonWithReason(delay time.Duration, reason string) {
 	if a == nil || a.currentMemoryPipeline() == nil {
 		return
 	}
 	if delay < 0 {
 		delay = 0
 	}
-	if a.memoryPipelineDebounce <= 0 && delay < 10*time.Minute {
-		delay = 10 * time.Minute
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		reason = "event"
 	}
+	maxWait := a.memoryPipelineMaxWaitDuration()
+
 	a.memoryPipelineScheduleMu.Lock()
+	now := time.Now()
+	if a.memoryPipelineFirstScheduledAt.IsZero() {
+		a.memoryPipelineFirstScheduledAt = now
+	}
+	age := now.Sub(a.memoryPipelineFirstScheduledAt)
+	rawTarget := now.Add(delay)
+	targetAt := rawTarget
+	if capAt := a.memoryPipelineFirstScheduledAt.Add(maxWait); capAt.Before(targetAt) {
+		targetAt = capAt
+	}
+	if targetAt.Before(now) {
+		targetAt = now
+	}
+
+	// When an idle-retry backoff timer is active (foreground busy/quiet), only
+	// override it if the caller's raw delay is strictly earlier; never let an
+	// expired maxWait collapse a 30s retry into a 0s busy-loop.
+	if a.memoryPipelineRetryActive && a.memoryPipelineTimer != nil && a.memoryPipelineNextFireAt.After(now) {
+		if !rawTarget.Before(a.memoryPipelineNextFireAt) {
+			seq := a.memoryPipelineScheduleSeq
+			remaining := time.Until(a.memoryPipelineNextFireAt)
+			a.memoryPipelineScheduleMu.Unlock()
+			log.Printf("[agent-qos] schedule_memory_pipeline seq=%d reason=%s delay=%s reset=false age=%s", seq, reason, remaining.Round(time.Millisecond), age.Round(time.Millisecond))
+			return
+		}
+		targetAt = rawTarget
+	} else if a.memoryPipelineTimer != nil && !a.memoryPipelinePeriodic && !a.memoryPipelineNextFireAt.IsZero() && !targetAt.Before(a.memoryPipelineNextFireAt) {
+		seq := a.memoryPipelineScheduleSeq
+		remaining := time.Until(a.memoryPipelineNextFireAt)
+		a.memoryPipelineScheduleMu.Unlock()
+		log.Printf("[agent-qos] schedule_memory_pipeline seq=%d reason=%s delay=%s reset=false age=%s", seq, reason, remaining.Round(time.Millisecond), age.Round(time.Millisecond))
+		return
+	}
+
 	a.memoryPipelineScheduleSeq++
 	seq := a.memoryPipelineScheduleSeq
 	if a.memoryPipelineTimer != nil {
 		a.memoryPipelineTimer.Stop()
 	}
+	a.memoryPipelinePeriodic = false
+	a.memoryPipelineRetryActive = false
+	a.memoryPipelineNextFireAt = targetAt
+	fireDelay := time.Until(targetAt)
+	if fireDelay < 0 {
+		fireDelay = 0
+	}
+	a.memoryPipelineTimer = time.AfterFunc(fireDelay, func() {
+		a.runMemoryPipelineWhenIdle(seq)
+	})
+	a.memoryPipelineScheduleMu.Unlock()
+	log.Printf("[agent-qos] schedule_memory_pipeline seq=%d reason=%s delay=%s reset=true age=%s", seq, reason, fireDelay.Round(time.Millisecond), age.Round(time.Millisecond))
+}
+
+func (a *App) scheduleMemoryPipelinePeriodic(delay time.Duration) {
+	if a == nil || a.currentMemoryPipeline() == nil {
+		return
+	}
+	if delay < 0 {
+		delay = 0
+	}
+	a.memoryPipelineScheduleMu.Lock()
+	now := time.Now()
+	a.memoryPipelineScheduleSeq++
+	seq := a.memoryPipelineScheduleSeq
+	if a.memoryPipelineTimer != nil {
+		a.memoryPipelineTimer.Stop()
+	}
+	a.memoryPipelineFirstScheduledAt = time.Time{}
+	a.memoryPipelineNextFireAt = now.Add(delay)
+	a.memoryPipelinePeriodic = true
+	a.memoryPipelineRetryActive = false
 	a.memoryPipelineTimer = time.AfterFunc(delay, func() {
 		a.runMemoryPipelineWhenIdle(seq)
 	})
 	a.memoryPipelineScheduleMu.Unlock()
-	log.Printf("[agent-qos] schedule_memory_pipeline seq=%d delay=%s", seq, delay.Round(time.Millisecond))
+	log.Printf("[agent-qos] schedule_memory_pipeline seq=%d reason=periodic delay=%s reset=true age=0s", seq, delay.Round(time.Millisecond))
 }
 
 func (a *App) runMemoryPipelineWhenIdle(seq uint64) {
@@ -1764,6 +1853,12 @@ func (a *App) runMemoryPipelineWhenIdle(seq uint64) {
 		log.Printf("[agent-qos] skip_stale_memory_pipeline_before_run seq=%d", seq)
 		return
 	}
+	savedFirstScheduledAt := a.memoryPipelineFirstScheduledAt
+	a.memoryPipelineTimer = nil
+	a.memoryPipelineFirstScheduledAt = time.Time{}
+	a.memoryPipelineNextFireAt = time.Time{}
+	a.memoryPipelinePeriodic = false
+	a.memoryPipelineRetryActive = false
 	a.memoryPipelineRunCancel = cancel
 	a.memoryPipelineRunSeq = seq
 	a.memoryPipelineRunActive = true
@@ -1780,10 +1875,15 @@ func (a *App) runMemoryPipelineWhenIdle(seq uint64) {
 			a.memoryPipelineRunSeq = 0
 			a.memoryPipelineRunActive = false
 		}
+		if !runSucceeded && !savedFirstScheduledAt.IsZero() {
+			if a.memoryPipelineFirstScheduledAt.IsZero() || savedFirstScheduledAt.Before(a.memoryPipelineFirstScheduledAt) {
+				a.memoryPipelineFirstScheduledAt = savedFirstScheduledAt
+			}
+		}
 		a.memoryPipelineScheduleMu.Unlock()
 		cancel()
 		if !runSucceeded && a.isCurrentMemoryPipelineSchedule(seq) {
-			a.triggerMemoryPipelineSoon(a.projectIndexMemoryDebounce())
+			a.triggerMemoryPipelineSoonWithReason(a.projectIndexMemoryDebounce(), "retry-after-abort")
 		}
 	}()
 	// Keep the selected pipeline alive for the complete run. A data-directory
@@ -1795,12 +1895,12 @@ func (a *App) runMemoryPipelineWhenIdle(seq uint64) {
 		pipeline.RunOnce(ctx)
 	}
 	a.memoryPipelineMu.RUnlock()
-	if pipeline == nil {
+	if pipeline == nil || ctx.Err() != nil {
 		return
 	}
 	runSucceeded = true
 	if a.isCurrentMemoryPipelineSchedule(seq) {
-		a.triggerMemoryPipelineSoon(6 * time.Hour)
+		a.scheduleMemoryPipelinePeriodic(6 * time.Hour)
 	}
 }
 
@@ -1858,6 +1958,9 @@ func (a *App) rescheduleMemoryPipelineRun(seq uint64, delay time.Duration) {
 		if a.memoryPipelineTimer != nil {
 			a.memoryPipelineTimer.Stop()
 		}
+		a.memoryPipelinePeriodic = false
+		a.memoryPipelineRetryActive = true
+		a.memoryPipelineNextFireAt = time.Now().Add(delay)
 		a.memoryPipelineTimer = time.AfterFunc(delay, func() {
 			a.runMemoryPipelineWhenIdle(seq)
 		})
@@ -1893,6 +1996,10 @@ func (a *App) stopMemoryPipelineSchedule(reason string) {
 	a.memoryPipelineRunCancel = nil
 	a.memoryPipelineRunSeq = 0
 	a.memoryPipelineRunActive = false
+	a.memoryPipelineFirstScheduledAt = time.Time{}
+	a.memoryPipelineNextFireAt = time.Time{}
+	a.memoryPipelinePeriodic = false
+	a.memoryPipelineRetryActive = false
 	if a.memoryPipelineTimer != nil {
 		a.memoryPipelineTimer.Stop()
 		a.memoryPipelineTimer = nil
@@ -2326,11 +2433,27 @@ func (a *App) ensureLLMSecurityReview() {
 // memory component that can evolve or filter long-term memory. This is kept
 // independent from embedding activation: text-only memory extraction and
 // reflection should work even when vector search is disabled or unavailable.
+func (a *App) computeMemoryEvolutionLLMFingerprint() string {
+	configured := a.isMaclawLLMConfigured()
+	cfg := a.GetMaclawLLMConfig()
+	archiverOK := isArchiverLLMConfigured(configured, cfg)
+	return fmt.Sprintf("%t|%t|%s|%s|%s|%s",
+		configured,
+		archiverOK,
+		strings.TrimSpace(cfg.ProviderName),
+		strings.TrimSpace(cfg.URL),
+		strings.TrimSpace(cfg.Model),
+		strings.TrimSpace(cfg.Protocol),
+	)
+}
+
 func (a *App) refreshMemoryEvolutionLLM() {
 	if a.memoryStore == nil || !a.isMaclawLLMConfigured() {
 		return
 	}
+	createdMaintenance := false
 	if a.memoryMaintenance == nil {
+		createdMaintenance = true
 		a.memoryMaintenance = memory.NewMaintenance(a.memoryStore, nil, guiMemoryEventEmitter{app: a})
 		a.memoryMaintenance.InstallRuntime()
 		if a.currentMemoryPipeline() == nil {
@@ -2351,7 +2474,14 @@ func (a *App) refreshMemoryEvolutionLLM() {
 		}
 	}
 	a.memoryMaintenance.SetLLM(&archiverLLMCaller{app: a})
-	a.triggerMemoryPipelineSoon(a.projectIndexMemoryDebounce())
+	fp := a.computeMemoryEvolutionLLMFingerprint()
+	a.memoryPipelineScheduleMu.Lock()
+	fpChanged := a.memoryEvolutionLLMFingerprint != fp
+	a.memoryEvolutionLLMFingerprint = fp
+	a.memoryPipelineScheduleMu.Unlock()
+	if createdMaintenance || fpChanged {
+		a.triggerMemoryPipelineSoonWithReason(a.projectIndexMemoryDebounce(), "llm-config-changed")
+	}
 }
 
 func (a *App) ensureExperienceExtractor() {
@@ -2666,17 +2796,26 @@ func (a *App) ensureConversationMemory() *agent.ConversationMemory {
 		_, jsonErr := os.Stat(storePath)
 		_, databaseErr := os.Stat(databasePath)
 		if jsonErr == nil || databaseErr == nil {
-			log.Printf("[paths] ai_conversation_memory mode=persistent path=%q", storePath)
+			if jsonErr == nil {
+				log.Printf("[paths] ai_conversation_memory mode=persistent db_path=%q legacy_json=%q", databasePath, storePath)
+			} else {
+				log.Printf("[paths] ai_conversation_memory mode=persistent db_path=%q", databasePath)
+			}
 			a.aiConversationMemory = agent.NewPersistentConversationMemory(storePath)
 		} else {
-			log.Printf("[paths] ai_conversation_memory mode=memory test_home=%q missing_path=%q", a.testHomeDir, storePath)
+			log.Printf("[paths] ai_conversation_memory mode=memory test_home=%q missing_db=%q", a.testHomeDir, databasePath)
 			a.aiConversationMemory = agent.NewConversationMemory()
 		}
 		a.attachPetConversationFile(a.aiConversationMemory)
 		return a.aiConversationMemory
 	}
 	storePath := filepath.Join(a.GetDataDir(), "ai_assistant_conversation.json")
-	log.Printf("[paths] ai_conversation_memory mode=persistent path=%q", storePath)
+	databasePath := strings.TrimSuffix(storePath, filepath.Ext(storePath)) + ".db"
+	if _, jsonErr := os.Stat(storePath); jsonErr == nil {
+		log.Printf("[paths] ai_conversation_memory mode=persistent db_path=%q legacy_json=%q", databasePath, storePath)
+	} else {
+		log.Printf("[paths] ai_conversation_memory mode=persistent db_path=%q", databasePath)
+	}
 	// The desktop transcript can be tens of megabytes. Parse it off the startup
 	// path; the first history read waits until the load finishes.
 	mem := agent.NewBackgroundPersistentConversationMemoryAfterLoad(storePath, func(loaded *agent.ConversationMemory) {

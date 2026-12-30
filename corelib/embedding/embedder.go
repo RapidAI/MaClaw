@@ -60,3 +60,10 @@ type Embedder interface {
 	// Close releases resources held by the embedder.
 	Close()
 }
+
+// CPUFallbackDetector is an optional interface implemented by embedders that
+// can report whether hardware acceleration (GPU/Vulkan/NPU) is currently
+// unavailable and inference has fallen back to CPU-SIMD.
+type CPUFallbackDetector interface {
+	IsCPUFallback() bool
+}

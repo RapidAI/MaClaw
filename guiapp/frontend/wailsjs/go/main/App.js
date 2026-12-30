@@ -1255,6 +1255,10 @@ export function DeleteVirtualRepository(arg1) {
   return window['go']['main']['App']['DeleteVirtualRepository'](arg1);
 }
 
+export function DeleteVirtualRepositoryEnvVar(arg1, arg2, arg3) {
+  return window['go']['main']['App']['DeleteVirtualRepositoryEnvVar'](arg1, arg2, arg3);
+}
+
 export function DeliverIMFromTaskDelivery(arg1, arg2, arg3) {
   return window['go']['main']['App']['DeliverIMFromTaskDelivery'](arg1, arg2, arg3);
 }
@@ -4378,6 +4382,10 @@ export function ListVirtualRepositories() {
   return window['go']['main']['App']['ListVirtualRepositories']();
 }
 
+export function ListVirtualRepositoryAccountCredentials() {
+  return window['go']['main']['App']['ListVirtualRepositoryAccountCredentials']();
+}
+
 export function ListVirtualRepositoryMappings(arg1) {
   return window['go']['main']['App']['ListVirtualRepositoryMappings'](arg1);
 }
@@ -5414,6 +5422,10 @@ export function SaveVEApprovalConfig(arg1) {
 
 export function SaveVirtualRepository(arg1) {
   return window['go']['main']['App']['SaveVirtualRepository'](arg1);
+}
+
+export function SaveVirtualRepositoryEnvVar(arg1) {
+  return window['go']['main']['App']['SaveVirtualRepositoryEnvVar'](arg1);
 }
 
 export function SaveWebSearchProviders(arg1, arg2) {

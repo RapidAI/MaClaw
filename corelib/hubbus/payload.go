@@ -102,6 +102,8 @@ type DocGroupEventPayload struct {
 	DocToken     string `json:"doc_token,omitempty"`
 	Action       string `json:"action,omitempty"`
 	ActorContact string `json:"actor_contact,omitempty"`
+	OriginURL    string `json:"origin_url,omitempty"`
+	Secret       string `json:"secret,omitempty"`
 	Muted        bool   `json:"muted,omitempty"`
 }
 

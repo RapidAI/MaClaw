@@ -778,6 +778,7 @@ func TestProjectIndex_TaskLLMPinSurvivesCleanupAndSlashVariants(t *testing.T) {
 		t.Fatalf("WriteFile: %v", err)
 	}
 	loaded := NewProjectIndex(tempDir)
+	t.Cleanup(func() { _ = loaded.Close() })
 	if id, model := loaded.TaskLLM(projectPath); id != "prov-a" || model != "model-a" {
 		t.Fatalf("merged pin = %q %q", id, model)
 	}
@@ -830,6 +831,7 @@ func TestProjectIndex_CodingPinKeptSeparate(t *testing.T) {
 		t.Fatalf("WriteFile: %v", err)
 	}
 	loaded := NewProjectIndex(tempDir)
+	t.Cleanup(func() { _ = loaded.Close() })
 	if id, model := loaded.TaskLLM(projectPath); id != "prov-a" || model != "model-a" {
 		t.Fatalf("legacy pin = %q %q", id, model)
 	}
@@ -850,6 +852,7 @@ func TestProjectIndex_LoadPrefsNormalizesSlashVariants(t *testing.T) {
 	}
 	projectPath := "D:\\workprj\\persisted-pref-task"
 	pi := NewProjectIndex(tempDir)
+	t.Cleanup(func() { _ = pi.Close() })
 	pi.IndexEntry(&Entry{
 		ID:         "persisted-pref-output",
 		Title:      "Persisted Pref Task",
@@ -1075,6 +1078,7 @@ func TestTaskPrefsMigrationMaterializesLegacyFollow(t *testing.T) {
 		t.Fatal(err)
 	}
 	pi := NewProjectIndex(dir)
+	t.Cleanup(func() { _ = pi.Close() })
 	if id, model := pi.TaskLLM("/home/work/tasks/legacy"); id != "local" || model != "pinned-model" {
 		t.Fatalf("review pin = %q %q", id, model)
 	}
@@ -1082,15 +1086,15 @@ func TestTaskPrefsMigrationMaterializesLegacyFollow(t *testing.T) {
 	if cid != "local" || cmodel != "pinned-model" {
 		t.Fatalf("legacy follow not materialized: %q %q", cid, cmodel)
 	}
-	data, err := os.ReadFile(prefsPath)
-	if err != nil {
-		t.Fatal(err)
+	if _, err := os.Stat(prefsPath); !os.IsNotExist(err) {
+		t.Fatalf("legacy task_prefs.json should be renamed after SQLite migration, err=%v", err)
 	}
-	if !strings.Contains(string(data), `"version": 1`) {
-		t.Fatalf("migration version not persisted: %s", data)
+	if _, err := os.Stat(prefsPath + ".migrated"); err != nil {
+		t.Fatalf("expected task_prefs.json.migrated backup: %v", err)
 	}
-	// A second load is a no-op: the materialized coding pin survives.
+	// A second load is a no-op: the materialized coding pin survives in SQLite.
 	pi2 := NewProjectIndex(dir)
+	t.Cleanup(func() { _ = pi2.Close() })
 	if cid, cmodel := pi2.TaskCodingLLM("/home/work/tasks/legacy"); cid != "local" || cmodel != "pinned-model" {
 		t.Fatalf("reloaded coding pin = %q %q", cid, cmodel)
 	}

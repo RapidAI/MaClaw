@@ -812,7 +812,11 @@ func (a *App) executeVirtualRepositoryOperationWithClients(parent context.Contex
 		if !client.Available {
 			return "", errors.New(client.Error)
 		}
-		return executeGitVirtualRepositoryOperation(ctx, client.Executable, path, req, credential, secret, node.Repository.RemoteURL)
+		authorName, authorEmail := "", ""
+		if credential != nil && isVirtualRepositoryAccountCredentialID(credential.ID) {
+			authorName, authorEmail = a.virtualRepositoryAccountGitAuthorFallback(credential.ID)
+		}
+		return executeGitVirtualRepositoryOperationWithAuthor(ctx, client.Executable, path, req, credential, secret, node.Repository.RemoteURL, authorName, authorEmail)
 	}
 	client := a.virtualRepositoryVCSClient("svn", clients)
 	if !client.Available {
@@ -822,6 +826,10 @@ func (a *App) executeVirtualRepositoryOperationWithClients(parent context.Contex
 }
 
 func executeGitVirtualRepositoryOperation(ctx context.Context, executable, path string, req VirtualRepositoryOperationRequest, credential *RepositoryCredentialMetadata, secret, expectedRemote string) (string, error) {
+	return executeGitVirtualRepositoryOperationWithAuthor(ctx, executable, path, req, credential, secret, expectedRemote, "", "")
+}
+
+func executeGitVirtualRepositoryOperationWithAuthor(ctx context.Context, executable, path string, req VirtualRepositoryOperationRequest, credential *RepositoryCredentialMetadata, secret, expectedRemote, fallbackAuthorName, fallbackAuthorEmail string) (string, error) {
 	var outputs []string
 	extraEnv := []string{"GIT_TERMINAL_PROMPT=0"}
 	// Push the configured URL directly. Inspection has already verified that it
@@ -875,7 +883,19 @@ func executeGitVirtualRepositoryOperation(ctx context.Context, executable, path 
 		if strings.TrimSpace(staged) == "" {
 			return strings.Join(outputs, "\n"), errors.New("nothing to commit")
 		}
-		if err := run("commit", "-m", req.Message); err != nil {
+		commitArgs := make([]string, 0, 7)
+		if fallbackAuthorName != "" {
+			if cfgName, cfgErr := runVCSCommand(ctx, executable, path, "config", "--get", "user.name"); cfgErr != nil || strings.TrimSpace(cfgName) == "" {
+				commitArgs = append(commitArgs, "-c", "user.name="+fallbackAuthorName)
+			}
+		}
+		if fallbackAuthorEmail != "" {
+			if cfgEmail, cfgErr := runVCSCommand(ctx, executable, path, "config", "--get", "user.email"); cfgErr != nil || strings.TrimSpace(cfgEmail) == "" {
+				commitArgs = append(commitArgs, "-c", "user.email="+fallbackAuthorEmail)
+			}
+		}
+		commitArgs = append(commitArgs, "commit", "-m", req.Message)
+		if err := run(commitArgs...); err != nil {
 			return strings.Join(outputs, "\n"), err
 		}
 		if req.Action == "commit_push" {

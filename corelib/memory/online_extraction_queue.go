@@ -3,8 +3,10 @@ package memory
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -15,10 +17,17 @@ import (
 	"sync"
 	"time"
 
-	"github.com/RapidAI/CodeClaw/corelib/fileutil"
+	_ "modernc.org/sqlite"
 )
 
-const onlineExtractionBatchSize = 20
+const (
+	onlineExtractionBatchSize          = 20
+	onlineExtractionMaxAttempts        = 5
+	onlineExtractionPreemptDelay       = 10 * time.Second
+	onlineExtractionMaxBackoff         = 15 * time.Minute
+	onlineExtractionQueueDBFilename    = "online_extraction_queue.db"
+	onlineExtractionLegacyJSONFilename = "online-extraction-queue.json"
+)
 
 type onlineExtractionRequest struct {
 	OwnerID       string                `json:"owner_id"`
@@ -28,6 +37,9 @@ type onlineExtractionRequest struct {
 	WriteContext  WriteContext          `json:"write_context"`
 	NotBefore     time.Time             `json:"not_before"`
 	Attempts      int                   `json:"attempts,omitempty"`
+	PreemptCount  int                   `json:"preempt_count,omitempty"`
+	LastError     string                `json:"last_error,omitempty"`
+	CreatedAt     time.Time             `json:"created_at,omitempty"`
 }
 
 type onlineExtractionQueueDisk struct {
@@ -35,19 +47,24 @@ type onlineExtractionQueueDisk struct {
 }
 
 type onlineExtractionQueue struct {
-	extractor *OnlineExtractor
-	path      string
+	extractor      *OnlineExtractor
+	legacyJSONPath string
+	db             *sql.DB
+	ownsDB         bool
 
-	mu            sync.Mutex
-	pending       map[string]*onlineExtractionRequest
-	pause         func(ownerID string) bool
-	running       bool
-	stopped       bool
-	wake          chan struct{}
-	stopCh        chan struct{}
-	done          chan struct{}
-	attemptCancel context.CancelFunc
-	stopOnce      sync.Once
+	mu             sync.Mutex
+	pending        map[string]*onlineExtractionRequest
+	pause          func(ownerID string) bool
+	batchTimeout   time.Duration
+	retryBackoff   func(attempt int) time.Duration
+	preemptBackoff time.Duration
+	running        bool
+	stopped        bool
+	wake           chan struct{}
+	stopCh         chan struct{}
+	done           chan struct{}
+	attemptCancel  context.CancelFunc
+	stopOnce       sync.Once
 }
 
 func (oe *OnlineExtractor) extractionQueue() *onlineExtractionQueue {
@@ -56,24 +73,107 @@ func (oe *OnlineExtractor) extractionQueue() *onlineExtractionQueue {
 	if oe.queue != nil {
 		return oe.queue
 	}
-	path := ""
-	if oe.store != nil && strings.TrimSpace(oe.store.Path()) != "" {
-		path = filepath.Join(filepath.Dir(oe.store.Path()), "online-extraction-queue.json")
+	var sharedDB *sql.DB
+	legacyPath := ""
+	if oe.store != nil {
+		sharedDB = oe.store.sqliteDB()
+		if strings.TrimSpace(oe.store.Path()) != "" {
+			legacyPath = filepath.Join(filepath.Dir(oe.store.Path()), onlineExtractionLegacyJSONFilename)
+		}
 	}
-	oe.queue = newOnlineExtractionQueue(oe, path)
+	oe.queue = newOnlineExtractionQueue(oe, sharedDB, legacyPath)
 	return oe.queue
 }
 
-func newOnlineExtractionQueue(extractor *OnlineExtractor, path string) *onlineExtractionQueue {
+func newOnlineExtractionQueue(extractor *OnlineExtractor, sharedDB *sql.DB, legacyJSONPath string) *onlineExtractionQueue {
 	queue := &onlineExtractionQueue{
-		extractor: extractor,
-		path:      path,
-		pending:   make(map[string]*onlineExtractionRequest),
-		wake:      make(chan struct{}, 1),
-		stopCh:    make(chan struct{}),
+		extractor:      extractor,
+		legacyJSONPath: legacyJSONPath,
+		pending:        make(map[string]*onlineExtractionRequest),
+		wake:           make(chan struct{}, 1),
+		stopCh:         make(chan struct{}),
+	}
+	if sharedDB != nil {
+		queue.db = sharedDB
+		queue.ownsDB = false
+	} else if legacyJSONPath != "" {
+		dbPath := filepath.Join(filepath.Dir(legacyJSONPath), onlineExtractionQueueDBFilename)
+		if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err == nil {
+			dsn := dbPath + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=wal_autocheckpoint(1000)"
+			if db, err := sql.Open("sqlite", dsn); err == nil {
+				db.SetMaxOpenConns(1)
+				db.SetMaxIdleConns(1)
+				queue.db = db
+				queue.ownsDB = true
+			} else {
+				log.Printf("[online_extraction_queue] open sqlite failed: %v", err)
+			}
+		}
+	}
+	if queue.db != nil {
+		if err := ensureOnlineExtractionQueueSchema(queue.db); err != nil {
+			log.Printf("[online_extraction_queue] schema init failed: %v", err)
+		}
 	}
 	queue.load()
 	return queue
+}
+
+func ensureOnlineExtractionQueueSchema(db *sql.DB) error {
+	if db == nil {
+		return nil
+	}
+	_, err := db.Exec(`
+		CREATE TABLE IF NOT EXISTS online_extraction_queue (
+			request_key TEXT PRIMARY KEY,
+			owner_id TEXT NOT NULL DEFAULT '',
+			project_path TEXT NOT NULL DEFAULT '',
+			source TEXT NOT NULL DEFAULT '',
+			session_id TEXT NOT NULL DEFAULT '',
+			turn_id TEXT NOT NULL DEFAULT '',
+			summary TEXT NOT NULL DEFAULT '',
+			reference_time TEXT NOT NULL DEFAULT '',
+			attempts INTEGER NOT NULL DEFAULT 0,
+			preempt_count INTEGER NOT NULL DEFAULT 0,
+			not_before TEXT NOT NULL DEFAULT '',
+			last_error TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL DEFAULT '',
+			updated_at TEXT NOT NULL DEFAULT ''
+		);
+		CREATE TABLE IF NOT EXISTS online_extraction_queue_messages (
+			request_key TEXT NOT NULL,
+			seq INTEGER NOT NULL,
+			msg_id TEXT NOT NULL DEFAULT '',
+			role TEXT NOT NULL DEFAULT '',
+			content TEXT NOT NULL DEFAULT '',
+			PRIMARY KEY(request_key, seq)
+		);
+		CREATE TABLE IF NOT EXISTS online_extraction_dead_letters (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			request_key TEXT NOT NULL DEFAULT '',
+			owner_id TEXT NOT NULL DEFAULT '',
+			project_path TEXT NOT NULL DEFAULT '',
+			source TEXT NOT NULL DEFAULT '',
+			session_id TEXT NOT NULL DEFAULT '',
+			turn_id TEXT NOT NULL DEFAULT '',
+			summary TEXT NOT NULL DEFAULT '',
+			reference_time TEXT NOT NULL DEFAULT '',
+			attempts INTEGER NOT NULL DEFAULT 0,
+			last_error TEXT NOT NULL DEFAULT '',
+			message_count INTEGER NOT NULL DEFAULT 0,
+			created_at TEXT NOT NULL DEFAULT '',
+			dead_lettered_at TEXT NOT NULL DEFAULT ''
+		);
+		CREATE TABLE IF NOT EXISTS online_extraction_dead_letter_messages (
+			dead_letter_id INTEGER NOT NULL,
+			seq INTEGER NOT NULL,
+			msg_id TEXT NOT NULL DEFAULT '',
+			role TEXT NOT NULL DEFAULT '',
+			content TEXT NOT NULL DEFAULT '',
+			PRIMARY KEY(dead_letter_id, seq)
+		);
+	`)
+	return err
 }
 
 func onlineExtractionRequestKey(ownerID, projectPath string) string {
@@ -101,13 +201,15 @@ func (oe *OnlineExtractor) EnqueueExtraction(
 			writeContext.Source = "online_extraction"
 		}
 	}
+	now := time.Now()
 	request := &onlineExtractionRequest{
 		OwnerID:       strings.TrimSpace(ownerID),
 		Messages:      append([]ConversationMessage(nil), messages...),
 		Summary:       summary,
 		ReferenceTime: referenceTime,
 		WriteContext:  writeContext,
-		NotBefore:     time.Now(),
+		NotBefore:     now,
+		CreatedAt:     now,
 	}
 	if request.OwnerID == "" {
 		request.OwnerID = writeContext.OwnerID
@@ -156,6 +258,12 @@ func (q *onlineExtractionQueue) enqueue(request *onlineExtractionRequest) error 
 	}
 	current := q.pending[key]
 	if current == nil {
+		if request.CreatedAt.IsZero() {
+			request.CreatedAt = time.Now()
+		}
+		for i := range request.Messages {
+			request.Messages[i].ID = extractionMessageID(request.Messages[i], i)
+		}
 		q.pending[key] = request
 	} else {
 		current.Messages = mergeExtractionMessages(current.Messages, request.Messages)
@@ -170,7 +278,7 @@ func (q *onlineExtractionQueue) enqueue(request *onlineExtractionRequest) error 
 			current.NotBefore = request.NotBefore
 		}
 	}
-	err := q.persistLocked()
+	err := q.persistKeyLocked(key)
 	q.mu.Unlock()
 	q.signal()
 	return err
@@ -237,6 +345,62 @@ func (oe *OnlineExtractor) cooldownDuration() time.Duration {
 	return oe.cooldown
 }
 
+func (q *onlineExtractionQueue) batchTimeoutDuration() time.Duration {
+	q.mu.Lock()
+	d := q.batchTimeout
+	q.mu.Unlock()
+	if d <= 0 {
+		return defaultOnlineExtractionBatchTimeout
+	}
+	return d
+}
+
+func (q *onlineExtractionQueue) preemptDelayDuration() time.Duration {
+	q.mu.Lock()
+	d := q.preemptBackoff
+	q.mu.Unlock()
+	if d > 0 {
+		return d
+	}
+	return onlineExtractionPreemptDelay
+}
+
+func (q *onlineExtractionQueue) retryDelayDuration(attempt int) time.Duration {
+	q.mu.Lock()
+	fn := q.retryBackoff
+	q.mu.Unlock()
+	if fn != nil {
+		return fn(attempt)
+	}
+	return exponentialExtractionBackoff(attempt, q.extractor.cooldownDuration())
+}
+
+func exponentialExtractionBackoff(attempt int, cooldown time.Duration) time.Duration {
+	schedule := []time.Duration{
+		30 * time.Second,
+		1 * time.Minute,
+		2 * time.Minute,
+		5 * time.Minute,
+		15 * time.Minute,
+	}
+	idx := attempt - 1
+	if idx < 0 {
+		idx = 0
+	}
+	if idx >= len(schedule) {
+		idx = len(schedule) - 1
+	}
+	delay := schedule[idx]
+	if cooldown > 0 && cooldown < delay && cooldown < 5*time.Second {
+		// Allow fast tests with explicit tiny cooldowns if no retryBackoff hook is set.
+		return cooldown
+	}
+	if delay > onlineExtractionMaxBackoff {
+		return onlineExtractionMaxBackoff
+	}
+	return delay
+}
+
 func (q *onlineExtractionQueue) run() {
 	defer q.finish()
 	for {
@@ -257,10 +421,16 @@ func (q *onlineExtractionQueue) run() {
 			continue
 		}
 		batch := request.Messages
-		if len(batch) > onlineExtractionBatchSize {
-			batch = batch[:onlineExtractionBatchSize]
+		batchLimit := onlineExtractionBatchSize
+		if q.extractor != nil && q.extractor.store != nil && isEmbedderCPUFallback(q.extractor.store.Embedder()) {
+			if half := onlineExtractionBatchSize / 2; half > 0 {
+				batchLimit = half
+			}
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		if len(batch) > batchLimit {
+			batch = batch[:batchLimit]
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), q.batchTimeoutDuration())
 		q.mu.Lock()
 		q.attemptCancel = cancel
 		q.mu.Unlock()
@@ -274,12 +444,36 @@ func (q *onlineExtractionQueue) run() {
 			false,
 			request.WriteContext,
 		)
-		succeeded := result != nil && result.Errors == 0 && ctx.Err() == nil
+		ctxErr := ctx.Err()
 		cancel()
 		q.mu.Lock()
 		q.attemptCancel = nil
+		stopped := q.stopped
 		q.mu.Unlock()
-		q.complete(key, batch, succeeded)
+
+		succeeded := result != nil &&
+			!result.Aborted &&
+			result.Errors == 0 &&
+			result.ProcessedFacts == result.ExtractedFacts &&
+			ctxErr == nil
+
+		preempted := false
+		reason := ""
+		if !succeeded {
+			if stopped {
+				reason = "stopped"
+			} else if (result != nil && result.AbortReason == "preempted") || errors.Is(ctxErr, context.Canceled) {
+				preempted = true
+				reason = "preempted"
+			} else if result != nil && result.AbortReason != "" {
+				reason = result.AbortReason
+			} else if errors.Is(ctxErr, context.DeadlineExceeded) {
+				reason = "deadline_exceeded"
+			} else {
+				reason = "error"
+			}
+		}
+		q.complete(key, batch, succeeded, preempted, stopped, reason)
 	}
 }
 
@@ -320,7 +514,22 @@ func (q *onlineExtractionQueue) next() (*onlineExtractionRequest, string) {
 	return &clone, selected
 }
 
-func (q *onlineExtractionQueue) complete(key string, processed []ConversationMessage, success bool) {
+func subtractProcessedMessages(all, processed []ConversationMessage) []ConversationMessage {
+	processedIDs := make(map[string]struct{}, len(processed))
+	for i, message := range processed {
+		processedIDs[extractionMessageID(message, i)] = struct{}{}
+	}
+	remaining := make([]ConversationMessage, 0, len(all))
+	for i, message := range all {
+		if _, ok := processedIDs[extractionMessageID(message, i)]; ok {
+			continue
+		}
+		remaining = append(remaining, message)
+	}
+	return remaining
+}
+
+func (q *onlineExtractionQueue) complete(key string, processed []ConversationMessage, success, preempted, stopped bool, reason string) {
 	q.mu.Lock()
 	request := q.pending[key]
 	if request == nil {
@@ -328,42 +537,85 @@ func (q *onlineExtractionQueue) complete(key string, processed []ConversationMes
 		return
 	}
 	if !success {
+		if stopped {
+			// Shutting down: retain request without burning an attempt.
+			_ = q.persistKeyLocked(key)
+			q.mu.Unlock()
+			return
+		}
+		if preempted {
+			request.PreemptCount++
+			request.LastError = "preempted"
+			delay := q.preemptDelayDurationUnlocked()
+			request.NotBefore = time.Now().Add(delay)
+			ownerID, preemptCount := request.OwnerID, request.PreemptCount
+			_ = q.persistKeyLocked(key)
+			q.mu.Unlock()
+			log.Printf("[online_extraction_queue] deferred preempted request owner=%q preempt_count=%d retry=%s", ownerID, preemptCount, delay)
+			return
+		}
+
 		request.Attempts++
-		request.NotBefore = time.Now().Add(retryDelay(q.extractor.cooldownDuration()))
+		request.LastError = reason
 		ownerID, attempts := request.OwnerID, request.Attempts
-		_ = q.persistLocked()
+		if attempts >= onlineExtractionMaxAttempts {
+			// Dead-letter only the failed processed batch; keep any newer
+			// messages appended concurrently during this attempt.
+			remaining := subtractProcessedMessages(request.Messages, processed)
+			deadReq := *request
+			deadReq.Messages = append([]ConversationMessage(nil), processed...)
+			if len(remaining) == 0 {
+				delete(q.pending, key)
+			} else {
+				request.Messages = remaining
+				request.Attempts = 0
+				request.PreemptCount = 0
+				request.LastError = ""
+				request.NotBefore = time.Now()
+			}
+			_ = q.deadLetterAndPersistLocked(key, &deadReq, q.pending[key])
+			q.mu.Unlock()
+			log.Printf("[online_extraction_queue] dead-lettered failed request owner=%q attempts=%d reason=%s messages=%d remaining=%d",
+				ownerID, attempts, reason, len(processed), len(remaining))
+			return
+		}
+
+		delay := q.retryDelayDurationUnlocked(attempts)
+		request.NotBefore = time.Now().Add(delay)
+		_ = q.persistKeyLocked(key)
 		q.mu.Unlock()
-		log.Printf("[online_extraction_queue] retained failed request owner=%q attempts=%d", ownerID, attempts)
+		log.Printf("[online_extraction_queue] retained failed request owner=%q attempts=%d reason=%s retry=%s", ownerID, attempts, reason, delay)
 		return
 	}
-	processedIDs := make(map[string]struct{}, len(processed))
-	for i, message := range processed {
-		processedIDs[extractionMessageID(message, i)] = struct{}{}
-	}
-	remaining := request.Messages[:0]
-	for i, message := range request.Messages {
-		if _, ok := processedIDs[extractionMessageID(message, i)]; ok {
-			continue
-		}
-		remaining = append(remaining, message)
-	}
+
+	remaining := subtractProcessedMessages(request.Messages, processed)
 	request.Messages = remaining
 	if len(request.Messages) == 0 {
 		delete(q.pending, key)
 	} else {
 		request.NotBefore = time.Now().Add(q.extractor.cooldownDuration())
 		request.Attempts = 0
+		request.PreemptCount = 0
+		request.LastError = ""
 	}
-	_ = q.persistLocked()
+	_ = q.persistKeyLocked(key)
 	q.mu.Unlock()
 }
 
-func retryDelay(cooldown time.Duration) time.Duration {
-	if cooldown < 5*time.Second {
-		return 5 * time.Second
+func (q *onlineExtractionQueue) preemptDelayDurationUnlocked() time.Duration {
+	if q.preemptBackoff > 0 {
+		return q.preemptBackoff
 	}
-	return cooldown
+	return onlineExtractionPreemptDelay
 }
+
+func (q *onlineExtractionQueue) retryDelayDurationUnlocked(attempt int) time.Duration {
+	if q.retryBackoff != nil {
+		return q.retryBackoff(attempt)
+	}
+	return exponentialExtractionBackoff(attempt, q.extractor.cooldownDuration())
+}
+
 
 func (q *onlineExtractionQueue) shouldPause(ownerID string) bool {
 	q.mu.Lock()
@@ -414,6 +666,13 @@ func (q *onlineExtractionQueue) stop() {
 		if running && done != nil {
 			<-done
 		}
+		q.mu.Lock()
+		if q.ownsDB && q.db != nil {
+			_, _ = q.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
+			_ = q.db.Close()
+			q.db = nil
+		}
+		q.mu.Unlock()
 	})
 }
 
@@ -426,42 +685,281 @@ func (q *onlineExtractionQueue) pendingCount() int {
 	return len(q.pending)
 }
 
-func (q *onlineExtractionQueue) persistLocked() error {
-	if q.path == "" {
+func (q *onlineExtractionQueue) deadLetterCount() int {
+	if q == nil || q.db == nil {
+		return 0
+	}
+	var count int
+	if err := q.db.QueryRow(`SELECT COUNT(*) FROM online_extraction_dead_letters`).Scan(&count); err != nil {
+		return 0
+	}
+	return count
+}
+
+func formatQueueTime(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339Nano)
+}
+
+func parseQueueTime(s string) time.Time {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return time.Time{}
+	}
+	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		return t
+	}
+	if t, err := time.Parse(time.RFC3339, s); err == nil {
+		return t
+	}
+	return time.Time{}
+}
+
+func (q *onlineExtractionQueue) persistKeyLocked(key string) error {
+	if q.db == nil {
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(q.path), 0o755); err != nil {
-		return err
-	}
-	data, err := json.Marshal(onlineExtractionQueueDisk{Requests: q.pending})
+	tx, err := q.db.Begin()
 	if err != nil {
 		return err
 	}
-	return fileutil.AtomicWriteFile(q.path, data, 0o600)
+	defer tx.Rollback()
+	if err := writeQueueKeyTx(tx, key, q.pending[key]); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (q *onlineExtractionQueue) deadLetterAndPersistLocked(key string, dead *onlineExtractionRequest, remaining *onlineExtractionRequest) error {
+	if q.db == nil {
+		return nil
+	}
+	tx, err := q.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	res, err := tx.Exec(`
+		INSERT INTO online_extraction_dead_letters(
+			request_key, owner_id, project_path, source, session_id, turn_id,
+			summary, reference_time, attempts, last_error, message_count, created_at, dead_lettered_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		key,
+		dead.OwnerID,
+		dead.WriteContext.ProjectPath,
+		dead.WriteContext.Source,
+		dead.WriteContext.SessionID,
+		dead.WriteContext.TurnID,
+		dead.Summary,
+		formatQueueTime(dead.ReferenceTime),
+		dead.Attempts,
+		dead.LastError,
+		len(dead.Messages),
+		formatQueueTime(dead.CreatedAt),
+		now,
+	)
+	if err != nil {
+		return err
+	}
+	dlID, err := res.LastInsertId()
+	if err != nil {
+		return err
+	}
+	for seq, msg := range dead.Messages {
+		if _, err := tx.Exec(`
+			INSERT INTO online_extraction_dead_letter_messages(dead_letter_id, seq, msg_id, role, content)
+			VALUES (?, ?, ?, ?, ?)`,
+			dlID, seq, extractionMessageID(msg, seq), msg.Role, msg.Content,
+		); err != nil {
+			return err
+		}
+	}
+
+	if err := writeQueueKeyTx(tx, key, remaining); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func writeQueueKeyTx(tx *sql.Tx, key string, req *onlineExtractionRequest) error {
+	if _, err := tx.Exec(`DELETE FROM online_extraction_queue_messages WHERE request_key = ?`, key); err != nil {
+		return err
+	}
+	if req == nil || len(req.Messages) == 0 {
+		_, err := tx.Exec(`DELETE FROM online_extraction_queue WHERE request_key = ?`, key)
+		return err
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	created := formatQueueTime(req.CreatedAt)
+	if created == "" {
+		created = now
+	}
+	if _, err := tx.Exec(`
+		INSERT INTO online_extraction_queue(
+			request_key, owner_id, project_path, source, session_id, turn_id,
+			summary, reference_time, attempts, preempt_count, not_before, last_error, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(request_key) DO UPDATE SET
+			owner_id = excluded.owner_id,
+			project_path = excluded.project_path,
+			source = excluded.source,
+			session_id = excluded.session_id,
+			turn_id = excluded.turn_id,
+			summary = excluded.summary,
+			reference_time = excluded.reference_time,
+			attempts = excluded.attempts,
+			preempt_count = excluded.preempt_count,
+			not_before = excluded.not_before,
+			last_error = excluded.last_error,
+			updated_at = excluded.updated_at`,
+		key,
+		req.OwnerID,
+		req.WriteContext.ProjectPath,
+		req.WriteContext.Source,
+		req.WriteContext.SessionID,
+		req.WriteContext.TurnID,
+		req.Summary,
+		formatQueueTime(req.ReferenceTime),
+		req.Attempts,
+		req.PreemptCount,
+		formatQueueTime(req.NotBefore),
+		req.LastError,
+		created,
+		now,
+	); err != nil {
+		return err
+	}
+	for seq, msg := range req.Messages {
+		if _, err := tx.Exec(`
+			INSERT INTO online_extraction_queue_messages(request_key, seq, msg_id, role, content)
+			VALUES (?, ?, ?, ?, ?)`,
+			key, seq, extractionMessageID(msg, seq), msg.Role, msg.Content,
+		); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (q *onlineExtractionQueue) load() {
-	if q == nil || q.path == "" {
+	if q == nil || q.db == nil {
 		return
 	}
-	data, err := os.ReadFile(q.path)
+	q.migrateLegacyJSON()
+
+	rows, err := q.db.Query(`
+		SELECT request_key, owner_id, project_path, source, session_id, turn_id,
+			summary, reference_time, attempts, preempt_count, not_before, last_error, created_at
+		FROM online_extraction_queue`)
+	if err != nil {
+		return
+	}
+	loaded := make(map[string]*onlineExtractionRequest)
+	for rows.Next() {
+		var (
+			key, ownerID, projectPath, source, sessionID, turnID string
+			summary, refTimeStr, notBeforeStr, lastError, createdStr string
+			attempts, preemptCount int
+		)
+		if err := rows.Scan(
+			&key, &ownerID, &projectPath, &source, &sessionID, &turnID,
+			&summary, &refTimeStr, &attempts, &preemptCount, &notBeforeStr, &lastError, &createdStr,
+		); err != nil {
+			continue
+		}
+		notBefore := parseQueueTime(notBeforeStr)
+		if notBefore.IsZero() || notBefore.After(time.Now()) {
+			notBefore = time.Now()
+		}
+		loaded[key] = &onlineExtractionRequest{
+			OwnerID:       ownerID,
+			Summary:       summary,
+			ReferenceTime: parseQueueTime(refTimeStr),
+			WriteContext: WriteContext{
+				OwnerID:     ownerID,
+				ProjectPath: projectPath,
+				Source:      source,
+				SessionID:   sessionID,
+				TurnID:      turnID,
+			},
+			NotBefore:    notBefore,
+			Attempts:     attempts,
+			PreemptCount: preemptCount,
+			LastError:    lastError,
+			CreatedAt:    parseQueueTime(createdStr),
+		}
+	}
+	_ = rows.Close()
+
+	msgRows, err := q.db.Query(`
+		SELECT request_key, msg_id, role, content
+		FROM online_extraction_queue_messages
+		ORDER BY request_key ASC, seq ASC`)
+	if err == nil {
+		for msgRows.Next() {
+			var key, msgID, role, content string
+			if err := msgRows.Scan(&key, &msgID, &role, &content); err != nil {
+				continue
+			}
+			if req := loaded[key]; req != nil {
+				req.Messages = append(req.Messages, ConversationMessage{
+					ID:      msgID,
+					Role:    role,
+					Content: content,
+				})
+			}
+		}
+		_ = msgRows.Close()
+	}
+
+	for key, req := range loaded {
+		if len(req.Messages) == 0 {
+			continue
+		}
+		for i := range req.Messages {
+			req.Messages[i].ID = extractionMessageID(req.Messages[i], i)
+		}
+		q.pending[key] = req
+	}
+}
+
+func (q *onlineExtractionQueue) migrateLegacyJSON() {
+	if q.legacyJSONPath == "" || q.db == nil {
+		return
+	}
+	data, err := os.ReadFile(q.legacyJSONPath)
 	if err != nil {
 		return
 	}
 	var disk onlineExtractionQueueDisk
-	if json.Unmarshal(data, &disk) != nil {
+	if err := json.Unmarshal(data, &disk); err != nil {
 		return
 	}
-	for key, request := range disk.Requests {
-		if request == nil || len(request.Messages) == 0 {
+	tx, err := q.db.Begin()
+	if err != nil {
+		return
+	}
+	defer tx.Rollback()
+	for key, req := range disk.Requests {
+		if req == nil || len(req.Messages) == 0 {
 			continue
 		}
-		for i := range request.Messages {
-			request.Messages[i].ID = extractionMessageID(request.Messages[i], i)
+		for i := range req.Messages {
+			req.Messages[i].ID = extractionMessageID(req.Messages[i], i)
 		}
-		if request.NotBefore.After(time.Now()) {
-			request.NotBefore = time.Now()
+		if req.NotBefore.After(time.Now()) {
+			req.NotBefore = time.Now()
 		}
-		q.pending[key] = request
+		if err := writeQueueKeyTx(tx, key, req); err != nil {
+			return
+		}
 	}
+	if err := tx.Commit(); err != nil {
+		return
+	}
+	_ = os.Rename(q.legacyJSONPath, q.legacyJSONPath+".migrated")
 }

@@ -243,6 +243,20 @@ func (s *Store) CheckAndMarkDedup(ctx context.Context, envelopeID string, topic 
 	return affected == 0, nil
 }
 
+// DeleteDedup removes an envelope_id from the dedup cache and table so a
+// retryable failure can be re-executed when HubCenter redelivers it.
+func (s *Store) DeleteDedup(ctx context.Context, envelopeID string) error {
+	envelopeID = strings.TrimSpace(envelopeID)
+	if envelopeID == "" {
+		return nil
+	}
+	s.dedupMu.Lock()
+	delete(s.dedupLRU, envelopeID)
+	s.dedupMu.Unlock()
+	_, err := s.writeDB.ExecContext(ctx, `DELETE FROM hub_bus_inbox_dedup WHERE envelope_id = ?`, envelopeID)
+	return err
+}
+
 // ReplaceSnapshot replaces local policy, scope, and member replicas from HubCenter sync-state.
 func (s *Store) ReplaceSnapshot(ctx context.Context, policyVer, scopeVer int64, rules []cb.PolicyRule, scopes []cb.ScopeRecord, members []cb.ScopeMember, now time.Time) error {
 	stamp := now.UTC().Format(time.RFC3339Nano)

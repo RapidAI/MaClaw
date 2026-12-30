@@ -271,15 +271,20 @@ func markRepeatedChromeShapes(digest *ImportDigest) {
 	for si := range digest.Slides {
 		for shi := range digest.Slides[si].Shapes {
 			sh := &digest.Slides[si].Shapes[shi]
-			if sh.StockPlaceholder {
+			if sh.StockPlaceholder || isContentPlaceholder(sh.Placeholder) {
 				continue
 			}
 			nonEmpty := 0
 			allRepeated := true
+			hasPlaceholderPrompt := false
 			for _, p := range sh.Paragraphs {
 				norm := strings.Join(strings.Fields(p), " ")
 				if norm == "" {
 					continue
+				}
+				if isUnfilledPlaceholderPrompt(norm) {
+					hasPlaceholderPrompt = true
+					break
 				}
 				nonEmpty++
 				if textSlideCount[norm] < threshold {
@@ -287,10 +292,19 @@ func markRepeatedChromeShapes(digest *ImportDigest) {
 					break
 				}
 			}
-			if nonEmpty > 0 && allRepeated {
+			if !hasPlaceholderPrompt && nonEmpty > 0 && allRepeated {
 				sh.RepeatedChrome = true
 			}
 		}
+	}
+}
+
+func isContentPlaceholder(ph string) bool {
+	switch strings.ToLower(strings.TrimSpace(ph)) {
+	case "title", "ctrtitle", "subtitle", "body":
+		return true
+	default:
+		return false
 	}
 }
 

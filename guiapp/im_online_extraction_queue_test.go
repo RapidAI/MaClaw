@@ -2,13 +2,13 @@ package guiapp
 
 import (
 	"context"
-	"os"
+	"database/sql"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/RapidAI/CodeClaw/corelib/agent"
 	"github.com/RapidAI/CodeClaw/corelib/memory"
+	_ "modernc.org/sqlite"
 )
 
 type guiExtractionQueueLLM struct{}
@@ -37,13 +37,28 @@ func TestPostConversationPersistsExtractionBeforeCancellableWork(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	handler.runPostConversationProcessing(ctx, desktopUserID, "request-1", history, nil)
-	data, err := os.ReadFile(filepath.Join(filepath.Dir(store.Path()), "online-extraction-queue.json"))
+	dbPath := filepath.Join(filepath.Dir(store.Path()), "online_extraction_queue.db")
+	db, err := sql.Open("sqlite", dbPath)
 	if err != nil {
-		t.Fatalf("extraction outbox was not persisted before cancellation: %v", err)
+		t.Fatalf("open extraction queue db: %v", err)
+	}
+	defer db.Close()
+	rows, err := db.Query(`SELECT msg_id FROM online_extraction_queue_messages`)
+	if err != nil {
+		t.Fatalf("extraction outbox was not persisted to sqlite before cancellation: %v", err)
+	}
+	defer rows.Close()
+	seen := map[string]bool{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		seen[id] = true
 	}
 	for _, id := range []string{"u1", "a1", "u2", "a2"} {
-		if !strings.Contains(string(data), id) {
-			t.Fatalf("outbox missing message %s: %s", id, data)
+		if !seen[id] {
+			t.Fatalf("outbox missing message %s: %+v", id, seen)
 		}
 	}
 }

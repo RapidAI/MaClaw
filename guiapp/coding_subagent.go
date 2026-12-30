@@ -959,7 +959,7 @@ func (s *CodingSubAgent) ExecuteTask(task *TaskItem, reqCtx, designCtx string, p
 		}
 	}
 
-	modelSummary := compactSubAgentModelSummary(result.Text)
+	modelSummary := compactSubAgentUserSummary(result.Text)
 	summary := modelSummary
 	if summary == "" {
 		summary = fallbackSubAgentTaskSummary(status, task, result.Iterations, result.ToolCalls)
@@ -9479,6 +9479,17 @@ func compactSubAgentModelSummary(summary string) string {
 	return truncateRunesForSubAgent(summary, codingSubAgentModelSummaryMaxRunes)
 }
 
+// compactSubAgentUserSummary preserves the model's full final answer for user
+// display up to a generous safety ceiling. Inter-step prompt carry and sticky
+// memory enforce their own tighter codingSubAgentModelSummaryMaxRunes cap.
+func compactSubAgentUserSummary(summary string) string {
+	summary = strings.TrimSpace(summary)
+	if summary == "" {
+		return ""
+	}
+	return truncateRunesForSubAgent(summary, codingSubAgentUserSummaryMaxRunes)
+}
+
 func fallbackSubAgentTaskSummary(status TaskExecStatus, task *TaskItem, iterations, toolCalls int) string {
 	prefix := "任务"
 	switch status {
@@ -14690,10 +14701,10 @@ const codingPriorDeliverableInputRule = "上一轮交付是本轮输入。其中
 const codingCompletedStepResultPrefix = "Completed step result:\n"
 
 // codingSubAgentRecoveryMarker is the suffix truncateRunesForSubAgent appends.
-// compactSubAgentModelSummary keeps it on the stored, user-visible summary.
-// The prompt channel strips one trailing copy. The marker tells the model to
-// go recover the cut, which restarts a measurement the previous turn already
-// reported.
+// compactSubAgentUserSummary keeps user-visible summaries uncut up to 64k runes,
+// while compactSubAgentModelSummary caps persisted sticky-memory carry at 4k.
+// The prompt channel strips one trailing copy so the marker does not tell the
+// model to restart a measurement the previous turn already reported.
 const codingSubAgentRecoveryMarker = "…（已截断）"
 
 func codingLabeledPrevOutputBody(prevOutputs []string, prefix string) string {
@@ -14876,9 +14887,9 @@ func formatCodingCompletedStepResult(index int, title, summary string) string {
 	if title == "" {
 		title = fmt.Sprintf("T%d", index)
 	}
-	// The step summary is already compactSubAgentModelSummary output. A paragraph
-	// cut keeps that formatter's recovery marker under the hard cap. Leaving it
-	// on this carry sends the next step back to the benchmark.
+	// The user-visible step summary may be up to codingSubAgentUserSummaryMaxRunes;
+	// both branches below condense it for inter-step prompt carry and strip any
+	// trailing recovery marker so the next step does not re-run measurements.
 	if agent.HandoffMemoCoding() {
 		summary = agent.HandoffStripFromText(summary)
 	} else {
@@ -22116,7 +22127,7 @@ func (s *CodingSubAgent) finishInspectionRoleTask(
 			errMsg = hardExitSubAgentError(errMsg)
 		}
 	}
-	summary := compactSubAgentModelSummary(result.Text)
+	summary := compactSubAgentUserSummary(result.Text)
 	if result.Error == agent.ErrChecklistUnsettled {
 		summary = appendCodingAgentTodoTurnNote(summary, openTodos)
 	}
@@ -22794,8 +22805,9 @@ const (
 	codingSubAgentResultFilesMax                      = 80
 	codingSubAgentResultAuditMax                      = 50
 	codingSubAgentModelSummaryMaxRunes                = 4000
+	codingSubAgentUserSummaryMaxRunes                 = 64000
 	codingSubAgentErrorSummaryMaxRunes                = 1000
-	codingSubAgentReportSummaryMaxRunes               = 8000
+	codingSubAgentReportSummaryMaxRunes               = 64000
 	codingSubAgentRunReportMaxItems                   = 30
 	codingSubAgentRunReportMaxRunes                   = 6000
 	codingSubAgentTaskTitleMaxRunes                   = 160

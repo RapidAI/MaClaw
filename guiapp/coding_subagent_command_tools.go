@@ -264,7 +264,7 @@ func runCodingBash(parent context.Context, args map[string]interface{}, onProgre
 	// seconds. Resolve it before starting the command timer, otherwise that
 	// one-time probe is charged to a short command and the first bash call of
 	// a task times out without ever running.
-	cmd.Env = codingCommandEnv()
+	cmd.Env = mergeCodingExtraEnv(codingCommandEnv(), codingExtraEnvFromContext(parent))
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

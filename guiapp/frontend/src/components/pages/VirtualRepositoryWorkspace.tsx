@@ -158,6 +158,75 @@ type Credential = {
     origin?: string;
 };
 
+type AccountCredential = {
+    id: string;
+    provider: string;
+    login?: string;
+    display_name?: string;
+    origin?: string;
+    host?: string;
+    connected: boolean;
+    usable: boolean;
+    reason?: string;
+};
+
+const parseAccountCredentials = (raw: unknown): AccountCredential[] => {
+    if (raw == null || (typeof raw === 'string' && !raw.trim())) return [];
+    try {
+        const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+        if (!Array.isArray(parsed)) return [];
+        return parsed.filter((item): item is AccountCredential => Boolean(
+            item && typeof item === 'object'
+            && typeof (item as Record<string, unknown>).id === 'string'
+            && typeof (item as Record<string, unknown>).provider === 'string'
+            && typeof (item as Record<string, unknown>).connected === 'boolean'
+            && typeof (item as Record<string, unknown>).usable === 'boolean',
+        ));
+    } catch {
+        return [];
+    }
+};
+
+const isHTTPSRemoteURL = (remoteURL: string): boolean => /^https?:\/\//i.test(String(remoteURL || '').trim());
+
+const extractHTTPSRemoteHost = (remoteURL: string): string => {
+    const raw = String(remoteURL || '').trim();
+    if (!isHTTPSRemoteURL(raw)) return '';
+    try {
+        return new URL(raw).hostname.toLowerCase();
+    } catch {
+        return '';
+    }
+};
+
+const inferAccountCredentialForRemote = (remoteURL: string, accounts: AccountCredential[]): string => {
+    const host = extractHTTPSRemoteHost(remoteURL);
+    if (!host) return '';
+    const matched = accounts.find((account) => account.usable && account.host && account.host.toLowerCase() === host);
+    return matched ? matched.id : '';
+};
+
+type VirtualRepositoryEnvVar = {
+    name: string;
+    path: string;
+    description?: string;
+};
+
+const ENV_VAR_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const ENV_VAR_PRESETS = ['CMAKE_INSTALL_PREFIX', 'CMAKE_PREFIX_PATH', 'VCPKG_ROOT', 'PKG_CONFIG_PATH'] as const;
+const BLOCKED_ENV_VAR_NAMES = new Set([
+	'PATH', 'PATHEXT', 'HOME', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH',
+	'SYSTEMROOT', 'WINDIR', 'COMSPEC', 'TEMP', 'TMP', 'TMPDIR',
+	'LD_PRELOAD', 'DYLD_INSERT_LIBRARIES', 'IFS', 'SHELL', 'SSH_AUTH_SOCK', 'GIT_SSH_COMMAND',
+]);
+
+const isVirtualRepositoryEnvVar = (value: unknown): value is VirtualRepositoryEnvVar => {
+    if (!value || typeof value !== 'object') return false;
+    const item = value as Record<string, unknown>;
+    return typeof item.name === 'string' && typeof item.path === 'string'
+        && (item.description == null || typeof item.description === 'string');
+};
+
 const isCredential = (value: unknown): value is Credential => {
 	if (!value || typeof value !== 'object') return false;
 	const credential = value as Record<string, unknown>;
@@ -250,6 +319,7 @@ type MachineMapping = {
     last_status?: string;
     last_error?: string;
     last_checked_at?: string;
+    env_vars?: VirtualRepositoryEnvVar[];
 };
 
 const isMachineMapping = (value: unknown): value is MachineMapping => {
@@ -265,7 +335,8 @@ const isMachineMapping = (value: unknown): value is MachineMapping => {
         && (mapping.is_default == null || typeof mapping.is_default === 'boolean')
         && (mapping.last_status == null || typeof mapping.last_status === 'string')
         && (mapping.last_error == null || typeof mapping.last_error === 'string')
-        && (mapping.last_checked_at == null || typeof mapping.last_checked_at === 'string');
+        && (mapping.last_checked_at == null || typeof mapping.last_checked_at === 'string')
+        && (mapping.env_vars == null || (Array.isArray(mapping.env_vars) && mapping.env_vars.every(isVirtualRepositoryEnvVar)));
 };
 
 const parseMachineMappings = (raw: unknown, label: string): MachineMapping[] => {
@@ -342,6 +413,10 @@ const vrepoMenuIconPaths: Record<string, string> = {
 	'folder-open': 'M4.5 6.5V4h4l1.2 1.5h5.8V8M2.5 12.5 4 6.5h9.5l-1.6 6zM4.5 6.5h10.8',
 	gauge: 'M2.5 12.5a5.5 5.5 0 1 1 11 0M8 12.5 10.5 8',
 	refresh: 'M13.5 8a5.5 5.5 0 1 1-1.9-4.1M13.5 3v3h-3',
+	server: 'M2.5 3.5h11v4h-11zM2.5 9.5h11v3h-11zM5 5.5h.01M5 11h.01',
+	variable: 'M5.5 3.5C4.2 3.5 4 4.4 4 5.8c0 1-.4 1.7-1.5 2.2 1.1.5 1.5 1.2 1.5 2.2 0 1.4.2 2.3 1.5 2.3M10.5 3.5c1.3 0 1.5.9 1.5 2.3 0 1 .4 1.7 1.5 2.2-1.1.5-1.5 1.2-1.5 2.2 0 1.4-.2 2.3-1.5 2.3',
+	terminal: 'M2.5 3.5h11v9h-11zM5 6.5 7 8 5 9.5M8.5 9.5h2.5',
+	move: 'M3 8h10M9.5 4.5 13 8l-3.5 3.5',
 };
 
 const vrepoMenuIcon = (name?: string) => {
@@ -847,7 +922,35 @@ export function VirtualRepositoryWorkspace({ isZh, onBack, onOpenCodingTask }: {
     folderNoun: tailText(lang, 'Virtual folder', '虚拟目录'),
     mappingNoun: tailText(lang, 'Mapping', '映射'),
     addGroupShort: tailText(lang, '+ Folder', '＋ 目录'),
-    addRepoShort: tailText(lang, '+ Mapping', '＋ 映射')
+    addRepoShort: tailText(lang, '+ Mapping', '＋ 映射'),
+    subRepoMappings: tailText(lang, 'Sub-repo mappings', '子仓库映射'),
+    machineMappingMenu: tailText(lang, 'Machine mapping', '机器映射'),
+    envMappingMenu: tailText(lang, 'Variable mapping', '变量映射'),
+    envMappings: tailText(lang, 'Variable mappings', '变量映射'),
+    addEnvMapping: tailText(lang, 'Add variable mapping', '添加变量映射'),
+    editEnvMapping: tailText(lang, 'Edit variable mapping', '编辑变量映射'),
+    envVarName: tailText(lang, 'Variable name', '变量名'),
+    envVarMapping: tailText(lang, 'Bound machine mapping', '绑定机器映射'),
+    envVarValue: tailText(lang, 'Path on target machine', '目标机器路径'),
+    envVarDescription: tailText(lang, 'Description (optional)', '说明（可选）'),
+    envVarPresets: tailText(lang, 'Common variables', '常用变量'),
+    envVarInjectHint: tailText(lang, 'Injected into the coding agent environment when running on the bound machine (e.g. CMAKE_INSTALL_PREFIX).', '在绑定机器上启动编程任务时，自动作为环境变量注入 Agent 工具执行环境（如 CMAKE_INSTALL_PREFIX 等编译变量）。'),
+    envVarEmpty: tailText(lang, 'No variable mappings configured yet. Bind build/install paths like CMAKE_INSTALL_PREFIX to a machine mapping.', '尚未配置变量映射。可将 CMAKE_INSTALL_PREFIX 等编译路径绑定到具体机器映射，开发时自动注入环境变量。'),
+    envVarNameRequired: tailText(lang, 'Enter a valid variable name (letters, digits, underscore; cannot start with a digit).', '请填写合法变量名（仅支持字母、数字、下划线，且不能以数字开头）。'),
+    envVarValueRequired: tailText(lang, 'Enter the actual path on the target machine.', '请填写目标机器上的实际路径。'),
+    envVarMappingRequired: tailText(lang, 'Select a machine mapping first.', '请先选择一个机器映射。'),
+    envVarDeleteConfirm: tailText(lang, 'Remove variable mapping “{name}” from “{mapping}”?', '确认从「{mapping}」移除变量映射“{name}”？'),
+    envVarAllMachines: tailText(lang, 'All machines', '全部机器'),
+    envVarCopied: tailText(lang, 'Copied', '已复制'),
+    loggedInAccounts: tailText(lang, 'Logged-in platform accounts (recommended)', '已登录平台账号（推荐）'),
+    customCredentials: tailText(lang, 'Custom credentials', '自定义凭据'),
+    accountCredentialsTitle: tailText(lang, 'Logged-in GitHub / GitLab accounts', '已登录的 GitHub / GitLab 账号'),
+    accountCredentialsHint: tailText(lang, 'Git sub-repositories can directly use your logged-in GitHub or GitLab account from Settings without entering a password.', 'Git 子仓库可直接复用设置中已登录的 GitHub / GitLab 账号，无需重复填写用户名和密码。'),
+    noLoggedInAccounts: tailText(lang, 'No GitHub or GitLab account is connected in Settings yet.', '尚未在设置中连接 GitHub 或 GitLab 账号。'),
+    accountConnected: tailText(lang, 'Ready', '可用'),
+    accountNeedsScope: tailText(lang, 'Needs repo scope', '权限不足'),
+    moreActions: tailText(lang, 'More actions', '更多操作'),
+    copyEnvRef: tailText(lang, 'Copy variable reference', '复制变量引用'),
 };
 
 	// Hover/title strings for toolbar and dialog actions. Kept separate from
@@ -915,7 +1018,10 @@ export function VirtualRepositoryWorkspace({ isZh, onBack, onOpenCodingTask }: {
     editFolder: tailText(lang, 'Edit this virtual folder', '编辑此虚拟目录'),
     editMapping: tailText(lang, 'Edit this mapping', '编辑此映射'),
     nodeChanges: tailText(lang, 'Review working-tree changes for this mapping', '查看此映射的工作区变更'),
-    rootMenu: tailText(lang, 'Virtual repository actions', '虚拟仓库操作')
+    rootMenu: tailText(lang, 'Virtual repository actions', '虚拟仓库操作'),
+    addEnvMapping: tailText(lang, 'Bind an environment variable path to a machine mapping', '为指定机器映射绑定环境变量路径'),
+    editEnvMapping: tailText(lang, 'Edit this variable mapping', '编辑此变量映射'),
+    removeEnvMapping: tailText(lang, 'Remove this variable mapping', '移除此变量映射'),
 };
 
     const [repos, setRepos] = useState<any[]>([]);
@@ -926,7 +1032,7 @@ export function VirtualRepositoryWorkspace({ isZh, onBack, onOpenCodingTask }: {
 	const [changesNodeID, setChangesNodeID] = useState('');
 	const [changesFilePath, setChangesFilePath] = useState('');
 	const [changesLoading, setChangesLoading] = useState(false);
-	    const [mode, setMode] = useState<'none' | 'repo' | 'group' | 'mapping' | 'credentials' | 'migration' | 'root-binding' | 'mapping-target' | 'coding-target'>('none');
+	    const [mode, setMode] = useState<'none' | 'repo' | 'group' | 'mapping' | 'credentials' | 'migration' | 'root-binding' | 'mapping-target' | 'coding-target' | 'env-mapping'>('none');
     const [draft, setDraft] = useState<any>({});
     // Create-on-provider panel inside the git mapping dialog: the panel owns
     // platform/credential/namespace/name; onCreated fills remote_url and the
@@ -940,7 +1046,10 @@ export function VirtualRepositoryWorkspace({ isZh, onBack, onOpenCodingTask }: {
     const [svn, setSvn] = useState<ClientStatus | null>(null);
 	const [vcsClientAction, setVcsClientAction] = useState<VCSClientAction>('');
 	const [credentials, setCredentials] = useState<Credential[]>([]);
+	const [accountCredentials, setAccountCredentials] = useState<AccountCredential[]>([]);
 	const [credentialBindings, setCredentialBindings] = useState<Record<string, string>>({});
+	const [envFilterMappingID, setEnvFilterMappingID] = useState<string>('all');
+	const [copiedEnvKey, setCopiedEnvKey] = useState<string>('');
 	const [credentialReturnToMapping, setCredentialReturnToMapping] = useState(false);
 	const [mappingDraftBeforeCredentials, setMappingDraftBeforeCredentials] = useState<Record<string, unknown> | null>(null);
 	const [operation, setOperation] = useState<{ action: 'sync' | 'commit' | 'push' | 'commit_push' | 'revert'; message: string; preview?: any } | null>(null);
@@ -1009,11 +1118,16 @@ export function VirtualRepositoryWorkspace({ isZh, onBack, onOpenCodingTask }: {
 		const menuFirstItemRef = useRef<HTMLButtonElement | null>(null);
 	const workspaceMountedRef = useRef(false);
 	const backgroundSyncRequestRef = useRef(0);
+	const copyFeedbackTimerRef = useRef<number | null>(null);
 
 	useEffect(() => {
 		workspaceMountedRef.current = true;
 		return () => {
 			workspaceMountedRef.current = false;
+			if (copyFeedbackTimerRef.current !== null) {
+				window.clearTimeout(copyFeedbackTimerRef.current);
+				copyFeedbackTimerRef.current = null;
+			}
 			// Let an already-dispatched inspection finish harmlessly without writing
 			// into a workspace that has since been removed from the tree.
 			operationRefreshRequestRef.current += 1;
@@ -1271,6 +1385,7 @@ export function VirtualRepositoryWorkspace({ isZh, onBack, onOpenCodingTask }: {
 						<span className="vrepo-repository-list__item-path">{opening ? text.loading : item.unbound ? text.locationUnavailableHint : item.root_repair ? text.rootRepairListHint : item.remote ? `${item.remote.user}@${item.remote.host}` : item.root_path}</span>
 						<span className="vrepo-repository-list__item-meta">{mappingCount} {text.mappings}</span>
 					</button>
+					{!(item.unbound || item.root_repair) ? <button type="button" className="vrepo-repository-list__more" aria-label={text.moreActions} title={text.moreActions} disabled={!!openingRepositoryKey || selectingRoot || mutationLocked} onClick={(event) => { event.stopPropagation(); const bounds = event.currentTarget.getBoundingClientRect(); openRepositoryContextMenu(event, item, itemKey, { x: bounds.right - 24, y: bounds.bottom + 4 }); }}>···</button> : null}
 					{item.unbound || item.root_repair ? <button type="button" className="vrepo-repository-list__task secondary" title={item.root_repair ? tips.reconnectRoot : tips.setLocalRoot} disabled={mutationLocked || selectingRoot} onClick={() => openRootBinding(item)}>{item.root_repair ? text.reconnectLocalRoot : text.setLocalRoot}</button> : null}
 				</div>;
 			})}
@@ -1308,15 +1423,54 @@ export function VirtualRepositoryWorkspace({ isZh, onBack, onOpenCodingTask }: {
 	const openRepositoryContextMenu = (event: { preventDefault: () => void; clientX?: number; clientY?: number }, item: any, key: string, position?: { x: number; y: number }) => {
 		event.preventDefault();
 		if (repositoryDeletionRef.current || mutationLocked || selectingRoot) return;
-		const items: VRepoMenuItem[] = [{
-			id: 'delete-repository',
-			label: text.deleteRepository,
-			title: tips.deleteRepo,
-			icon: 'trash',
-			danger: true,
-			className: 'vrepo-repository-menu__delete',
-			onSelect: () => void deleteRecentRepository(item),
-		}];
+		const needsRootReady = Boolean(item?.unbound || item?.root_repair);
+		const rootNotReadyTip = tailText(lang, 'Bind or repair this virtual repository root first', '请先绑定或修复此虚拟仓库根目录');
+		const items: VRepoMenuItem[] = [
+			{
+				id: 'start-coding',
+				label: text.startCodingTask,
+				title: needsRootReady ? rootNotReadyTip : tips.startCoding,
+				icon: 'terminal',
+				disabled: !!startingRepositoryID || needsRootReady,
+				onSelect: () => void startCodingTask(item),
+			},
+			{
+				id: 'machine-mapping',
+				label: text.machineMappingMenu,
+				title: needsRootReady ? rootNotReadyTip : tips.addMachineMapping,
+				icon: 'server',
+				separatorBefore: true,
+				disabled: needsRootReady,
+				onSelect: () => void openRepositoryScopedDialog(item, 'mapping-target'),
+			},
+			{
+				id: 'env-mapping',
+				label: text.envMappingMenu,
+				title: needsRootReady ? rootNotReadyTip : tips.addEnvMapping,
+				icon: 'variable',
+				disabled: needsRootReady,
+				onSelect: () => void openRepositoryScopedDialog(item, 'env-mapping'),
+			},
+			{
+				id: 'move-root',
+				label: text.moveRoot,
+				title: needsRootReady ? rootNotReadyTip : tips.moveRoot,
+				icon: 'move',
+				separatorBefore: true,
+				disabled: needsRootReady,
+				onSelect: () => void openRepositoryScopedDialog(item, 'migration'),
+			},
+			{
+				id: 'delete-repository',
+				label: text.deleteRepository,
+				title: tips.deleteRepo,
+				icon: 'trash',
+				danger: true,
+				separatorBefore: true,
+				className: 'vrepo-repository-menu__delete',
+				onSelect: () => void deleteRecentRepository(item),
+			},
+		];
 		const anchor = position || { x: event.clientX ?? 0, y: event.clientY ?? 0 };
 		setMenu({
 			key,
@@ -1581,7 +1735,16 @@ export function VirtualRepositoryWorkspace({ isZh, onBack, onOpenCodingTask }: {
         } catch (e: any) { if (requestID === vcsClientStatusRequestRef.current.git) { setGit({ kind: 'git', available: false, error: String(e?.message || e) }); setError(String(e?.message || e)); } }
     }, []);
 
-    useEffect(() => { void loadRecent(); void loadGit(); void loadSVN(); }, [loadGit, loadRecent, loadSVN]);
+	const loadAccountCredentials = useCallback(async () => {
+		try {
+			const raw = await app()?.ListVirtualRepositoryAccountCredentials?.();
+			setAccountCredentials(parseAccountCredentials(raw));
+		} catch {
+			setAccountCredentials([]);
+		}
+	}, []);
+
+    useEffect(() => { void loadRecent(); void loadGit(); void loadSVN(); void loadAccountCredentials(); }, [loadAccountCredentials, loadGit, loadRecent, loadSVN]);
 
 	const pickLocalDirectory = async (initialPath: string) => {
 		if (directoryPickerOpenRef.current) return '';
@@ -1775,10 +1938,11 @@ export function VirtualRepositoryWorkspace({ isZh, onBack, onOpenCodingTask }: {
         setDraft({ name: '', root_path: '', location: 'local' });
     };
 
-    const openRecentRepository = async (item: any) => {
+    const openRecentRepository = async (item: any): Promise<VRepo | null> => {
         const key = String(item?.id || item?.root_path || '').trim();
         const isCurrent = !!repo && (repo.id === item?.id || (!repo.id && repo.root_path === item?.root_path));
-        if (!key || openingRepositoryKey || mutationLocked || isCurrent) return;
+        if (isCurrent) return repo;
+        if (!key || openingRepositoryKey || mutationLocked) return null;
         setOpeningRepositoryKey(key);
         setError('');
         try {
@@ -1789,11 +1953,14 @@ export function VirtualRepositoryWorkspace({ isZh, onBack, onOpenCodingTask }: {
 			setSelectedId('');
 			setStatuses({});
 			setDirectoryStats(null);
+			setEnvFilterMappingID('all');
 			const repositorySession = repositorySessionRef.current;
 			setError('');
 			inspectRepositoryStatusesInBackground(opened, repositorySession);
+            return opened;
         } catch (e: any) {
             setError(String(e?.message || e));
+            return null;
         } finally {
             setOpeningRepositoryKey('');
         }
@@ -1914,6 +2081,165 @@ export function VirtualRepositoryWorkspace({ isZh, onBack, onOpenCodingTask }: {
 		});
 		setError('');
 		setMode('mapping-target');
+	};
+
+	const openAddEnvMapping = (presetMappingID?: string, mappingsOverride?: MachineMapping[]) => {
+		if (!repo?.id && !mappingsOverride) return;
+		if (mutationLocked) return;
+		const list = mappingsOverride || machineMappings;
+		const defaultID = presetMappingID || (activeMapping?.id && list.some((m) => m.id === activeMapping.id) ? activeMapping.id : list.find((m) => m.is_default)?.id || list[0]?.id || '');
+		setDraft({ mapping_id: defaultID, name: '', original_name: '', path: '', description: '' });
+		setError('');
+		setMode('env-mapping');
+	};
+
+	const openEditEnvMapping = (mappingID: string, envVar: VirtualRepositoryEnvVar) => {
+		if (!repo?.id || mutationLocked) return;
+		setDraft({
+			mapping_id: mappingID,
+			name: envVar.name,
+			original_name: envVar.name,
+			path: envVar.path,
+			description: envVar.description || '',
+		});
+		setError('');
+		setMode('env-mapping');
+	};
+
+	const openRepositoryScopedDialog = async (item: any, targetMode: 'mapping-target' | 'env-mapping' | 'migration') => {
+		if (mutationLocked || selectingRoot) return;
+		const isCurrent = !!repo && (repo.id === item?.id || (!repo.id && repo.root_path === item?.root_path));
+		let targetRepo = isCurrent ? repo : null;
+		let targetMappings = machineMappings;
+		if (!isCurrent) {
+			targetRepo = await openRecentRepository(item);
+			if (!targetRepo?.id) return;
+		}
+		if (!targetRepo?.id) return;
+		const sessionAtCheck = repositorySessionRef.current;
+		if (targetMode === 'env-mapping' && (!isCurrent || !machineMappingsLoaded || targetMappings.length === 0)) {
+			try {
+				targetMappings = parseMachineMappings(await app()?.ListVirtualRepositoryMappings?.(targetRepo.id), 'List repository mappings');
+				if (sessionAtCheck !== repositorySessionRef.current) return;
+				machineMappingsRequestRef.current += 1;
+				setMachineMappings(targetMappings);
+				setMachineMappingsLoaded(true);
+			} catch (e: any) {
+				if (sessionAtCheck === repositorySessionRef.current) setError(errorMessage(e));
+				return;
+			}
+		}
+		if (sessionAtCheck !== repositorySessionRef.current) return;
+		if (targetMode === 'mapping-target') {
+			setRemoteConnection(null);
+			setDraft({ mapping_id: '', mapping_label: '', mapping_kind: 'local', root_path: '', ssh_host: '', ssh_port: 22, ssh_user: '', ssh_password: '' });
+			setError('');
+			setMode('mapping-target');
+		} else if (targetMode === 'env-mapping') {
+			openAddEnvMapping(undefined, targetMappings);
+		} else if (targetMode === 'migration') {
+			setMigrationDestination('');
+			setMigrationPreview(null);
+			setMigrationComplete(false);
+			setError('');
+			setMode('migration');
+		}
+	};
+
+	const selectEnvVarLocalPath = async () => {
+		const selectedMapping = machineMappings.find((m) => m.id === draft.mapping_id);
+		if (!selectedMapping || selectedMapping.kind !== 'local') return;
+		const picked = await pickLocalDirectory(String(draft.path || '').trim() || selectedMapping.root_path || '');
+		if (picked) setDraft((current: any) => ({ ...current, path: picked }));
+	};
+
+	const validateEnvVarName = (rawName: string): string => {
+		const trimmed = rawName.trim();
+		if (!trimmed) return '';
+		if (trimmed.length > 128) {
+			return tailText(lang, 'Variable name must be 128 characters or fewer.', '变量名长度不能超过 128 个字符。');
+		}
+		if (!ENV_VAR_NAME_RE.test(trimmed)) {
+			return text.envVarInvalidName;
+		}
+		if (BLOCKED_ENV_VAR_NAMES.has(trimmed.toUpperCase())) {
+			return tailText(lang, `${trimmed} is a protected system variable and cannot be overridden.`, `${trimmed} 属于系统保护环境变量，禁止覆盖。`);
+		}
+		return '';
+	};
+
+	const saveEnvMapping = async () => {
+		if (!repo?.id || busyRef.current) return;
+		const mappingID = String(draft.mapping_id || '').trim();
+		const name = String(draft.name || '').trim();
+		const path = String(draft.path || '').trim();
+		const description = String(draft.description || '').trim();
+		if (!mappingID) { setError(text.envVarMappingRequired); return; }
+		if (!name) { setError(text.envVarNameRequired); return; }
+		const nameError = validateEnvVarName(name);
+		if (nameError) { setError(nameError); return; }
+		if (!path) { setError(text.envVarValueRequired); return; }
+		const session = repositorySessionRef.current;
+		busyRef.current = true;
+		setBusy(true); setError('');
+		try {
+			const payload = JSON.stringify({
+				repository_id: repo.id,
+				mapping_id: mappingID,
+				original_name: String(draft.original_name || '').trim(),
+				env_var: { name, path, description: description || undefined },
+			});
+			const list = parseMachineMappings(await app()?.SaveVirtualRepositoryEnvVar?.(payload), 'Save variable mapping');
+			if (session !== repositorySessionRef.current) return;
+			machineMappingsRequestRef.current += 1;
+			setMachineMappings(list);
+			setMode('none');
+			setDraft({});
+		} catch (e: any) {
+			if (session === repositorySessionRef.current) setError(errorMessage(e));
+		} finally {
+			busyRef.current = false;
+			setBusy(false);
+		}
+	};
+
+	const deleteEnvMapping = async (mapping: MachineMapping, envVar: VirtualRepositoryEnvVar) => {
+		if (!repo?.id || busyRef.current || mutationLocked) return;
+		const session = repositorySessionRef.current;
+		const confirmMsg = text.envVarDeleteConfirm.replace('{name}', envVar.name).replace('{mapping}', mapping.label || mapping.id);
+		if (!await showConfirm(confirmMsg, text.remove, { confirmText: text.remove, cancelText: text.cancel, confirmVariant: 'danger' })) return;
+		if (busyRef.current || session !== repositorySessionRef.current) return;
+		busyRef.current = true;
+		setBusy(true); setError('');
+		try {
+			const list = parseMachineMappings(await app()?.DeleteVirtualRepositoryEnvVar?.(repo.id, mapping.id, envVar.name), 'Delete variable mapping');
+			if (session !== repositorySessionRef.current) return;
+			machineMappingsRequestRef.current += 1;
+			setMachineMappings(list);
+		} catch (e: any) {
+			if (session === repositorySessionRef.current) setError(errorMessage(e));
+		} finally {
+			busyRef.current = false;
+			setBusy(false);
+		}
+	};
+
+	const copyTextWithFeedback = (key: string, value: string) => {
+		try { void navigator.clipboard?.writeText?.(value); } catch { /* ignore */ }
+		if (copyFeedbackTimerRef.current !== null) {
+			window.clearTimeout(copyFeedbackTimerRef.current);
+		}
+		setCopiedEnvKey(key);
+		copyFeedbackTimerRef.current = window.setTimeout(() => {
+			copyFeedbackTimerRef.current = null;
+			setCopiedEnvKey((cur) => cur === key ? '' : cur);
+		}, 1400);
+	};
+
+	const copyEnvVarRef = (key: string, name: string, isLocal: boolean) => {
+		const isWindowsHost = typeof navigator !== 'undefined' && /Win/i.test(navigator.platform || navigator.userAgent || '');
+		const refText = isLocal && isWindowsHost ? `$env:${name}` : `$${name}`;
+		copyTextWithFeedback(key, refText);
 	};
 
 	const mappingTargetPayload = (trustHostKey = !!draft.trust_host_key) => JSON.stringify({
@@ -2321,8 +2647,9 @@ export function VirtualRepositoryWorkspace({ isZh, onBack, onOpenCodingTask }: {
 				}
 			}
 			if (saved.id && mode === 'mapping' && draft.kind !== 'local') {
+                const resolvedCredentialID = draft.credential_id !== undefined ? String(draft.credential_id) : (credentialBindings[id] || '');
                 try {
-                    await app()?.SetRepositoryCredentialBinding?.(saved.id, id, draft.credential_id || '');
+                    await app()?.SetRepositoryCredentialBinding?.(saved.id, id, resolvedCredentialID);
                 } catch (bindingError) {
 					// The portable manifest is already persisted. Keep the UI aligned with
 					// disk state and report the failed machine-local follow-up separately.
@@ -2742,14 +3069,33 @@ export function VirtualRepositoryWorkspace({ isZh, onBack, onOpenCodingTask }: {
 			}
 		}
 		if (!node) {
-			items.push({
-				id: 'refresh',
-				label: text.refresh,
-				title: tips.refresh,
-				icon: 'refresh',
-				disabled: locked,
-				onSelect: () => void refreshStatus(),
-			});
+			items.push(
+				{
+					id: 'refresh',
+					label: text.refresh,
+					title: tips.refresh,
+					icon: 'refresh',
+					disabled: locked,
+					onSelect: () => void refreshStatus(),
+				},
+				{
+					id: 'machine-mapping',
+					label: text.machineMappingMenu,
+					title: tips.addMachineMapping,
+					icon: 'server',
+					separatorBefore: true,
+					disabled: locked,
+					onSelect: () => openAddMachineMapping(),
+				},
+				{
+					id: 'env-mapping',
+					label: text.envMappingMenu,
+					title: tips.addEnvMapping,
+					icon: 'variable',
+					disabled: locked,
+					onSelect: () => openAddEnvMapping(),
+				},
+			);
 		}
 		if (node) {
 			items.push({
@@ -2788,6 +3134,7 @@ export function VirtualRepositoryWorkspace({ isZh, onBack, onOpenCodingTask }: {
 		// its Git fallback while the request serializes no kind at all.
 		setDraft({ kind: mappingDraft?.kind === 'svn' ? 'svn' : 'git' });
 		setError('');
+		void loadAccountCredentials();
 		try {
 			const nextCredentials = parseCredentials(await app()?.ListRepositoryCredentials?.(''), 'List repository credentials');
 			if (requestID === credentialManagerRequestRef.current) setCredentials(nextCredentials);
@@ -2797,6 +3144,7 @@ export function VirtualRepositoryWorkspace({ isZh, onBack, onOpenCodingTask }: {
     };
 
 	const loadMappingCredentials = async (kind: RepoKind) => {
+		if (kind === 'git') void loadAccountCredentials();
 		const requestID = ++mappingCredentialRequestRef.current;
 		try {
 			const nextCredentials = parseCredentials(await app()?.ListRepositoryCredentials?.(kind), 'List repository credentials');
@@ -3144,7 +3492,7 @@ export function VirtualRepositoryWorkspace({ isZh, onBack, onOpenCodingTask }: {
                 {repo ? <div className="vrepo-actions__group vrepo-actions__operation" role="group" aria-labelledby="vrepo-repository-actions">
 					<span id="vrepo-repository-actions" className="vrepo-actions__label">{text.repositoryActions}</span>
 					<div className="vrepo-actions__buttons">
-					<button type="button" className={`secondary vrepo-coding-task-button${startingRepositoryID === repo.id ? ' is-loading' : ''}`} title={startCodingTitle} disabled={mutationLocked || !!startingRepositoryID || !machineMappingsLoaded} aria-busy={startingRepositoryID === repo.id} onClick={beginCodingTask}>
+					<button type="button" className={`vrepo-coding-task-button${startingRepositoryID === repo.id ? ' is-loading' : ''}`} title={startCodingTitle} disabled={mutationLocked || !!startingRepositoryID || !machineMappingsLoaded} aria-busy={startingRepositoryID === repo.id} onClick={beginCodingTask}>
 						<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
 							<path d="m8.5 8-4 4 4 4M15.5 8l4 4-4 4M13.5 5.5l-3 13" />
 						</svg>
@@ -3155,7 +3503,7 @@ export function VirtualRepositoryWorkspace({ isZh, onBack, onOpenCodingTask }: {
 					<button type="button" className="secondary" disabled={mutationLocked} title={tips.syncWC} onClick={() => void previewOperation('sync')}>{text.syncWorkingCopies}</button>
                     <button type="button" className="secondary" disabled={mutationLocked} title={tips.commit} onClick={() => void previewOperation('commit')}>{text.commit}</button>
                     <button type="button" className="secondary" disabled={mutationLocked} title={tips.push} onClick={() => void previewOperation('push')}>{text.push}</button>
-                    <button type="button" disabled={mutationLocked} title={tips.commitPush} onClick={() => void previewOperation('commit_push')}>{text.commitPush}</button>
+                    <button type="button" className="secondary" disabled={mutationLocked} title={tips.commitPush} onClick={() => void previewOperation('commit_push')}>{text.commitPush}</button>
                     <button type="button" className="danger" disabled={mutationLocked} title={tips.revert} onClick={() => void previewOperation('revert')}>{text.revert}</button>
                     <button type="button" className="secondary" disabled={mutationLocked} title={tips.credentials} onClick={() => void startCredentialManager()}>{text.credentials}</button>
                 </div>
@@ -3271,6 +3619,31 @@ export function VirtualRepositoryWorkspace({ isZh, onBack, onOpenCodingTask }: {
 			<div className="vrepo-coding-targets">{machineMappings.map((mapping) => { const statusClass = mapping.last_status === 'ok' ? 'is-ok' : mapping.last_status === 'error' ? 'is-error' : 'is-pending'; const statusLabel = mapping.last_status === 'ok' ? text.mappingHealthy : mapping.last_status === 'error' ? text.mappingFailed : text.mappingUnverified; return <button type="button" key={mapping.id} className="vrepo-coding-target" title={`${mappingStartsRemoteCoding(mapping) ? tips.startRemoteCoding : tips.startLocalCoding} · ${machineMappingDisplayPath(mapping)}`} disabled={!!startingRepositoryID} onClick={() => void startCodingTask(repo, mapping.id)}><span className={`vrepo-mapping-dot ${statusClass}`} role="img" aria-label={statusLabel} /><span className="vrepo-machine-mapping__kind">{mappingKindIcon(mapping.kind)}<em>{mappingStartsRemoteCoding(mapping) ? text.remoteSSHMachine : text.localMachine}</em></span><strong>{mapping.label}{mapping.is_default ? <span className="vrepo-machine-mapping__default">{text.defaultMappingBadge}</span> : null}<span className="vrepo-machine-mapping__agent">{mappingStartsRemoteCoding(mapping) ? text.remoteCodingAgent : text.localCodingAgent}</span></strong><span className="vrepo-coding-target__path">{machineMappingDisplayPath(mapping)}</span>{startingRepositoryID === repo.id && startingCodingMappingID === mapping.id ? <span className="vrepo-button-spinner" aria-hidden="true" /> : null}</button>; })}</div>
 		</VRepoDialog> : null}
 
+		{mode === 'env-mapping' && repo ? (() => {
+			const selectedEnvMapping = machineMappings.find((m) => m.id === draft.mapping_id);
+			const isLocalEnvMapping = selectedEnvMapping?.kind === 'local';
+			const envNameError = validateEnvVarName(String(draft.name || ''));
+			return <VRepoDialog title={draft.original_name ? text.editEnvMapping : text.addEnvMapping} titleId="vrepo-env-mapping-dialog-title" className="vrepo-dialog--node" closeLabel={text.close} closeDisabled={busy || selectingRoot} onClose={() => setMode('none')} footer={<>
+				<button type="button" className="secondary" title={tips.cancel} disabled={busy || selectingRoot} onClick={() => setMode('none')}>{text.cancel}</button>
+				<button type="button" title={tips.save} disabled={busy || selectingRoot || !machineMappings.length || Boolean(envNameError)} onClick={() => void saveEnvMapping()}>{text.save}</button>
+			</>}>
+				{errorBanner}
+				<div className="vrepo-editor">
+					<p className="vrepo-repair-hint">{text.envVarInjectHint}</p>
+					<div className="vrepo-env-presets">
+						<span>{text.envVarPresets}</span>
+						<div className="vrepo-env-presets__chips">
+							{ENV_VAR_PRESETS.map((preset) => <button type="button" key={preset} className={`secondary vrepo-env-preset-chip${draft.name === preset ? ' is-active' : ''}`} disabled={busy} onClick={() => setDraft((cur: any) => ({ ...cur, name: preset }))}>{preset}</button>)}
+						</div>
+					</div>
+					<label>{text.envVarName}<input className="vrepo-mono-input" aria-invalid={Boolean(envNameError)} value={draft.name || ''} placeholder="CMAKE_INSTALL_PREFIX" onChange={(e) => setDraft({ ...draft, name: e.target.value })} />{envNameError ? <small className="vrepo-field-error" role="alert">{envNameError}</small> : null}</label>
+					<label>{text.envVarMapping}<select value={draft.mapping_id || ''} disabled={!!draft.original_name || !machineMappings.length} onChange={(e) => setDraft({ ...draft, mapping_id: e.target.value })}>{machineMappings.map((m) => <option key={m.id} value={m.id}>{`${m.label} · ${m.kind === 'remote_ssh' ? text.remoteSSHMachine : text.localMachine} · ${machineMappingDisplayPath(m)}`}</option>)}</select></label>
+					<label>{text.envVarValue}<div className="vrepo-inline"><input className="vrepo-mono-input" value={draft.path || ''} placeholder={isLocalEnvMapping ? 'D:\\deps\\install' : '/opt/deps/install'} onChange={(e) => setDraft({ ...draft, path: e.target.value })} />{isLocalEnvMapping ? <button type="button" className="secondary" disabled={busy || selectingRoot} title={tips.chooseRoot} onClick={() => void selectEnvVarLocalPath()}>{selectingRoot ? text.loading : text.choose}</button> : null}</div></label>
+					<label>{text.envVarDescription}<input value={draft.description || ''} placeholder={tailText(lang, 'e.g. CMake install prefix for local builds', '例如：本机 CMake 安装前缀路径')} onChange={(e) => setDraft({ ...draft, description: e.target.value })} /></label>
+				</div>
+			</VRepoDialog>;
+		})() : null}
+
 		{(repositoryRecords.length || repo) ? <div className="vrepo-management-shell">
             {repositoryList}
             {repo ? <div className="vrepo-layout">
@@ -3290,7 +3663,83 @@ export function VirtualRepositoryWorkspace({ isZh, onBack, onOpenCodingTask }: {
 					{selected.repository ? <><dl className="vrepo-facts">{selected.repository.remote_url ? <><dt>{text.remote}</dt><dd>{selectedStatus?.remote_url || selected.repository.remote_url}</dd></> : null}{selected.repository.ref_name ? <><dt>{selected.repository.ref_type === 'tag' ? text.tagRef : text.branchRef}</dt><dd>{selected.repository.ref_name}</dd></> : null}{selectedStatus?.branch ? <><dt>{text.branch}</dt><dd>{selectedStatus.branch}</dd></> : null}<dt>{text.status}</dt><dd>{selectedStatusLabel}</dd>{directoryStats && selected.repository.kind === 'local' ? <><dt>{text.files}</dt><dd>{directoryStats.file_count}</dd><dt>{text.size}</dt><dd>{directoryStats.size_bytes.toLocaleString()} bytes</dd></> : null}</dl><div className="vrepo-detail__actions">{!activeMappingIsRemote ? <button type="button" className="secondary" title={tips.openFolder} onClick={() => void openMappedFolder()}>{text.openFolder}</button> : null}{selected.repository.kind !== 'local' && !selectedIsCheckedOut ? <button type="button" className={checkingOut ? 'is-loading' : undefined} disabled={mutationLocked} aria-busy={checkingOut} title={tips.checkout} onClick={() => void checkoutSelectedRepositoryNode(repo, selected.id)}>{checkingOut ? <span className="vrepo-button-spinner" aria-hidden="true" /> : null}<span>{checkingOut ? text.checkingOut : text.checkout}</span></button> : null}{selected.repository.kind === 'git' && selectedIsCheckedOut ? <button type="button" className="secondary" disabled={changesLoading} aria-busy={changesLoading} onClick={() => void openChanges()}>{changesLoading ? text.loadingChanges : text.changes}</button> : null}{selected.repository.kind === 'local' ? <button type="button" className="secondary" title={tips.calcSize} onClick={() => void loadDirectoryStats()}>{text.calculateSize}</button> : null}</div></> : null}
 					{changesOpen ? <section className="vrepo-changes" aria-label={text.changesTitle}><header className="vrepo-changes__head"><div><h3>{text.changesTitle}</h3><p>{text.changesHint}</p></div><div><button type="button" className="secondary" disabled={changesLoading} onClick={() => void openChanges()}>{text.refreshChanges}</button><button type="button" className="secondary" onClick={() => { changesRequestRef.current += 1; setChanges(null); setChangesNodeID(''); setChangesFilePath(''); }}>{text.closeChanges}</button></div></header><div className="vrepo-changes__summary"><span>{changes?.branch || selectedStatus?.branch || 'HEAD'}</span><span>{changes?.head ? changes.head.slice(0, 8) : ''}</span></div><div className="vrepo-changes__grid"><section><h4>{text.changedFiles}</h4>{changes?.files_truncated ? <p className="vrepo-changes__notice" role="status">{text.changesTruncated}</p> : null}{changes?.files.length ? <div className="vrepo-change-list">{changes.files.map((file) => { const label = changeLabel(file); return <button type="button" key={`${file.path}\u0000${file.original_path || ''}`} className={changesFilePath === file.path ? 'is-selected' : ''} onClick={() => void selectChangeFile(file.path)}><span><strong>{file.path}</strong>{file.original_path ? <em>{file.original_path}</em> : null}</span><small className={label === text.conflict ? 'is-conflict' : undefined}>{label}</small></button>; })}</div> : <p className="vrepo-changes__empty">{text.noChanges}</p>}</section><section><h4>{text.recentCommits}</h4><div className="vrepo-commit-graph">{changes?.commits.map((commit) => <div key={commit.hash}><span className="vrepo-commit-graph__rail" aria-hidden>●</span><p><strong>{commit.subject}</strong><small>{commit.short_hash} · {commit.author} · {commit.date}{commit.decorations ? ` · ${commit.decorations}` : ''}</small></p></div>)}</div></section></div><section className="vrepo-diff"><h4>{changesFilePath || text.selectChange}</h4>{changesFilePath ? changes?.diff ? <pre>{changes.diff}</pre> : <p className="vrepo-changes__empty">{text.noDiff}</p> : <p className="vrepo-changes__empty">{text.selectChange}</p>}</section></section> : null}
 					{selectedStatus?.status ? <pre className="vrepo-status-output">{selectedStatus.status}</pre> : null}
-						</section> : <section className="vrepo-overview"><div className="vrepo-overview__title"><div><span>{repo.remote ? text.remoteRepository : text.localRepository}</span><h2>{repo.name}</h2><p>{repo.root_path}</p></div></div><div className="vrepo-health"><div><span>{text.health}</span><strong>{Object.values(statuses).some(statusNeedsAttention) ? text.needsAttention : Object.keys(statuses).length ? text.healthy : text.pendingStatus}</strong></div><div><span>{text.mappings}</span><strong>{repo.nodes.filter((node) => node.repository).length}</strong></div><div><span>{text.machineMappings}</span><strong>{machineMappings.length || '—'}</strong></div></div><div className="vrepo-machine-mappings" role="group" aria-label={text.machineMappings}><div className="vrepo-machine-mappings__head"><h3>{text.machineMappings}</h3><button type="button" className="secondary" title={tips.addMachineMapping} disabled={mutationLocked} onClick={openAddMachineMapping}>{text.addMachineMapping}</button></div>{machineMappings.length ? <div className="vrepo-machine-mappings__table">{machineMappings.map((mapping) => { const statusClass = mapping.last_status === 'ok' ? 'is-ok' : mapping.last_status === 'error' ? 'is-error' : 'is-pending'; const statusLabel = mapping.last_status === 'ok' ? text.mappingHealthy : mapping.last_status === 'error' ? `${text.mappingFailed}${mapping.last_error ? ` · ${mapping.last_error}` : ''}` : text.mappingUnverified; return <div className="vrepo-machine-mapping" key={mapping.id} data-vrepo-mapping-id={mapping.id}><span className={`vrepo-mapping-dot ${statusClass}`} role="img" aria-label={statusLabel} title={statusLabel} /><span className="vrepo-machine-mapping__kind">{mappingKindIcon(mapping.kind)}<em>{mapping.kind === 'remote_ssh' ? text.remoteSSHMachine : text.localMachine}</em></span><strong className="vrepo-machine-mapping__label">{mapping.label}{mapping.is_default ? <span className="vrepo-machine-mapping__default">{text.defaultMappingBadge}</span> : null}</strong><span className="vrepo-machine-mapping__path" title={machineMappingDisplayPath(mapping)}>{machineMappingDisplayPath(mapping)}</span><span className="vrepo-machine-mapping__actions"><button type="button" className="secondary" title={mappingStartsRemoteCoding(mapping) ? tips.startRemoteCoding : tips.startLocalCoding} disabled={mutationLocked || !!startingRepositoryID} aria-busy={startingRepositoryID === repo.id && startingCodingMappingID === mapping.id} onClick={() => void startCodingTask(repo, mapping.id)}>{startingRepositoryID === repo.id && startingCodingMappingID === mapping.id ? <span className="vrepo-button-spinner" aria-hidden="true" /> : null}{mappingStartsRemoteCoding(mapping) ? text.startRemoteCoding : text.startLocalCoding}</button><button type="button" className="secondary" title={tips.testMapping} disabled={mutationLocked} onClick={() => void testMachineMapping(mapping)}>{mapping.kind === 'remote_ssh' ? text.testMappingConnection : text.verifyMappingPath}</button>{!mapping.is_default ? <button type="button" className="secondary" title={tips.setDefaultMapping} disabled={mutationLocked} onClick={() => void setDefaultMachineMapping(mapping)}>{text.setDefaultMapping}</button> : null}<button type="button" className="secondary" title={tips.editMachineMapping} disabled={mutationLocked} onClick={() => openEditMachineMapping(mapping)}>{text.edit}</button><button type="button" className="danger" title={machineMappings.length <= 1 ? text.removeLastMapping : tips.removeMachineMapping} disabled={mutationLocked || machineMappings.length <= 1} onClick={() => void removeMachineMapping(mapping)}>{text.removeMapping}</button></span></div>; })}</div> : <p className="vrepo-machine-mappings__empty" role="status">{text.loading}</p>}</div><div className="vrepo-overview__next"><h3>{text.repositoryActions}</h3><p>{text.selectRepositoryHint}</p></div></section>}
+						</section> : (() => {
+							const allEnvRows = machineMappings.flatMap((mapping) => (mapping.env_vars || []).map((envVar) => ({ mapping, envVar })));
+							const effectiveFilter = envFilterMappingID !== 'all' && machineMappings.some((m) => m.id === envFilterMappingID) ? envFilterMappingID : 'all';
+							const filteredEnvRows = effectiveFilter === 'all' ? allEnvRows : allEnvRows.filter((row) => row.mapping.id === effectiveFilter);
+							const hasAttention = Object.values(statuses).some(statusNeedsAttention);
+							const hasChecked = Object.keys(statuses).length > 0;
+							const healthStateClass = hasAttention ? 'is-attention' : hasChecked ? 'is-healthy' : 'is-pending';
+							return <section className="vrepo-overview">
+								<div className="vrepo-overview__title">
+									<div>
+										<span className="vrepo-overview__badge">{repo.remote ? text.remoteRepository : text.localRepository}</span>
+										<h2>{repo.name}</h2>
+										<button type="button" className="vrepo-machine-mapping__path" title={`${repo.root_path} · ${tailText(lang, 'Click to copy path', '点击复制路径')}`} onClick={() => copyTextWithFeedback('repo-root', repo.root_path)}><span>{repo.root_path}</span>{copiedEnvKey === 'repo-root' ? <em>{text.envVarCopied}</em> : null}</button>
+									</div>
+								</div>
+								<div className="vrepo-health">
+									<div className={`vrepo-kpi ${healthStateClass}`}><span>{text.health}</span><strong>{hasAttention ? text.needsAttention : hasChecked ? text.healthy : text.pendingStatus}</strong></div>
+									<div className="vrepo-kpi"><span>{text.subRepoMappings}</span><strong>{repo.nodes.filter((node) => node.repository).length}</strong></div>
+									<div className="vrepo-kpi"><span>{text.machineMappings}</span><strong>{machineMappings.length || '—'}</strong></div>
+									<div className="vrepo-kpi is-clickable" role="button" tabIndex={0} onClick={() => document.querySelector('.vrepo-env-mappings')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); document.querySelector('.vrepo-env-mappings')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } }}><span>{text.envMappings}</span><strong>{allEnvRows.length}</strong></div>
+								</div>
+								<div className="vrepo-machine-mappings" role="group" aria-label={text.machineMappings}>
+									<div className="vrepo-machine-mappings__head">
+										<h3>{text.machineMappings}</h3>
+										<button type="button" className="secondary" title={tips.addMachineMapping} disabled={mutationLocked} onClick={openAddMachineMapping}>{text.addMachineMapping}</button>
+									</div>
+									{machineMappings.length ? <div className="vrepo-machine-mappings__table">{machineMappings.map((mapping) => {
+										const statusClass = mapping.last_status === 'ok' ? 'is-ok' : mapping.last_status === 'error' ? 'is-error' : 'is-pending';
+										const statusLabel = mapping.last_status === 'ok' ? text.mappingHealthy : mapping.last_status === 'error' ? `${text.mappingFailed}${mapping.last_error ? ` · ${mapping.last_error}` : ''}` : text.mappingUnverified;
+										const envCount = mapping.env_vars?.length || 0;
+										return <div className="vrepo-machine-mapping" key={mapping.id} data-vrepo-mapping-id={mapping.id}>
+											<div className="vrepo-machine-mapping__meta">
+												<span className={`vrepo-mapping-dot ${statusClass}`} role="img" aria-label={statusLabel} title={statusLabel} />
+												<span className="vrepo-machine-mapping__kind">{mappingKindIcon(mapping.kind)}<em>{mapping.kind === 'remote_ssh' ? text.remoteSSHMachine : text.localMachine}</em></span>
+												<strong className="vrepo-machine-mapping__label">{mapping.label}{mapping.is_default ? <span className="vrepo-machine-mapping__default">{text.defaultMappingBadge}</span> : null}{envCount > 0 ? <button type="button" className="vrepo-machine-mapping__env-badge" onClick={() => { setEnvFilterMappingID(mapping.id); document.querySelector('.vrepo-env-mappings')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); }}>{`${envCount} ENV`}</button> : null}</strong>
+												<button type="button" className="vrepo-machine-mapping__path" title={`${machineMappingDisplayPath(mapping)} · ${tailText(lang, 'Click to copy path', '点击复制路径')}`} onClick={() => copyTextWithFeedback(`path:${mapping.id}`, mapping.root_path || machineMappingDisplayPath(mapping))}><span>{machineMappingDisplayPath(mapping)}</span>{copiedEnvKey === `path:${mapping.id}` ? <em>{text.envVarCopied}</em> : null}</button>
+											</div>
+											<span className="vrepo-machine-mapping__actions">
+												<button type="button" className="secondary" title={mappingStartsRemoteCoding(mapping) ? tips.startRemoteCoding : tips.startLocalCoding} disabled={mutationLocked || !!startingRepositoryID} aria-busy={startingRepositoryID === repo.id && startingCodingMappingID === mapping.id} onClick={() => void startCodingTask(repo, mapping.id)}>{startingRepositoryID === repo.id && startingCodingMappingID === mapping.id ? <span className="vrepo-button-spinner" aria-hidden="true" /> : null}{mappingStartsRemoteCoding(mapping) ? text.startRemoteCoding : text.startLocalCoding}</button>
+												<button type="button" className="secondary" title={tips.testMapping} disabled={mutationLocked} onClick={() => void testMachineMapping(mapping)}>{mapping.kind === 'remote_ssh' ? text.testMappingConnection : text.verifyMappingPath}</button>
+												<button type="button" className="secondary" title={tips.addEnvMapping} disabled={mutationLocked} onClick={() => openAddEnvMapping(mapping.id)}>{text.envMappingMenu}</button>
+												{!mapping.is_default ? <button type="button" className="secondary" title={tips.setDefaultMapping} disabled={mutationLocked} onClick={() => void setDefaultMachineMapping(mapping)}>{text.setDefaultMapping}</button> : null}
+												<button type="button" className="secondary" title={tips.editMachineMapping} disabled={mutationLocked} onClick={() => openEditMachineMapping(mapping)}>{text.edit}</button>
+												<button type="button" className="danger" title={machineMappings.length <= 1 ? text.removeLastMapping : tips.removeMachineMapping} disabled={mutationLocked || machineMappings.length <= 1} onClick={() => void removeMachineMapping(mapping)}>{text.removeMapping}</button>
+											</span>
+										</div>;
+									})}</div> : <p className="vrepo-machine-mappings__empty" role="status">{text.loading}</p>}
+								</div>
+								<div className="vrepo-env-mappings" role="group" aria-label={text.envMappings}>
+									<div className="vrepo-machine-mappings__head">
+										<div className="vrepo-env-mappings__title"><h3>{text.envMappings}</h3><span className="vrepo-env-mappings__count">{allEnvRows.length}</span></div>
+										<button type="button" className="secondary" title={tips.addEnvMapping} disabled={mutationLocked || !machineMappings.length} onClick={() => openAddEnvMapping(effectiveFilter !== 'all' ? effectiveFilter : undefined)}>{text.addEnvMapping}</button>
+									</div>
+									{machineMappings.length > 1 && allEnvRows.length > 0 ? <div className="vrepo-env-filters">
+										<button type="button" className={`vrepo-env-filter${effectiveFilter === 'all' ? ' is-active' : ''}`} onClick={() => setEnvFilterMappingID('all')}>{text.envVarAllMachines}</button>
+										{machineMappings.map((m) => <button type="button" key={m.id} className={`vrepo-env-filter${effectiveFilter === m.id ? ' is-active' : ''}`} onClick={() => setEnvFilterMappingID(m.id)}>{m.label}</button>)}
+									</div> : null}
+									{filteredEnvRows.length ? <div className="vrepo-env-mappings__list">{filteredEnvRows.map(({ mapping, envVar }) => {
+										const rowKey = `${mapping.id}:${envVar.name}`;
+										return <div className="vrepo-env-row" key={rowKey} data-vrepo-env-key={rowKey}>
+											<div className="vrepo-env-row__main">
+												<div className="vrepo-env-row__top">
+													<button type="button" className="vrepo-env-row__var" title={text.copyEnvRef} onClick={() => copyEnvVarRef(rowKey, envVar.name, mapping.kind === 'local')}><code>{envVar.name}</code>{copiedEnvKey === rowKey ? <em>{text.envVarCopied}</em> : null}</button>
+													<span className="vrepo-env-row__machine">{mappingKindIcon(mapping.kind)}<span>{mapping.label}</span></span>
+												</div>
+												<div className="vrepo-env-row__value" title={envVar.path}><code>{envVar.path}</code></div>
+												{envVar.description ? <p className="vrepo-env-row__desc">{envVar.description}</p> : null}
+											</div>
+											<div className="vrepo-env-row__actions">
+												<button type="button" className="secondary" title={tips.editEnvMapping} disabled={mutationLocked} onClick={() => openEditEnvMapping(mapping.id, envVar)}>{text.edit}</button>
+												<button type="button" className="danger" title={tips.removeEnvMapping} disabled={mutationLocked} onClick={() => void deleteEnvMapping(mapping, envVar)}>{text.removeMapping}</button>
+											</div>
+										</div>;
+									})}</div> : <div className="vrepo-env-mappings__empty"><p>{text.envVarEmpty}</p><button type="button" className="secondary" disabled={mutationLocked || !machineMappings.length} onClick={() => openAddEnvMapping(effectiveFilter !== 'all' ? effectiveFilter : undefined)}>{text.addEnvMapping}</button></div>}
+								</div>
+							</section>;
+						})()}
             </main>
         </div> : <section className="vrepo-management-placeholder"><h2>{text.selectRepository}</h2><p>{text.selectRepositoryHint}</p></section>}
         </div> : null}
@@ -3305,8 +3754,8 @@ export function VirtualRepositoryWorkspace({ isZh, onBack, onOpenCodingTask }: {
                     <label>{text.parent}<select value={draft.parent_id || ''} onChange={(e) => setDraft({ ...draft, parent_id: e.target.value })}><option value="">{text.rootNode}</option>{repo.nodes.filter((n) => !n.repository).map((n) => <option key={n.id} value={n.id}>{n.name}</option>)}</select></label>
                     {mode === 'mapping' ? <>
 	                        <label>{tailText(lang, 'Repository description (optional)', '仓库说明（可选）')}<input value={draft.description || ''} onChange={(e) => setDraft({ ...draft, description: e.target.value })} /></label>
-                        <label>{text.type}<select value={draft.kind || 'git'} onChange={(e) => setDraft({ ...draft, kind: e.target.value, credential_id: '' })}><option value="git">Git</option><option value="svn">SVN</option><option value="local">{text.local}</option></select></label>
-							{draft.kind !== 'local' ? <><label>{text.remote}<input value={draft.remote_url || ''} onChange={(e) => setDraft({ ...draft, remote_url: e.target.value })} /></label><label>{text.refType}<select value={draft.ref_type || 'branch'} onChange={(e) => setDraft({ ...draft, ref_type: e.target.value })}><option value="branch">{text.branchRef}</option><option value="tag">{text.tagRef}</option></select></label><label>{text.refName}<input value={draft.ref_name || ''} placeholder={text.defaultRef} onChange={(e) => setDraft({ ...draft, ref_name: e.target.value })} /></label><label>{text.credentials}<div className="vrepo-inline"><select value={draft.credential_id || credentialBindings[draft.id] || ''} onFocus={() => { const kind = draft.kind === 'svn' ? 'svn' : 'git'; if (!credentials.some((item) => item.kind === kind)) void loadMappingCredentials(kind); }} onChange={(e) => setDraft({ ...draft, credential_id: e.target.value })}><option value="">{text.noCredential}</option>{credentials.filter((item) => item.kind === draft.kind).map((item) => <option key={item.id} value={item.id}>{item.name} · {item.username}</option>)}</select><button type="button" className="secondary vrepo-credential-add" title={tips.addCredential} onClick={() => void startCredentialManager(true)}>{text.addCredential}</button></div></label>{draft.kind === 'git' ? <div className="vrepo-git-create"><button type="button" className="secondary vrepo-git-create-toggle" aria-expanded={gitCreateOpen} disabled={busy} onClick={() => setGitCreateOpen((open) => !open)}>{gitCreateOpen ? text.hideCreateRepo : text.createRepoOnPlatform}</button>{gitCreateOpen ? <GitRepoCreatePanel lang={lang} service={gitCreateService} onServiceChange={(next) => setGitCreateService(next)} submitLabel={tailText(lang, 'Create repository', '创建仓库')} onCreated={(created) => void handleGitRepoCreated(created)} testIdPrefix="vrepo-git-create" /> : null}{gitCreateNote ? <p className="vrepo-git-create-note" role="status">{gitCreateNote}</p> : null}</div> : null}</> : null}
+                        <label>{text.type}<select value={draft.kind || 'git'} onChange={(e) => setDraft({ ...draft, kind: e.target.value, credential_id: '', credential_auto_matched: false })}><option value="git">Git</option><option value="svn">SVN</option><option value="local">{text.local}</option></select></label>
+							{draft.kind !== 'local' ? <><label>{text.remote}<input value={draft.remote_url || ''} onChange={(e) => { const nextURL = e.target.value; setDraft((prev: any) => { const hasManualCred = !prev.credential_auto_matched && Boolean(prev.credential_id || credentialBindings[prev.id]); if ((prev.kind || 'git') !== 'git' || hasManualCred) { return { ...prev, remote_url: nextURL }; } const autoCred = inferAccountCredentialForRemote(nextURL, accountCredentials); return { ...prev, remote_url: nextURL, credential_id: autoCred, credential_auto_matched: Boolean(autoCred) }; }); }} /></label><label>{text.refType}<select value={draft.ref_type || 'branch'} onChange={(e) => setDraft({ ...draft, ref_type: e.target.value })}><option value="branch">{text.branchRef}</option><option value="tag">{text.tagRef}</option></select></label><label>{text.refName}<input value={draft.ref_name || ''} placeholder={text.defaultRef} onChange={(e) => setDraft({ ...draft, ref_name: e.target.value })} /></label><label>{text.credentials}<div className="vrepo-inline"><select value={draft.credential_id ?? credentialBindings[draft.id] ?? ''} onFocus={() => { const kind = draft.kind === 'svn' ? 'svn' : 'git'; if (!credentials.some((item) => item.kind === kind)) void loadMappingCredentials(kind); }} onChange={(e) => setDraft({ ...draft, credential_id: e.target.value, credential_auto_matched: false })}><option value="">{text.noCredential}</option>{(draft.kind || 'git') === 'git' && accountCredentials.length > 0 ? <optgroup label={text.loggedInAccounts}>{accountCredentials.map((acc) => { const providerLabel = acc.provider === 'gitlab' ? 'GitLab' : 'GitHub'; const identity = acc.login ? `@${acc.login}` : acc.display_name || providerLabel; const hostSuffix = acc.provider === 'gitlab' && acc.host ? ` · ${acc.host}` : ''; const statusSuffix = acc.usable ? '' : ` (${text.accountNeedsScope})`; return <option key={acc.id} value={acc.id} disabled={!acc.usable}>{`${providerLabel} (${identity}${hostSuffix})${statusSuffix}`}</option>; })}</optgroup> : null}{(draft.kind || 'git') === 'git' && accountCredentials.length > 0 ? (credentials.some((item) => item.kind === 'git') ? <optgroup label={text.customCredentials}>{credentials.filter((item) => item.kind === 'git').map((item) => <option key={item.id} value={item.id}>{item.name} · {item.username}</option>)}</optgroup> : null) : credentials.filter((item) => item.kind === (draft.kind || 'git')).map((item) => <option key={item.id} value={item.id}>{item.name} · {item.username}</option>)}</select><button type="button" className="secondary vrepo-credential-add" title={tips.addCredential} onClick={() => void startCredentialManager(true)}>{text.addCredential}</button></div>{(draft.kind || 'git') === 'git' && String(draft.credential_id ?? credentialBindings[draft.id] ?? '').startsWith('account:') && String(draft.remote_url || '').trim() !== '' && !isHTTPSRemoteURL(draft.remote_url || '') ? <small>{tailText(lang, 'Logged-in GitHub/GitLab accounts authenticate over HTTPS. Switch the repository URL to https:// or clear the credential to use your SSH key.', '已登录 GitHub/GitLab 账号凭据仅支持 HTTPS 仓库地址；SSH 地址请改用 https:// 地址或选择「不使用凭据」以走本机 SSH 密钥。')}</small> : null}</label>{draft.kind === 'git' ? <div className="vrepo-git-create"><button type="button" className="secondary vrepo-git-create-toggle" aria-expanded={gitCreateOpen} disabled={busy} onClick={() => setGitCreateOpen((open) => !open)}>{gitCreateOpen ? text.hideCreateRepo : text.createRepoOnPlatform}</button>{gitCreateOpen ? <GitRepoCreatePanel lang={lang} service={gitCreateService} onServiceChange={(next) => setGitCreateService(next)} submitLabel={tailText(lang, 'Create repository', '创建仓库')} onCreated={(created) => void handleGitRepoCreated(created)} testIdPrefix="vrepo-git-create" /> : null}{gitCreateNote ? <p className="vrepo-git-create-note" role="status">{gitCreateNote}</p> : null}</div> : null}</> : null}
 						{draft.kind !== 'local' ? <label className="vrepo-check"><input type="checkbox" disabled={draft.enabled === false} checked={!!draft.checkout_after_save} onChange={(e) => setDraft({ ...draft, checkout_after_save: e.target.checked })} />{text.checkoutAfterSave}</label> : null}
 	                        {draft.kind === 'local' ? <p className="vrepo-local-directory-note">{text.localDirectoryCreated}</p> : <label className="vrepo-check"><input type="checkbox" checked={!!draft.create_directory} onChange={(e) => setDraft({ ...draft, create_directory: e.target.checked })} />{text.createDir}</label>}
                         <label className="vrepo-check"><input type="checkbox" checked={draft.enabled !== false} onChange={(e) => setDraft({ ...draft, enabled: e.target.checked })} />{text.enabled}</label>
@@ -3316,7 +3765,27 @@ export function VirtualRepositoryWorkspace({ isZh, onBack, onOpenCodingTask }: {
 
 		{mode === 'credentials' ? <VRepoDialog title={text.manageCredentials} titleId="vrepo-credentials-dialog-title" className="vrepo-dialog--credentials" closeLabel={text.close} closeDisabled={busy} onClose={closeCredentialManager} footer={<button type="button" className="secondary" title={text.close} disabled={busy} onClick={closeCredentialManager}>{text.close}</button>}>
 			{errorBanner}
-            <div className="vrepo-credential-layout"><div>{credentials.length ? credentials.map((credential) => <div className="vrepo-credential-row" key={credential.id}><div><strong>{credential.name}</strong><span>{credential.provider ? `${credential.provider.toUpperCase()} · ` : ''}{credential.kind.toUpperCase()} · {credential.username} · {credential.scope || text.anyHost}</span></div><div><button type="button" className="secondary" title={tips.editCredential} disabled={mutationLocked} onClick={() => setDraft(credential)}>{text.edit}</button><button type="button" className="danger" title={tips.removeCredential} disabled={mutationLocked} onClick={() => void deleteCredential(credential)}>{text.remove}</button></div></div>) : <p>{text.noCredentials}</p>}</div>
+            <div className="vrepo-credential-layout">
+                <div className="vrepo-credential-list-col">
+                    <section className="vrepo-account-creds">
+                        <div className="vrepo-account-creds__head"><h4>{text.accountCredentialsTitle}</h4></div>
+                        <p className="vrepo-account-creds__hint">{text.accountCredentialsHint}</p>
+                        {accountCredentials.length ? accountCredentials.map((acc) => {
+                            const providerLabel = acc.provider === 'gitlab' ? 'GitLab' : 'GitHub';
+                            return <div className="vrepo-account-cred-row" key={acc.id}>
+                                <div>
+                                    <strong>{providerLabel}{acc.login ? ` (@${acc.login})` : ''}</strong>
+                                    <span>{acc.host || acc.origin || ''}{acc.reason ? ` · ${acc.reason}` : ''}</span>
+                                </div>
+                                <span className={`vrepo-account-cred-badge${acc.usable ? ' is-ready' : ' is-warn'}`}>{acc.usable ? text.accountConnected : text.accountNeedsScope}</span>
+                            </div>;
+                        }) : <p className="vrepo-account-creds__empty">{text.noLoggedInAccounts}</p>}
+                    </section>
+                    <div className="vrepo-custom-creds">
+                        <h4>{text.customCredentials}</h4>
+                        {credentials.length ? credentials.map((credential) => <div className="vrepo-credential-row" key={credential.id}><div><strong>{credential.name}</strong><span>{credential.provider ? `${credential.provider.toUpperCase()} · ` : ''}{credential.kind.toUpperCase()} · {credential.username} · {credential.scope || text.anyHost}</span></div><div><button type="button" className="secondary" title={tips.editCredential} disabled={mutationLocked} onClick={() => setDraft(credential)}>{text.edit}</button><button type="button" className="danger" title={tips.removeCredential} disabled={mutationLocked} onClick={() => void deleteCredential(credential)}>{text.remove}</button></div></div>) : <p>{text.noCredentials}</p>}
+                    </div>
+                </div>
                 <div className="vrepo-editor"><h3>{draft.id ? text.edit : text.addCredential}</h3><label>{text.credentialName}<input value={draft.name || ''} onChange={(e) => setDraft({ ...draft, name: e.target.value })} /></label><label>{text.type}<select value={draft.kind || 'git'} disabled={!!draft.id} onChange={(e) => setDraft({ ...draft, kind: e.target.value, provider: '', origin: '' })}><option value="git">Git</option><option value="svn">SVN</option></select></label>{(draft.kind || 'git') === 'git' ? <label>{text.provider}<select value={draft.provider || ''} onChange={(e) => setDraft({ ...draft, provider: e.target.value, origin: e.target.value === 'gitlab' ? (draft.origin || '') : '' })}><option value="">{text.providerAny}</option><option value="github">GitHub</option><option value="gitlab">GitLab</option></select></label> : null}{(draft.provider || '') === 'gitlab' ? <label>{text.providerOrigin}<input value={draft.origin || ''} placeholder={text.providerOriginHint} onChange={(e) => setDraft({ ...draft, origin: e.target.value })} /></label> : null}<label>{text.username}<input value={draft.username || ''} placeholder={draft.provider ? text.providerUsernameHint : ''} onChange={(e) => setDraft({ ...draft, username: e.target.value })} /></label><label>{text.password}<input type="password" autoComplete="new-password" value={draft.secret || ''} placeholder={draft.id ? text.passwordHint : ''} onChange={(e) => setDraft({ ...draft, secret: e.target.value })} /></label><label>{text.scope}<input value={draft.scope || ''} onChange={(e) => setDraft({ ...draft, scope: e.target.value })} /></label><button type="button" title={tips.save} onClick={() => void saveCredential()} disabled={busy}>{text.save}</button></div>
             </div>
         </VRepoDialog> : null}

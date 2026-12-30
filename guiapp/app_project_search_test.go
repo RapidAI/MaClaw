@@ -1,6 +1,7 @@
 package guiapp
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/codingruntime"
 	"github.com/RapidAI/CodeClaw/corelib/memory"
 	workflow "github.com/RapidAI/CodeClaw/corelib/workflow/v2"
+	_ "modernc.org/sqlite"
 )
 
 func newProjectSearchTestApp(t *testing.T) *App {
@@ -334,24 +336,22 @@ func TestRecoverManagedTaskRecordsFromDiskRestoresMissingIndexRows(t *testing.T)
 	}
 
 	memoryDir := memory.DataDirStoreDir(app.getMaclawBaseDir())
-	prefsPath := filepath.Join(memoryDir, "task_prefs.json")
-	prefs, err := os.ReadFile(prefsPath)
-	if err != nil {
-		t.Fatalf("read task prefs: %v", err)
-	}
 	if app.memoryStore != nil {
 		app.memoryStore.Stop()
 	}
 	app.memoryStore = nil
-	if err := os.RemoveAll(memoryDir); err != nil {
-		t.Fatalf("remove memory dir: %v", err)
+	// Wipe active memories while preserving SQLite task_prefs to verify restart
+	// task recovery from disk + persisted preferences.
+	dbPath := filepath.Join(memoryDir, "memory.db")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open memory.db: %v", err)
 	}
-	if err := os.MkdirAll(memoryDir, 0o755); err != nil {
-		t.Fatalf("recreate memory dir: %v", err)
+	if _, err := db.Exec(`DELETE FROM memories; DELETE FROM memories_fts; DELETE FROM memories_fts_rowid;`); err != nil {
+		_ = db.Close()
+		t.Fatalf("clear memories table: %v", err)
 	}
-	if err := os.WriteFile(prefsPath, prefs, 0o644); err != nil {
-		t.Fatalf("restore task prefs: %v", err)
-	}
+	_ = db.Close()
 
 	app.ensureMemoryStore()
 	listed := app.ListTasks(50)

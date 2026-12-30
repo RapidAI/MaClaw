@@ -234,9 +234,8 @@ func registerAgentShare(
 		agentShareNotifier{svc: notifSvc},
 		agentShareBroadcaster{devices: deviceSvc},
 	)
-	registerHubBusAgentShareService(svc, identity)
-
 	h := &agentShareHTTPHandler{svc: svc, ident: identity, idSvc: identity}
+	registerHubBusAgentShareService(svc, identity, h.cancelShareStreams)
 
 	// Control-plane endpoints (authenticated via botMachine: machine or viewer token).
 	mux.HandleFunc("POST /api/v1/agent-share/requests", h.handleCreateRequest)
@@ -248,10 +247,6 @@ func registerAgentShare(
 	mux.HandleFunc("POST /api/v1/agent-share/grants/{id}/resume", h.handleResumeGrant)
 	mux.HandleFunc("DELETE /api/v1/agent-share/grants/{id}", h.handleDeleteGrant)
 	mux.HandleFunc("PUT /api/v1/agent-share/grants/{id}/models", h.handleSyncModels)
-
-	// Cross-Hub federation endpoints (authenticated by trusted origin + per-relation secret).
-	mux.HandleFunc("POST /api/v1/agent-share/federation/requests", h.handleFederationRequest)
-	mux.HandleFunc("POST /api/v1/agent-share/federation/events", h.handleFederationEvent)
 
 	// Data-plane OpenAI-compatible endpoints (authenticated via Bearer maclaw_as_xxx).
 	mux.HandleFunc("GET /api/v1/agent-share/v1/models", h.handleOpenAIModels)
@@ -272,8 +267,16 @@ func registerAgentShare(
 				userID = MachineUserIDFromContext(ctx)
 			}
 			tenantID := store.NormalizeTenantID(MachineTenantIDFromContext(ctx))
-			if _, err := svc.RespondRequest(ctx, tenantID, userID, req.MachineID, shareID, action); err != nil {
+			rel, err := svc.RespondRequest(ctx, tenantID, userID, req.MachineID, shareID, action)
+			if err != nil {
 				return notification.ActionOutcome{}, err
+			}
+			if action == "accept" || action == "reject" {
+				tok := ""
+				if action == "accept" {
+					tok = svc.DecryptRelationToken(rel)
+				}
+				h.relayEventToConsumerHub(ctx, rel, action, tok, rel.Models)
 			}
 			msg := "已处理"
 			switch action {

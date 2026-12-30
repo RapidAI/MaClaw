@@ -10527,6 +10527,28 @@ func TestCompactSubAgentModelSummary(t *testing.T) {
 	}
 }
 
+func TestCompactSubAgentUserSummaryPreservesLongReportWhilePromptChannelStaysCapped(t *testing.T) {
+	tailMarker := "### 3. 残余风险清单（按严重度，含后续动作）\n\n| R1 | 高 | 修复完毕 |"
+	report := strings.Repeat("审查条目正文内容。\n", 600) + "\n\n" + tailMarker
+	if len([]rune(report)) <= codingSubAgentModelSummaryMaxRunes {
+		t.Fatalf("test fixture must exceed prompt summary cap, got %d runes", len([]rune(report)))
+	}
+	userSummary := compactSubAgentUserSummary(report)
+	if strings.Contains(userSummary, codingSubAgentRecoveryMarker) {
+		t.Fatalf("user summary should not be truncated at 4000 runes, got tail %q", userSummary[len(userSummary)-80:])
+	}
+	if !strings.Contains(userSummary, tailMarker) {
+		t.Fatalf("user summary dropped tail section")
+	}
+	promptCarry := formatCodingCompletedStepResult(5, "复核交付", userSummary)
+	if strings.Contains(promptCarry, codingSubAgentRecoveryMarker) {
+		t.Fatalf("prompt carry must not contain recovery marker")
+	}
+	if len([]rune(promptCarry)) > codingSubAgentModelSummaryMaxRunes+64 {
+		t.Fatalf("prompt carry should stay bounded by model summary cap, got %d runes", len([]rune(promptCarry)))
+	}
+}
+
 func TestFallbackSubAgentTaskSummaryReflectsStatus(t *testing.T) {
 	task := &TaskItem{Index: 2, Title: "Fix parser"}
 	passed := fallbackSubAgentTaskSummary(TaskExecPassed, task, 3, 4)

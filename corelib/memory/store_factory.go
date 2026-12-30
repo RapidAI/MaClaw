@@ -2,6 +2,7 @@ package memory
 
 import (
 	"crypto/rand"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -238,8 +239,9 @@ func newSQLiteStore(dir string) (*Store, error) {
 		}
 	}
 
-	// Create the Store with pre-loaded entries (skip the normal load path).
-	store, err := newStoreFromEntries(dir, entries)
+	// Create the Store with pre-loaded entries (skip the normal load path),
+	// sharing sqliteBackend's single *sql.DB with ProjectIndex.
+	store, err := newStoreFromEntries(dir, entries, backend.DB())
 	if err != nil {
 		backend.Close()
 		return nil, err
@@ -263,9 +265,16 @@ func newJSONStore(dir string) (*Store, error) {
 // newStoreFromEntries creates a Store with pre-loaded entries, skipping
 // the normal file-based load. Used by the SQLite path where entries are
 // already loaded from the database.
-func newStoreFromEntries(dir string, entries []Entry) (*Store, error) {
+func newStoreFromEntries(dir string, entries []Entry, sharedDB ...*sql.DB) (*Store, error) {
 	// Use a dummy path (won't be used for persistence since backend handles it).
 	dummyPath := filepath.Join(dir, "memories.json")
+
+	var projIndex *ProjectIndex
+	if len(sharedDB) > 0 && sharedDB[0] != nil {
+		projIndex = NewProjectIndexWithDB(sharedDB[0], dir)
+	} else {
+		projIndex = NewProjectIndex(dir)
+	}
 
 	s := &Store{
 		entries:        entries,
@@ -277,7 +286,7 @@ func newStoreFromEntries(dir string, entries []Entry) (*Store, error) {
 		vecIndex:       newVectorIndex(),
 		graph:          newMemoryGraph(),
 		tmt:            NewTemporalTree(),
-		projIndex:      NewProjectIndex(dir),
+		projIndex:      projIndex,
 		semanticGraph:  NewSemanticGraph(),
 		entityIndex:    NewEntityIndex(),
 		themeManager:   NewThemeManager(),

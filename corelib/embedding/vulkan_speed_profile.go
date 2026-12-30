@@ -306,10 +306,14 @@ func (q *Qwen3Embedder) vkBucketProbeTexts(perSeg, count int) []string {
 // vkProbeLengthPointFn measures one single-sequence point near targetTokens and
 // returns (measuredRows, ratio, minCos, err). It is a test seam so profile
 // assembly logic can be tested without a GPU or tokenizer.
-var vkProbeLengthPointFn = func(q *Qwen3Embedder, g *qwen3VKGPU, targetTokens int) (int, float64, float64, float64, error) {
-	texts := q.vkBucketProbeTexts(targetTokens, 1) // one sequence
-	rows, r, gm, mc, _, err := q.measureVKRowPoint(g, texts)
-	return rows, r, gm, mc, err
+var vkProbeLengthPointFn func(q *Qwen3Embedder, g *qwen3VKGPU, targetTokens int) (int, float64, float64, float64, error)
+
+func init() {
+	vkProbeLengthPointFn = func(q *Qwen3Embedder, g *qwen3VKGPU, targetTokens int) (int, float64, float64, float64, error) {
+		texts := q.vkBucketProbeTexts(targetTokens, 1) // one sequence
+		rows, r, gm, mc, _, err := q.measureVKRowPoint(g, texts)
+		return rows, r, gm, mc, err
+	}
 }
 
 // buildVKSpeedProfile assembles the per-sequence length-bucket speed profile

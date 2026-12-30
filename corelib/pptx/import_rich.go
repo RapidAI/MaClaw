@@ -41,12 +41,12 @@ type richSlideState struct {
 	files           map[string][]byte
 	rels            []byte
 	nextRel         int
-	pkg             *importPackage
-	inheritedDarkBg bool
-	consumedTables  int
-	consumedCharts  int
-	consumedImages  int
-	orphanParts     []string
+	pkg            *importPackage
+	resolvedDarkBg bool
+	consumedTables int
+	consumedCharts int
+	consumedImages int
+	orphanParts    []string
 }
 
 // applyImportedRichContent fills the template's native tables, charts, and
@@ -54,15 +54,23 @@ type richSlideState struct {
 // has no slot for. Text was already replaced by fillSlideXML.
 func applyImportedRichContent(files map[string][]byte, rels, slideXML []byte, spec ImportedSlideSlot, values fillValues, pkg *importPackage) ([]byte, []byte, []string, error) {
 	var pkgFiles map[string][]byte
+	var slideW, slideH int64
 	if pkg != nil {
 		pkgFiles = pkg.files
+		slideW, slideH = pkg.width, pkg.height
 	}
+	root, _ := documentElement(slideXML)
+	darkBg := resolveSlideDarkBackgroundParsed(root, rels, pkgFiles, slideW, slideH, nil)
+	return applyImportedRichContentWithDark(files, rels, slideXML, spec, values, pkg, darkBg)
+}
+
+func applyImportedRichContentWithDark(files map[string][]byte, rels, slideXML []byte, spec ImportedSlideSlot, values fillValues, pkg *importPackage, resolvedDarkBg bool) ([]byte, []byte, []string, error) {
 	st := &richSlideState{
-		files:           files,
-		rels:            rels,
-		nextRel:         nextRelationshipID(rels),
-		pkg:             pkg,
-		inheritedDarkBg: layoutOrMasterBackgroundTone(rels, pkgFiles) == bgToneDark,
+		files:          files,
+		rels:           rels,
+		nextRel:        nextRelationshipID(rels),
+		pkg:            pkg,
+		resolvedDarkBg: resolvedDarkBg,
 	}
 	raw := slideXML
 	var err error
@@ -337,7 +345,7 @@ func (st *richSlideState) fillTables(raw []byte, spec ImportedSlideSlot, values 
 			continue
 		}
 		oldElements = append(oldElements, raw[op.tbl.start:op.tbl.end])
-		newTbl, err := rebuildImportedTableWithDark(raw, op.frame, op.tbl, *op.data, st.inheritedDarkBg)
+		newTbl, err := rebuildImportedTableWithResolvedDark(raw, op.frame, op.tbl, *op.data, st.resolvedDarkBg)
 		if err != nil {
 			return nil, err
 		}
@@ -356,6 +364,15 @@ func rebuildImportedTable(raw []byte, frame, tbl *xElem, data OutlineTable) ([]b
 }
 
 func rebuildImportedTableWithDark(raw []byte, frame, tbl *xElem, data OutlineTable, inheritedDarkBg bool) ([]byte, error) {
+	slideTone := bgToneUnknown
+	if root, err := documentElement(raw); err == nil && root != nil {
+		slideTone = slideBackgroundTone(root)
+	}
+	slideDark := slideTone == bgToneDark || (slideTone == bgToneUnknown && inheritedDarkBg)
+	return rebuildImportedTableWithResolvedDark(raw, frame, tbl, data, slideDark)
+}
+
+func rebuildImportedTableWithResolvedDark(raw []byte, frame, tbl *xElem, data OutlineTable, slideDark bool) ([]byte, error) {
 	matrix := tableMatrix(data)
 	if len(matrix) == 0 {
 		return nil, fmt.Errorf("pptx_table_rows_required")
@@ -440,11 +457,7 @@ func rebuildImportedTableWithDark(raw []byte, frame, tbl *xElem, data OutlineTab
 	if bodyCell == nil {
 		bodyCell = headerCell
 	}
-	slideTone := bgToneUnknown
-	if root, err := documentElement(raw); err == nil && root != nil {
-		slideTone = slideBackgroundTone(root)
-	}
-	slideDark := slideTone == bgToneDark || (slideTone == bgToneUnknown && inheritedDarkBg)
+
 	for r := 0; r < rows; r++ {
 		fmt.Fprintf(&b, "<%str h=\"%d\">", ap, heights[r])
 		for c := 0; c < cols; c++ {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -3803,16 +3804,35 @@ func (s *Store) Stop() {
 			<-rebuildDone
 		}
 
+		// Stop online extraction queue worker and close standalone ProjectIndex
+		// DB before closing the shared SQLite backend connection.
+		if oe := s.OnlineExtractor(); oe != nil {
+			oe.Stop()
+		}
+		if s.projIndex != nil {
+			_ = s.projIndex.Close()
+		}
+
 		if s.archive != nil {
 			s.archive.Stop()
 		}
 
 		// Close the storage backend (releases DB connections / file handles).
-		// Safe now: syncLoop has exited (stopCh closed + lock fence above).
+		// Safe now: syncLoop, rebuildDone, and onlineExtractor have exited.
 		if s.backend != nil {
 			_ = s.backend.Close()
 		}
 	})
+}
+
+func (s *Store) sqliteDB() *sql.DB {
+	if s == nil || s.backend == nil {
+		return nil
+	}
+	if provider, ok := s.backend.(sqliteDBProvider); ok {
+		return provider.DB()
+	}
+	return nil
 }
 
 // Archive returns the ArchiveStore for direct access.
@@ -4982,6 +5002,18 @@ func (s *Store) EmbedderDim() int {
 	return emb.Dim()
 }
 
+const backfillCPUFallbackPace = 50 * time.Millisecond
+
+func isEmbedderCPUFallback(emb embedding.Embedder) bool {
+	if emb == nil {
+		return false
+	}
+	if det, ok := emb.(embedding.CPUFallbackDetector); ok {
+		return det.IsCPUFallback()
+	}
+	return false
+}
+
 // backfillEmbeddings scans entries missing embeddings and computes them
 // in the background. It processes entries one at a time to avoid blocking
 // the store for extended periods.
@@ -5005,7 +5037,7 @@ func (s *Store) backfillEmbeddings(emb embedding.Embedder, gen uint64) {
 		return
 	}
 
-	for _, p := range todo {
+	for i, p := range todo {
 		select {
 		case <-s.stopCh:
 			return
@@ -5023,6 +5055,19 @@ func (s *Store) backfillEmbeddings(emb embedding.Embedder, gen uint64) {
 		// A full-entry write here would put this vector on newer text or restore a stale copy.
 		if err := s.applyEntryEmbeddingIfReady(p.id, computeContentHash(p.content), embVec); err != nil {
 			log.Printf("[memory_embed] persist embedding backfill: %v", err)
+		}
+
+		// When the embedder is running in CPU-SIMD fallback mode, yield briefly
+		// between background backfill items so interactive turns and online
+		// extraction are not starved for CPU cores.
+		if i+1 < len(todo) && isEmbedderCPUFallback(emb) {
+			timer := time.NewTimer(backfillCPUFallbackPace)
+			select {
+			case <-s.stopCh:
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
 		}
 	}
 }

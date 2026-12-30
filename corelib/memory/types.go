@@ -506,12 +506,15 @@ const (
 
 // OnlineExtractionResult holds the outcome of one online extraction cycle.
 type OnlineExtractionResult struct {
-	ExtractedFacts int `json:"extracted_facts"`
-	Added          int `json:"added"`
-	Updated        int `json:"updated"`
-	Deleted        int `json:"deleted"`
-	Noops          int `json:"noops"`
-	Errors         int `json:"errors"`
+	ExtractedFacts int    `json:"extracted_facts"`
+	ProcessedFacts int    `json:"processed_facts"`
+	Added          int    `json:"added"`
+	Updated        int    `json:"updated"`
+	Deleted        int    `json:"deleted"`
+	Noops          int    `json:"noops"`
+	Errors         int    `json:"errors"`
+	Aborted        bool   `json:"aborted,omitempty"`
+	AbortReason    string `json:"abort_reason,omitempty"`
 }
 
 // ExtractedFact represents a single fact extracted from conversation by the

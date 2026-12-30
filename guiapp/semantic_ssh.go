@@ -1635,7 +1635,7 @@ func trustedSSHUnobservedError(mgr *remote.SSHSessionManager, session *remote.SS
 		b.WriteString(tail)
 	}
 	if recoverTrustedSSHSession(mgr, session) {
-		b.WriteString("\n[system] 远端会话已自动重连。上一条命令可能已执行、部分执行或被中断；请先用只读命令核对远端状态，再决定是否重试，不要直接重发同一条命令。")
+		b.WriteString("\n[system] 远端会话已自动重连。上一条命令结果未定（可能已执行、部分执行或被中断）；本轮请勿再发新的 ssh 命令，也不要重试刚才那条命令，请先向用户汇报断线前已观察到的输出，待下一轮再以只读命令核对远端状态后继续。")
 	} else {
 		// The binding cannot be repaired; drop it so the next call plans a
 		// fresh connect instead of blocking again on the same dead session.

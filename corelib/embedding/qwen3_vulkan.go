@@ -132,7 +132,11 @@ func (q *Qwen3Embedder) initVulkan() bool {
 	if os.Getenv(EmbedMemGuardEnv) != "0" {
 		if need := qwen3VKWeightBytes(q) + 256<<20; need > 0 {
 			if avail, ok := availableMemoryFn(); ok && avail < need {
-				q.setGPUReason(fmt.Sprintf("low memory: need ~%d MB, available %d MB", need>>20, avail>>20))
+				reason := fmt.Sprintf("low memory: need ~%d MB, available %d MB", need>>20, avail>>20)
+				q.vkLowMemRejected.Store(true)
+				q.lastVKRetryUnix.Store(time.Now().Unix())
+				q.setGPUReason(reason)
+				log.Printf("qwen3: Vulkan backend skipped (%s); falling back to CPU-SIMD", reason)
 				return false
 			}
 		}
@@ -171,6 +175,7 @@ func (q *Qwen3Embedder) initVulkan() bool {
 			q.setGPUGate(gate)
 			q.vkSpeedProf.Store(v.profile)
 			q.vkGPU.Store(g)
+			q.vkLowMemRejected.Store(false)
 			log.Printf("qwen3: Vulkan backend active (%s, %d MB weights, cached %.2fx CPU gate)",
 				g.dev.Info.Name, g.WeightBytes>>20, gate.Ratio)
 			return true
@@ -263,12 +268,67 @@ func (q *Qwen3Embedder) initVulkan() bool {
 	})
 	q.vkSpeedProf.Store(prof)
 	q.vkGPU.Store(g)
+	q.vkLowMemRejected.Store(false)
 	if !hooked {
 		vkProbeCache[key] = vulkanVerdict{accepted: true, gate: q.GPUGateInfo(), profile: prof}
 	}
 	log.Printf("qwen3: Vulkan backend active (%s, %d MB weights, speed profile: %s; short cpu %.1fms vs vulkan %.1fms)",
 		g.dev.Info.Name, g.WeightBytes>>20, prof.describe(), ms(cpuDur), ms(gpuDur))
 	return true
+}
+
+const (
+	vkRecoveryCooldownSec     int64  = 300       // 5 minutes between low-memory recovery probes
+	vkRecoveryHysteresisBytes uint64 = 256 << 20 // +256 MB headroom above init threshold
+)
+
+// maybeTriggerVulkanRecovery checks whether a low-memory Vulkan refusal can be
+// safely re-probed after system memory recovers. Uses single-flight CAS,
+// inflight refcounting (preventing Close() mmap/arena UAF), accelMu
+// serialisation (preventing ApplyAccel races), and a post-init close check.
+func (q *Qwen3Embedder) maybeTriggerVulkanRecovery() {
+	if q == nil || !q.vkLowMemRejected.Load() {
+		return
+	}
+	if q.isClosed() || !q.accelOn.Load() || q.vkGPU.Load() != nil || q.gpu.Load() != nil || q.npu.Load() != nil {
+		return
+	}
+	now := time.Now().Unix()
+	if last := q.lastVKRetryUnix.Load(); last > 0 && now-last < vkRecoveryCooldownSec {
+		return
+	}
+	if os.Getenv(EmbedMemGuardEnv) != "0" {
+		need := qwen3VKWeightBytes(q) + 256<<20
+		if avail, ok := availableMemoryFn(); ok && avail < need+vkRecoveryHysteresisBytes {
+			q.lastVKRetryUnix.Store(now)
+			return
+		}
+	}
+	if !q.vkRecovering.CompareAndSwap(false, true) {
+		return
+	}
+	q.lastVKRetryUnix.Store(now)
+	go func() {
+		defer q.vkRecovering.Store(false)
+		if !q.inflight.acquire() {
+			return
+		}
+		defer q.inflight.release()
+		q.accelMu.Lock()
+		defer q.accelMu.Unlock()
+		if q.isClosed() || !q.accelOn.Load() || q.vkGPU.Load() != nil || q.gpu.Load() != nil || q.npu.Load() != nil {
+			return
+		}
+		if q.initVulkan() {
+			q.vkLowMemRejected.Store(false)
+			log.Printf("qwen3: Vulkan backend recovered after memory headroom returned")
+		}
+		if q.isClosed() || !q.accelOn.Load() {
+			if g := q.vkGPU.Swap(nil); g != nil {
+				g.shutdown()
+			}
+		}
+	}()
 }
 
 // qwen3VKBatchRows caps how many rows one Vulkan forward packs.

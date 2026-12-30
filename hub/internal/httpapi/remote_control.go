@@ -156,9 +156,6 @@ func registerRemoteControl(mux *http.ServeMux, db *sql.DB, identity *auth.Identi
 	// written by this Hub into the controlled task directory.
 	mux.HandleFunc("POST /api/remote-control/grants/{id}/attach", PostRemoteControlAttachmentHandler(svc, uploads, identity))
 	mux.HandleFunc("GET /api/remote-control/grants/{id}/stream", h.accountStream)
-	mux.HandleFunc("POST /api/remote-control/federation/invites", h.federationInvite)
-	mux.HandleFunc("POST /api/remote-control/federation/proof", h.federationProof)
-	mux.HandleFunc("POST /api/remote-control/federation/grants/{id}/decision", h.federationDecision)
 	mux.HandleFunc("POST /api/remote-control/federation/grants/{id}/op", h.federationOp)
 	mux.HandleFunc("POST /api/remote-control/federation/grants/{id}/stream", h.federationStream)
 
@@ -175,13 +172,25 @@ func registerRemoteControl(mux *http.ServeMux, db *sql.DB, identity *auth.Identi
 			tenantID := store.NormalizeTenantID(MachineTenantIDFromContext(ctx))
 			switch req.Action.ID {
 			case "accept":
-				if _, err := svc.Accept(ctx, tenantID, userID, req.MachineID, grantID); err != nil {
+				grant, err := svc.Accept(ctx, tenantID, userID, req.MachineID, grantID)
+				if err != nil {
 					return notification.ActionOutcome{}, err
+				}
+				if strings.TrimSpace(grant.ControllerHub) != "" {
+					if relayErr := h.relayTargetDecision(ctx, grant, "accept"); relayErr != nil {
+						log.Printf("[remote-control] notification accept relay failed grant=%s hub=%s: %v", grant.ID, grant.ControllerHub, relayErr)
+					}
 				}
 				return notification.ActionOutcome{Status: "completed", ResultMessage: "已接受"}, nil
 			case "decline", "reject":
+				federated, federatedErr := svc.FederatedGrantForTarget(ctx, userID, grantID)
 				if err := svc.Reject(ctx, tenantID, userID, grantID); err != nil {
 					return notification.ActionOutcome{}, err
+				}
+				if federatedErr == nil && strings.TrimSpace(federated.ControllerHub) != "" {
+					if relayErr := h.relayTargetDecision(ctx, federated, "decline"); relayErr != nil {
+						log.Printf("[remote-control] notification decline relay failed grant=%s hub=%s: %v", federated.ID, federated.ControllerHub, relayErr)
+					}
 				}
 				return notification.ActionOutcome{Status: "completed", ResultMessage: "已拒绝"}, nil
 			case "ignore":
@@ -206,8 +215,19 @@ func registerRemoteControl(mux *http.ServeMux, db *sql.DB, identity *auth.Identi
 			if req.Action.ID != "end" && req.Action.ID != "revoke" {
 				return notification.ActionOutcome{}, fmt.Errorf("unsupported remote control notice action %q", req.Action.ID)
 			}
+			target, targetErr := svc.FederatedGrantForTarget(ctx, userID, grantID)
+			controller, controllerErr := svc.ControllerGrant(ctx, tenantID, userID, req.MachineID, grantID)
 			if err := svc.Revoke(ctx, tenantID, userID, req.MachineID, grantID); err != nil {
 				return notification.ActionOutcome{}, err
+			}
+			if targetErr == nil && strings.TrimSpace(target.ControllerHub) != "" {
+				if relayErr := h.relayTargetDecision(ctx, target, "revoke"); relayErr != nil {
+					log.Printf("[remote-control] notification target revoke relay failed grant=%s hub=%s: %v", target.ID, target.ControllerHub, relayErr)
+				}
+			} else if controllerErr == nil && strings.TrimSpace(controller.TargetHub) != "" {
+				if relayErr := h.relayControllerRevoke(ctx, controller); relayErr != nil {
+					log.Printf("[remote-control] notification controller revoke relay failed grant=%s hub=%s: %v", controller.ID, controller.TargetHub, relayErr)
+				}
 			}
 			return notification.ActionOutcome{Status: "completed", ResultMessage: "已结束远控"}, nil
 		})

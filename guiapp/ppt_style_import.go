@@ -632,6 +632,7 @@ func (a *App) commitImportedStyle(tmp, sourceName string, digest pptx.ImportDige
 		return pptx.CustomStyle{}, fmt.Errorf("导入模板已经有 %d 份，先删掉一份再导入", pptStyleImportCap)
 	}
 	style := importedPlaceholderStyle(importStyleID(label, file.Styles), label, summary, keywords)
+	style.CoverDark = pptx.DetectImportedCoverDark(tmp, slots)
 	if err := pptx.ValidateCustomStyle(style); err != nil {
 		return pptx.CustomStyle{}, fmt.Errorf("这套模板的名称不完整")
 	}

@@ -1,5 +1,10 @@
 package memory
 
+import (
+	"context"
+	"database/sql"
+)
+
 // StorageBackend abstracts the persistence layer for memory entries.
 // The Store uses this interface for all disk I/O, allowing different
 // implementations (JSON files for GUI/TUI, SQLite for maclawsrv multi-instance).
@@ -60,4 +65,18 @@ type BatchStorageBackend interface {
 // persist entry updates and soft deletes in one transaction.
 type BatchMutationStorageBackend interface {
 	UpdateEntriesAndDeleteIDs(entries []*Entry, deleteIDs []string) error
+}
+
+// sqliteDBProvider is an optional package-internal extension allowing co-located
+// SQLite subsystems (online extraction queue, task_prefs) to share the single
+// *sql.DB connection owned by sqliteBackend without SQLITE_BUSY contention.
+type sqliteDBProvider interface {
+	DB() *sql.DB
+}
+
+// sqliteMaintenanceBackend is an optional package-internal extension for WAL
+// checkpointing and idle space reclamation without altering StorageBackend.
+type sqliteMaintenanceBackend interface {
+	Checkpoint(truncate bool) error
+	MaintainSpace(ctx context.Context) error
 }

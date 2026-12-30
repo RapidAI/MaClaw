@@ -4176,7 +4176,11 @@ func (cm *ConversationMemory) BindSeparateSessionFile(userID, path string) error
 		if err := cm.bindSQLiteDetachedSession(userID, path); err != nil {
 			return err
 		}
-		log.Printf("[conversation_memory] detached session user=%q path=%q storage=sqlite", userID, path)
+		dbPath := cm.storePath
+		if ext := filepath.Ext(dbPath); strings.EqualFold(ext, ".json") {
+			dbPath = strings.TrimSuffix(dbPath, ext) + ".db"
+		}
+		log.Printf("[conversation_memory] detached session user=%q db=%q session_key=%q storage=sqlite", userID, dbPath, path)
 		return nil
 	}
 	already, err := cm.bindDetachedSession(userID, path)

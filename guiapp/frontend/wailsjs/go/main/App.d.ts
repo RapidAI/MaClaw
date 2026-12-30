@@ -621,6 +621,8 @@ export function DeleteTemplate(arg1:string):Promise<void>;
 
 export function DeleteVirtualRepository(arg1:string):Promise<void>;
 
+export function DeleteVirtualRepositoryEnvVar(arg1:string,arg2:string,arg3:string):Promise<string>;
+
 export function DeliverIMFromTaskDelivery(arg1:context.Context,arg2:scheduler.TaskDelivery,arg3:string):Promise<void>;
 
 export function DeliverIMText(arg1:context.Context,arg2:string,arg3:Array<scheduler.DeliveryTarget>,arg4:string):Promise<void>;
@@ -2194,6 +2196,8 @@ export function ListVirtualEmployees():Promise<Array<main.VirtualEmployeeEntry>>
 
 export function ListVirtualRepositories():Promise<string>;
 
+export function ListVirtualRepositoryAccountCredentials():Promise<string>;
+
 export function ListVirtualRepositoryMappings(arg1:string):Promise<string>;
 
 export function LoadAIAssistantUIArchive():Promise<Array<Record<string, any>>>;
@@ -2710,6 +2714,8 @@ export function SaveRepositoryCredential(arg1:string):Promise<string>;
 export function SaveVEApprovalConfig(arg1:main.VEApprovalConfig):Promise<void>;
 
 export function SaveVirtualRepository(arg1:string):Promise<string>;
+
+export function SaveVirtualRepositoryEnvVar(arg1:string):Promise<string>;
 
 export function SaveWebSearchProviders(arg1:Array<corelib.WebSearchProvider>,arg2:string):Promise<void>;
 

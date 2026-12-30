@@ -56,6 +56,57 @@ func TestSubAgentCompactor_MicroCompactDoesNotBumpCompactionCountOrStall(t *test
 	}
 }
 
+func TestSubAgentCompactor_MicroCompactSkipsTrivialSavingsAndAppliesCooldown(t *testing.T) {
+	c := NewSubAgentCompactor(320_000, nil, nil, nil, nil)
+	conv := []interface{}{
+		map[string]interface{}{"role": "system", "content": "coding sys"},
+		map[string]interface{}{"role": "user", "content": strings.Repeat("task spec context ", 25000)},
+	}
+	// Add 1 old foldable tool output (~400 tokens, < 1% of the ~75k baseline)
+	// plus 6 recent groups that stay protected by KeepRecentGroups.
+	for i := 0; i < 7; i++ {
+		id := fmt.Sprintf("call-trivial-%d", i)
+		payload := strings.Repeat("x", 1400)
+		conv = append(conv,
+			map[string]interface{}{
+				"role":    "assistant",
+				"content": "inspecting",
+				"tool_calls": []interface{}{
+					map[string]interface{}{
+						"id":   id,
+						"type": "function",
+						"function": map[string]interface{}{
+							"name":      "read_file",
+							"arguments": fmt.Sprintf(`{"path":"pkg/f_%d.go"}`, i),
+						},
+					},
+				},
+			},
+			map[string]interface{}{
+				"role":         "tool",
+				"tool_call_id": id,
+				"content":      payload,
+			},
+		)
+	}
+
+	beforeEst := estimateConversationTokensForSubAgent(conv)
+	c.lastPromptTokens = beforeEst + 25_000
+	out, didPrune := c.MicroCompact(conv)
+	if didPrune {
+		t.Fatalf("expected MicroCompact to skip trivial (<8%% and <4000 tokens) savings to preserve KV cache")
+	}
+	if len(out) != len(conv) {
+		t.Fatalf("expected conversation to remain untouched when skipped")
+	}
+	if c.microHighWater <= c.lastPromptTokens {
+		t.Fatalf("expected cooldown high-water mark to be armed above lastPromptTokens (%d), got %d", c.lastPromptTokens, c.microHighWater)
+	}
+	if _, didPruneAgain := c.MicroCompact(conv); didPruneAgain {
+		t.Fatalf("expected second MicroCompact within cooldown to stay skipped")
+	}
+}
+
 func TestSubAgentCompactor_MutationTaskKeepsNotesFailedEditsAndSemanticSummary(t *testing.T) {
 	c := NewSubAgentCompactor(10_000, nil, nil, nil, nil)
 	c.expectsMutationFn = func() bool { return true }

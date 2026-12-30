@@ -424,24 +424,7 @@ func companionRelayGroupInvite(ctx context.Context, group companionDocGroup, con
 	}
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
-	dualRunDocGroupEvent(ctx, "invite", group.ID, group.Name, group.OwnerID, group.OwnerLabel, homeURL, contact)
-	if !legacyFederationEnabled() {
-		return
-	}
-	status, raw, err := companionPostJSON(ctx, homeURL+"/api/mobile/documents/groups/remote-invites", map[string]string{
-		"group_id":   group.ID,
-		"name":       group.Name,
-		"owner":      group.OwnerLabel,
-		"contact":    contact,
-		"origin_hub": origin,
-		"secret":     secret,
-	})
-	if err != nil || status < 200 || status >= 300 {
-		log.Printf("[companion-group] relay invite %s to %s: status %d err %v", group.ID, homeURL, status, err)
-		if len(raw) > 0 && len(raw) < 300 {
-			log.Printf("[companion-group] relay invite body: %s", raw)
-		}
-	}
+	dualRunDocGroupEvent(ctx, "invite", group.ID, group.Name, group.OwnerID, group.OwnerLabel, homeURL, contact, origin, secret)
 }
 
 func companionRelayGroupRevoke(ctx context.Context, homeURL, groupID, contact, secret string) {
@@ -452,19 +435,7 @@ func companionRelayGroupRevoke(ctx context.Context, homeURL, groupID, contact, s
 	}
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
-	dualRunDocGroupEvent(ctx, "revoke", groupID, "", "", "", homeURL, contact)
-	if !legacyFederationEnabled() {
-		return
-	}
-	status, _, err := companionPostJSON(ctx, homeURL+"/api/mobile/documents/groups/remote-invites/revoke", map[string]string{
-		"group_id":   groupID,
-		"contact":    contact,
-		"origin_hub": origin,
-		"secret":     secret,
-	})
-	if err != nil || status < 200 || status >= 300 {
-		log.Printf("[companion-group] revoke relay %s at %s: status %d err %v", groupID, homeURL, status, err)
-	}
+	dualRunDocGroupEvent(ctx, "revoke", groupID, "", "", "", homeURL, contact, origin, "")
 }
 
 func companionRelayMembers(ctx context.Context, members []companionDocGroupMember, groupID string) {

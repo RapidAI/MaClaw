@@ -474,7 +474,7 @@ func decidePromptPrefix(pin *PromptPrefixPin, meta PromptPrefixMeta, in PromptPr
 		fillPrefixHashes(&decision)
 		log.Printf("prompt_prefix_refresh reason=desktop_mode conversation_id=%s bot_id=%s mode=%s prefix=%s",
 			pin.ConversationID, pin.BotID, mode, decision.PrefixHash)
-		logPromptSegment(decision)
+		logPromptSegment(in, pin, decision)
 		return decision
 	}
 	if mode := strings.TrimSpace(meta.DesktopMode); mode != "" && pin.DesktopMode == "" {
@@ -494,7 +494,7 @@ func decidePromptPrefix(pin *PromptPrefixPin, meta PromptPrefixMeta, in PromptPr
 		}
 		log.Printf("prompt_prefix_refresh reason=%s conversation_id=%s bot_id=%s old_prefix=%s prefix=%s",
 			reason, pin.ConversationID, pin.BotID, oldPrefix, decision.PrefixHash)
-		logPromptSegment(decision)
+		logPromptSegment(in, pin, decision)
 		return decision
 	}
 
@@ -503,7 +503,7 @@ func decidePromptPrefix(pin *PromptPrefixPin, meta PromptPrefixMeta, in PromptPr
 		decision.Fresh = true
 		decision.Send = pinnedSegments(pin)
 		fillPrefixHashes(&decision)
-		logPromptSegment(decision)
+		logPromptSegment(in, pin, decision)
 		return decision
 	}
 
@@ -530,7 +530,7 @@ func decidePromptPrefix(pin *PromptPrefixPin, meta PromptPrefixMeta, in PromptPr
 		pin.ToolSchemaVersion = PromptSegmentHash(pin.Tools)
 	}
 	fillPrefixHashes(&decision)
-	logPromptSegment(decision)
+	logPromptSegment(in, pin, decision)
 	return decision
 }
 
@@ -665,9 +665,38 @@ func fillPrefixHashes(d *PromptPrefixDecision) {
 	d.PrefixHash = PromptPrefixHash(d.Send.Tools, d.Send.System, d.Send.MemorySnapshot, d.Send.FirstMessage)
 }
 
-func logPromptSegment(d PromptPrefixDecision) {
-	log.Printf("prompt_segment tools=%s system=%s memory_snapshot=%s first_message=%s prefix=%s",
-		d.ToolsHash, d.SystemHash, d.MemoryHash, d.FirstHash, d.PrefixHash)
+func formatPromptSegmentLogValue(provided, pinned bool, content, hash string) string {
+	if !provided && !pinned {
+		return "-"
+	}
+	if content == "" {
+		return "empty"
+	}
+	return hash
+}
+
+func logPromptSegment(in PromptPrefixInput, pin *PromptPrefixPin, d PromptPrefixDecision) {
+	var convID, botID string
+	var toolsPinned, sysPinned, memPinned, firstPinned bool
+	if pin != nil {
+		convID = pin.ConversationID
+		botID = pin.BotID
+		toolsPinned = pin.ToolsPinned
+		sysPinned = pin.SystemPinned
+		memPinned = pin.MemoryPinned
+		firstPinned = pin.FirstPinned
+	}
+	// Suppress repetitive all-empty agents: probe logs when nothing changed.
+	if !d.Fresh && !d.Refreshed && len(d.Bugs) == 0 && strings.HasPrefix(convID, "agents:") &&
+		d.Send.Tools == "" && d.Send.System == "" && d.Send.MemorySnapshot == "" && d.Send.FirstMessage == "" {
+		return
+	}
+	toolsVal := formatPromptSegmentLogValue(in.ProvideTools, toolsPinned, d.Send.Tools, d.ToolsHash)
+	sysVal := formatPromptSegmentLogValue(in.ProvideSystem, sysPinned, d.Send.System, d.SystemHash)
+	memVal := formatPromptSegmentLogValue(in.ProvideMemory, memPinned, d.Send.MemorySnapshot, d.MemoryHash)
+	firstVal := formatPromptSegmentLogValue(in.ProvideFirst, firstPinned, d.Send.FirstMessage, d.FirstHash)
+	log.Printf("prompt_segment conversation_id=%s bot_id=%s tools=%s system=%s memory_snapshot=%s first_message=%s prefix=%s",
+		convID, botID, toolsVal, sysVal, memVal, firstVal, d.PrefixHash)
 }
 
 func notePromptPrefixUnexpected(segment, provider, model string) {

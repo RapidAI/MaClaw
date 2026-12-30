@@ -38,10 +38,12 @@ func withStickyCodingUserLock(userID string, fn func()) {
 // via rearmSticky* and is also persisted under the task workspace (or
 // ~/.maclaw/data/coding_workbench) so reopen after restart can continue.
 type stickyCodingWorkbenchMemory struct {
-	Kind         string `json:"kind"` // "local" | "remote"
-	ProjectPath  string `json:"project_path,omitempty"`
-	LastUserText string `json:"last_user_text,omitempty"`
-	LastSummary  string `json:"last_summary,omitempty"`
+	Kind           string `json:"kind"` // "local" | "remote"
+	ProjectPath    string `json:"project_path,omitempty"`
+	VRepoID        string `json:"vrepo_id,omitempty"`
+	VRepoMappingID string `json:"vrepo_mapping_id,omitempty"`
+	LastUserText   string `json:"last_user_text,omitempty"`
+	LastSummary    string `json:"last_summary,omitempty"`
 	// SessionPlan is the durable overall goal for multi-turn coding (usually
 	// the first non-empty user request). Kept separate from LastUserText so
 	// follow-ups do not overwrite the original objective.
@@ -823,7 +825,7 @@ func (h *IMMessageHandler) writeStickyLocalCodingTurn(userID, projectPath, userT
 			if rememberUser {
 				summary := stickyCodingCarrySummary(result.Summary, result.Error)
 				if summary != "" {
-					mem.LastSummary = summary
+					mem.LastSummary = compactSubAgentModelSummary(summary)
 				}
 			}
 			mem.FilesModified = uniqueSortedSubAgentStrings(append(mem.FilesModified, result.FilesModified...))
@@ -872,7 +874,7 @@ func (h *IMMessageHandler) writeStickyRemoteCodingTurn(userID, userText string, 
 					summary = fmt.Sprintf("status=%s iterations=%d", result.Status, result.Iterations)
 				}
 				if summary != "" {
-					mem.LastSummary = summary
+					mem.LastSummary = compactSubAgentModelSummary(summary)
 				}
 			}
 			if len(result.FilesModified) > 0 {
@@ -1356,13 +1358,17 @@ func (h *IMMessageHandler) bindStickyRemoteCodingContext(userID string, remoteCt
 	}
 	h.updateStickyCodingWorkbenchMemory(userID, func(mem *stickyCodingWorkbenchMemory) {
 		// Skip mutation when coordinates are already sticky (caller still writes once).
+		vrepoID := strings.TrimSpace(remoteCtx.VRepoID)
+		vrepoMappingID := strings.TrimSpace(remoteCtx.VRepoMappingID)
 		if mem.Kind == "remote" &&
 			mem.RemoteSessionID == sessionID &&
 			mem.RemoteWorkDir == workDir &&
 			mem.RemoteProjectDir == projectDir &&
 			(host == "" || mem.RemoteHost == host) &&
 			(user == "" || mem.RemoteUser == user) &&
-			(port == 0 || mem.RemotePort == port) {
+			(port == 0 || mem.RemotePort == port) &&
+			(vrepoID == "" || mem.VRepoID == vrepoID) &&
+			(vrepoMappingID == "" || mem.VRepoMappingID == vrepoMappingID) {
 			return
 		}
 		mem.Kind = "remote"
@@ -1378,7 +1384,103 @@ func (h *IMMessageHandler) bindStickyRemoteCodingContext(userID string, remoteCt
 		if port > 0 {
 			mem.RemotePort = port
 		}
+		if vrepoID != "" {
+			mem.VRepoID = vrepoID
+		}
+		if vrepoMappingID != "" {
+			mem.VRepoMappingID = vrepoMappingID
+		}
 	})
+}
+
+// bindStickyVirtualRepositoryMapping records which virtual repository and
+// machine mapping launched this coding session so variable mappings are
+// dynamically resolved across turns and restarts.
+func (h *IMMessageHandler) bindStickyVirtualRepositoryMapping(userID, vrepoID, mappingID string) {
+	if h == nil {
+		return
+	}
+	userID = strings.TrimSpace(userID)
+	vrepoID = strings.TrimSpace(vrepoID)
+	mappingID = strings.TrimSpace(mappingID)
+	if userID == "" || vrepoID == "" {
+		return
+	}
+	h.updateStickyCodingWorkbenchMemory(userID, func(mem *stickyCodingWorkbenchMemory) {
+		mem.VRepoID = vrepoID
+		mem.VRepoMappingID = mappingID
+	})
+}
+
+func (h *IMMessageHandler) resolveStickyVirtualRepositoryEnvVars(userID, vrepoID, mappingID string) []VirtualRepositoryEnvVar {
+	if h == nil || h.app == nil {
+		return nil
+	}
+	vrepoID = strings.TrimSpace(vrepoID)
+	mappingID = strings.TrimSpace(mappingID)
+	if vrepoID == "" && strings.TrimSpace(userID) != "" {
+		mem := h.getStickyCodingWorkbenchMemory(userID)
+		vrepoID = strings.TrimSpace(mem.VRepoID)
+		if mappingID == "" {
+			mappingID = strings.TrimSpace(mem.VRepoMappingID)
+		}
+	}
+	// Fallback to the durable task record tags when sticky memory was cleared
+	// or a task was reopened directly from the task list after restart.
+	if vrepoID == "" && strings.TrimSpace(userID) != "" && h.app.memoryStore != nil {
+		if projectPath := normalizeProjectSessionPath(projectPathFromSessionOwnerID(userID)); projectPath != "" {
+			if pi := h.app.memoryStore.ProjectIndex(); pi != nil {
+				if rec := pi.Get(projectPath); rec != nil {
+					tagRepoID, tagMappingID := parseVirtualRepositoryTaskMetaTags(rec.Tags)
+					if tagRepoID != "" {
+						vrepoID = tagRepoID
+						if mappingID == "" {
+							mappingID = tagMappingID
+						}
+					}
+				}
+			}
+		}
+	}
+	if vrepoID == "" {
+		return nil
+	}
+	return h.app.resolveVirtualRepositoryTaskEnvVars(vrepoID, mappingID)
+}
+
+// resolveRemoteSessionVirtualRepositoryEnvVars looks up the virtual repository
+// variable mappings bound to an active remote SSH session so standalone remote
+// verification gates (such as step verify and /bg verify) inherit the same env.
+func (h *IMMessageHandler) resolveRemoteSessionVirtualRepositoryEnvVars(sessionID string) map[string]string {
+	if h == nil || h.app == nil {
+		return nil
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return nil
+	}
+	var resolved []VirtualRepositoryEnvVar
+	h.stickyCodingWorkbenchMemory.Range(func(key, value any) bool {
+		mem, ok := value.(stickyCodingWorkbenchMemory)
+		if !ok || !strings.EqualFold(mem.Kind, "remote") || strings.TrimSpace(mem.RemoteSessionID) != sessionID {
+			return true
+		}
+		userID, _ := key.(string)
+		resolved = h.resolveStickyVirtualRepositoryEnvVars(userID, mem.VRepoID, mem.VRepoMappingID)
+		return false
+	})
+	if len(resolved) == 0 {
+		h.pendingTemplateRemoteCoding.Range(func(key, value any) bool {
+			rc, ok := value.(remoteCodingTemplateContext)
+			if !ok || strings.TrimSpace(rc.SessionID) != sessionID {
+				return true
+			}
+			userID, _ := key.(string)
+			resolved = h.resolveStickyVirtualRepositoryEnvVars(userID, rc.VRepoID, rc.VRepoMappingID)
+			return false
+		})
+	}
+	return virtualRepositoryEnvVarsToMap(resolved)
 }
 
 // codingWorkbenchPermissionMode returns the effective pure-coding permission tier.

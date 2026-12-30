@@ -41,20 +41,51 @@ type OnlineExtractor struct {
 
 	mu           sync.Mutex
 	cooldown     time.Duration
+	phaseTimeout time.Duration
 	lastExtract  time.Time
 	lastSuccess  time.Time // set only when at least one fact was applied (ADD/UPDATE/DELETE)
 	lastActivity time.Time // set whenever extraction runs (even if all NOOP)
 	queue        *onlineExtractionQueue
 }
 
+const (
+	defaultOnlineExtractionPhaseTimeout = 60 * time.Second
+	defaultOnlineExtractionBatchTimeout = 180 * time.Second
+)
+
 // NewOnlineExtractor creates an OnlineExtractor with a 3-minute cooldown.
 // The cooldown prevents excessive LLM calls during rapid-fire conversations.
 func NewOnlineExtractor(store *Store, llm LLMChatCaller) *OnlineExtractor {
 	return &OnlineExtractor{
-		store:    store,
-		llm:      llm,
-		cooldown: 3 * time.Minute,
+		store:        store,
+		llm:          llm,
+		cooldown:     3 * time.Minute,
+		phaseTimeout: defaultOnlineExtractionPhaseTimeout,
 	}
+}
+
+func (oe *OnlineExtractor) phaseTimeoutDuration() time.Duration {
+	oe.mu.Lock()
+	d := oe.phaseTimeout
+	oe.mu.Unlock()
+	if d <= 0 {
+		return defaultOnlineExtractionPhaseTimeout
+	}
+	return d
+}
+
+func classifyExtractAbortReason(batchCtx context.Context, phaseErr, err error) string {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(batchCtx.Err(), context.DeadlineExceeded) || errors.Is(phaseErr, context.DeadlineExceeded) {
+		return "deadline_exceeded"
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(batchCtx.Err(), context.Canceled) || errors.Is(phaseErr, context.Canceled) {
+		return "preempted"
+	}
+	return "error"
+}
+
+func isContextCancellationError(ctx context.Context, err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || (ctx != nil && ctx.Err() != nil)
 }
 
 // SetCooldown overrides the default cooldown for testing.
@@ -177,15 +208,28 @@ func (oe *OnlineExtractor) extractAndIntegrate(
 	}
 
 	// Phase 1: Extract facts with temporal and entity annotations.
-	facts, err := oe.extractFacts(ctx, llmCaller, filtered, conversationSummary, referenceTime)
+	phaseTimeout := oe.phaseTimeoutDuration()
+	phase1Ctx, phase1Cancel := context.WithTimeout(ctx, phaseTimeout)
+	facts, err := oe.extractFacts(phase1Ctx, llmCaller, filtered, conversationSummary, referenceTime)
+	phase1Err := phase1Ctx.Err()
+	phase1Cancel()
 	if err != nil {
-		log.Printf("[online_extractor] extraction failed: %v", err)
 		result.Errors++
+		result.Aborted = true
+		result.AbortReason = classifyExtractAbortReason(ctx, phase1Err, err)
+		log.Printf("[online_extractor] extraction failed: reason=%s err=%v", result.AbortReason, err)
 		return result
 	}
-	result.ExtractedFacts = len(facts)
 
-	if len(facts) == 0 {
+	validFacts := make([]ExtractedFact, 0, len(facts))
+	for _, fact := range facts {
+		if strings.TrimSpace(fact.Content) != "" {
+			validFacts = append(validFacts, fact)
+		}
+	}
+	result.ExtractedFacts = len(validFacts)
+
+	if len(validFacts) == 0 {
 		return result
 	}
 
@@ -196,25 +240,34 @@ func (oe *OnlineExtractor) extractAndIntegrate(
 	oe.mu.Unlock()
 
 	// Phase 2: For each fact, classify operation and execute.
-	for _, fact := range facts {
-		select {
-		case <-ctx.Done():
+	phase2Start := time.Now()
+	for _, fact := range validFacts {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			result.Aborted = true
+			result.AbortReason = classifyExtractAbortReason(ctx, nil, ctxErr)
+			log.Printf("[online_extractor] aborted: phase=phase2 processed=%d/%d added=%d updated=%d deleted=%d noop=%d reason=%s elapsed=%s",
+				result.ProcessedFacts, result.ExtractedFacts, result.Added, result.Updated, result.Deleted, result.Noops, result.AbortReason, time.Since(phase2Start).Round(time.Millisecond))
 			return result
-		default:
 		}
 
-		content := strings.TrimSpace(fact.Content)
-		if content == "" {
-			continue
-		}
-
-		op, err := oe.classifyAndApply(ctx, llmCaller, fact, writeContext)
+		phase2Ctx, phase2Cancel := context.WithTimeout(ctx, phaseTimeout)
+		op, err := oe.classifyAndApply(phase2Ctx, llmCaller, fact, writeContext)
+		phase2Err := phase2Ctx.Err()
+		phase2Cancel()
 		if err != nil {
-			log.Printf("[online_extractor] classify/apply failed: %v", err)
 			result.Errors++
+			if isContextCancellationError(ctx, err) || phase2Err != nil {
+				result.Aborted = true
+				result.AbortReason = classifyExtractAbortReason(ctx, phase2Err, err)
+				log.Printf("[online_extractor] aborted: phase=phase2 processed=%d/%d added=%d updated=%d deleted=%d noop=%d reason=%s elapsed=%s err=%v",
+					result.ProcessedFacts, result.ExtractedFacts, result.Added, result.Updated, result.Deleted, result.Noops, result.AbortReason, time.Since(phase2Start).Round(time.Millisecond), err)
+				return result
+			}
+			log.Printf("[online_extractor] classify/apply failed: %v", err)
 			continue
 		}
 
+		result.ProcessedFacts++
 		switch op {
 		case OpAdd:
 			result.Added++
@@ -227,12 +280,12 @@ func (oe *OnlineExtractor) extractAndIntegrate(
 		}
 	}
 
-	if result.Added > 0 || result.Updated > 0 || result.Deleted > 0 {
+	if !result.Aborted && result.Errors == 0 && (result.Added > 0 || result.Updated > 0 || result.Deleted > 0) {
 		oe.mu.Lock()
 		oe.lastSuccess = time.Now()
 		oe.mu.Unlock()
-		log.Printf("[online_extractor] completed: extracted=%d added=%d updated=%d deleted=%d noop=%d",
-			result.ExtractedFacts, result.Added, result.Updated, result.Deleted, result.Noops)
+		log.Printf("[online_extractor] completed: extracted=%d processed=%d added=%d updated=%d deleted=%d noop=%d",
+			result.ExtractedFacts, result.ProcessedFacts, result.Added, result.Updated, result.Deleted, result.Noops)
 	}
 
 	return result
@@ -373,9 +426,14 @@ func (oe *OnlineExtractor) classifyAndApply(
 	// Similar memories exist -> LLM classifies operation.
 	classified, err := oe.classifyOperation(ctx, llmCaller, content, similar)
 	if err != nil {
-		// Classify failure must not invent a new memory. ADD here is the
-		// warehouse-corruption loop: a restated snippet becomes the next
-		// task's "user fact".
+		// Cancellation and deadline errors must propagate to abort Phase 2 and
+		// trigger accurate queue retry/preemption handling instead of being
+		// silently masked as OpNoop.
+		if isContextCancellationError(ctx, err) {
+			return "", err
+		}
+		// Non-cancellation parse/format failures must not invent a new memory.
+		log.Printf("[online_extractor] classify failed (falling back to noop): %v", err)
 		return OpNoop, nil
 	}
 

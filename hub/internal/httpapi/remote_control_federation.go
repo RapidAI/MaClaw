@@ -107,21 +107,10 @@ func (h remoteControlHandler) inviteAcrossHub(ctx context.Context, tenantID, use
 	if err != nil {
 		return remotecontrol.Grant{}, err
 	}
-	if !legacyFederationEnabled() {
-		dualRunRemoteControlInvite(ctx, grant, home.HubID, account)
-		return grant, nil
-	}
-	_, err = remoteControlRelayPost(ctx, home.BaseURL+"/api/remote-control/federation/invites", remoteControlFederationRequest{
-		GrantID: grant.ID, OriginHub: origin, Secret: grant.FederationSecret, Contact: account,
-		Permission: grant.Permission, ControllerUserID: grant.ControllerUserID,
-		ControllerMachineID: grant.ControllerMachineID, ControllerMachineName: grant.ControllerMachineName,
-		TenantID: grant.TenantID, ExpiresAt: grant.ExpiresAt,
-	})
-	if err != nil {
+	if err := dualRunRemoteControlInvite(ctx, grant, home.HubID, account); err != nil {
 		_ = h.svc.Revoke(context.Background(), tenantID, userID, machineID, grant.ID)
 		return remotecontrol.Grant{}, err
 	}
-	dualRunRemoteControlInvite(ctx, grant, home.HubID, account)
 	return grant, nil
 }
 
@@ -141,123 +130,7 @@ func decodeRemoteControlFederation(w http.ResponseWriter, r *http.Request) (remo
 	return body, body.OriginHub, true
 }
 
-func remoteControlInviteProofMatches(invite, proof remoteControlFederationRequest) bool {
-	return (proof.Permission == "" || proof.Permission == invite.Permission) &&
-		(proof.ControllerUserID == "" || proof.ControllerUserID == invite.ControllerUserID) &&
-		(proof.ControllerMachineID == "" || proof.ControllerMachineID == invite.ControllerMachineID) &&
-		(proof.Contact == "" || proof.Contact == invite.Contact) &&
-		(proof.TenantID == "" || proof.TenantID == invite.TenantID) &&
-		(proof.ExpiresAt.IsZero() || invite.ExpiresAt.IsZero() || proof.ExpiresAt.Equal(invite.ExpiresAt))
-}
-
-func (h remoteControlHandler) federationInvite(w http.ResponseWriter, r *http.Request) {
-	if !requireLegacyFederation(w) {
-		return
-	}
-	body, origin, ok := decodeRemoteControlFederation(w, r)
-	if !ok {
-		return
-	}
-	grantID := strings.TrimSpace(body.GrantID)
-	if grantID == "" || body.ControllerUserID == "" || body.ControllerMachineID == "" || body.Contact == "" {
-		writeError(w, http.StatusBadRequest, "INVALID", "跨 Hub 远控邀请无效")
-		return
-	}
-	raw, err := remoteControlRelayPost(r.Context(), origin+"/api/remote-control/federation/proof", remoteControlFederationRequest{
-		GrantID: grantID, OriginHub: origin, Secret: body.Secret,
-	})
-	if err != nil {
-		writeRemoteControlError(w, err)
-		return
-	}
-	var proof remoteControlFederationRequest
-	if json.Unmarshal(raw, &proof) != nil || !remoteControlInviteProofMatches(body, proof) {
-		writeError(w, http.StatusBadRequest, "INVALID", "远控邀请证明与内容不一致")
-		return
-	}
-	userID := companionContactUserIDAcrossTenants(r.Context(), h.identity, body.Contact)
-	if userID == "" {
-		writeError(w, http.StatusNotFound, "NOT_FOUND", "没有找到这个帐号")
-		return
-	}
-	targetHub := companionLocalOrigin()
-	if targetHub == "" {
-		writeError(w, http.StatusBadRequest, "INVALID", "本 Hub 尚未配置公网地址")
-		return
-	}
-	now := time.Now().UTC()
-	expiresAt := body.ExpiresAt.UTC()
-	if expiresAt.IsZero() {
-		expiresAt = now.Add(7 * 24 * time.Hour)
-	}
-	err = h.svc.ImportFederatedInvite(r.Context(), remotecontrol.Grant{
-		ID: grantID, TenantID: body.TenantID, ControllerUserID: body.ControllerUserID,
-		ControllerMachineID: body.ControllerMachineID, ControllerMachineName: body.ControllerMachineName,
-		TargetUserID: userID, TargetAccount: body.Contact, Permission: body.Permission,
-		ControllerHub: origin, TargetHub: targetHub, FederationSecret: body.Secret,
-		CreatedAt: now, ExpiresAt: expiresAt, UpdatedAt: now,
-	})
-	if err != nil {
-		writeRemoteControlError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-}
-
-func (h remoteControlHandler) federationProof(w http.ResponseWriter, r *http.Request) {
-	if !requireLegacyFederation(w) {
-		return
-	}
-	body, origin, ok := decodeRemoteControlFederation(w, r)
-	if !ok {
-		return
-	}
-	grant, err := h.svc.FederationGrant(r.Context(), body.GrantID, body.Secret)
-	if err != nil || grant.ControllerHub != origin || (grant.Status != remotecontrol.StatusPending && grant.Status != remotecontrol.StatusActive) {
-		writeError(w, http.StatusNotFound, "NOT_FOUND", "没有找到这次远控")
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok": true, "status": grant.Status, "permission": grant.Permission,
-		"controller_user_id": grant.ControllerUserID, "controller_machine_id": grant.ControllerMachineID,
-		"contact": grant.TargetAccount, "tenant_id": grant.TenantID, "expires_at": grant.ExpiresAt,
-	})
-}
-
-func (h remoteControlHandler) federationDecision(w http.ResponseWriter, r *http.Request) {
-	if !requireLegacyFederation(w) {
-		return
-	}
-	body, origin, ok := decodeRemoteControlFederation(w, r)
-	if !ok {
-		return
-	}
-	grant, err := h.svc.FederationGrant(r.Context(), body.GrantID, body.Secret)
-	if err != nil || grant.ControllerHub != origin {
-		writeRemoteControlError(w, remotecontrol.ErrNotFound)
-		return
-	}
-	switch body.Action {
-	case "accept":
-		grant, err = h.svc.AcceptFederated(r.Context(), body.GrantID, body.Secret, body.TargetMachineID, body.TargetMachineName, body.Permission)
-	case "decline":
-		err = h.svc.RejectFederated(r.Context(), body.GrantID, body.Secret)
-	case "revoke":
-		err = h.svc.RevokeFederated(r.Context(), body.GrantID, body.Secret, body.FromController)
-	default:
-		err = &remotecontrol.StatusError{Code: "INVALID", Message: "未知的远控处理"}
-	}
-	if err != nil {
-		writeRemoteControlError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "grant": h.svcView(grant)})
-}
-
 func (h remoteControlHandler) federationOp(w http.ResponseWriter, r *http.Request) {
-	if !requireLegacyFederation(w) {
-		return
-	}
 	body, origin, ok := decodeRemoteControlFederation(w, r)
 	if !ok {
 		return
@@ -452,29 +325,14 @@ func (h remoteControlHandler) relayTargetDecision(ctx context.Context, grant rem
 	if grant.ControllerHub == "" {
 		return nil
 	}
-	_ = emitRemoteControlDecisionViaHubBus(ctx, grant, grant.ControllerHub, action, false)
-	if !legacyFederationEnabled() {
-		return nil
-	}
-	_, err := remoteControlRelayPost(ctx, grant.ControllerHub+"/api/remote-control/federation/grants/"+grant.ID+"/decision", remoteControlFederationRequest{
-		GrantID: grant.ID, OriginHub: grant.ControllerHub, Secret: grant.FederationSecret, Action: action, Permission: grant.Permission,
-		TargetMachineID: grant.TargetMachineID, TargetMachineName: grant.TargetMachineName,
-	})
-	return err
+	return emitRemoteControlDecisionViaHubBus(ctx, grant, grant.ControllerHub, action, false)
 }
 
 func (h remoteControlHandler) relayControllerRevoke(ctx context.Context, grant remotecontrol.Grant) error {
 	if grant.TargetHub == "" {
 		return nil
 	}
-	_ = emitRemoteControlDecisionViaHubBus(ctx, grant, grant.TargetHub, "revoke", true)
-	if !legacyFederationEnabled() {
-		return nil
-	}
-	_, err := remoteControlRelayPost(ctx, grant.TargetHub+"/api/remote-control/federation/grants/"+grant.ID+"/decision", remoteControlFederationRequest{
-		GrantID: grant.ID, OriginHub: grant.ControllerHub, Secret: grant.FederationSecret, Action: "revoke", FromController: true,
-	})
-	return err
+	return emitRemoteControlDecisionViaHubBus(ctx, grant, grant.TargetHub, "revoke", true)
 }
 
 func (h remoteControlHandler) execAcrossHub(ctx context.Context, grant remotecontrol.Grant, op string, body json.RawMessage) (json.RawMessage, error) {

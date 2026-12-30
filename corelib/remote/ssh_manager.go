@@ -741,6 +741,10 @@ func (m *SSHSessionManager) CheckShellResponsive(sessionID string) bool {
 	// Shell 无响应，尝试发送 Ctrl+C 中断可能挂起的命令
 	_ = h.Interrupt()
 	time.Sleep(500 * time.Millisecond)
+	if s.looksStuckInPager(0) {
+		_ = h.Write([]byte("q"))
+		time.Sleep(300 * time.Millisecond)
+	}
 
 	// 第二次探测
 	return m.probeShell(s, h, marker)
@@ -839,11 +843,18 @@ func (m *SSHSessionManager) WaitForOutputContext(ctx context.Context, sessionID 
 	const (
 		postExitStableThreshold   = 1
 		postPromptStableThreshold = 2
+		// pagerQuietThreshold 是分页器提示符（如 less 的 (END)/: 或 --More--）
+		// 持续静默多少轮 poll（每轮 300ms，5 轮约 1.5s）后自动发 'q' 退出。
+		pagerQuietThreshold  = 5
+		maxPagerExitAttempts = 3
 	)
 
 	deadline := time.Now().Add(maxWait)
 	stableCount := 0
 	lastLineCount := afterLine
+	_, lastPending := s.outputCursor()
+	pagerQuietPolls := 0
+	pagerExitAttempts := 0
 	exitedByBreak := false
 	sawExit := false
 	sawPrompt := false
@@ -872,12 +883,22 @@ func (m *SSHSessionManager) WaitForOutputContext(ctx context.Context, sessionID 
 		// A transport that cannot positively answer cannot take the
 		// interrupt either; the write would park on its mutex behind a
 		// stuck request until the pool keepalive closes the connection.
-		if h := s.PTY(); h != nil && h.TransportLive() {
+		h := s.PTY()
+		transportLive := h != nil && h.TransportLive()
+		if transportLive {
 			_ = h.Interrupt()
 			time.Sleep(500 * time.Millisecond)
 		}
 		lines, status := s.NewLinesSince(afterLine)
 		recovered := s.PTY() != nil && s.promptAppearedAfter(mark, pendingBefore)
+		// less/more 等分页器不响应 Ctrl+C 退出；若中断后仍停在分页器界面，
+		// 补发 'q' 退出分页器，避免把分页器卡住误判成 shell 彻底失联。
+		if !recovered && transportLive && s.PTY() == h && !h.ObservedTransportFailure() && s.looksStuckInPager(afterLine) {
+			_ = h.Write([]byte("q"))
+			time.Sleep(400 * time.Millisecond)
+			lines, status = s.NewLinesSince(afterLine)
+			recovered = s.PTY() != nil && s.promptAppearedAfter(mark, pendingBefore)
+		}
 		notice := SSHWaitTimeoutShellBusyNotice
 		if recovered && len(lines) == 0 {
 			notice = SSHWaitTimeoutInterruptedNoOutputNotice
@@ -936,7 +957,7 @@ func (m *SSHSessionManager) WaitForOutputContext(ctx context.Context, sessionID 
 			return lines, SessionError
 		}
 
-		currentCount := s.LineCount()
+		currentCount, pending := s.outputCursor()
 		sig := s.completionSignalSince(afterLine)
 		if sig.hasExit {
 			sawExit = true
@@ -948,9 +969,34 @@ func (m *SSHSessionManager) WaitForOutputContext(ctx context.Context, sessionID 
 
 		if currentCount > lastLineCount {
 			stableCount = 0
+			pagerQuietPolls = 0
 			lastLineCount = currentCount
+			lastPending = pending
 			// 有新输出时不立刻返回，等稳定窗口收齐尾部（EXIT 后的 prompt 等）
 			continue
+		}
+
+		if pending != lastPending {
+			lastPending = pending
+			pagerQuietPolls = 0
+		} else if !sawCompletion && pagerExitAttempts < maxPagerExitAttempts && lineLooksLikePagerPrompt(pending, true) {
+			pagerQuietPolls++
+			if pagerQuietPolls >= pagerQuietThreshold {
+				pagerQuietPolls = 0
+				pagerExitAttempts++
+				if h := s.PTY(); h != nil && h.TransportLive() {
+					// Keepalive 往返期间若输出已变化（如命令刚好结束），不再误发 'q'。
+					if curCount, curPending := s.outputCursor(); curCount == currentCount && curPending == pending && lineLooksLikePagerPrompt(curPending, true) {
+						// 首次发 'q' 无噪退出正常 less/more；若仍在分页器（如误入 '/' 搜索态），
+						// 后续先发 Ctrl+C 取消搜索再发 'q' 退出。
+						if pagerExitAttempts == 1 {
+							_ = h.Write([]byte("q"))
+						} else {
+							_ = h.Write([]byte{3, 'q'})
+						}
+					}
+				}
+			}
 		}
 
 		stableCount++
@@ -1357,6 +1403,98 @@ func stripANSIForPromptCheck(s string) string {
 		}
 	}
 	return string(result)
+}
+
+// lineLooksLikePagerPrompt reports whether line is an interactive pager prompt
+// (such as less's "(END)" / ":" / "lines 1-24" or more's "--More--").
+// allowBareColon should only be true for an incomplete pendingLine (no trailing
+// newline), never for a completed line in PreviewLines.
+func lineLooksLikePagerPrompt(line string, allowBareColon bool) bool {
+	if line == "" {
+		return false
+	}
+	cleaned := stripANSIForPromptCheck(line)
+	// Pagers frequently redraw the bottom status line with '\r' without '\n'
+	// (e.g. "(END)\r(END)" or "\r:"). Inspect the last non-empty CR segment.
+	seg := cleaned
+	if strings.Contains(seg, "\r") {
+		parts := strings.Split(seg, "\r")
+		seg = ""
+		for i := len(parts) - 1; i >= 0; i-- {
+			if t := strings.TrimSpace(parts[i]); t != "" {
+				seg = t
+				break
+			}
+		}
+	} else {
+		seg = strings.TrimSpace(seg)
+	}
+	if seg == "" {
+		return false
+	}
+	if strings.HasPrefix(seg, "(END)") {
+		return true
+	}
+	if allowBareColon && len(seg) <= 80 && (strings.HasSuffix(seg, "(END)") || strings.Contains(seg, "(press RETURN)")) {
+		return true
+	}
+	if strings.HasPrefix(seg, "--More--") {
+		return true
+	}
+	if allowBareColon && seg == ":" {
+		return true
+	}
+	// less -M / systemctl / journalctl status line: "lines 1-24", "lines 1-24/100 24%"
+	if strings.HasPrefix(seg, "lines ") && len(seg) <= 64 {
+		rest := seg[len("lines "):]
+		i := 0
+		for i < len(rest) && rest[i] >= '0' && rest[i] <= '9' {
+			i++
+		}
+		if i > 0 && i < len(rest) && rest[i] == '-' {
+			j := i + 1
+			for j < len(rest) && rest[j] >= '0' && rest[j] <= '9' {
+				j++
+			}
+			if j > i+1 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// looksStuckInPager checks whether the session's current pending line or recent
+// output since afterLine indicates an interactive pager (less/more) waiting for
+// keyboard input.
+func (s *SSHManagedSession) looksStuckInPager(afterLine int) bool {
+	if s == nil {
+		return false
+	}
+	_, pending := s.outputCursor()
+	if lineLooksLikePagerPrompt(pending, true) {
+		return true
+	}
+	lines, _ := s.NewLinesSince(afterLine)
+	tildeCount := 0
+	for i := len(lines) - 1; i >= 0 && i >= len(lines)-8; i-- {
+		trimmed := strings.TrimSpace(stripANSIForPromptCheck(lines[i]))
+		if trimmed == "" {
+			continue
+		}
+		if lineLooksLikePagerPrompt(lines[i], false) {
+			return true
+		}
+		if trimmed == "~" {
+			tildeCount++
+			if tildeCount >= 3 {
+				return true
+			}
+		} else {
+			break
+		}
+	}
+	return false
 }
 
 // Interrupt 向 SSH 会话发送 Ctrl+C。

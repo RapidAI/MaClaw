@@ -566,6 +566,35 @@ func TestWaitingReminderListsOptionsDefaultAndRhythm(t *testing.T) {
 	}
 }
 
+func TestManualReviewBlockerReminderOmitsStaleSessionOptions(t *testing.T) {
+	ctx, store, svc, p, inst, sess := notificationDelivererTestService(t)
+	// Seed a commitment whose session previously had an ask_user with options,
+	// then later paused for manual_review due to a rate-limit error (OpenQuestion == "").
+	c := parkWaitingCommitmentForRoute(t, ctx, store, svc, p, inst, sess, "bot_manual", "msg-manual-park", "核查表格", "按哪一列算更新？", []string{"按更新时间列", "对比整表"})
+	if _, err := store.db.ExecContext(ctx,
+		"UPDATE commitments SET wait_reason=?, blocker=?, open_question='', updated_at=? WHERE id=?",
+		CommitmentWaitManualReview, "429 rate_limit exceeded", time.Now().UTC().Unix(), c.ID); err != nil {
+		t.Fatalf("seed manual_review commitment: %v", err)
+	}
+	got, err := store.GetCommitment(ctx, c.ID)
+	if err != nil {
+		t.Fatalf("GetCommitment: %v", err)
+	}
+	if err := svc.executeUserInputReminder(ctx, store, got, Wakeup{ID: "wk_manual_remind"}); err != nil {
+		t.Fatalf("executeUserInputReminder: %v", err)
+	}
+	var body string
+	if err := store.db.QueryRowContext(ctx, "SELECT body FROM notification_outbox WHERE id=?", "notice:remind:"+c.ID+":wk_manual_remind").Scan(&body); err != nil {
+		t.Fatalf("reminder outbox missing: %v", err)
+	}
+	if !strings.Contains(body, "模型接口触发限流或额度不足") {
+		t.Fatalf("reminder body = %q, want humanized rate-limit blocker", body)
+	}
+	if strings.Contains(body, "可回复的选项") || strings.Contains(body, "按更新时间列") || strings.Contains(body, "对比整表") {
+		t.Fatalf("reminder body leaked stale session options onto manual_review blocker: %q", body)
+	}
+}
+
 func TestWaitingReminderPolicyRespectsRequirement(t *testing.T) {
 	ctx, store, svc, p, inst, sess := notificationDelivererTestService(t)
 	optional := parkWaitingCommitmentForRoute(t, ctx, store, svc, p, inst, sess, "bot_remind_opt", "msg-remind-opt", "整理周报", "这次用哪个路径？", []string{"继续用 InferX", "先观察"})

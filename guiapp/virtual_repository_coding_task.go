@@ -76,7 +76,7 @@ func (a *App) startVirtualRepositoryCodingTask(repositoryID, mappingID string) (
 		if err != nil {
 			return VirtualRepositoryCodingTaskLaunch{}, fmt.Errorf("open remote virtual repository: %w", err)
 		}
-		return a.startRemoteVirtualRepositoryCodingTask(repo, password, fingerprint)
+		return a.startRemoteVirtualRepositoryCodingTask(repo, mapping.ID, password, fingerprint)
 	}
 	repo, err := readVirtualRepository(mapping.RootPath)
 	if err != nil {
@@ -89,7 +89,7 @@ func (a *App) startVirtualRepositoryCodingTask(repositoryID, mappingID string) (
 	if title == "" {
 		title = "Virtual repository"
 	}
-	created := a.CreateTaskWithMode(title, repo.RootPath, "coding_dev")
+	created := a.createTaskWithModeWithTags(title, repo.RootPath, "coding_dev", buildVirtualRepositoryTaskMetaTags(item.ID, mapping.ID)...)
 	if strings.TrimSpace(created.ProjectPath) == "" {
 		return VirtualRepositoryCodingTaskLaunch{}, errors.New("create local coding task failed")
 	}
@@ -97,22 +97,47 @@ func (a *App) startVirtualRepositoryCodingTask(repositoryID, mappingID string) (
 		a.HideTask(created.ProjectPath)
 		return VirtualRepositoryCodingTaskLaunch{}, fmt.Errorf("prepare local coding environment: %w", err)
 	}
+	a.bindVirtualRepositoryCodingTaskSession(created.ProjectPath, item.ID, mapping.ID)
 	return VirtualRepositoryCodingTaskLaunch{ProjectPath: created.ProjectPath, TaskTitle: title, AgentMode: "coding_dev"}, nil
 }
 
-func (a *App) startRemoteVirtualRepositoryCodingTask(repo *VirtualRepository, password, fingerprint string) (VirtualRepositoryCodingTaskLaunch, error) {
+func (a *App) startRemoteVirtualRepositoryCodingTask(repo *VirtualRepository, mappingID, password, fingerprint string) (VirtualRepositoryCodingTaskLaunch, error) {
 	title := strings.TrimSpace(repo.Name)
 	if title == "" {
 		title = "Virtual repository"
 	}
-	created := a.CreateRemoteCodingTask(title, repo.Remote.Host, repo.Remote.User, repo.RootPath, repo.Remote.Port)
+	created := a.createRemoteCodingTaskWithTags(title, repo.Remote.Host, repo.Remote.User, repo.RootPath, repo.Remote.Port, buildVirtualRepositoryTaskMetaTags(repo.ID, mappingID)...)
 	if strings.TrimSpace(created.ProjectPath) == "" {
 		return VirtualRepositoryCodingTaskLaunch{}, errors.New("create remote coding task failed")
 	}
 	if err := a.prepareRemoteCodingEnvironment(created.ProjectPath, repo.Remote.Host, repo.Remote.User, password, repo.RootPath, repo.Remote.Port, fingerprint); err != nil {
 		return VirtualRepositoryCodingTaskLaunch{}, fmt.Errorf("prepare remote coding environment: %w", err)
 	}
+	a.bindVirtualRepositoryCodingTaskSession(created.ProjectPath, repo.ID, mappingID)
 	return VirtualRepositoryCodingTaskLaunch{ProjectPath: created.ProjectPath, TaskTitle: title, AgentMode: "remote_coding_dev", RemoteHost: repo.Remote.Host}, nil
+}
+
+func (a *App) bindVirtualRepositoryCodingTaskSession(projectPath, repositoryID, mappingID string) {
+	if a == nil || strings.TrimSpace(projectPath) == "" || strings.TrimSpace(repositoryID) == "" {
+		return
+	}
+	hubClient := a.ensureHubClient()
+	if hubClient == nil {
+		return
+	}
+	handler := hubClient.ensureIMHandler()
+	if handler == nil {
+		return
+	}
+	userID := projectSessionOwnerID(normalizeProjectSessionPath(projectPath))
+	handler.bindStickyVirtualRepositoryMapping(userID, repositoryID, mappingID)
+	if raw, ok := handler.pendingTemplateRemoteCoding.Load(userID); ok {
+		if remoteCtx, valid := raw.(remoteCodingTemplateContext); valid {
+			remoteCtx.VRepoID = strings.TrimSpace(repositoryID)
+			remoteCtx.VRepoMappingID = strings.TrimSpace(mappingID)
+			handler.pendingTemplateRemoteCoding.Store(userID, remoteCtx)
+		}
+	}
 }
 
 func (a *App) virtualRepositoryByIDForCodingTask(repositoryID string) (*VirtualRepository, error) {

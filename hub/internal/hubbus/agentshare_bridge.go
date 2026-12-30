@@ -19,6 +19,30 @@ func NewAgentShareBridge(bus *LocalBus) *AgentShareBridge {
 	return &AgentShareBridge{bus: bus}
 }
 
+// EmitDecision durably sends an agent_share.decision (accept / reject) event
+// from the provider Hub to the consumer Hub, advancing the HubBus scope out of
+// pending state and carrying the issued token on accept.
+func (b *AgentShareBridge) EmitDecision(ctx context.Context, shareID string, from, to cb.BusAddress, decision, providerName, tokenRef, directURL string, models []cb.AgentShareModel) (cb.DeliveryAck, error) {
+	act := strings.ToLower(strings.TrimSpace(decision))
+	return b.bus.Emit(ctx, cb.BusEnvelope{
+		Topic:    cb.TopicAgentShare,
+		Kind:     cb.KindAgentShareDecision,
+		ScopeID:  strings.TrimSpace(shareID),
+		From:     from,
+		To:       to,
+		Priority: cb.PriorityControl,
+		Payload: cb.AgentShareEventPayload{
+			ShareID:      strings.TrimSpace(shareID),
+			EventType:    act,
+			ProviderName: providerName,
+			TokenRef:     tokenRef,
+			DirectURL:    directURL,
+			Note:         act,
+			Models:       models,
+		},
+	})
+}
+
 // EmitTokenIssue durably sends a token_issue event to the consumer Hub.
 func (b *AgentShareBridge) EmitTokenIssue(ctx context.Context, shareID string, from, to cb.BusAddress, providerName, tokenRef, note string, models []cb.AgentShareModel) (cb.DeliveryAck, error) {
 	return b.bus.Emit(ctx, cb.BusEnvelope{

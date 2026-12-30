@@ -26,12 +26,11 @@ import (
 )
 
 const (
-	// Version 2 adds the mappings section and vmap tombstones. Version 1
-	// endpoints silently drop the unknown mappings field (encoding/json ignores
-	// it) and would erase the section fleet-wide on their next upload, so they
-	// must fail loudly on the version check instead of merging a document they
-	// cannot represent.
-	virtualRepositorySyncVersion         = 2
+	// Version 3 adds mapping-scoped env_vars and built-in GitHub/GitLab account
+	// credential bindings. Version 1/2 endpoints silently drop unknown fields on
+	// unmarshal and would erase env_vars fleet-wide on their next upload, so
+	// they fail loudly on the version check while Version 3 reads v1/v2/v3.
+	virtualRepositorySyncVersion         = 3
 	virtualRepositorySyncResponseMaxSize = 3 << 20
 )
 
@@ -59,14 +58,15 @@ type virtualRepositorySyncRepo struct {
 // ssh_secrets channel under the same composite key (the legacy default mapping
 // keeps the bare repository id for backward compatibility).
 type virtualRepositorySyncMapping struct {
-	RepositoryID string `json:"repository_id"`
-	MappingID    string `json:"mapping_id"`
-	Label        string `json:"label"`
-	RootPath     string `json:"root_path"`
-	Host         string `json:"host"`
-	Port         int    `json:"port,omitempty"`
-	User         string `json:"user"`
-	IsDefault    bool   `json:"is_default,omitempty"`
+	RepositoryID string                    `json:"repository_id"`
+	MappingID    string                    `json:"mapping_id"`
+	Label        string                    `json:"label"`
+	RootPath     string                    `json:"root_path"`
+	Host         string                    `json:"host"`
+	Port         int                       `json:"port,omitempty"`
+	User         string                    `json:"user"`
+	IsDefault    bool                      `json:"is_default,omitempty"`
+	EnvVars      []VirtualRepositoryEnvVar `json:"env_vars,omitempty"`
 }
 type virtualRepositorySyncCred struct {
 	Metadata RepositoryCredentialMetadata `json:"metadata"`
@@ -170,7 +170,7 @@ func (a *App) loadVirtualRepositorySyncState() (virtualRepositorySyncState, erro
 	// The checkpoint file predates the wire-protocol bump: version 1 state (item
 	// hashes and tombstones) is forward-compatible with version 2, so accept it
 	// locally and rewrite it as the current version on the next checkpoint save.
-	if state.Version != 1 && state.Version != virtualRepositorySyncVersion {
+	if state.Version < 1 || state.Version > virtualRepositorySyncVersion {
 		return state, fmt.Errorf("unsupported virtual repository sync state version %d", state.Version)
 	}
 	state.Version = virtualRepositorySyncVersion
@@ -306,6 +306,7 @@ func validateVirtualRepositorySyncPackage(pkg virtualRepositorySyncPackage) erro
 			Port:      mapping.Port,
 			User:      mapping.User,
 			IsDefault: mapping.IsDefault,
+			EnvVars:   cloneVirtualRepositoryEnvVars(mapping.EnvVars),
 		}}
 		if err := validateVirtualRepositoryMappings(canonical); err != nil {
 			return fmt.Errorf("synchronized repository mapping %q: %w", key, err)
@@ -338,8 +339,10 @@ func validateVirtualRepositorySyncPackage(pkg virtualRepositorySyncPackage) erro
 		if !ok || repositoryID == "" || nodeID == "" || strings.ContainsRune(repositoryID, ':') || strings.ContainsRune(nodeID, ':') || len(repositoryID) > virtualRepositoryNameMaxLength || len(nodeID) > virtualRepositoryNameMaxLength || containsControlCharacter(repositoryID) || containsControlCharacter(nodeID) {
 			return errors.New("synchronized credential binding key is invalid")
 		}
-		if _, exists := pkg.Credentials[credentialID]; !exists {
-			return errors.New("synchronized credential binding references a missing credential")
+		if !isVirtualRepositoryAccountCredentialID(credentialID) {
+			if _, exists := pkg.Credentials[credentialID]; !exists {
+				return errors.New("synchronized credential binding references a missing credential")
+			}
 		}
 	}
 	for id, secret := range pkg.SSHSecrets {
@@ -548,6 +551,7 @@ func (a *App) snapshotVirtualRepositorySyncPackage() (virtualRepositorySyncPacka
 				Port:         mapping.Port,
 				User:         mapping.User,
 				IsDefault:    mapping.IsDefault,
+				EnvVars:      canonicalVirtualRepositoryEnvVars(mapping.EnvVars, false),
 			}
 			if secretKey := virtualRepositoryMappingSecretKey(portable.ID, mapping.ID); secretKey != portable.ID {
 				secret, secretErr := virtualRepositorySyncOptionalSecret(virtualRepositorySSHKeyringService, secretKey)
@@ -844,7 +848,7 @@ func (a *App) syncVirtualRepositories(resolutions map[string]string) (string, er
 		}
 		var cloud, merged virtualRepositorySyncPackage
 		if status == http.StatusOK && len(cloudData) > 0 {
-			if err := json.Unmarshal(cloudData, &cloud); err != nil || (cloud.Version != 1 && cloud.Version != virtualRepositorySyncVersion) {
+			if err := json.Unmarshal(cloudData, &cloud); err != nil || cloud.Version < 1 || cloud.Version > virtualRepositorySyncVersion {
 				return "", errors.New("Hub returned invalid virtual repository sync data")
 			}
 			// A version 1 document predates the mappings section; treat it as a
@@ -1296,8 +1300,10 @@ func mergeVirtualRepositorySyncPackages(local, cloud virtualRepositorySyncPackag
 			if !strings.HasPrefix(key, prefix) || !result.Tombstones[virtualRepositorySyncTombstoneKey("binding", key)].IsZero() {
 				continue
 			}
-			if _, credentialExists := result.Credentials[credentialID]; !credentialExists {
-				continue
+			if !isVirtualRepositoryAccountCredentialID(credentialID) {
+				if _, credentialExists := result.Credentials[credentialID]; !credentialExists {
+					continue
+				}
 			}
 			copiedKey := copyID + ":" + strings.TrimPrefix(key, prefix)
 			result.Bindings[copiedKey] = credentialID
@@ -1505,6 +1511,7 @@ func (a *App) applyVirtualRepositorySyncPackage(pkg virtualRepositorySyncPackage
 				Port:      synced.Port,
 				User:      synced.User,
 				IsDefault: synced.IsDefault,
+				EnvVars:   canonicalVirtualRepositoryEnvVars(synced.EnvVars, false),
 			}
 			if existing := virtualRepositoryMappingByID(mappings, incoming.ID); existing != nil {
 				// A device-local default choice wins over the synchronized flag;

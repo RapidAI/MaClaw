@@ -613,13 +613,21 @@ func TestArchiveStoreAddIsIDIdempotentAndRemoveIDsIsOrdered(t *testing.T) {
 	if got := archiveReloadedAfterRemove.Count(); got != 0 {
 		t.Fatalf("RemoveIDsDurable should persist removal before async flush, got %d", got)
 	}
-	auditData, err := os.ReadFile(archivePath + ".transitions.jsonl")
+	rows, err := archiveReloadedAfterRemove.db.Query(`SELECT action FROM archive_transitions`)
 	if err != nil {
-		t.Fatalf("read transition audit: %v", err)
+		t.Fatalf("query transition audit: %v", err)
 	}
-	audit := string(auditData)
-	if !strings.Contains(audit, "archive_add_durable") || !strings.Contains(audit, "archive_remove_durable") {
-		t.Fatalf("transition audit should record durable add/remove, got %s", audit)
+	defer rows.Close()
+	actions := map[string]bool{}
+	for rows.Next() {
+		var action string
+		if err := rows.Scan(&action); err != nil {
+			t.Fatalf("scan transition audit: %v", err)
+		}
+		actions[action] = true
+	}
+	if !actions["archive_add_durable"] || !actions["archive_remove_durable"] {
+		t.Fatalf("transition audit should record durable add/remove, got %+v", actions)
 	}
 }
 

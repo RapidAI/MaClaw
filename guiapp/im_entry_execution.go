@@ -1079,6 +1079,12 @@ func (h *IMMessageHandler) rearmStickyRemoteCodingEnvironment(userID string, rem
 		if strings.TrimSpace(mem.RemoteProjectDir) != "" {
 			remoteCtx.ProjectDir = strings.TrimSpace(mem.RemoteProjectDir)
 		}
+		if strings.TrimSpace(remoteCtx.VRepoID) == "" && strings.TrimSpace(mem.VRepoID) != "" {
+			remoteCtx.VRepoID = strings.TrimSpace(mem.VRepoID)
+		}
+		if strings.TrimSpace(remoteCtx.VRepoMappingID) == "" && strings.TrimSpace(mem.VRepoMappingID) != "" {
+			remoteCtx.VRepoMappingID = strings.TrimSpace(mem.VRepoMappingID)
+		}
 	}
 	// RequestKind is per turn. Never persist it with a reusable connection
 	// context: the next user message is classified independently above. Keep

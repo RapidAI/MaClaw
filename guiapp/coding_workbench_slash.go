@@ -1,6 +1,7 @@
 package guiapp
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"net/http"
@@ -659,12 +660,12 @@ func (h *IMMessageHandler) handleCodingReviewSlash(userID, projectPath, trimmed 
 }
 
 func (h *IMMessageHandler) handleCodingTestSlash(userID, projectPath, trimmed string) *IMAgentResponse {
-	_ = userID
 	_ = trimmed
 	if projectPath == "" {
 		return &IMAgentResponse{Text: "无法运行测试：缺少项目路径。"}
 	}
-	ok, cmd, output, skipped := runCodingWorkbenchStepVerify(nil, projectPath)
+	verifyCtx := withCodingExtraEnv(context.Background(), virtualRepositoryEnvVarsToMap(h.resolveStickyVirtualRepositoryEnvVars(userID, "", "")))
+	ok, cmd, output, skipped := runCodingWorkbenchStepVerify(verifyCtx, projectPath)
 	if skipped {
 		return &IMAgentResponse{Text: "未检测到项目验证命令（go.mod / package.json / Cargo.toml / …）。请手动指定测试命令。"}
 	}
@@ -1423,8 +1424,10 @@ func (h *IMMessageHandler) startCodingWorkbenchBackgroundVerify(userID, projectP
 		}()
 		return "已在后台启动**远程**项目验证。稍后用 `/bg status` 或状态栏查看结果。", nil
 	}
+	vrepoEnvMap := virtualRepositoryEnvVarsToMap(h.resolveStickyVirtualRepositoryEnvVars(userID, mem.VRepoID, mem.VRepoMappingID))
 	go func() {
-		ok, cmd, out, skipped := runCodingWorkbenchStepVerify(nil, projectPath)
+		verifyCtx := withCodingExtraEnv(context.Background(), vrepoEnvMap)
+		ok, cmd, out, skipped := runCodingWorkbenchStepVerify(verifyCtx, projectPath)
 		sum := codingWorkbenchStepGateSummary(ok, cmd, out, skipped)
 		if skipped {
 			sum = "后台验证：未检测到验证命令"

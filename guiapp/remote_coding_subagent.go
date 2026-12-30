@@ -51,9 +51,10 @@ type RemoteCodingSubAgent struct {
 	httpClient *http.Client
 
 	// Remote server context
-	sessionID    string // SSH session ID (already connected)
-	workDir      string // remote working directory
-	projectDir   string // remote project directory (within workDir)
+	sessionID    string            // SSH session ID (already connected)
+	workDir      string            // remote working directory
+	projectDir   string            // remote project directory (within workDir)
+	extraEnv     map[string]string // virtual repository env vars injected into remote shell runs
 	commitTaskID string
 	// workspaceWasEmptyAtStart is captured before project bootstrap and before
 	// the model can create files. It gives remote greenfield tasks the same
@@ -6284,6 +6285,7 @@ func (c *remoteCodingCallbacks) execSSH(command string, waitSec int) string {
 	if c == nil || c.agent == nil || c.agent.handler == nil {
 		return c.userFacingRemoteAgentMessage("remote coding subagent: handler unavailable")
 	}
+	command = wrapRemoteCommandWithExtraEnv(command, c.agent.extraEnv)
 	h := c.agent.handler
 	if c.agent.runtimeAttempt != nil {
 		expected := guiRemoteCodingTargetIdentity(h, c.agent.sessionID, c.agent.projectDir)
@@ -6319,6 +6321,7 @@ func (c *remoteCodingCallbacks) execSSHBackground(command string) string {
 	if c == nil || c.agent == nil || c.agent.handler == nil {
 		return c.userFacingRemoteAgentMessage("remote coding subagent: handler unavailable")
 	}
+	command = wrapRemoteCommandWithExtraEnv(command, c.agent.extraEnv)
 	h := c.agent.handler
 	return h.toolSSH(map[string]interface{}{
 		"action":     "exec_background",

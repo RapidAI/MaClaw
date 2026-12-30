@@ -331,7 +331,7 @@ func slideWindowNote(start, end, total int, missing []string) string {
 	}
 	note := fmt.Sprintf("预览图已附上：第 %d-%d 页 / 共 %d 页。按这几页改溢出、重叠、间距和配色。", start, end, total)
 	if total > end {
-		note += fmt.Sprintf(" 还有后续页。先改这几页，再继续看：读取该 pptx 时把 start_line 设为 %d；若用 preview_pptx，把 slide_offset 设为 %d，max_slides 设为 %d。", end+1, end, visualPreviewSlideWindow)
+		note += fmt.Sprintf(" 还有后续页。先改这几页，再继续看：读取该 pptx 时把 start_line 设为 %d；若用 office(action=\"preview_pptx\")，把 slide_offset 设为 %d，max_slides 设为 %d。", end+1, end, visualPreviewSlideWindow)
 	} else if total > 0 {
 		note += " 这是最后几页。"
 	}

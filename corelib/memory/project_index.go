@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"database/sql"
 	"encoding/json"
 	"log"
 	"os"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/RapidAI/CodeClaw/corelib/maclawpath"
 	"github.com/RapidAI/CodeClaw/corelib/textutil"
+	_ "modernc.org/sqlite"
 )
 
 // ProjectRecord represents a single project in the index.
@@ -74,10 +76,13 @@ type ProjectRecord struct {
 //
 // Thread-safe: all methods acquire the internal mutex.
 type ProjectIndex struct {
-	mu        sync.RWMutex
-	records   map[string]*ProjectRecord // projectPath → record
-	prefs     map[string]*TaskPref      // projectPath → user preferences (persisted)
-	prefsPath string                    // path to task_prefs.json
+	mu           sync.RWMutex
+	prefsWriteMu sync.Mutex                // serializes snapshot + SQLite persistence and Close()
+	records      map[string]*ProjectRecord // projectPath → record
+	prefs        map[string]*TaskPref      // projectPath → user preferences (persisted)
+	prefsPath    string                    // legacy task_prefs.json path (for one-time import)
+	prefsDB      *sql.DB                   // SQLite backing store (shared memory.db or standalone task_prefs.db)
+	ownsPrefsDB  bool
 	// building is set by BeginRebuild, before the caller releases the store
 	// lock, and cleared when that generation installs its map or aborts.
 	// The replacement map is built without mu so a sidebar read is not stuck
@@ -130,18 +135,76 @@ type TaskPref struct {
 }
 
 // NewProjectIndex creates an empty ProjectIndex.
-// dataDir is the directory where task_prefs.json is persisted (e.g. ~/.maclaw/data/).
-// Pass empty string to disable preference persistence.
+// When dataDir is non-empty, task preferences are persisted in a standalone
+// SQLite file (task_prefs.db) inside dataDir and any legacy task_prefs.json
+// is imported once on startup. Pass empty string to disable persistence.
 func NewProjectIndex(dataDir ...string) *ProjectIndex {
 	pi := &ProjectIndex{
 		records: make(map[string]*ProjectRecord),
 		prefs:   make(map[string]*TaskPref),
 	}
-	if len(dataDir) > 0 && dataDir[0] != "" {
-		pi.prefsPath = filepath.Join(dataDir[0], "task_prefs.json")
-		pi.loadPrefs()
+	if len(dataDir) > 0 && strings.TrimSpace(dataDir[0]) != "" {
+		dir := strings.TrimSpace(dataDir[0])
+		pi.prefsPath = filepath.Join(dir, "task_prefs.json")
+		dbPath := filepath.Join(dir, "task_prefs.db")
+		if err := os.MkdirAll(dir, 0o755); err == nil {
+			dsn := dbPath + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=wal_autocheckpoint(1000)"
+			if db, err := sql.Open("sqlite", dsn); err == nil {
+				db.SetMaxOpenConns(1)
+				db.SetMaxIdleConns(1)
+				pi.prefsDB = db
+				pi.ownsPrefsDB = true
+			} else {
+				log.Printf("[ProjectIndex] open task_prefs.db failed: %v", err)
+			}
+		}
+		pi.initPrefsStore()
 	}
 	return pi
+}
+
+// NewProjectIndexWithDB creates a ProjectIndex whose task preferences share
+// an existing SQLite *sql.DB (e.g. memory.db) without opening a second
+// connection. legacyDir, if non-empty, is checked once for legacy
+// task_prefs.json / task_names.json migration.
+func NewProjectIndexWithDB(db *sql.DB, legacyDir string) *ProjectIndex {
+	if db == nil {
+		return NewProjectIndex(legacyDir)
+	}
+	pi := &ProjectIndex{
+		records:     make(map[string]*ProjectRecord),
+		prefs:       make(map[string]*TaskPref),
+		prefsDB:     db,
+		ownsPrefsDB: false,
+	}
+	if strings.TrimSpace(legacyDir) != "" {
+		pi.prefsPath = filepath.Join(strings.TrimSpace(legacyDir), "task_prefs.json")
+	}
+	pi.initPrefsStore()
+	return pi
+}
+
+// Close releases the standalone task_prefs.db connection if owned by this
+// ProjectIndex. Shared DB connections are left open for their owner.
+func (pi *ProjectIndex) Close() error {
+	if pi == nil {
+		return nil
+	}
+	pi.prefsWriteMu.Lock()
+	defer pi.prefsWriteMu.Unlock()
+	pi.mu.Lock()
+	db := pi.prefsDB
+	owns := pi.ownsPrefsDB
+	if owns {
+		pi.prefsDB = nil
+		pi.ownsPrefsDB = false
+	}
+	pi.mu.Unlock()
+	if owns && db != nil {
+		_, _ = db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
+		return db.Close()
+	}
+	return nil
 }
 
 // projectCategories are the memory categories that contribute to the project index.
@@ -1026,30 +1089,107 @@ type persistedPrefs struct {
 	Prefs   map[string]*TaskPref `json:"prefs"`
 }
 
-func (pi *ProjectIndex) loadPrefs() {
-	if pi.prefsPath == "" {
+func ensureTaskPrefsSchema(db *sql.DB) error {
+	if db == nil {
+		return nil
+	}
+	_, err := db.Exec(`
+		CREATE TABLE IF NOT EXISTS task_prefs (
+			project_path TEXT PRIMARY KEY,
+			name TEXT NOT NULL DEFAULT '',
+			pinned INTEGER NOT NULL DEFAULT 0,
+			hidden INTEGER NOT NULL DEFAULT 0,
+			archived INTEGER NOT NULL DEFAULT 0,
+			llm_provider_id TEXT NOT NULL DEFAULT '',
+			llm_model TEXT NOT NULL DEFAULT '',
+			llm_coding_provider_id TEXT NOT NULL DEFAULT '',
+			llm_coding_model TEXT NOT NULL DEFAULT '',
+			updated_at TEXT NOT NULL DEFAULT ''
+		);
+	`)
+	return err
+}
+
+func (pi *ProjectIndex) initPrefsStore() {
+	if pi.prefsDB == nil {
+		return
+	}
+	if err := ensureTaskPrefsSchema(pi.prefsDB); err != nil {
+		log.Printf("[ProjectIndex] init task_prefs schema failed: %v", err)
+		return
+	}
+	pi.loadPrefsFromSQLite()
+	pi.migrateLegacyPrefsJSON()
+}
+
+func (pi *ProjectIndex) loadPrefsFromSQLite() {
+	if pi.prefsDB == nil {
+		return
+	}
+	rows, err := pi.prefsDB.Query(`
+		SELECT project_path, name, pinned, hidden, archived,
+			llm_provider_id, llm_model, llm_coding_provider_id, llm_coding_model
+		FROM task_prefs`)
+	if err != nil {
+		log.Printf("[ProjectIndex] load task_prefs failed: %v", err)
+		return
+	}
+	defer rows.Close()
+	loaded := make(map[string]*TaskPref)
+	for rows.Next() {
+		var (
+			path, name, llmProv, llmModel, codingProv, codingModel string
+			pinned, hidden, archived                               int
+		)
+		if err := rows.Scan(&path, &name, &pinned, &hidden, &archived, &llmProv, &llmModel, &codingProv, &codingModel); err != nil {
+			continue
+		}
+		loaded[path] = &TaskPref{
+			Name:                name,
+			Pinned:              pinned != 0,
+			Hidden:              hidden != 0,
+			Archived:            archived != 0,
+			LLMProviderID:       llmProv,
+			LLMModel:            llmModel,
+			LLMCodingProviderID: codingProv,
+			LLMCodingModel:      codingModel,
+		}
+	}
+	if len(loaded) > 0 {
+		pi.prefs = normalizeTaskPrefs(loaded)
+	}
+}
+
+func (pi *ProjectIndex) migrateLegacyPrefsJSON() {
+	if pi.prefsPath == "" || pi.prefsDB == nil {
 		return
 	}
 	data, err := os.ReadFile(pi.prefsPath)
 	if err != nil {
-		// Try migrating from old task_names.json format.
 		pi.migrateFromTaskNames()
 		return
 	}
 	var pp persistedPrefs
-	if json.Unmarshal(data, &pp) == nil && pp.Prefs != nil {
-		pi.prefs = normalizeTaskPrefs(pp.Prefs)
-		if pp.Version < taskPrefsVersion {
-			// savePrefs takes RLock itself; loadPrefs runs from the
-			// constructor before any concurrent reader exists, so it is
-			// called without holding pi.mu (Lock + RLock would self-deadlock).
-			pi.migrateTaskPrefsToCodingBase()
-			pi.savePrefs()
+	if json.Unmarshal(data, &pp) != nil || pp.Prefs == nil {
+		return
+	}
+	migrated := normalizeTaskPrefs(pp.Prefs)
+	if pp.Version < taskPrefsVersion {
+		migrateTaskPrefsMapToCodingBase(migrated)
+	}
+	// Merge into any existing SQLite prefs (SQLite rows take precedence if present).
+	for k, v := range migrated {
+		if _, exists := pi.prefs[k]; !exists {
+			pi.prefs[k] = v
 		}
+	}
+	if pi.savePrefsToSQLite() {
+		_ = os.Rename(pi.prefsPath, pi.prefsPath+".migrated")
+		log.Printf("[ProjectIndex] migrated %d task prefs from task_prefs.json to SQLite", len(migrated))
 	}
 }
 
-// taskPrefsVersion is the on-disk schema version of task_prefs.json.
+// taskPrefsVersion is the legacy schema version of task_prefs.json.
 //
 // v1 (coding-as-base) inverted the follow direction: before v1 a coding task
 // stored only a review pin and let the coding slot follow it, so "review
@@ -1060,11 +1200,8 @@ func (pi *ProjectIndex) loadPrefs() {
 // with their old effective values preserved.
 const taskPrefsVersion = 1
 
-// migrateTaskPrefsToCodingBase materializes a v0 review-follow into a coding
-// pin. Callers persist the result; the rewrite happens once per file because
-// the saved version marks the migration done.
-func (pi *ProjectIndex) migrateTaskPrefsToCodingBase() {
-	for _, p := range pi.prefs {
+func migrateTaskPrefsMapToCodingBase(prefs map[string]*TaskPref) {
+	for _, p := range prefs {
 		if p == nil {
 			continue
 		}
@@ -1080,9 +1217,9 @@ func (pi *ProjectIndex) migrateTaskPrefsToCodingBase() {
 }
 
 // migrateFromTaskNames migrates the old task_names.json (map[string]string)
-// to the new task_prefs.json format. One-time migration on first load.
+// into SQLite task_prefs. One-time migration on first load.
 func (pi *ProjectIndex) migrateFromTaskNames() {
-	if pi.prefsPath == "" {
+	if pi.prefsPath == "" || pi.prefsDB == nil {
 		return
 	}
 	oldPath := filepath.Join(filepath.Dir(pi.prefsPath), "task_names.json")
@@ -1095,33 +1232,73 @@ func (pi *ProjectIndex) migrateFromTaskNames() {
 		return
 	}
 	for path, name := range names {
-		pi.prefs[projectPrefKey(path)] = &TaskPref{Name: name}
+		key := projectPrefKey(path)
+		if _, exists := pi.prefs[key]; !exists {
+			pi.prefs[key] = &TaskPref{Name: name}
+		}
 	}
-	pi.savePrefs()
-	// Remove old file after successful migration.
-	_ = os.Remove(oldPath)
-	log.Printf("[ProjectIndex] migrated %d custom names from task_names.json to task_prefs.json", len(names))
+	if pi.savePrefsToSQLite() {
+		_ = os.Remove(oldPath)
+		log.Printf("[ProjectIndex] migrated %d custom names from task_names.json to SQLite", len(names))
+	}
 }
 
 func (pi *ProjectIndex) savePrefs() {
-	if pi.prefsPath == "" {
-		return
-	}
+	_ = pi.savePrefsToSQLite()
+}
+
+func (pi *ProjectIndex) savePrefsToSQLite() bool {
+	pi.prefsWriteMu.Lock()
+	defer pi.prefsWriteMu.Unlock()
 	pi.mu.RLock()
-	pp := persistedPrefs{Version: taskPrefsVersion, Prefs: pi.prefs}
-	data, err := json.MarshalIndent(pp, "", "  ")
+	db := pi.prefsDB
+	if db == nil {
+		pi.mu.RUnlock()
+		return false
+	}
+	snapshot := make(map[string]TaskPref, len(pi.prefs))
+	for k, v := range pi.prefs {
+		if v != nil {
+			snapshot[k] = *v
+		}
+	}
 	pi.mu.RUnlock()
+
+	tx, err := db.Begin()
 	if err != nil {
-		log.Printf("[ProjectIndex] savePrefs marshal failed: %v", err)
-		return
+		log.Printf("[ProjectIndex] savePrefs begin tx failed: %v", err)
+		return false
 	}
-	if err := os.MkdirAll(filepath.Dir(pi.prefsPath), 0o755); err != nil {
-		log.Printf("[ProjectIndex] savePrefs mkdir failed: %v", err)
-		return
+	defer tx.Rollback()
+	if _, err := tx.Exec(`DELETE FROM task_prefs`); err != nil {
+		log.Printf("[ProjectIndex] savePrefs clear failed: %v", err)
+		return false
 	}
-	if err := os.WriteFile(pi.prefsPath, data, 0o644); err != nil {
-		log.Printf("[ProjectIndex] savePrefs write failed: %v", err)
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	stmt, err := tx.Prepare(`
+		INSERT INTO task_prefs(
+			project_path, name, pinned, hidden, archived,
+			llm_provider_id, llm_model, llm_coding_provider_id, llm_coding_model, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+	if err != nil {
+		log.Printf("[ProjectIndex] savePrefs prepare failed: %v", err)
+		return false
 	}
+	defer stmt.Close()
+	for path, p := range snapshot {
+		if _, err := stmt.Exec(
+			path, p.Name, boolToInt(p.Pinned), boolToInt(p.Hidden), boolToInt(p.Archived),
+			p.LLMProviderID, p.LLMModel, p.LLMCodingProviderID, p.LLMCodingModel, now,
+		); err != nil {
+			log.Printf("[ProjectIndex] savePrefs insert %q failed: %v", path, err)
+			return false
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		log.Printf("[ProjectIndex] savePrefs commit failed: %v", err)
+		return false
+	}
+	return true
 }
 
 // ---------------------------------------------------------------------------

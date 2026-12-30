@@ -176,6 +176,9 @@ func executeRemoteStepVerify(h *IMMessageHandler, sessionID, projectDir, cmd str
 		remoteShellQuote(projectDir),
 		prepareRemoteStepVerifyCommand(cmd),
 	)
+	if extraEnv := h.resolveRemoteSessionVirtualRepositoryEnvVars(sessionID); len(extraEnv) > 0 {
+		wrapped = wrapRemoteCommandWithExtraEnv(wrapped, extraEnv)
+	}
 	out := h.sshExec(map[string]interface{}{
 		"session_id":   sessionID,
 		"command":      wrapped,

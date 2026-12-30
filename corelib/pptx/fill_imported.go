@@ -4,6 +4,10 @@ import (
 	"archive/zip"
 	"bytes"
 	"fmt"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
 	"log"
 	"os"
 	"path"
@@ -308,6 +312,7 @@ func FillImportedDeck(dstPath, masterPath string, slots ImportedSlotMap, outline
 	relsPath := "ppt/_rels/presentation.xml.rels"
 	nextRel := nextRelationshipID(files[relsPath])
 	claimedParts := map[string]bool{}
+	mediaToneCache := map[string]bgTone{}
 	var orphanParts []string
 	for i, plan := range plans {
 		part := pkg.slides[plan.source].part
@@ -320,12 +325,17 @@ func FillImportedDeck(dstPath, masterPath string, slots ImportedSlotMap, outline
 		} else {
 			relBytes = []byte(emptyRels)
 		}
-		inheritedDarkBg := layoutOrMasterBackgroundTone(relBytes, pkg.files) == bgToneDark
-		edited, err := fillSlideXMLWithBg(pkg.files[part], plan.spec, plan.values, inheritedDarkBg)
+		slideRaw := pkg.files[part]
+		slideRoot, err := documentElement(slideRaw)
+		if err != nil {
+			return importErr("open", "这份 PPT 打不开（可能已加密或已损坏）")
+		}
+		resolvedDarkBg := resolveSlideDarkBackgroundParsed(slideRoot, relBytes, pkg.files, pkg.width, pkg.height, mediaToneCache)
+		edited, err := fillSlideXMLParsed(slideRaw, slideRoot, plan.spec, plan.values, resolvedDarkBg)
 		if err != nil {
 			return err
 		}
-		edited, relBytes, dropped, err := applyImportedRichContent(files, relBytes, edited, plan.spec, plan.values, pkg)
+		edited, relBytes, dropped, err := applyImportedRichContentWithDark(files, relBytes, edited, plan.spec, plan.values, pkg, resolvedDarkBg)
 		if err != nil {
 			return err
 		}
@@ -390,8 +400,11 @@ func planImportedSlides(slots ImportedSlotMap, outline Outline) []importedPlan {
 			}
 		}
 	}
-	if len(toc) == 0 {
-		seenTOC := make(map[string]bool, len(contents))
+	if len(agenda) == 0 && len(toc) < 2 {
+		seenTOC := make(map[string]bool, len(toc)+len(contents))
+		for _, t := range toc {
+			seenTOC[t] = true
+		}
 		for _, c := range contents {
 			t := strings.TrimSpace(c.title)
 			if t == "" || seenTOC[t] {
@@ -504,17 +517,22 @@ func pickContentSlot(specs []ImportedSlideSlot, page outlinePage, ordinal int) I
 	if len(specs) == 1 {
 		return specs[0]
 	}
-	bestIdx := ordinal % len(specs)
 	bestScore := -1
-	for i, spec := range specs {
+	var tied []ImportedSlideSlot
+	for _, spec := range specs {
 		score := contentSlotMatchScore(spec, page)
 		if score > bestScore {
 			bestScore = score
-			bestIdx = i
+			tied = append(tied[:0], spec)
+		} else if score == bestScore {
+			tied = append(tied, spec)
 		}
 	}
-	if bestScore > 0 {
-		return specs[bestIdx]
+	if ordinal < 0 {
+		ordinal = 0
+	}
+	if len(tied) > 0 {
+		return tied[ordinal%len(tied)]
 	}
 	return specs[ordinal%len(specs)]
 }
@@ -536,6 +554,18 @@ func contentSlotMatchScore(spec ImportedSlideSlot, page outlinePage) int {
 			fillPics++
 		}
 	}
+	var hasTitle, hasBody bool
+	for _, t := range spec.Texts {
+		if !t.Fill {
+			continue
+		}
+		if t.Slot == "title" || strings.Contains(t.Template, "{title}") {
+			hasTitle = true
+		}
+		if t.Slot == "body" || strings.Contains(t.Template, "{body}") {
+			hasBody = true
+		}
+	}
 	score := 0
 	if len(page.tables) > 0 && fillTables > 0 {
 		score += 4
@@ -548,6 +578,12 @@ func contentSlotMatchScore(spec ImportedSlideSlot, page outlinePage) int {
 	}
 	if len(page.tables)+len(page.charts)+len(page.images) == 0 && fillTables+fillCharts+fillPics == 0 {
 		score += 2
+	}
+	if strings.TrimSpace(page.title) != "" && hasTitle {
+		score += 2
+	}
+	if len(page.bullets) > 0 && hasBody {
+		score++
 	}
 	return score
 }
@@ -640,6 +676,13 @@ func fillSlideXMLWithBg(raw []byte, spec ImportedSlideSlot, values fillValues, i
 	if err != nil {
 		return nil, importErr("open", "这份 PPT 打不开（可能已加密或已损坏）")
 	}
+	slideTone := slideBackgroundTone(root)
+	darkBg := slideTone == bgToneDark || (slideTone == bgToneUnknown && inheritedDarkBg)
+	return fillSlideXMLParsed(raw, root, spec, values, darkBg)
+}
+
+
+func fillSlideXMLParsed(raw []byte, root *xElem, spec ImportedSlideSlot, values fillValues, darkBg bool) ([]byte, error) {
 	shapes := textShapes(root)
 	bodySlots := 0
 	seenBody := make(map[[2]int]bool, len(spec.Texts))
@@ -655,8 +698,6 @@ func fillSlideXMLWithBg(raw []byte, spec ImportedSlideSlot, values fillValues, i
 	var edits []xmlEdit
 	toc := 0
 	bodyIndex := 0
-	slideTone := slideBackgroundTone(root)
-	darkBg := slideTone == bgToneDark || (slideTone == bgToneUnknown && inheritedDarkBg)
 	filledParas := make(map[[2]int]bool, len(spec.Texts))
 	for _, slot := range spec.Texts {
 		if !slot.Fill {
@@ -743,8 +784,9 @@ func isUnfilledPlaceholderPrompt(text string) bool {
 	for _, marker := range []string{
 		"请在这里输入", "子目录在这里输入", "在此输入",
 		"请输入标题", "请输入副标题", "请输入正文", "请输入内容",
-		"单击此处", "点击此处",
+		"单击此处", "点击此处", "点击添加", "单击添加", "双击此处",
 		"click to add", "click to edit", "enter title", "enter subtitle",
+		"add title", "add subtitle", "add text",
 	} {
 		if strings.Contains(lower, marker) {
 			return true
@@ -805,11 +847,31 @@ func directFillTone(container *xElem) bgTone {
 	return bgToneUnknown
 }
 
+func colorIsTranslucent(clr *xElem) bool {
+	if clr == nil {
+		return false
+	}
+	alpha := childByLocal(clr, "alpha")
+	if alpha == nil {
+		return false
+	}
+	raw := strings.TrimSpace(alpha.attr("val"))
+	if strings.HasSuffix(raw, "%") {
+		pct, err := strconv.ParseFloat(strings.TrimSuffix(raw, "%"), 64)
+		return err == nil && pct < 50.0
+	}
+	val, err := strconv.Atoi(raw)
+	return err == nil && val < 50000
+}
+
 func elementFillTone(el *xElem) bgTone {
 	if el == nil {
 		return bgToneUnknown
 	}
 	for _, clr := range el.findAll("srgbClr") {
+		if colorIsTranslucent(clr) {
+			continue
+		}
 		if isDarkHexColor(clr.attr("val")) {
 			return bgToneDark
 		}
@@ -818,6 +880,9 @@ func elementFillTone(el *xElem) bgTone {
 		}
 	}
 	for _, clr := range el.findAll("schemeClr") {
+		if colorIsTranslucent(clr) {
+			continue
+		}
 		switch strings.ToLower(strings.TrimSpace(clr.attr("val"))) {
 		case "dk1", "dk2":
 			return bgToneDark
@@ -835,6 +900,38 @@ func layoutOrMasterHasDarkBackground(slideRels []byte, pkgFiles map[string][]byt
 }
 
 func layoutOrMasterBackgroundTone(slideRels []byte, pkgFiles map[string][]byte) bgTone {
+	return layoutOrMasterBackgroundToneWithMedia(slideRels, pkgFiles, 0, 0, nil)
+}
+
+func resolveSlideDarkBackgroundParsed(slideRoot *xElem, slideRels []byte, pkgFiles map[string][]byte, slideW, slideH int64, cache map[string]bgTone) bool {
+	if slideRoot != nil {
+		if tone := xmlBackgroundTone(slideRoot, "ppt/slides", slideRels, pkgFiles, slideW, slideH, cache); tone != bgToneUnknown {
+			return tone == bgToneDark
+		}
+	}
+	return layoutOrMasterBackgroundToneWithMedia(slideRels, pkgFiles, slideW, slideH, cache) == bgToneDark
+}
+
+// DetectImportedCoverDark reports whether an imported template's cover slide
+// (or first slide when no cover role is mapped) has a dark color or image background.
+func DetectImportedCoverDark(masterPath string, slots ImportedSlotMap) bool {
+	pkg, err := readImportPackage(masterPath)
+	if err != nil || len(pkg.slides) == 0 {
+		return false
+	}
+	coverIdx := 0
+	for _, s := range slots.Slides {
+		if s.Role == "cover" && s.Index >= 0 && s.Index < len(pkg.slides) {
+			coverIdx = s.Index
+			break
+		}
+	}
+	sl := pkg.slides[coverIdx]
+	root, _ := documentElement(pkg.files[sl.part])
+	return resolveSlideDarkBackgroundParsed(root, pkg.files[sl.rels], pkg.files, pkg.width, pkg.height, map[string]bgTone{})
+}
+
+func layoutOrMasterBackgroundToneWithMedia(slideRels []byte, pkgFiles map[string][]byte, slideW, slideH int64, cache map[string]bgTone) bgTone {
 	if len(slideRels) == 0 || len(pkgFiles) == 0 {
 		return bgToneUnknown
 	}
@@ -842,24 +939,156 @@ func layoutOrMasterBackgroundTone(slideRels []byte, pkgFiles map[string][]byte) 
 	if layoutPart == "" {
 		return bgToneUnknown
 	}
+	layoutRels := pkgFiles[slideRelsName(layoutPart)]
 	if raw := pkgFiles[layoutPart]; len(raw) > 0 {
 		if root, err := documentElement(raw); err == nil {
-			if tone := slideBackgroundTone(root); tone != bgToneUnknown {
+			if tone := xmlBackgroundTone(root, path.Dir(layoutPart), layoutRels, pkgFiles, slideW, slideH, cache); tone != bgToneUnknown {
 				return tone
 			}
 		}
 	}
-	layoutRels := pkgFiles[slideRelsName(layoutPart)]
-	masterPart := resolveRelTargetPart(layoutRels, "ppt/slideLayouts", "slidemaster")
+	masterPart := resolveRelTargetPart(layoutRels, path.Dir(layoutPart), "slidemaster")
 	if masterPart == "" {
 		return bgToneUnknown
 	}
+	masterRels := pkgFiles[slideRelsName(masterPart)]
 	if raw := pkgFiles[masterPart]; len(raw) > 0 {
 		if root, err := documentElement(raw); err == nil {
-			return slideBackgroundTone(root)
+			return xmlBackgroundTone(root, path.Dir(masterPart), masterRels, pkgFiles, slideW, slideH, cache)
 		}
 	}
 	return bgToneUnknown
+}
+
+// xmlBackgroundTone checks visual background layers from front to back:
+// 1) full-bleed <p:pic> or filled <p:sp> (>=70% slide area, drawn over <p:bg>),
+// 2) <p:bg> picture fill (<a:blipFill>), and
+// 3) explicit <p:bg> solid/gradient color.
+func xmlBackgroundTone(root *xElem, partDir string, relsBytes []byte, pkgFiles map[string][]byte, slideW, slideH int64, cache map[string]bgTone) bgTone {
+	if root == nil {
+		return bgToneUnknown
+	}
+	var rels map[string]string
+	if len(relsBytes) > 0 && len(pkgFiles) > 0 {
+		rels = relationshipTargets(relsBytes)
+	}
+	if slideW > 0 && slideH > 0 {
+		slideArea := float64(slideW) * float64(slideH)
+		for _, spTree := range root.findAll("spTree") {
+			for i := len(spTree.children) - 1; i >= 0; i-- {
+				ch := spTree.children[i]
+				switch ch.local {
+				case "pic":
+					if len(rels) == 0 {
+						continue
+					}
+					cx, cy := pictureExtent(ch)
+					if cx <= 0 || cy <= 0 || float64(cx)*float64(cy) < slideArea*0.70 {
+						continue
+					}
+					if rid := pictureMediaEmbed(ch, rels); rid != "" {
+						if tone := mediaPartTone(resolvePart(partDir, rels[rid]), pkgFiles, cache); tone != bgToneUnknown {
+							return tone
+						}
+					}
+				case "sp":
+					spPr := childByLocal(ch, "spPr")
+					if spPr == nil {
+						continue
+					}
+					cx, cy := pictureExtent(spPr)
+					if cx <= 0 || cy <= 0 || float64(cx)*float64(cy) < slideArea*0.70 {
+						continue
+					}
+					if len(rels) > 0 {
+						if bf := childByLocal(spPr, "blipFill"); bf != nil {
+							if rid := pictureMediaEmbed(bf, rels); rid != "" {
+								if tone := mediaPartTone(resolvePart(partDir, rels[rid]), pkgFiles, cache); tone != bgToneUnknown {
+									return tone
+								}
+							}
+						}
+					}
+					if tone := directFillTone(spPr); tone != bgToneUnknown {
+						return tone
+					}
+				}
+			}
+		}
+	}
+	if len(rels) > 0 {
+		if rid := slideBackgroundEmbed(root, rels); rid != "" {
+			if tone := mediaPartTone(resolvePart(partDir, rels[rid]), pkgFiles, cache); tone != bgToneUnknown {
+				return tone
+			}
+		}
+	}
+	return slideBackgroundTone(root)
+}
+
+func mediaPartTone(mediaPart string, pkgFiles map[string][]byte, cache map[string]bgTone) bgTone {
+	if mediaPart == "" {
+		return bgToneUnknown
+	}
+	if cache != nil {
+		if tone, ok := cache[mediaPart]; ok {
+			return tone
+		}
+	}
+	tone := imageDataTone(pkgFiles[mediaPart])
+	if cache != nil {
+		cache[mediaPart] = tone
+	}
+	return tone
+}
+
+func imageDataTone(raw []byte) bgTone {
+	if len(raw) == 0 {
+		return bgToneUnknown
+	}
+	img, _, err := image.Decode(bytes.NewReader(raw))
+	if err != nil || img == nil {
+		return bgToneUnknown
+	}
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if w <= 0 || h <= 0 {
+		return bgToneUnknown
+	}
+	const samples = 16
+	stepX := w / samples
+	if stepX < 1 {
+		stepX = 1
+	}
+	stepY := h / samples
+	if stepY < 1 {
+		stepY = 1
+	}
+	var sumLum float64
+	var totalSamples, opaqueSamples int
+	for y := b.Min.Y; y < b.Max.Y; y += stepY {
+		for x := b.Min.X; x < b.Max.X; x += stepX {
+			totalSamples++
+			r, g, bl, a := img.At(x, y).RGBA()
+			// Ignore transparent or translucent overlays (<50% alpha).
+			if a < 0x8000 {
+				continue
+			}
+			// Convert 16-bit premultiplied RGBA to 8-bit RGB.
+			rf := float64(r) * 255.0 / float64(a)
+			gf := float64(g) * 255.0 / float64(a)
+			bf := float64(bl) * 255.0 / float64(a)
+			sumLum += 0.2126*rf + 0.7152*gf + 0.0722*bf
+			opaqueSamples++
+		}
+	}
+	if totalSamples == 0 || opaqueSamples*2 < totalSamples {
+		return bgToneUnknown
+	}
+	if sumLum/float64(opaqueSamples) < 90.0 {
+		return bgToneDark
+	}
+	return bgToneLight
 }
 
 func resolveRelTargetPart(relsBytes []byte, baseDir, typeToken string) string {

@@ -2,12 +2,10 @@ package httpapi
 
 import (
 	"context"
+	"errors"
 	"log"
-	"net/http"
-	"os"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	cb "github.com/RapidAI/CodeClaw/corelib/hubbus"
@@ -18,41 +16,6 @@ import (
 	"github.com/RapidAI/CodeClaw/hub/internal/remotecontrol"
 	"github.com/RapidAI/CodeClaw/hub/internal/store"
 )
-
-var legacyFederationOverride atomic.Pointer[bool]
-
-// SetLegacyFederationEnabled overrides whether legacy direct-HTTP cross-Hub
-// federation control endpoints remain active. When disabled, control-plane
-// federation routes return 410 Gone and outbound events flow solely via HubBus.
-func SetLegacyFederationEnabled(enabled bool) {
-	v := enabled
-	legacyFederationOverride.Store(&v)
-}
-
-func ResetLegacyFederationOverride() {
-	legacyFederationOverride.Store(nil)
-}
-
-func legacyFederationEnabled() bool {
-	if p := legacyFederationOverride.Load(); p != nil {
-		return *p
-	}
-	raw := strings.ToLower(strings.TrimSpace(os.Getenv("MACLAW_HUB_LEGACY_FEDERATION")))
-	switch raw {
-	case "1", "true", "on", "enabled":
-		return true
-	default:
-		return false
-	}
-}
-
-func requireLegacyFederation(w http.ResponseWriter) bool {
-	if legacyFederationEnabled() {
-		return true
-	}
-	writeError(w, http.StatusGone, "LEGACY_FEDERATION_DISABLED", "旧的跨 Hub 直连 HTTP 联邦接口已下线，请通过 HubBus 消息总线通信")
-	return false
-}
 
 var httpHubBus = struct {
 	sync.RWMutex
@@ -66,16 +29,18 @@ var httpHubBus = struct {
 
 	agentShareSvc    *agentshare.Service
 	agentShareID     *auth.IdentityService
+	agentShareCancel func(string)
 	remoteControlSvc *remotecontrol.Service
 	remoteControlID  *auth.IdentityService
 	collabSvc        *botmgmt.Service
 	collabID         *auth.IdentityService
 }{}
 
-func registerHubBusAgentShareService(svc *agentshare.Service, id *auth.IdentityService) {
+func registerHubBusAgentShareService(svc *agentshare.Service, id *auth.IdentityService, cancelStreams func(string)) {
 	httpHubBus.Lock()
 	httpHubBus.agentShareSvc = svc
 	httpHubBus.agentShareID = id
+	httpHubBus.agentShareCancel = cancelStreams
 	httpHubBus.Unlock()
 }
 
@@ -99,6 +64,7 @@ func HandleHubBusAgentShareEvent(ctx context.Context, _ cb.AuthzContext, env cb.
 	httpHubBus.RLock()
 	svc := httpHubBus.agentShareSvc
 	idSvc := httpHubBus.agentShareID
+	cancelStreams := httpHubBus.agentShareCancel
 	httpHubBus.RUnlock()
 	if svc == nil {
 		err := cb.NewBusError(cb.ErrCodeNoExecutor, "agent_share service unavailable")
@@ -127,19 +93,25 @@ func HandleHubBusAgentShareEvent(ctx context.Context, _ cb.AuthzContext, env cb.
 		if providerUserID == "" {
 			return cb.BusResponse{OK: false, ErrorCode: cb.ErrCodeTargetUnknown, ErrorMsg: "provider user not found"}, nil
 		}
-		providerContact := env.To.UserID
-		providerName := env.To.UserID
+		// Preserve env.To.UserID as ProviderContact so outbound HubBus replies
+		// match the exact invitee UserID registered in the HubBus Scope ledger.
+		providerContact := strings.TrimSpace(env.To.UserID)
+		providerName := providerContact
 		if info, _ := (agentShareUsers{identity: idSvc}).LookupByID(ctx, tenantID, providerUserID); info != nil {
-			if info.Contact != "" {
+			if providerContact == "" && info.Contact != "" {
 				providerContact = info.Contact
 			}
 			if info.Name != "" {
 				providerName = info.Name
 			}
 		}
-		consumerHubURL := strings.TrimSpace(p.DirectURL)
-		if consumerHubURL == "" {
-			consumerHubURL = env.From.HubID
+		consumerHub := strings.TrimSpace(env.From.HubID)
+		if consumerHub == "" {
+			consumerHub = strings.TrimSpace(p.DirectURL)
+		}
+		providerHub := companionLocalOrigin()
+		if providerHub == "" {
+			providerHub = strings.TrimSpace(env.To.HubID)
 		}
 		if _, err := svc.ReceiveFederatedRequest(ctx, agentshare.Relation{
 			ID:              shareID,
@@ -151,8 +123,8 @@ func HandleHubBusAgentShareEvent(ctx context.Context, _ cb.AuthzContext, env cb.
 			ProviderContact: providerContact,
 			ProviderName:    providerName,
 			Note:            p.Note,
-			ConsumerHubURL:  consumerHubURL,
-			ProviderHubURL:  env.To.HubID,
+			ConsumerHubURL:  consumerHub,
+			ProviderHubURL:  providerHub,
 		}); err != nil {
 			return cb.BusResponse{OK: false, ErrorMsg: err.Error()}, err
 		}
@@ -160,8 +132,23 @@ func HandleHubBusAgentShareEvent(ctx context.Context, _ cb.AuthzContext, env cb.
 	}
 	event := ""
 	switch env.Kind {
+	case cb.KindAgentShareDecision:
+		act := strings.ToLower(strings.TrimSpace(p.EventType))
+		if act == "" {
+			act = strings.ToLower(strings.TrimSpace(p.Note))
+		}
+		switch act {
+		case "reject", "rejected":
+			event = "reject"
+		default:
+			event = "accept"
+		}
 	case cb.KindAgentShareTokenIssue:
-		event = "accept"
+		if strings.EqualFold(strings.TrimSpace(p.Note), "resume") {
+			event = "resume"
+		} else {
+			event = "accept"
+		}
 	case cb.KindAgentShareTokenRevoke:
 		switch strings.ToLower(strings.TrimSpace(p.Note)) {
 		case "pause":
@@ -177,14 +164,27 @@ func HandleHubBusAgentShareEvent(ctx context.Context, _ cb.AuthzContext, env cb.
 		return cb.BusResponse{OK: true}, nil
 	}
 	models := make([]agentshare.ExposedModel, 0, len(p.Models))
-	for _, m := range p.Models {
+	for i, m := range p.Models {
 		models = append(models, agentshare.ExposedModel{
 			ExposedModelID: m.ModelID,
 			DisplayName:    m.DisplayName,
+			IsDefault:      i == 0,
+			SortOrder:      i,
+			Enabled:        true,
 		})
 	}
-	if _, err := svc.ApplyFederatedEvent(ctx, shareID, event, env.From.UserID, p.ProviderName, "", p.TokenRef, models); err != nil {
+	providerUserID := env.From.UserID
+	providerName := p.ProviderName
+	if event == "revoke_by_consumer" {
+		// Never overwrite rel.ProviderUserID with the consumer's sender ID.
+		providerUserID = ""
+		providerName = ""
+	}
+	if _, err := svc.ApplyFederatedEvent(ctx, shareID, event, providerUserID, providerName, "", p.TokenRef, models); err != nil {
 		return cb.BusResponse{OK: false, ErrorMsg: err.Error()}, err
+	}
+	if cancelStreams != nil && (event == "pause" || event == "revoke" || event == "revoke_by_provider" || event == "revoke_by_consumer") {
+		cancelStreams(shareID)
 	}
 	return cb.BusResponse{OK: true}, nil
 }
@@ -215,12 +215,20 @@ func HandleHubBusRemoteControlEvent(ctx context.Context, _ cb.AuthzContext, env 
 	case cb.KindRCInvite:
 		targetUserID := companionContactUserIDAcrossTenants(ctx, idSvc, env.To.UserID)
 		if targetUserID == "" {
-			return cb.BusResponse{OK: true}, nil
+			return cb.BusResponse{OK: false, ErrorCode: cb.ErrCodeTargetUnknown, ErrorMsg: "target user not found"}, nil
 		}
 		now := time.Now().UTC()
 		expiresAt := now.Add(7 * 24 * time.Hour)
 		if parsed, err := time.Parse(time.RFC3339, strings.TrimSpace(p.ExpiresAt)); err == nil {
 			expiresAt = parsed.UTC()
+		}
+		controllerHub := companionHubBaseURL(p.RelayURL)
+		if controllerHub == "" {
+			controllerHub = strings.TrimSpace(env.From.HubID)
+		}
+		targetHub := companionLocalOrigin()
+		if targetHub == "" {
+			targetHub = strings.TrimSpace(env.To.HubID)
 		}
 		if err := svc.ImportFederatedInvite(ctx, remotecontrol.Grant{
 			ID:                    grantID,
@@ -231,8 +239,9 @@ func HandleHubBusRemoteControlEvent(ctx context.Context, _ cb.AuthzContext, env 
 			TargetUserID:          targetUserID,
 			TargetAccount:         env.To.UserID,
 			Permission:            p.Permission,
-			ControllerHub:         env.From.HubID,
-			TargetHub:             env.To.HubID,
+			ControllerHub:         controllerHub,
+			TargetHub:             targetHub,
+			FederationSecret:      strings.TrimSpace(p.StreamTicket),
 			CreatedAt:             now,
 			ExpiresAt:             expiresAt,
 			UpdatedAt:             now,
@@ -241,22 +250,23 @@ func HandleHubBusRemoteControlEvent(ctx context.Context, _ cb.AuthzContext, env 
 		}
 		return cb.BusResponse{OK: true}, nil
 	case cb.KindRCDecision, cb.KindRCRevoke:
+		secret := strings.TrimSpace(p.StreamTicket)
 		action := strings.ToLower(strings.TrimSpace(p.Action))
 		if env.Kind == cb.KindRCRevoke || action == "revoke" {
 			fromController := strings.EqualFold(strings.TrimSpace(p.Action), "revoke_by_controller")
-			if err := svc.RevokeFederated(ctx, grantID, "", fromController); err != nil {
+			if err := svc.RevokeFederated(ctx, grantID, secret, fromController); err != nil {
 				return cb.BusResponse{OK: false, ErrorMsg: err.Error()}, err
 			}
 			return cb.BusResponse{OK: true}, nil
 		}
 		if action == "accept" {
-			if _, err := svc.AcceptFederated(ctx, grantID, "", env.From.MachineID, p.TargetMachineName, p.Permission); err != nil {
+			if _, err := svc.AcceptFederated(ctx, grantID, secret, env.From.MachineID, p.TargetMachineName, p.Permission); err != nil {
 				return cb.BusResponse{OK: false, ErrorMsg: err.Error()}, err
 			}
 			return cb.BusResponse{OK: true}, nil
 		}
 		if action == "decline" || action == "reject" {
-			if err := svc.RejectFederated(ctx, grantID, ""); err != nil {
+			if err := svc.RejectFederated(ctx, grantID, secret); err != nil {
 				return cb.BusResponse{OK: false, ErrorMsg: err.Error()}, err
 			}
 			return cb.BusResponse{OK: true}, nil
@@ -269,7 +279,7 @@ func HandleHubBusRemoteControlEvent(ctx context.Context, _ cb.AuthzContext, env 
 
 // HandleHubBusDocGroupEvent persists inbound cross-Hub document-group invite
 // and revoke events directly into companionRemoteInvites.
-func HandleHubBusDocGroupEvent(_ context.Context, _ cb.AuthzContext, env cb.BusEnvelope) (cb.BusResponse, error) {
+func HandleHubBusDocGroupEvent(ctx context.Context, _ cb.AuthzContext, env cb.BusEnvelope) (cb.BusResponse, error) {
 	p, ok := env.Payload.(cb.DocGroupEventPayload)
 	if !ok {
 		return cb.BusResponse{OK: true}, nil
@@ -279,7 +289,10 @@ func HandleHubBusDocGroupEvent(_ context.Context, _ cb.AuthzContext, env cb.BusE
 		groupID = strings.TrimSpace(env.ScopeID)
 	}
 	contact := strings.TrimSpace(env.To.UserID)
-	origin := strings.TrimSpace(env.From.HubID)
+	origin := companionHubBaseURL(p.OriginURL)
+	if origin == "" {
+		origin = strings.TrimSpace(env.From.HubID)
+	}
 	if groupID == "" || contact == "" || origin == "" {
 		return cb.BusResponse{OK: true}, nil
 	}
@@ -290,28 +303,83 @@ func HandleHubBusDocGroupEvent(_ context.Context, _ cb.AuthzContext, env cb.BusE
 	}
 	switch env.Kind {
 	case cb.KindDocGroupInvite:
-		companionRemoteInvites.Lock()
-		companionRemoteInvites.items[key] = companionRemoteInvite{
-			GroupID:   groupID,
-			Name:      p.GroupName,
-			Owner:     p.ActorContact,
-			Contact:   contact,
-			OriginHub: origin,
-			Status:    "pending",
-			InvitedAt: time.Now().UTC(),
+		userID := ""
+		if idSvc := companionFederationIdentity(); idSvc != nil {
+			userID = companionContactUserIDAcrossTenants(ctx, idSvc, contact)
 		}
+		owner := strings.TrimSpace(p.ActorContact)
+		if owner == "" {
+			owner = "一位用户"
+		}
+		companionRemoteInvites.Lock()
+		invite := companionRemoteInvites.items[key]
+		invite.GroupID = groupID
+		invite.Name = p.GroupName
+		invite.Owner = owner
+		invite.Contact = contact
+		invite.OriginHub = origin
+		if sec := strings.TrimSpace(p.Secret); sec != "" {
+			invite.Secret = sec
+		}
+		if invite.Status != "accepted" {
+			invite.Status = "pending"
+			invite.Muted = false
+		}
+		if userID != "" {
+			invite.UserID = userID
+		}
+		if invite.InvitedAt.IsZero() {
+			invite.InvitedAt = time.Now().UTC()
+		}
+		companionRemoteInvites.items[key] = invite
 		err := persistCompanionRemoteInvitesLocked()
 		companionRemoteInvites.Unlock()
 		if err != nil {
 			return cb.BusResponse{OK: false, ErrorMsg: err.Error()}, err
+		}
+		if invite.UserID != "" {
+			companionRemoteSnapForget(invite.UserID, invite.GroupID)
+		}
+		if invite.Status == "pending" && invite.UserID != "" {
+			if notifier := companionGroupInviteNotifierFor(); notifier != nil {
+				noticeID := notifier.notifyInvite(ctx, companionDocGroup{
+					ID:         groupID,
+					Name:       p.GroupName,
+					OwnerLabel: owner,
+				}, contact, invite.UserID)
+				if noticeID != "" {
+					companionStoreRemoteNotice(key, noticeID)
+				}
+			}
 		}
 	case cb.KindDocGroupRevoke:
 		companionRemoteInvites.Lock()
-		delete(companionRemoteInvites.items, key)
+		var removed []companionRemoteInvite
+		if prev, exists := companionRemoteInvites.items[key]; exists {
+			removed = append(removed, prev)
+			delete(companionRemoteInvites.items, key)
+		}
+		if hubID := strings.TrimSpace(env.From.HubID); hubID != "" && hubID != origin {
+			altKey := hubID + "|" + groupID + "|" + contact
+			if prev, exists := companionRemoteInvites.items[altKey]; exists {
+				removed = append(removed, prev)
+				delete(companionRemoteInvites.items, altKey)
+			}
+		}
 		err := persistCompanionRemoteInvitesLocked()
 		companionRemoteInvites.Unlock()
 		if err != nil {
 			return cb.BusResponse{OK: false, ErrorMsg: err.Error()}, err
+		}
+		for _, prev := range removed {
+			if prev.UserID != "" {
+				companionRemoteSnapForget(prev.UserID, prev.GroupID)
+			}
+			if prev.NotificationID != "" {
+				if notifier := companionGroupInviteNotifierFor(); notifier != nil {
+					notifier.revokeInvites(ctx, prev.NotificationID)
+				}
+			}
 		}
 	default:
 		log.Printf("[hubbus-docgroup] kind=%s group=%s from=%s/%s to=%s action=%s", env.Kind, groupID, origin, env.From.UserID, contact, p.Action)
@@ -337,7 +405,11 @@ func HandleHubBusCollabEvent(ctx context.Context, _ cb.AuthzContext, env cb.BusE
 	tenantID := store.NormalizeTenantID(env.To.TenantID)
 	toUserID := strings.TrimSpace(env.To.UserID)
 	if idSvc != nil {
-		if resolved := companionContactUserID(ctx, idSvc, tenantID, toUserID); resolved != "" {
+		resolved := companionContactUserID(ctx, idSvc, tenantID, toUserID)
+		if resolved == "" {
+			resolved = companionContactUserIDAcrossTenants(ctx, idSvc, toUserID)
+		}
+		if resolved != "" {
 			toUserID = resolved
 		}
 	}
@@ -393,6 +465,27 @@ func currentAgentShareBridge() (*hubbus.LocalBus, *hubbus.AgentShareBridge) {
 	return httpHubBus.bus, httpHubBus.agentShare
 }
 
+// resolveScopePeerHubID returns the remote peer's logical hub_id from the
+// local HubBus Scope ledger, avoiding network discovery when replying on an
+// established Scope whose stored hub field is an HTTP URL.
+func resolveScopePeerHubID(bus *hubbus.LocalBus, scopeID string) string {
+	if bus == nil || strings.TrimSpace(scopeID) == "" {
+		return ""
+	}
+	pe := bus.PolicyEngine()
+	if pe == nil {
+		return ""
+	}
+	selfHub := strings.TrimSpace(bus.SelfHubID())
+	for _, m := range pe.ScopeMembersForFanOut(scopeID, cb.BusAddress{HubID: selfHub}) {
+		h := strings.TrimSpace(m.HubID)
+		if h != "" && h != selfHub {
+			return h
+		}
+	}
+	return ""
+}
+
 // resolveLogicalHubID maps a raw hub ID or hub URL to a logical hub_id using
 // companionDiscoverHomeHub when a URL is passed.
 func resolveLogicalHubID(ctx context.Context, rawHubOrURL, contact string) string {
@@ -411,15 +504,29 @@ func resolveLogicalHubID(ctx context.Context, rawHubOrURL, contact string) strin
 	return ""
 }
 
+func resolveLogicalHubIDForScope(ctx context.Context, bus *hubbus.LocalBus, scopeID, rawHubOrURL, contact string) string {
+	raw := strings.TrimSpace(rawHubOrURL)
+	if raw != "" && !strings.Contains(raw, "://") {
+		return raw
+	}
+	if peer := resolveScopePeerHubID(bus, scopeID); peer != "" {
+		return peer
+	}
+	return resolveLogicalHubID(ctx, raw, contact)
+}
+
 // emitAgentShareRequestViaHubBus emits a durable agent_share.request envelope onto HubBus.
 func emitAgentShareRequestViaHubBus(ctx context.Context, rel *agentshare.Relation, dstHubOrURL, providerContact string) error {
 	bus, _ := currentAgentShareBridge()
-	if bus == nil || rel == nil {
-		return nil
+	if bus == nil {
+		return errors.New("HubBus 未启用，无法跨 Hub 发起 Agent Share")
+	}
+	if rel == nil {
+		return errors.New("agent share relation is nil")
 	}
 	dstHubID := resolveLogicalHubID(ctx, dstHubOrURL, providerContact)
 	if dstHubID == "" {
-		return nil
+		return errors.New("无法解析目标 Hub ID，无法跨 Hub 发起 Agent Share")
 	}
 	_, err := bus.Emit(ctx, cb.BusEnvelope{
 		Topic:    cb.TopicAgentShare,
@@ -445,11 +552,15 @@ func emitRemoteControlDecisionViaHubBus(ctx context.Context, grant remotecontrol
 	bus := httpHubBus.bus
 	httpHubBus.RUnlock()
 	if bus == nil {
-		return nil
+		return errors.New("HubBus 未启用，无法同步跨 Hub 远控状态")
 	}
-	dstHubID := resolveLogicalHubID(ctx, dstHubOrURL, grant.TargetAccount)
+	lookupContact := ""
+	if fromController {
+		lookupContact = grant.TargetAccount
+	}
+	dstHubID := resolveLogicalHubIDForScope(ctx, bus, grant.ID, dstHubOrURL, lookupContact)
 	if dstHubID == "" {
-		return nil
+		return errors.New("无法解析对端 Hub ID，无法同步跨 Hub 远控状态")
 	}
 	kind := cb.KindRCDecision
 	act := strings.ToLower(strings.TrimSpace(action))
@@ -459,7 +570,11 @@ func emitRemoteControlDecisionViaHubBus(ctx context.Context, grant remotecontrol
 			act = "revoke_by_controller"
 		}
 	}
-	from := cb.BusAddress{HubID: bus.SelfHubID(), TenantID: grant.TenantID, UserID: grant.TargetUserID, MachineID: grant.TargetMachineID}
+	targetFromUserID := strings.TrimSpace(grant.TargetAccount)
+	if targetFromUserID == "" {
+		targetFromUserID = grant.TargetUserID
+	}
+	from := cb.BusAddress{HubID: bus.SelfHubID(), TenantID: grant.TenantID, UserID: targetFromUserID, MachineID: grant.TargetMachineID}
 	to := cb.BusAddress{HubID: dstHubID, UserID: grant.ControllerUserID, MachineID: grant.ControllerMachineID}
 	if fromController {
 		from = cb.BusAddress{HubID: bus.SelfHubID(), TenantID: grant.TenantID, UserID: grant.ControllerUserID, MachineID: grant.ControllerMachineID}
@@ -477,15 +592,16 @@ func emitRemoteControlDecisionViaHubBus(ctx context.Context, grant remotecontrol
 			Permission:        grant.Permission,
 			Action:            act,
 			TargetMachineName: grant.TargetMachineName,
+			StreamTicket:      strings.TrimSpace(grant.FederationSecret),
 		},
 	})
 	return err
 }
 
 // dualRunAgentShareEvent persists a durable Agent Share event into HubBus outbox
-// alongside the legacy HTTP relay so revocations and model updates survive
-// Hub restarts and transient network outages.
-func dualRunAgentShareEvent(ctx context.Context, rel *agentshare.Relation, event, dstHubURL, dstUserID string, models []agentshare.ExposedModel) {
+// so lifecycle decisions, tokens, revocations, and model updates survive Hub
+// restarts and transient network outages.
+func dualRunAgentShareEvent(ctx context.Context, rel *agentshare.Relation, event, dstHubURL, dstUserID, dstContact, plainToken string, models []agentshare.ExposedModel) {
 	bus, bridge := currentAgentShareBridge()
 	if bus == nil || bridge == nil || rel == nil {
 		return
@@ -493,22 +609,56 @@ func dualRunAgentShareEvent(ctx context.Context, rel *agentshare.Relation, event
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	dstHubID := resolveLogicalHubID(ctx, dstHubURL, dstUserID)
+	lookupContact := strings.TrimSpace(dstContact)
+	if lookupContact == "" {
+		lookupContact = dstUserID
+	}
+	dstHubID := resolveLogicalHubIDForScope(ctx, bus, rel.ID, dstHubURL, lookupContact)
 	if dstHubID == "" {
 		return
 	}
-	from := cb.BusAddress{HubID: bus.SelfHubID(), UserID: rel.ProviderUserID}
-	to := cb.BusAddress{HubID: dstHubID, UserID: dstUserID}
-	var err error
-	switch strings.ToLower(strings.TrimSpace(event)) {
-	case "revoke", "pause":
-		_, err = bridge.EmitTokenRevoke(ctx, rel.ID, from, to, event)
-	case "models_updated":
-		exposed := make([]cb.AgentShareModel, 0, len(models))
-		for _, m := range models {
-			exposed = append(exposed, cb.AgentShareModel{ModelID: m.ExposedModelID, DisplayName: m.DisplayName})
+	ev := strings.ToLower(strings.TrimSpace(event))
+	var fromUserID string
+	if ev == "revoke_by_consumer" {
+		fromUserID = rel.ConsumerUserID
+	} else {
+		// Match the invitee UserID registered in HubBus Scope (ProviderContact when set).
+		fromUserID = strings.TrimSpace(rel.ProviderContact)
+		if fromUserID == "" {
+			fromUserID = rel.ProviderUserID
 		}
-		_, err = bridge.EmitModelsSync(ctx, rel.ID, from, to, rel.ProviderName, exposed)
+	}
+	from := cb.BusAddress{HubID: bus.SelfHubID(), TenantID: rel.TenantID, UserID: fromUserID}
+	to := cb.BusAddress{HubID: dstHubID, UserID: dstUserID}
+	toExposed := func(in []agentshare.ExposedModel) []cb.AgentShareModel {
+		if len(in) == 0 {
+			return nil
+		}
+		out := make([]cb.AgentShareModel, 0, len(in))
+		for _, m := range in {
+			if !m.Enabled {
+				continue
+			}
+			out = append(out, cb.AgentShareModel{ModelID: m.ExposedModelID, DisplayName: m.DisplayName})
+		}
+		return out
+	}
+	var err error
+	switch ev {
+	case "accept":
+		directURL := companionLocalOrigin()
+		if directURL == "" {
+			directURL = strings.TrimSpace(rel.ProviderHubURL)
+		}
+		_, err = bridge.EmitDecision(ctx, rel.ID, from, to, "accept", rel.ProviderName, plainToken, directURL, toExposed(models))
+	case "reject":
+		_, err = bridge.EmitDecision(ctx, rel.ID, from, to, "reject", rel.ProviderName, "", "", nil)
+	case "resume":
+		_, err = bridge.EmitTokenIssue(ctx, rel.ID, from, to, rel.ProviderName, plainToken, "resume", nil)
+	case "revoke", "revoke_by_provider", "revoke_by_consumer", "pause":
+		_, err = bridge.EmitTokenRevoke(ctx, rel.ID, from, to, ev)
+	case "models_updated":
+		_, err = bridge.EmitModelsSync(ctx, rel.ID, from, to, rel.ProviderName, toExposed(models))
 	default:
 		return
 	}
@@ -582,16 +732,20 @@ func trySendCrossHubCollabInvite(ctx context.Context, tenantID, fromUserID, from
 
 // dualRunRemoteControlInvite persists a federated remote-control invite into
 // HubBus outbox using the resolved logical destination hub_id.
-func dualRunRemoteControlInvite(ctx context.Context, grant remotecontrol.Grant, dstHubID, targetContact string) {
+func dualRunRemoteControlInvite(ctx context.Context, grant remotecontrol.Grant, dstHubID, targetContact string) error {
 	httpHubBus.RLock()
 	bus, rc := httpHubBus.bus, httpHubBus.rc
 	httpHubBus.RUnlock()
 	if bus == nil || rc == nil {
-		return
+		return errors.New("HubBus 未启用，无法跨 Hub 发起远控邀请")
 	}
-	dstHubID = strings.TrimSpace(dstHubID)
+	dstHubID = resolveLogicalHubID(ctx, dstHubID, targetContact)
 	if dstHubID == "" {
-		return
+		return errors.New("无法解析目标 Hub ID，无法跨 Hub 发起远控邀请")
+	}
+	relayURL := strings.TrimSpace(grant.ControllerHub)
+	if relayURL == "" {
+		relayURL = companionLocalOrigin()
 	}
 	_, err := rc.Invite(ctx, grant.ID,
 		cb.BusAddress{HubID: bus.SelfHubID(), TenantID: grant.TenantID, UserID: grant.ControllerUserID, MachineID: grant.ControllerMachineID},
@@ -599,33 +753,49 @@ func dualRunRemoteControlInvite(ctx context.Context, grant remotecontrol.Grant, 
 		grant.Permission,
 		grant.ControllerMachineName,
 		grant.ExpiresAt.UTC().Format(time.RFC3339),
+		grant.FederationSecret,
+		relayURL,
 	)
 	if err != nil {
 		log.Printf("[hubbus-dualrun] rc.invite grant=%s dst=%s skipped: %v", grant.ID, dstHubID, err)
+		return err
 	}
+	return nil
 }
 
 // dualRunDocGroupEvent persists document-group invite/revoke events into HubBus outbox.
-func dualRunDocGroupEvent(ctx context.Context, action, groupID, groupName, ownerUserID, ownerLabel, dstHubID, targetContact string) {
+func dualRunDocGroupEvent(ctx context.Context, action, groupID, groupName, ownerUserID, ownerLabel, dstHubID, targetContact, originURL, secret string) {
 	httpHubBus.RLock()
 	bus, dg := httpHubBus.bus, httpHubBus.docGroup
 	httpHubBus.RUnlock()
 	if bus == nil || dg == nil {
 		return
 	}
-	resolved := resolveLogicalHubID(ctx, dstHubID, targetContact)
+	resolved := resolveLogicalHubIDForScope(ctx, bus, groupID, dstHubID, targetContact)
 	if resolved == "" {
 		return
 	}
 	dstHubID = resolved
+	ownerUserID = strings.TrimSpace(ownerUserID)
+	if ownerUserID == "" && action == "revoke" {
+		if pe := bus.PolicyEngine(); pe != nil {
+			if sc, ok := pe.Snapshot().MatchScope(groupID); ok {
+				ownerUserID = strings.TrimSpace(sc.OwnerUserID)
+			}
+		}
+	}
+	originURL = strings.TrimSpace(originURL)
+	if originURL == "" {
+		originURL = companionLocalOrigin()
+	}
 	from := cb.BusAddress{HubID: bus.SelfHubID(), UserID: ownerUserID}
 	to := cb.BusAddress{HubID: dstHubID, UserID: targetContact}
 	var err error
 	switch action {
 	case "invite":
-		_, err = dg.Invite(ctx, groupID, groupName, from, to, ownerLabel)
+		_, err = dg.Invite(ctx, groupID, groupName, from, to, ownerLabel, originURL, secret)
 	case "revoke":
-		_, err = dg.Revoke(ctx, groupID, from, to, ownerLabel)
+		_, err = dg.Revoke(ctx, groupID, from, to, ownerLabel, originURL)
 	}
 	if err != nil {
 		log.Printf("[hubbus-dualrun] doc_group.%s group=%s dst=%s skipped: %v", action, groupID, dstHubID, err)

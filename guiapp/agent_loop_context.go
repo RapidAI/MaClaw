@@ -119,6 +119,10 @@ type LoopContext struct {
 	repoMaintCapHit bool
 	UserID          string    // owning user/session ID (e.g. "desktop-user", "desktop-user:{path}")
 	Lang            string    // user language ("zh", "en"); used by i18n.T for progress messages
+	// extraEnv holds task-scoped environment variables (e.g. virtual repository
+	// variable mappings such as CMAKE_INSTALL_PREFIX) injected into tool
+	// execution contexts without mutating process os.Environ.
+	extraEnv        map[string]string
 	StartedAt       time.Time // when this loop was spawned
 	Runtime         RuntimeContext
 	// Host is the request-level capability surface supplied through Runtime.Execute.
@@ -1452,8 +1456,44 @@ func (c *LoopContext) IsDone() bool {
 // This allows passing cancellation into HTTP requests and other context-aware APIs.
 // The returned cancel func MUST be called when the context is no longer needed
 // to avoid goroutine leaks.
+// SetExtraEnv stores a defensive copy of task-scoped environment variables on
+// the loop so all contexts derived from c.Context() carry them into tool runs.
+func (c *LoopContext) SetExtraEnv(env map[string]string) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(env) == 0 {
+		c.extraEnv = nil
+		return
+	}
+	cloned := make(map[string]string, len(env))
+	for k, v := range env {
+		cloned[k] = v
+	}
+	c.extraEnv = cloned
+}
+
+func (c *LoopContext) getExtraEnv() map[string]string {
+	if c == nil {
+		return nil
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if len(c.extraEnv) == 0 {
+		return nil
+	}
+	cloned := make(map[string]string, len(c.extraEnv))
+	for k, v := range c.extraEnv {
+		cloned[k] = v
+	}
+	return cloned
+}
+
 func (c *LoopContext) Context() (context.Context, context.CancelFunc) {
-	ctx, cancel := context.WithCancel(context.Background())
+	base := withCodingExtraEnv(context.Background(), c.getExtraEnv())
+	ctx, cancel := context.WithCancel(base)
 	if c == nil || c.CancelC == nil {
 		return ctx, cancel
 	}
