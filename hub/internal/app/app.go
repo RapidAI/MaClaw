@@ -18,6 +18,7 @@ import (
 	"github.com/RapidAI/CodeClaw/hub/internal/dingtalk"
 	"github.com/RapidAI/CodeClaw/hub/internal/feishu"
 	"github.com/RapidAI/CodeClaw/hub/internal/httpapi"
+	"github.com/RapidAI/CodeClaw/hub/internal/hubbus"
 	"github.com/RapidAI/CodeClaw/hub/internal/im"
 	"github.com/RapidAI/CodeClaw/hub/internal/mail"
 	"github.com/RapidAI/CodeClaw/hub/internal/qqbot"
@@ -60,6 +61,12 @@ type App struct {
 
 	// Chat module
 	ChatNotifier *chat.Notifier
+
+	// Cross-Hub Unified Message Bus (HubBus)
+	HubBus          *hubbus.LocalBus
+	HubBusTransport *hubbus.HTTPTransport
+	HubBusData      *hubbus.DataClient
+	hubBusCancel    context.CancelFunc
 
 	tenantAdminRouteReconciliationOnce sync.Once
 }
@@ -142,6 +149,9 @@ func (a *App) pruneBillingOutbox(parent context.Context) {
 func (a *App) Close() error {
 	if a == nil {
 		return nil
+	}
+	if a.hubBusCancel != nil {
+		a.hubBusCancel()
 	}
 	if a.ClusterBridge != nil {
 		a.ClusterBridge.Stop()

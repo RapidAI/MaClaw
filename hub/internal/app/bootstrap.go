@@ -26,6 +26,7 @@ import (
 	"github.com/RapidAI/CodeClaw/hub/internal/dingtalk"
 	"github.com/RapidAI/CodeClaw/hub/internal/feishu"
 	"github.com/RapidAI/CodeClaw/hub/internal/httpapi"
+	"github.com/RapidAI/CodeClaw/hub/internal/hubbus"
 	"github.com/RapidAI/CodeClaw/hub/internal/im"
 	"github.com/RapidAI/CodeClaw/hub/internal/industryexpert"
 	"github.com/RapidAI/CodeClaw/hub/internal/invitation"
@@ -912,11 +913,41 @@ func BootstrapWithOptions(cfg *config.Config, configPath string, opts BootstrapO
 		})
 	}
 
+	// Cross-Hub Unified Message Bus (HubBus) local node.
+	busStore := hubbus.NewStore(provider.Write, provider.Read)
+	if err := busStore.Migrate(context.Background()); err != nil {
+		return nil, fmt.Errorf("hubbus migrate: %w", err)
+	}
+	busCreds := &hubCenterCredsAdapter{centerSvc: centerService, system: st.System}
+	busTransport := hubbus.NewHTTPTransport(busCreds)
+	busDataClient := hubbus.NewDataClient(busCreds)
+	localBus := hubbus.NewLocalBus(busCreds.HubID(), busStore, busTransport)
+	_ = localBus.ReloadSnapshot(context.Background())
+	_ = localBus.Mount(hubbus.NewCenterControlExecutor(func(ctx context.Context, tenantID, email string) (bool, error) {
+		if identityService == nil || identityService.UsersRepo() == nil {
+			return false, fmt.Errorf("user repository unavailable")
+		}
+		if tenantID == "" {
+			tenantID = store.DefaultTenantID
+		}
+		u, err := identityService.UsersRepo().GetByTenantEmail(ctx, tenantID, email)
+		if err != nil {
+			return false, err
+		}
+		return u != nil, nil
+	}))
+	hubBusCtx, hubBusCancel := context.WithCancel(context.Background())
+	go hubbus.RunWorkers(hubBusCtx, localBus, busTransport, hubbus.WorkerConfig{})
+
 	return &App{
 		Config:          cfg,
 		ConfigPath:      configPath,
 		Provider:        provider,
 		ClusterBridge:   clusterBridge,
+		HubBus:          localBus,
+		HubBusTransport: busTransport,
+		HubBusData:      busDataClient,
+		hubBusCancel:    hubBusCancel,
 		AdminService:    adminService,
 		IdentityService: identityService,
 		CenterService:   centerService,
@@ -1792,4 +1823,52 @@ func loadCenterHubSecret(ctx context.Context, system store.SystemSettingsReposit
 		return ""
 	}
 	return strings.TrimSpace(regRec.HubSecret)
+}
+
+type hubCenterCredsAdapter struct {
+	centerSvc *center.Service
+	system    store.SystemSettingsRepository
+}
+
+func (a *hubCenterCredsAdapter) ActiveCenterURL() string {
+	if a.centerSvc == nil {
+		return ""
+	}
+	st, err := a.centerSvc.Status(context.Background())
+	if err != nil || st == nil {
+		return ""
+	}
+	if u := strings.TrimSpace(st.ActiveBaseURL); u != "" {
+		return u
+	}
+	return strings.TrimSpace(st.BaseURL)
+}
+
+func (a *hubCenterCredsAdapter) HubID() string {
+	if a.centerSvc == nil {
+		return ""
+	}
+	st, err := a.centerSvc.Status(context.Background())
+	if err != nil || st == nil {
+		return ""
+	}
+	return strings.TrimSpace(st.HubID)
+}
+
+func (a *hubCenterCredsAdapter) HubSecret() string {
+	if a.system == nil {
+		return ""
+	}
+	return loadCenterHubSecret(context.Background(), a.system)
+}
+
+func (a *hubCenterCredsAdapter) NodeID() string {
+	if a.system == nil {
+		return ""
+	}
+	raw, err := a.system.Get(context.Background(), "hub_installation_id")
+	if err != nil {
+		return ""
+	}
+	return strings.Trim(strings.TrimSpace(raw), `"`)
 }

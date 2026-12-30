@@ -19,6 +19,7 @@ import (
 	"github.com/RapidAI/CodeClaw/hubcenter/internal/entry"
 	"github.com/RapidAI/CodeClaw/hubcenter/internal/ha"
 	"github.com/RapidAI/CodeClaw/hubcenter/internal/httpapi"
+	"github.com/RapidAI/CodeClaw/hubcenter/internal/hubbus"
 	"github.com/RapidAI/CodeClaw/hubcenter/internal/hubcluster"
 	"github.com/RapidAI/CodeClaw/hubcenter/internal/hubs"
 	"github.com/RapidAI/CodeClaw/hubcenter/internal/llmservice"
@@ -443,13 +444,29 @@ func Bootstrap(cfg *config.Config) (*App, error) {
 	}
 	router := httpapi.NewRouter(adminService, hubService, entryService, mailer, skillStore, st.FailureLogs, gossipRepo, gossipCache, smHandlers, systemSettings, st.News, haConfigSvc, haSvc, st.HubUserUsage, notifSvcCenter, llmSvc, hubClusterStore, hubClusterWitness)
 
+	// Cross-Hub Unified Message Bus (HubBus) coordinator.
+	busStore := hubbus.NewStore(provider.Write, provider.Read)
+	if err := busStore.Migrate(context.Background()); err != nil {
+		return nil, fmt.Errorf("hubbus migrate: %w", err)
+	}
+	busSvc := hubbus.NewService(busStore, hubService)
+	if err := busSvc.ReloadSnapshot(context.Background()); err != nil {
+		log.Printf("[hubcenter] hubbus snapshot load warning: %v", err)
+	}
+	busMux := http.NewServeMux()
+	hubbus.RegisterRoutes(busMux, busSvc)
+	hubbus.RegisterAdminRoutes(busMux, busSvc, func(h http.HandlerFunc) http.HandlerFunc {
+		return httpapi.RequireAdmin(adminService, h)
+	})
+	busMux.Handle("/", router)
+
 	// Post-Bootstrap Unified Cluster Barrier: all Hub Center SQLite tables
 	// (migrations, hubcluster, skillmarket, notification, LLM/TokenBank,
 	// PetStore, ExpertMarket, IndustryCatalog, LaTeX templates) are initialized.
 	// Attach corelib/cluster Engine when cfg.Cluster.Enabled is true (coexists
 	// cleanly with legacy cfg.HA.Enabled for zero-downtime migration).
 	var clusterBridge *clusterbridge.Bridge
-	var finalHandler http.Handler = router
+	var finalHandler http.Handler = busMux
 	if cfg.Cluster.Enabled {
 		cCfg := cfg.Cluster
 		if cCfg.Blob.RootDir == "" {

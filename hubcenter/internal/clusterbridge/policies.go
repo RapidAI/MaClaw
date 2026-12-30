@@ -169,6 +169,32 @@ func HubCenterMainDBPolicies() []cdc.TableSyncPolicy {
 		gLWW("latex_template_tombstones"),
 		gLWW("latex_template_category_tombstones"),
 
+		// ── 6b. Cross-Hub Message Bus (HubBus) ──────────────────────────────
+		gLWW("hub_bus_policies"),
+		gLWW("hub_bus_scopes", "scope_id"),
+		gLWW("hub_bus_scope_members", "scope_id", "hub_id", "user_id", "bot_id"),
+		{
+			Table:       "hub_bus_queue",
+			Plane:       cdc.PlaneGlobal,
+			Mode:        cdc.SyncLWW,
+			Durability:  cdc.DurabilityQuorumSync,
+			SyncKeyCols: []string{"envelope_id"},
+		},
+		gLWW("hub_bus_collab_msgs", "envelope_id"),
+		gLWW("hub_bus_doc_group_events", "envelope_id"),
+		gLWW("hub_bus_rc_events", "envelope_id"),
+		gLWW("hub_bus_agent_share_events", "envelope_id"),
+		gLWW("hub_bus_agent_share_models", "envelope_id", "model_id"),
+		gLWW("hub_bus_asset_share_events", "envelope_id"),
+		gLWW("hub_bus_authz_events", "envelope_id"),
+		gLWW("hub_bus_feature_events", "envelope_id"),
+		gLWW("hub_bus_notify_events", "envelope_id"),
+		gLWW("hub_bus_file_grants", "grant_id"),
+		gLWW("hub_bus_delivery_failed", "envelope_id"),
+		gLWW("hub_bus_data_stream_open", "envelope_id"),
+		gAppend("hub_bus_audit_log"),
+		gLWW("hub_bus_meta", "key"),
+
 		// ── 7. Local-Only & Legacy HA Metadata (never synced by unified CDC) ─
 		local("local_maintenance_state"),
 		local("ha_sync_ops"),
