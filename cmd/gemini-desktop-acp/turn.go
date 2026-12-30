@@ -218,7 +218,10 @@ func (m *TaskManager) runTurn(ctx context.Context, in TurnInput, progress func(s
 	}
 	if !comp.Send {
 		if err := m.waitFor(ctx, 5*time.Second, func(st UIStatus) bool { return st.Send }); err != nil {
-			return "", errors.New("Gemini 输入框未出现发送按钮（内容可能未被接受）")
+			if ctx.Err() != nil {
+				return "", errTurnCancelled
+			}
+			return "", fmt.Errorf("Gemini 输入框未出现发送按钮（内容可能未被接受）：%v", err)
 		}
 	}
 	phase("composer")
@@ -374,14 +377,19 @@ func (m *TaskManager) ensureTaskFolder(ctx context.Context, folder string) error
 	}
 	if picked {
 		if err := m.waitFor(ctx, 5*time.Second, func(st UIStatus) bool { return st.FolderAttached }); err != nil {
+			if ctx.Err() != nil {
+				return errTurnCancelled
+			}
 			// A posted click can miss while the page is still laying out; retry
 			// once before giving up.
 			if retry, retryErr := m.driver.ChooseFolder(ctx, folder); retryErr == nil && retry {
 				if err2 := m.waitFor(ctx, 5*time.Second, func(st UIStatus) bool { return st.FolderAttached }); err2 == nil {
 					return nil
+				} else if ctx.Err() != nil {
+					return errTurnCancelled
 				}
 			}
-			return fmt.Errorf("已选择目录但未确认附加：%s", folder)
+			return fmt.Errorf("已选择目录但未确认附加：%s（%v）", folder, err)
 		}
 		return nil
 	}
@@ -395,7 +403,10 @@ func (m *TaskManager) ensureTaskFolder(ctx context.Context, folder string) error
 	if !attached {
 		// The Gemini connector may need a moment to mount a newly added folder.
 		if err := m.waitFor(ctx, 15*time.Second, func(st UIStatus) bool { return st.FolderAttached }); err != nil {
-			return fmt.Errorf("已添加目录但未确认附加：%s", folder)
+			if ctx.Err() != nil {
+				return errTurnCancelled
+			}
+			return fmt.Errorf("已添加目录但未确认附加：%s（%v）", folder, err)
 		}
 	}
 	return nil
@@ -407,9 +418,47 @@ func (m *TaskManager) extractReply(ctx context.Context, emit func(string) error)
 	// clipboard content (repeated identical answers included). The copy click is
 	// asynchronous, so poll the clipboard briefly instead of sleeping a fixed
 	// interval.
-	prevText, prevHadText, _ := m.driver.ClipboardGet(ctx)
+	//
+	// The restore must survive a cancelled turn context (cancel, timeout) and
+	// every error path, otherwise the sentinel or the reply stays on the user's
+	// clipboard. It therefore runs through a short background context; when the
+	// clipboard had no text before the turn, it is cleared instead of skipped.
+	if ctx.Err() != nil {
+		return "", errTurnCancelled
+	}
+	prevText, prevHadText, getErr := m.driver.ClipboardGet(ctx)
+	if getErr != nil {
+		m.log.Printf("read clipboard before reply: %v", getErr)
+		rctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		prevText, prevHadText, getErr = m.driver.ClipboardGet(rctx)
+		cancel()
+		if getErr != nil {
+			m.log.Printf("read clipboard retry: %v", getErr)
+			prevHadText = false
+		}
+	}
+	restored := false
+	restoreClipboard := func() {
+		if restored {
+			return
+		}
+		restored = true
+		restoreText := ""
+		if prevHadText {
+			restoreText = prevText
+		}
+		rctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if err := m.driver.ClipboardSet(rctx, restoreText); err != nil {
+			m.log.Printf("restore clipboard: %v", err)
+		}
+	}
+	defer restoreClipboard()
+
 	sentinel := "\u200b" + randomHex(8)
-	_ = m.driver.ClipboardSet(ctx, sentinel)
+	if err := m.driver.ClipboardSet(ctx, sentinel); err != nil {
+		m.log.Printf("set clipboard sentinel: %v", err)
+	}
 	wait := m.cfg.ClipboardWait
 	if wait <= 0 {
 		wait = 1200 * time.Millisecond
@@ -417,6 +466,9 @@ func (m *TaskManager) extractReply(ctx context.Context, emit func(string) error)
 
 	var reply string
 	for attempt := 0; attempt < 3 && reply == ""; attempt++ {
+		if ctx.Err() != nil {
+			break
+		}
 		if attempt > 0 {
 			if err := sleepCtx(ctx, 150*time.Millisecond); err != nil {
 				break
@@ -427,6 +479,9 @@ func (m *TaskManager) extractReply(ctx context.Context, emit func(string) error)
 		}
 		deadline := time.Now().Add(wait)
 		for {
+			if ctx.Err() != nil {
+				break
+			}
 			if t, _, err := m.driver.ClipboardGet(ctx); err == nil {
 				t = strings.TrimRight(t, "\r\n")
 				if t != "" && t != sentinel {
@@ -442,9 +497,7 @@ func (m *TaskManager) extractReply(ctx context.Context, emit func(string) error)
 			}
 		}
 	}
-	if prevHadText {
-		_ = m.driver.ClipboardSet(ctx, prevText)
-	}
+	restoreClipboard()
 	if ctx.Err() != nil {
 		return "", errTurnCancelled
 	}
@@ -472,12 +525,21 @@ func (m *TaskManager) stopQuietly() {
 
 func (m *TaskManager) waitFor(ctx context.Context, timeout time.Duration, cond func(UIStatus) bool) error {
 	deadline := time.Now().Add(timeout)
+	var lastErr error
 	for {
 		st, err := m.driver.Status(ctx)
-		if err == nil && cond(st) {
-			return nil
+		if err == nil {
+			lastErr = nil
+			if cond(st) {
+				return nil
+			}
+		} else {
+			lastErr = err
 		}
 		if time.Now().After(deadline) {
+			if lastErr != nil {
+				return fmt.Errorf("等待状态超时（最近一次状态读取错误：%v）", lastErr)
+			}
 			return errors.New("等待状态超时")
 		}
 		if err := sleepCtx(ctx, 100*time.Millisecond); err != nil {

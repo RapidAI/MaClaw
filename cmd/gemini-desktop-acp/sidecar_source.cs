@@ -146,26 +146,37 @@ static class Program
     {
         pid = 0;
         IntPtr found = IntPtr.Zero;
-        Process best = null;
+        int bestPid = 0;
+        bool haveBest = false;
+        bool haveNamed = false;
         var geminiPids = new HashSet<uint>();
         foreach (var p in Process.GetProcessesByName("Gemini"))
         {
+            // Process objects own native handles; every instance returned by
+            // GetProcessesByName must be disposed, including on skip paths, or
+            // a long-lived sidecar leaks handles on every UI read.
             try
             {
-                geminiPids.Add((uint)p.Id);
+                int procId = p.Id;
+                geminiPids.Add((uint)procId);
                 IntPtr h = p.MainWindowHandle;
                 if (h == IntPtr.Zero) continue;
-                if (best == null) { best = p; found = h; }
                 var sb = new StringBuilder(256);
                 GetWindowText(h, sb, 256);
-                if (sb.ToString().IndexOf("Gemini", StringComparison.OrdinalIgnoreCase) >= 0)
+                bool named = sb.ToString().IndexOf("Gemini", StringComparison.OrdinalIgnoreCase) >= 0;
+                if (named)
                 {
-                    best = p; found = h; break;
+                    if (!haveNamed) { haveNamed = true; haveBest = true; bestPid = procId; found = h; }
+                }
+                else if (!haveBest)
+                {
+                    haveBest = true; bestPid = procId; found = h;
                 }
             }
             catch { }
+            finally { try { p.Dispose(); } catch { } }
         }
-        if (best != null) { try { pid = best.Id; } catch { } return found; }
+        if (haveBest && found != IntPtr.Zero) { pid = bestPid; return found; }
         // MainWindowHandle can be zero (window not yet promoted, hidden owner
         // process, multiple top-level windows). Fall back to a visible top-level
         // Chromium window owned by any Gemini process, preferring a title that
@@ -1262,6 +1273,10 @@ static class Program
         try
         {
             if (!EmptyClipboard()) return Err("清空剪贴板失败");
+            // Empty text means "leave no clipboard text": restoring a clipboard
+            // that had no text before a turn must not leave an empty
+            // CF_UNICODETEXT entry behind.
+            if (text.Length == 0) return Ok();
             IntPtr h = GlobalAlloc(GmemMoveable, (UIntPtr)((text.Length + 1) * 2));
             if (h == IntPtr.Zero) return Err("分配剪贴板内存失败");
             IntPtr ptr = GlobalLock(h);

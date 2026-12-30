@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -316,6 +317,78 @@ func TestTurnExtractReplyRetrySucceedsSecondCopy(t *testing.T) {
 	}
 	if fake.copyCalls != 2 {
 		t.Fatalf("copyCalls=%d, want 2", fake.copyCalls)
+	}
+}
+
+func TestExtractReplyRestoresClipboardAfterCancel(t *testing.T) {
+	fake := newFakeDriver()
+	fake.clipboard = "previous clipboard"
+	fake.hasClipboard = true
+	fake.replyText = "OK"
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	fake.copyHook = cancel
+
+	tm := NewTaskManager(testConfig(), fake, nil)
+	t.Cleanup(tm.Close)
+	_, err := tm.extractReply(ctx, nil)
+	if !errors.Is(err, errTurnCancelled) {
+		t.Fatalf("err=%v, want errTurnCancelled", err)
+	}
+	text, has := fake.clipboardState()
+	if text != "previous clipboard" || !has {
+		t.Fatalf("clipboard=%q has=%v, want previous text restored despite cancellation", text, has)
+	}
+	if fake.copyCalls != 1 {
+		t.Fatalf("copyCalls=%d, want 1 (cancellation must stop retries)", fake.copyCalls)
+	}
+}
+
+func TestExtractReplyClearsSentinelWhenNoPreviousClipboard(t *testing.T) {
+	fake := newFakeDriver()
+	fake.clipboard = ""
+	fake.hasClipboard = false
+	fake.replyText = "OK"
+
+	tm := NewTaskManager(testConfig(), fake, nil)
+	t.Cleanup(tm.Close)
+	reply, err := tm.extractReply(context.Background(), nil)
+	if err != nil || reply != "OK" {
+		t.Fatalf("reply=%q err=%v", reply, err)
+	}
+	text, has := fake.clipboardState()
+	if text != "" || has || strings.Contains(text, "\u200b") {
+		t.Fatalf("clipboard=%q has=%v, want empty clipboard (sentinel cleared)", text, has)
+	}
+}
+
+func TestExtractReplyRestoresClipboardWhenEmitFails(t *testing.T) {
+	fake := newFakeDriver()
+	fake.clipboard = "keep me"
+	fake.hasClipboard = true
+	fake.replyText = "OK"
+
+	tm := NewTaskManager(testConfig(), fake, nil)
+	t.Cleanup(tm.Close)
+	_, err := tm.extractReply(context.Background(), func(string) error { return errors.New("emit boom") })
+	if err == nil || !strings.Contains(err.Error(), "发送 ACP 更新失败") {
+		t.Fatalf("err=%v, want emit failure", err)
+	}
+	text, has := fake.clipboardState()
+	if text != "keep me" || !has {
+		t.Fatalf("clipboard=%q has=%v, want previous text restored after emit failure", text, has)
+	}
+}
+
+func TestWaitForTimeoutIncludesRecentStatusError(t *testing.T) {
+	fake := newFakeDriver()
+	fake.statusErr = errors.New("sidecar missing")
+	tm := NewTaskManager(testConfig(), fake, nil)
+	t.Cleanup(tm.Close)
+
+	err := tm.waitFor(context.Background(), 10*time.Millisecond, func(UIStatus) bool { return false })
+	if err == nil || !strings.Contains(err.Error(), "等待状态超时") || !strings.Contains(err.Error(), "sidecar missing") {
+		t.Fatalf("err=%v, want timeout carrying recent status error", err)
 	}
 }
 

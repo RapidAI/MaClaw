@@ -40,6 +40,7 @@ type fakeDriver struct {
 	stopWithoutReply   bool
 	statusErrAfterSend bool
 	idleBusy           bool
+	copyHook           func()
 
 	// recorded calls
 	calls         []string
@@ -301,6 +302,9 @@ func (f *fakeDriver) CopyLatest(ctx context.Context) (int, error) {
 		f.clipboard = f.replyText
 		f.hasClipboard = true
 	}
+	if f.copyHook != nil {
+		f.copyHook()
+	}
 	return f.st.CopyCount, nil
 }
 
@@ -318,11 +322,22 @@ func (f *fakeDriver) ClipboardGet(ctx context.Context) (string, bool, error) {
 }
 
 func (f *fakeDriver) ClipboardSet(ctx context.Context, text string) error {
+	// Mirror the sidecar: a cancelled context fails the call, and empty text
+	// clears the clipboard rather than leaving an empty text entry.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.clipboard = text
-	f.hasClipboard = true
+	f.hasClipboard = text != ""
 	return nil
+}
+
+func (f *fakeDriver) clipboardState() (string, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.clipboard, f.hasClipboard
 }
 
 func (f *fakeDriver) Close() error {
