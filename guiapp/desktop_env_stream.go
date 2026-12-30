@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"image"
 	"image/jpeg"
+	"image/png"
 	"net/http"
 	"strconv"
 	"strings"
@@ -37,15 +38,15 @@ const (
 	hostStreamIdleStep1     = 100 * time.Millisecond // 10 FPS after 5 still frames
 	hostStreamIdleStep2     = 200 * time.Millisecond // 5 FPS after 15 still frames
 	hostStreamIdleStep3     = 350 * time.Millisecond // ~3 FPS after 40 still frames
-	hostStreamDefaultMaxW   = 1600
-	hostStreamMinW          = 480
+	hostStreamDefaultMaxW   = 1920
+	hostStreamMinW          = 960
 	hostStreamMaxW          = 4096
 	hostStreamTileSize      = 64
 	hostStreamFullThreshold = 45 // % of changed tiles above which full JPEG is cheaper
-	hostStreamQualityRect   = 80
-	hostStreamQualityFull   = 76
-	hostStreamQualityLow    = 58
-	hostStreamQualityPolish = 90
+	hostStreamQualityRect   = 90
+	hostStreamQualityFull   = 88
+	hostStreamQualityLow    = 72
+	hostStreamQualityPolish = 95
 	hostStreamMaxInflight   = 3
 	hostStreamWriteTimeout  = 10 * time.Second
 	hostStreamTicketRefresh = 30 * time.Second
@@ -252,10 +253,31 @@ func (e *hostStreamEncoder) encode(seq uint64, f desktopEnvViewerFrame, inflight
 
 	useFull := !canDiff || total == 0 || changedCount*100 >= total*hostStreamFullThreshold
 	if useFull {
-		q := hostStreamQualityFull
 		if forceFullQ > 0 {
-			q = forceFullQ
-		} else if inflight >= 2 {
+			// Idle polish frame: send lossless PNG (BestSpeed) to eliminate
+			// JPEG 4:2:0 chroma subsampling blur on ClearType text & 1px UI lines.
+			e.frameBuf.Reset()
+			pngEnc := png.Encoder{CompressionLevel: png.BestSpeed}
+			if err := pngEnc.Encode(&e.frameBuf, img); err != nil {
+				return nil, false, err
+			}
+			e.remember(f)
+			e.lastFullLowQ = false
+			payload, err := packHostStreamMessage(hostStreamHeader{
+				Seq:   seq,
+				Mode:  "full",
+				W:     w,
+				H:     h,
+				Scale: f.scale,
+				OX:    f.region.X,
+				OY:    f.region.Y,
+				MIME:  "image/png",
+				TS:    time.Now().UnixMilli(),
+			}, e.frameBuf.Bytes())
+			return payload, false, err
+		}
+		q := hostStreamQualityFull
+		if inflight >= 2 {
 			q = hostStreamQualityLow
 		}
 		e.frameBuf.Reset()
@@ -263,7 +285,7 @@ func (e *hostStreamEncoder) encode(seq uint64, f desktopEnvViewerFrame, inflight
 			return nil, false, err
 		}
 		e.remember(f)
-		e.lastFullLowQ = q < hostStreamQualityPolish
+		e.lastFullLowQ = true
 		payload, err := packHostStreamMessage(hostStreamHeader{
 			Seq:   seq,
 			Mode:  "full",
@@ -279,23 +301,39 @@ func (e *hostStreamEncoder) encode(seq uint64, f desktopEnvViewerFrame, inflight
 	}
 
 	rects := mergeDirtyTiles(e.dirty, cols, rows, tile, w, h)
+	// Small dirty updates (typing, cursor blink, hover highlights) when the
+	// link is uncongested are sent directly as lossless PNG so text stays
+	// razor-sharp without triggering a full-screen PNG polish afterwards.
+	useRectPNG := inflight == 0 && changedCount <= 12
+	rectMIME := "image/jpeg"
 	q := hostStreamQualityRect
 	if inflight >= 2 {
 		q = hostStreamQualityLow
 	}
 	e.payloadBuf.Reset()
 	rectMeta := make([][5]int, 0, len(rects))
+	pngEnc := png.Encoder{CompressionLevel: png.BestSpeed}
 	for _, rc := range rects {
 		sub := img.SubImage(image.Rect(rc.x0, rc.y0, rc.x1, rc.y1)).(*image.RGBA)
 		e.tileBuf.Reset()
-		if err := jpeg.Encode(&e.tileBuf, sub, &jpeg.Options{Quality: q}); err != nil {
-			return nil, false, err
+		if useRectPNG {
+			rectMIME = "image/png"
+			if err := pngEnc.Encode(&e.tileBuf, sub); err != nil {
+				return nil, false, err
+			}
+		} else {
+			if err := jpeg.Encode(&e.tileBuf, sub, &jpeg.Options{Quality: q}); err != nil {
+				return nil, false, err
+			}
 		}
 		b := e.tileBuf.Bytes()
 		rectMeta = append(rectMeta, [5]int{rc.x0, rc.y0, rc.x1 - rc.x0, rc.y1 - rc.y0, len(b)})
 		e.payloadBuf.Write(b)
 	}
 	e.remember(f)
+	if !useRectPNG {
+		e.lastFullLowQ = true
+	}
 	payload, err := packHostStreamMessage(hostStreamHeader{
 		Seq:   seq,
 		Mode:  "rects",
@@ -304,7 +342,7 @@ func (e *hostStreamEncoder) encode(seq uint64, f desktopEnvViewerFrame, inflight
 		Scale: f.scale,
 		OX:    f.region.X,
 		OY:    f.region.Y,
-		MIME:  "image/jpeg",
+		MIME:  rectMIME,
 		TS:    time.Now().UnixMilli(),
 		Rects: rectMeta,
 	}, e.payloadBuf.Bytes())
@@ -466,7 +504,23 @@ func (s *desktopEnvService) serveHostTicketStream(w http.ResponseWriter, r *http
 		stillCount     int
 		idleWarned     bool
 		lastTicketTick = time.Now()
+		lastStreamErr  string
+		lastErrSentAt  time.Time
 	)
+	reportStreamErr := func(err error) {
+		if err == nil {
+			return
+		}
+		msg := err.Error()
+		if msg == "" {
+			msg = "capture failed"
+		}
+		if msg != lastStreamErr || time.Since(lastErrSentAt) >= 5*time.Second {
+			lastStreamErr = msg
+			lastErrSentAt = time.Now()
+			_ = writeText(map[string]any{"type": "stream_error", "reason": msg})
+		}
+	}
 	timer := time.NewTimer(0)
 	defer timer.Stop()
 
@@ -528,6 +582,7 @@ func (s *desktopEnvService) serveHostTicketStream(w http.ResponseWriter, r *http
 
 		frame, err := desktopEnvCaptureViewerFrame(s, int(targetW.Load()))
 		if err != nil {
+			reportStreamErr(err)
 			timer.Reset(hostStreamIdleStep2)
 			continue
 		}
@@ -542,9 +597,11 @@ func (s *desktopEnvService) serveHostTicketStream(w http.ResponseWriter, r *http
 		nextSeq := sent + 1
 		payload, unchanged, err := enc.encode(nextSeq, frame, inflight, polishQ)
 		if err != nil {
+			reportStreamErr(err)
 			timer.Reset(hostStreamIdleStep1)
 			continue
 		}
+		lastStreamErr = ""
 		if unchanged {
 			stillCount++
 			interval := hostStreamMinInterval

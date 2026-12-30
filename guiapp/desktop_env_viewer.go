@@ -44,8 +44,8 @@ const cid=Math.random().toString(36).slice(2)+Date.now().toString(36);
 function wantWidth(){
   const dpr=Math.max(1,Math.min(3,window.devicePixelRatio||1));
   const cssW=Math.max(document.documentElement.clientWidth||0,window.innerWidth||0);
-  if(!cssW)return 1600;
-  return Math.max(480,Math.min(4096,Math.round(cssW*dpr/2)*2));
+  if(!cssW)return 1920;
+  return Math.max(1920,Math.min(4096,Math.round(cssW*dpr/2)*2));
 }
 function point(ev){
   const b=view.getBoundingClientRect();
@@ -147,6 +147,20 @@ if(/^F([1-9]|1[0-2])$/.test(ev.key)){ev.preventDefault();send({action:'key',key:
 if(ev.key&&ev.key.length===1){ev.preventDefault();send({action:'type',text:ev.key});}
 });
 }
+function decodeFrame(blob){
+  function viaImg(){
+    return new Promise((resolve,reject)=>{
+      const u=URL.createObjectURL(blob), im=new Image();
+      im.onload=()=>{URL.revokeObjectURL(u);resolve(im);};
+      im.onerror=()=>{URL.revokeObjectURL(u);reject(new Error('decode failed'));};
+      im.src=u;
+    });
+  }
+  if(typeof createImageBitmap==='function'){
+    return createImageBitmap(blob).catch(()=>viaImg());
+  }
+  return viaImg();
+}
 function showFrame(){if(ready)return;ready=true;view.classList.add('on');hint.style.display='none';if(!watch){try{view.focus();}catch(_){}}}
 function ack(seq){if(ws&&ws.readyState===1){try{ws.send(JSON.stringify({type:'frame_ack',seq:seq}));}catch(_){}}}
 function onStreamBinary(buf){
@@ -164,23 +178,24 @@ function onStreamBinary(buf){
       const x=rc[0],y=rc[1],len=rc[4];
       const blob=new Blob([new Uint8Array(buf,off,len)],{type:h.mime||'image/jpeg'});
       off+=len;
-      jobs.push(createImageBitmap(blob).then(bmp=>({bmp:bmp,x:x,y:y})));
+      jobs.push(decodeFrame(blob).then(bmp=>({bmp:bmp,x:x,y:y})));
     }
     const decoded=Promise.all(jobs);
     paintChain=paintChain.then(()=>decoded).then(parts=>{
       if(h.w>0&&h.h>0&&(view.width!==h.w||view.height!==h.h)){view.width=h.w;view.height=h.h;}
       for(const p of parts){ctx.drawImage(p.bmp,p.x,p.y);if(p.bmp.close)p.bmp.close();}
       showFrame();wsLive=true;wsFails=0;ack(h.seq);
-    }).catch(()=>{ack(h.seq);});
+    }).catch(()=>{if(!ready)hint.textContent='画面解码失败，正在重试…';ack(h.seq);});
     return;
   }
   const blob=new Blob([new Uint8Array(buf,4+hl)],{type:h.mime||'image/jpeg'});
-  const decoded=createImageBitmap(blob);
+  const decoded=decodeFrame(blob);
   paintChain=paintChain.then(()=>decoded).then(bmp=>{
-    if(view.width!==bmp.width||view.height!==bmp.height){view.width=bmp.width;view.height=bmp.height;}
+    const bw=bmp.naturalWidth||bmp.width, bh=bmp.naturalHeight||bmp.height;
+    if(view.width!==bw||view.height!==bh){view.width=bw;view.height=bh;}
     ctx.drawImage(bmp,0,0);if(bmp.close)bmp.close();
     showFrame();wsLive=true;wsFails=0;ack(h.seq);
-  }).catch(()=>{ack(h.seq);});
+  }).catch(()=>{if(!ready)hint.textContent='画面解码失败，正在重试…';ack(h.seq);});
 }
 async function tick(){
 if(wsLive)return;
@@ -197,7 +212,7 @@ originX=dv.getInt32(26,true); originY=dv.getInt32(30,true);
 const sc=dv.getFloat64(42,true); if(sc>0)scale=sc;
 if(mode===0){delay=Math.min(220,delay+60);return;}
 if(mode===1){
-const bmp=await createImageBitmap(new Blob([new Uint8Array(buf,54)],{type:'image/jpeg'}));
+const bmp=await decodeFrame(new Blob([new Uint8Array(buf,54)],{type:'image/jpeg'}));
 if(view.width!==fw||view.height!==fh){view.width=fw;view.height=fh;}
 ctx.drawImage(bmp,0,0); if(bmp.close)bmp.close();
 frameW=fw; frameH=fh; gen=nextGen; showFrame(); delay=0; return;
@@ -205,7 +220,7 @@ frameW=fw; frameH=fh; gen=nextGen; showFrame(); delay=0; return;
 const count=dv.getUint32(50,true); let off=54; const jobs=[];
 for(let i=0;i<count;i++){
 const tx=dv.getUint16(off,true), ty=dv.getUint16(off+2,true), len=dv.getUint32(off+4,true); off+=8;
-jobs.push(createImageBitmap(new Blob([new Uint8Array(buf,off,len)],{type:'image/jpeg'})).then(bmp=>({bmp:bmp,x:tx*tile,y:ty*tile})));
+jobs.push(decodeFrame(new Blob([new Uint8Array(buf,off,len)],{type:'image/jpeg'})).then(bmp=>({bmp:bmp,x:tx*tile,y:ty*tile})));
 off+=len;
 }
 const tiles=await Promise.all(jobs);
@@ -219,18 +234,27 @@ function startLiveFallback(){
   (function loop(){if(wsLive){pollActive=false;return;}tick().finally(()=>setTimeout(loop,delay));})();
 }
 function connectStream(){
-  if(typeof WebSocket==='undefined'||typeof createImageBitmap!=='function'){startLiveFallback();return;}
+  if(typeof WebSocket==='undefined'){startLiveFallback();return;}
   const base=new URL('stream',location.href);
   base.protocol=location.protocol==='https:'?'wss:':'ws:';
   lastSentW=wantWidth();
   base.search='w='+lastSentW+(watch?'&view_only=1':'');
   ws=new WebSocket(base.href);ws.binaryType='arraybuffer';
+  ws.onopen=()=>{
+    const w=wantWidth();
+    if(w!==lastSentW){try{ws.send(JSON.stringify({type:'resize',w:w}));lastSentW=w;}catch(_){}}
+  };
   ws.onmessage=ev=>{
     if(ev.data instanceof ArrayBuffer){onStreamBinary(ev.data);return;}
     if(typeof ev.data==='string'){
       try{
         const m=JSON.parse(ev.data);
-        if(m.type==='idle_warning'){showBanner('长时间未操作，将在 '+(m.seconds||30)+' 秒后自动交还控制权',0);}
+        if(m.type==='stream_error'){
+          const reason=String(m.reason||'');
+          if(!ready)hint.textContent='暂时取不到画面：'+(reason||'截屏失败');
+          else showBanner('画面暂停：'+(reason||'截屏失败'),5000);
+        }
+        else if(m.type==='idle_warning'){showBanner('长时间未操作，将在 '+(m.seconds||30)+' 秒后自动交还控制权',0);}
         else if(m.type==='control_revoked'){watch=true;showBanner(m.reason==='idle_timeout'?'长时间未操作，已自动交还控制权':'控制权已释放',5000);try{parent.postMessage({type:'maclaw-host-control-revoked',reason:m.reason||''},'*');}catch(_){}}
         else if(m.type==='input_denied'){
           const reason=String(m.reason||'');

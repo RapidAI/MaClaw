@@ -9,10 +9,16 @@ import (
 	"image"
 	"image/color"
 	"image/draw"
+	_ "image/jpeg"
 	"image/png"
+	"os"
+	"strings"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
+
+	xdraw "golang.org/x/image/draw"
 )
 
 // PrintWindow is the capture that still works when the session display
@@ -46,6 +52,8 @@ var (
 	procGetWindowRectPrint    = user32Print.NewProc("GetWindowRect")
 	procGetWindowLongPtrPrint = user32Print.NewProc("GetWindowLongPtrW")
 	procPrintWindow           = user32Print.NewProc("PrintWindow")
+	procGetClassNameWPrint    = user32Print.NewProc("GetClassNameW")
+	procSystemParametersInfoW = user32Print.NewProc("SystemParametersInfoW")
 	procDwmGetWindowAttribute = dwmapiPrint.NewProc("DwmGetWindowAttribute")
 	procCreateCompatibleDC2   = gdi32Print.NewProc("CreateCompatibleDC")
 	procCreateDIBSection      = gdi32Print.NewProc("CreateDIBSection")
@@ -104,7 +112,7 @@ func printWindowComposite(originX, originY, width, height int) (string, error) {
 		return "", fmt.Errorf("printwindow: no visible windows")
 	}
 	dst := image.NewRGBA(image.Rect(0, 0, width, height))
-	draw.Draw(dst, dst.Bounds(), &image.Uniform{C: color.RGBA{R: printWindowBackdrop, G: printWindowBackdrop, B: printWindowBackdrop, A: 255}}, image.Point{}, draw.Src)
+	drawDesktopBackdrop(dst)
 	// Topmost first. A cell is reserved only after it has ink, so a blank
 	// PrintWindow does not hide the window behind it.
 	painted := paintOrderedWindows(dst, windows, originX, originY, capturePrintWindowRaster)
@@ -223,6 +231,124 @@ func printWindowClaimsCell(covered []bool, cols, x, y, w, h int, mark bool) bool
 	return hit
 }
 
+func isTaskbarWindow(hwnd uintptr) bool {
+	var buf [64]uint16
+	n, _, _ := procGetClassNameWPrint.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+	if n == 0 {
+		return false
+	}
+	name := syscall.UTF16ToString(buf[:n])
+	return name == "Shell_TrayWnd" || name == "Shell_SecondaryTrayWnd"
+}
+
+const spiGetDeskWallpaper = 0x0073
+
+var (
+	wallpaperCacheMu     sync.Mutex
+	wallpaperCachePath   string
+	wallpaperCacheMtime  time.Time
+	wallpaperCacheW      int
+	wallpaperCacheH      int
+	wallpaperCacheScaled *image.RGBA
+)
+
+// drawDesktopBackdrop fills dst with the current user's desktop wallpaper
+// (cover-scaled, centered) when readable, falling back to printWindowBackdrop.
+// The scaled RGBA buffer is cached by (path, mtime, width, height) so repeated
+// frames only pay a fast memcpy.
+func drawDesktopBackdrop(dst *image.RGBA) {
+	if dst == nil {
+		return
+	}
+	db := dst.Bounds()
+	dw, dh := db.Dx(), db.Dy()
+	if dw <= 0 || dh <= 0 {
+		return
+	}
+	if scaled := loadScaledDesktopWallpaper(dw, dh); scaled != nil && len(scaled.Pix) == len(dst.Pix) {
+		copy(dst.Pix, scaled.Pix)
+		return
+	}
+	draw.Draw(dst, db, &image.Uniform{C: color.RGBA{R: printWindowBackdrop, G: printWindowBackdrop, B: printWindowBackdrop, A: 255}}, image.Point{}, draw.Src)
+}
+
+func loadScaledDesktopWallpaper(dw, dh int) *image.RGBA {
+	var buf [520]uint16
+	ret, _, _ := procSystemParametersInfoW.Call(spiGetDeskWallpaper, uintptr(len(buf)), uintptr(unsafe.Pointer(&buf[0])), 0)
+	if ret == 0 {
+		clearWallpaperCache()
+		return nil
+	}
+	path := strings.TrimSpace(syscall.UTF16ToString(buf[:]))
+	if path == "" {
+		clearWallpaperCache()
+		return nil
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() {
+		clearWallpaperCache()
+		return nil
+	}
+	wallpaperCacheMu.Lock()
+	defer wallpaperCacheMu.Unlock()
+	if wallpaperCacheScaled != nil &&
+		wallpaperCachePath == path &&
+		wallpaperCacheMtime.Equal(info.ModTime()) &&
+		wallpaperCacheW == dw &&
+		wallpaperCacheH == dh {
+		return wallpaperCacheScaled
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	wp, _, err := image.Decode(f)
+	if err != nil {
+		return nil
+	}
+	sb := wp.Bounds()
+	sw, sh := sb.Dx(), sb.Dy()
+	if sw <= 0 || sh <= 0 {
+		return nil
+	}
+	// Cover-fill: preserve aspect ratio and fill the entire destination.
+	srcRect := sb
+	if int64(sw)*int64(dh) > int64(dw)*int64(sh) {
+		// Source is wider than dest: crop left/right.
+		cropW := int(int64(sh) * int64(dw) / int64(dh))
+		if cropW > 0 && cropW < sw {
+			x0 := sb.Min.X + (sw-cropW)/2
+			srcRect = image.Rect(x0, sb.Min.Y, x0+cropW, sb.Max.Y)
+		}
+	} else if int64(sw)*int64(dh) < int64(dw)*int64(sh) {
+		// Source is taller than dest: crop top/bottom.
+		cropH := int(int64(sw) * int64(dh) / int64(dw))
+		if cropH > 0 && cropH < sh {
+			y0 := sb.Min.Y + (sh-cropH)/2
+			srcRect = image.Rect(sb.Min.X, y0, sb.Max.X, y0+cropH)
+		}
+	}
+	scaled := image.NewRGBA(image.Rect(0, 0, dw, dh))
+	xdraw.BiLinear.Scale(scaled, scaled.Bounds(), wp, srcRect, xdraw.Src, nil)
+	wallpaperCachePath = path
+	wallpaperCacheMtime = info.ModTime()
+	wallpaperCacheW = dw
+	wallpaperCacheH = dh
+	wallpaperCacheScaled = scaled
+	return scaled
+}
+
+func clearWallpaperCache() {
+	wallpaperCacheMu.Lock()
+	wallpaperCachePath = ""
+	wallpaperCacheMtime = time.Time{}
+	wallpaperCacheW = 0
+	wallpaperCacheH = 0
+	wallpaperCacheScaled = nil
+	wallpaperCacheMu.Unlock()
+}
+
 func printEnumProc(hwnd, _ uintptr) uintptr {
 	if len(printEnumHits) >= printWindowEnumMax {
 		return 0
@@ -247,7 +373,7 @@ func printWindowCandidate(hwnd uintptr, target printRect) (printWindowInfo, bool
 	}
 	gwlExStyle := int32(-20) // GWL_EXSTYLE
 	ex, _, _ := procGetWindowLongPtrPrint.Call(hwnd, uintptr(gwlExStyle))
-	if ex&wsExToolWindow != 0 {
+	if ex&wsExToolWindow != 0 && !isTaskbarWindow(hwnd) {
 		return printWindowInfo{}, false
 	}
 	occludes := ex&wsExLayered == 0

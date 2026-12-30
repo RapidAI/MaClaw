@@ -248,10 +248,17 @@ func desktopEnvScreenSize() (int, int) {
 func desktopEnvHostPNG() (string, error) {
 	switch runtime.GOOS {
 	case "darwin":
+		png, err := desktopEnvDarwinPNG()
+		if err == nil && png != "" {
+			return png, nil
+		}
 		if !desktopEnvScreenRecordingAllowed() {
 			return "", errors.New("this computer has not granted screen recording permission; grant it in System Settings > Privacy & Security > Screen Recording")
 		}
-		return desktopEnvDarwinPNG()
+		if err != nil {
+			return "", err
+		}
+		return "", errors.New("the screen capture produced no image")
 	case "windows":
 		// The native capture takes the top left corner of the virtual
 		// desktop, which is the primary display only when nothing sits
@@ -313,9 +320,13 @@ func desktopEnvDarwinPNG() (string, error) {
 	// so the points the simulator drives and the pixels of the picture
 	// describe the same rectangle. A macOS that refuses the display
 	// argument falls back to the whole screen.
-	out, err := exec.Command("screencapture", "-x", "-D", "1", name).CombinedOutput()
+	scBin := "/usr/sbin/screencapture"
+	if _, statErr := os.Stat(scBin); statErr != nil {
+		scBin = "screencapture"
+	}
+	out, err := exec.Command(scBin, "-x", "-D", "1", name).CombinedOutput()
 	if err != nil {
-		out, err = exec.Command("screencapture", "-x", name).CombinedOutput()
+		out, err = exec.Command(scBin, "-x", name).CombinedOutput()
 		if err != nil {
 			return "", fmt.Errorf("the screen capture failed: %s", strings.TrimSpace(string(out)))
 		}

@@ -31,8 +31,8 @@ import (
 // small header alone.
 
 const (
-	desktopEnvViewerDefaultWidth = 1600
-	desktopEnvViewerMinWidth     = 480
+	desktopEnvViewerDefaultWidth = 1920
+	desktopEnvViewerMinWidth     = 960
 	desktopEnvViewerMaxWidth     = 4096
 	desktopEnvViewerQuality      = 70
 	desktopEnvViewerTile         = 64
@@ -129,7 +129,7 @@ func scaleViewerFrame(src *image.RGBA, region desktop.ShotRegion, screenW, scree
 	out := src
 	if tw != sw || th != sh {
 		out = image.NewRGBA(image.Rect(0, 0, tw, th))
-		xdraw.BiLinear.Scale(out, out.Bounds(), src, src.Bounds(), xdraw.Src, nil)
+		xdraw.CatmullRom.Scale(out, out.Bounds(), src, src.Bounds(), xdraw.Src, nil)
 	}
 	picScale := scale
 	if region.Width > 0 {
