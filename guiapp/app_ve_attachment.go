@@ -99,6 +99,7 @@ func validateFileSize(path string, category string) error {
 var veFileRelayHTTPClient = &http.Client{
 	Timeout: 60 * time.Second,
 	Transport: &http.Transport{
+		Proxy:               serverOrEnvProxy,
 		MaxIdleConns:        5,
 		MaxIdleConnsPerHost: 3,
 		IdleConnTimeout:     90 * time.Second,

@@ -732,7 +732,7 @@ func (a *App) buildKnowledgeCardDistiller() knowledge.CardDistiller {
 	}
 	caller := &knowledgeCardLLMCaller{
 		cfg:     a.GetMaclawLLMConfig(),
-		client:  &http.Client{Timeout: 45 * time.Second},
+		client:  maclawLLMSharedClient(45 * time.Second),
 		timeout: 45 * time.Second,
 	}
 	if !caller.IsConfigured() {
@@ -765,7 +765,7 @@ func (c *knowledgeCardLLMCaller) ChatCallContext(ctx context.Context, messages [
 	}
 	client := c.client
 	if client == nil {
-		client = &http.Client{Timeout: timeout}
+		client = maclawLLMSharedClient(timeout)
 	}
 	if ctx == nil {
 		ctx = context.Background()

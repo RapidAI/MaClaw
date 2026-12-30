@@ -3,7 +3,20 @@ package llm
 import (
 	"net/http"
 	"time"
+
+	"github.com/RapidAI/CodeClaw/corelib/proxyutil"
 )
+
+var sharedLLMProxy proxyutil.DynamicProxy
+
+// SetProxy updates the proxy used by sharedLLMTransport (SharedHTTPClient and
+// NewSharedHTTPClient) and closes idle connections so changes take effect immediately.
+func SetProxy(cfg proxyutil.Config) {
+	sharedLLMProxy.Set(cfg)
+	if sharedLLMTransport != nil {
+		sharedLLMTransport.CloseIdleConnections()
+	}
+}
 
 // sharedLLMTransport is the process-wide connection pool for LLM API hosts.
 //
@@ -22,7 +35,7 @@ func newSharedLLMTransport() *http.Transport {
 	base, ok := http.DefaultTransport.(*http.Transport)
 	if !ok {
 		return &http.Transport{
-			Proxy:                 http.ProxyFromEnvironment,
+			Proxy:                 sharedLLMProxy.ProxyFunc,
 			ForceAttemptHTTP2:     true,
 			MaxIdleConns:          256,
 			MaxIdleConnsPerHost:   32,
@@ -34,6 +47,7 @@ func newSharedLLMTransport() *http.Transport {
 		}
 	}
 	t := base.Clone()
+	t.Proxy = sharedLLMProxy.ProxyFunc
 	t.ForceAttemptHTTP2 = true
 	if t.MaxIdleConns < 256 {
 		t.MaxIdleConns = 256

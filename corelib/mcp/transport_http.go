@@ -14,8 +14,34 @@ import (
 	"time"
 
 	mcpssesub "github.com/RapidAI/CodeClaw/corelib/mcp/sse"
+	"github.com/RapidAI/CodeClaw/corelib/proxyutil"
 	"github.com/RapidAI/CodeClaw/corelib/websearch"
 )
+
+var mcpPublicProxy proxyutil.DynamicProxy
+
+// SetPublicProxy configures an explicit GUI proxy for public-network remote MCP
+// servers. Ambient HTTP(S)_PROXY environment variables are never used, and
+// loopback / private / metadata hosts always bypass the proxy.
+func SetPublicProxy(cfg proxyutil.Config) {
+	mcpPublicProxy.Set(cfg)
+}
+
+func isLocalOrPrivateMCPHost(host string) bool {
+	h := strings.Trim(strings.ToLower(strings.TrimSpace(host)), "[]")
+	if h == "" || h == "localhost" || strings.HasSuffix(h, ".localhost") || strings.HasSuffix(h, ".local") || strings.HasSuffix(h, ".internal") {
+		return true
+	}
+	if ip := net.ParseIP(h); ip != nil {
+		if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() {
+			return true
+		}
+		if v4 := ip.To4(); v4 != nil && v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127 {
+			return true // CGNAT 100.64.0.0/10
+		}
+	}
+	return false
+}
 
 // mcpSupportedProtocolVersions lists the MCP protocol revisions this client
 // can negotiate, newest first. 2025-11-25 is accepted by the GUI inbound
@@ -835,9 +861,35 @@ var mcpPrivateResponseHeaderTimeout = 20 * time.Second
 
 func newMCPPrivateClient(timeout time.Duration) *http.Client {
 	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
+	pc := mcpPublicProxy.Get()
+	var proxyFn func(*http.Request) (*url.URL, error)
+	var proxyHostPort string
+	if pc.Enabled {
+		if rawURL := pc.ProxyURL(); rawURL != "" {
+			if parsedProxy, err := url.Parse(rawURL); err == nil {
+				proxyHostPort = pc.HostPort()
+				proxyFn = func(req *http.Request) (*url.URL, error) {
+					if req == nil || req.URL == nil {
+						return nil, nil
+					}
+					targetHost := req.URL.Hostname()
+					if isAlwaysBlockedMCPHost(targetHost) {
+						return nil, fmt.Errorf("MCP host %q is blocked", targetHost)
+					}
+					if isLocalOrPrivateMCPHost(targetHost) || pc.ShouldBypass(req.URL.Host) {
+						return nil, nil
+					}
+					return parsedProxy, nil
+				}
+			}
+		}
+	}
 	transport := &http.Transport{
-		Proxy: nil,
+		Proxy: proxyFn,
 		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+			if proxyHostPort != "" && strings.EqualFold(address, proxyHostPort) {
+				return dialer.DialContext(ctx, network, address)
+			}
 			host, port, err := net.SplitHostPort(address)
 			if err != nil {
 				return nil, err

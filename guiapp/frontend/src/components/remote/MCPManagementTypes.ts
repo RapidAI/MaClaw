@@ -6,6 +6,112 @@ export interface MCPToolView {
     input_schema: Record<string, any>;
 }
 
+export interface MCPServerCapabilitiesView {
+    tools: boolean;
+    resources: boolean;
+    resources_subscribe?: boolean;
+    prompts: boolean;
+    tools_list_changed?: boolean;
+    resources_list_changed?: boolean;
+    prompts_list_changed?: boolean;
+}
+
+export interface MCPResourceView {
+    uri: string;
+    name: string;
+    description?: string;
+    mime_type?: string;
+    size?: number;
+}
+
+export interface MCPResourceTemplateView {
+    uri_template: string;
+    name: string;
+    description?: string;
+    mime_type?: string;
+}
+
+export interface MCPResourceContentView {
+    uri: string;
+    mime_type?: string;
+    text?: string;
+    blob_summary?: string;
+    truncated?: boolean;
+}
+
+export interface MCPResourceReadResult {
+    server_id: string;
+    uri: string;
+    contents: MCPResourceContentView[];
+    text: string;
+    truncated?: boolean;
+}
+
+export interface MCPPromptArgumentView {
+    name: string;
+    description?: string;
+    required?: boolean;
+}
+
+export interface MCPPromptView {
+    name: string;
+    description?: string;
+    arguments?: MCPPromptArgumentView[];
+}
+
+export interface MCPPromptEmbeddedResourceView {
+    uri: string;
+    mime_type?: string;
+    text?: string;
+    blob_summary?: string;
+    truncated?: boolean;
+}
+
+export interface MCPPromptMessageView {
+    role: string;
+    text?: string;
+    embedded_resource?: MCPPromptEmbeddedResourceView;
+    truncated?: boolean;
+}
+
+export interface MCPPromptGetResult {
+    server_id: string;
+    name: string;
+    description?: string;
+    messages: MCPPromptMessageView[];
+    text: string;
+    truncated?: boolean;
+}
+
+export interface MCPServerResourcesPayload {
+    server_id: string;
+    resources?: MCPResourceView[];
+    resource_templates?: MCPResourceTemplateView[];
+}
+
+export interface MCPServerResourceEntry {
+    server_id: string;
+    server_name: string;
+    source: "local" | "remote";
+    resources?: MCPResourceView[];
+    resource_templates?: MCPResourceTemplateView[];
+}
+
+export interface MCPServerPromptEntry {
+    server_id: string;
+    server_name: string;
+    source: "local" | "remote";
+    prompts: MCPPromptView[];
+}
+
+export interface AIAssistantMCPResourceRef {
+    server_id: string;
+    server_name?: string;
+    uri: string;
+    name?: string;
+    mime_type?: string;
+}
+
 export interface MCPServerCapabilityRef {
     capability_id: string;
     version_key?: string;
@@ -22,6 +128,10 @@ export interface MCPServerView {
     headers?: Record<string, string>;
     capability?: MCPServerCapabilityRef;
     tools: MCPToolView[];
+    capabilities?: MCPServerCapabilitiesView;
+    resources?: MCPResourceView[];
+    resource_templates?: MCPResourceTemplateView[];
+    prompts?: MCPPromptView[];
     source?: "manual" | "mdns" | "project" | "marketplace";
     managed?: boolean;
     health_status: "healthy" | "slow" | "degraded" | "unavailable" | "unknown" | "checking";

@@ -1,6 +1,10 @@
 package tool
 
-import "sync"
+import (
+	"sync"
+
+	"github.com/RapidAI/CodeClaw/corelib/proxyutil"
+)
 
 // The host command-environment seam.
 //
@@ -16,6 +20,7 @@ import "sync"
 var (
 	commandEnvAugmenterMu sync.Mutex
 	commandEnvAugmenter   func(env []string) []string
+	commandProxy          proxyutil.DynamicProxy
 )
 
 // SetCommandEnvAugmenter installs the host's command environment repair.
@@ -26,14 +31,24 @@ func SetCommandEnvAugmenter(fn func(env []string) []string) {
 	commandEnvAugmenter = fn
 }
 
-// AugmentCommandEnv applies the installed augmenter, or returns env unchanged
-// when the host never installed one.
+// SetProxyConfig installs the active Agent-scope proxy configuration so all
+// shell subprocesses built via AugmentCommandEnv receive HTTP_PROXY /
+// HTTPS_PROXY / ALL_PROXY / NO_PROXY automatically.
+func SetProxyConfig(cfg proxyutil.Config) {
+	commandProxy.Set(cfg)
+}
+
+// AugmentCommandEnv applies the installed augmenter and any active Agent-scope
+// proxy environment variables, or returns env unchanged when neither is set.
 func AugmentCommandEnv(env []string) []string {
 	commandEnvAugmenterMu.Lock()
 	fn := commandEnvAugmenter
 	commandEnvAugmenterMu.Unlock()
-	if fn == nil {
-		return env
+	if fn != nil {
+		env = fn(env)
 	}
-	return fn(env)
+	if pc := commandProxy.Get(); pc.Enabled {
+		env = proxyutil.ApplyEnv(env, pc)
+	}
+	return env
 }

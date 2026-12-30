@@ -16,8 +16,16 @@ import (
 	"sync"
 	"time"
 
+	"github.com/RapidAI/CodeClaw/corelib/proxyutil"
 	"github.com/gorilla/websocket"
 )
+
+var edgeProxy proxyutil.DynamicProxy
+
+// SetProxy updates the proxy used by EdgeLink WebSocket connections.
+func SetProxy(cfg proxyutil.Config) {
+	edgeProxy.Set(cfg)
+}
 
 const (
 	EnrollPath = "/api/v1/edge/enroll"
@@ -108,7 +116,10 @@ func Enroll(ctx context.Context, client *http.Client, hubURL string, in EnrollRe
 		return Credentials{}, err
 	}
 	if client == nil {
-		client = &http.Client{Timeout: 30 * time.Second}
+		client = &http.Client{
+			Timeout:   30 * time.Second,
+			Transport: &http.Transport{Proxy: edgeProxy.ProxyFunc},
+		}
 	}
 	body, err := json.Marshal(map[string]any{
 		"code":             strings.TrimSpace(in.Code),
@@ -199,7 +210,8 @@ func ServeLink(ctx context.Context, link, nodeID, secret, desktopdKey string, ro
 	if key := strings.TrimSpace(desktopdKey); key != "" {
 		header.Set(DesktopdKeyHeader, key)
 	}
-	dialer := websocket.Dialer{Proxy: http.ProxyFromEnvironment, HandshakeTimeout: 20 * time.Second}
+	proxyFn, dialCtx := edgeProxy.WebSocketProxyConfig()
+	dialer := websocket.Dialer{Proxy: proxyFn, NetDialContext: dialCtx, HandshakeTimeout: 20 * time.Second}
 	ws, _, err := dialer.DialContext(ctx, link, header)
 	if err != nil {
 		return err

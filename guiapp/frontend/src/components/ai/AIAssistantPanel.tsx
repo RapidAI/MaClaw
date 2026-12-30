@@ -58,6 +58,7 @@ import { useContinueEditTaskResultDraft } from "./useContinueEditTaskResultDraft
 import { useAssistantPreviewResize } from "./useAssistantPreviewResize";
 import { getAssistantInitLabel } from "./aiAssistantStatusLabels";
 import { AssistantConversationBody } from "./AssistantConversationBody";
+import { AssistantMCPPickers, EMPTY_PENDING_MCP_RESOURCES, useAssistantMCPResources } from "./useAssistantMCPResources";
 import { RemoteAssistantActivity, RemoteCodingPlanChecklist } from "./RemoteAssistantActivity";
 import { CloudWorkflowPanel } from "./CloudWorkflowPanel";
 import { isViewerReducerEnabled, viewerOwnsRaw } from "./viewerReducerFlag";
@@ -6259,9 +6260,12 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
         }
         syncLocalDraft(nextValue, deferred);
     }, [activeTab.id, activeTab.type, draft.replace, draft.schedule, draftTextGate.note, remoteDraft.replace, remoteDraft.schedule, remoteDraftTextGate.note, saveTabState, syncLocalDraft]);
+    const insertTemplateRef = useRef<((template: string) => void) | null>(null);
+    const mcpRes = useAssistantMCPResources({ activeTabKey: activeTab?.id || "local", onInsertExpandedPrompt: useCallback((text: string) => insertTemplateRef.current?.(text), []) });
+    const { activeMCPResources, removePendingMCPResource, clearPendingMCPResources } = mcpRes;
     const canSend = remoteChat
         ? remoteChat.canSend && remoteDraftTextGate.hasText
-        : ready && !recordingActive && !cloudShareReadOnly && !isACPMirrorTabActive && (draftTextGate.hasText || pendingAttachments.length > 0 || selectedFilePaths.length > 0);
+        : ready && !recordingActive && !cloudShareReadOnly && !isACPMirrorTabActive && (draftTextGate.hasText || pendingAttachments.length > 0 || selectedFilePaths.length > 0 || activeMCPResources.length > 0);
     const [welcomeTemplateOffer, setWelcomeTemplateOffer] = useState<WelcomeTemplateSaveOffer | null>(null);
     // Drop the save-offer when switching tabs.
     useEffect(() => {
@@ -6721,11 +6725,12 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
         if (options?.clearAttachments) {
             setPendingAttachments([]);
             clearSelectedFile?.();
+            clearPendingMCPResources();
         }
         if (options?.focus !== false) {
             requestAnimationFrame(() => inputRef.current?.focus());
         }
-    }, [clearSelectedFile, resetHistoryBrowsing, setPendingAttachments, updateInputValue]);
+    }, [clearPendingMCPResources, clearSelectedFile, resetHistoryBrowsing, setPendingAttachments, updateInputValue]);
     useChatTaskActionBridge({ resumeChatTask, cancelChatTask, steerChatTask, answerChatTask });
     const handleRunChatTaskInBackground = useRunChatTaskInBackground({
         inputRef,
@@ -6746,8 +6751,11 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
             void Promise.resolve(clearActiveHistory()).finally(() => {
                 newConversationInFlightRef.current = false;
             });
+            return;
         }
-    }, [clearActiveHistory, clearComposerDraft, inputLocked]);
+        if (actionId === "mcpResource") { mcpRes.openResourcePicker(); return; }
+        if (actionId === "mcpPrompt") { mcpRes.openPromptPicker(); }
+    }, [clearActiveHistory, clearComposerDraft, inputLocked, mcpRes.openPromptPicker, mcpRes.openResourcePicker]);
     /** Shared /btw dispatch used by typed send, voice, queue drain, and queue fire. */
     const dispatchBtwText = useCallback(async (commandText: string): Promise<boolean> => {
         if (!sendBtwMessage || !isBtwCommandText(commandText)) return false;
@@ -6776,6 +6784,7 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
             inputRef.current.setSelectionRange(caret, caret);
         });
     }, [updateInputValue]);
+    insertTemplateRef.current = handleInsertTemplate;
     const fireSlashInFlightRef = useRef(false);
     const handleFireSlashCommand = useCallback(async (command: FireSlashCommand) => {
         // Under the wizard cover a palette pick must not leak into the covered
@@ -6982,6 +6991,7 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
         const rawInputValue = commanded || (inputRef.current?.value ?? inputValue);
         const sendAttachments = commanded ? [] as typeof pendingAttachments : pendingAttachments;
         const sendPaths = commanded ? [] as string[] : selectedFilePaths;
+        const sendMCPResources = commanded ? EMPTY_PENDING_MCP_RESOURCES : activeMCPResources;
         const clearDraft: typeof clearComposerDraft = commanded ? () => undefined : clearComposerDraft;
         const text = applyComposeActionToText(rawInputValue, composeAction);
         const asPPTModelText = (value: string) => (
@@ -7118,7 +7128,7 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
             clearDraft({ clearAttachments: true });
             return;
         }
-        if (!text && sendPaths.length === 0 && sendAttachments.length === 0) return;
+        if (!text && sendPaths.length === 0 && sendAttachments.length === 0 && sendMCPResources.length === 0) return;
         const allFilePaths: string[] = [...sendPaths];
         for (const att of sendAttachments) {
             if (att.filePath.trim()) allFilePaths.push(att.filePath.trim());
@@ -7140,6 +7150,7 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
             const sent = await sendMessageForTab(outgoing, {
                 displayText: buildAttachmentDisplayText(text, displayAttachments),
                 displayAttachments,
+                ...(sendMCPResources.length > 0 ? { mcp_resources: sendMCPResources } : {}),
             });
             if (sent !== false) {
                 if (
@@ -7158,7 +7169,7 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
         } finally {
             sendInFlightRef.current = false;
         }
-    }, [activeSessionIsSending, activeSessionIsStreaming, activeSessionKey, baseInputLocked, clearScrolledUp, activeTab.expertId, activeTab.id, activeTab.projectPath, activeTab.type, addEntry, busySessionKeys, cancelPending, clearComposerDraft, codingTaskReadyForIntents, composeAction, dismissWorkbenchHome, dispatchBtwText, inputValue, isLocalTabActive, pendingAttachments, queueEditDraftActive, recordPrompt, recordingActive, refreshQueueInFlight, remoteComposerBusy, remoteReconnect.success, selectedFilePaths, sendBtwMessage, sendMessageForTab, sending, sendingSessionKey, showWelcomeViewBase, startOnWorkbenchHome, streaming, streamingSessionKey, streamingSessionKeys, submitLocked, updateInputValue, workbenchHomeRequested]);
+    }, [activeMCPResources, activeSessionIsSending, activeSessionIsStreaming, activeSessionKey, baseInputLocked, clearScrolledUp, activeTab.expertId, activeTab.id, activeTab.projectPath, activeTab.type, addEntry, busySessionKeys, cancelPending, clearComposerDraft, codingTaskReadyForIntents, composeAction, dismissWorkbenchHome, dispatchBtwText, inputValue, isLocalTabActive, pendingAttachments, queueEditDraftActive, recordPrompt, recordingActive, refreshQueueInFlight, remoteComposerBusy, remoteReconnect.success, selectedFilePaths, sendBtwMessage, sendMessageForTab, sending, sendingSessionKey, showWelcomeViewBase, startOnWorkbenchHome, streaming, streamingSessionKey, streamingSessionKeys, submitLocked, updateInputValue, workbenchHomeRequested]);
 
     // --- New-task wizard (TaskConfigBar) wiring ---
     // Draft state, expert/workflow loading and the send orchestration live in
@@ -9006,7 +9017,7 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
                     />
                 ) : null}
                 {!showWelcomeView && !wizardScreen && remoteChat && (!remoteChat.canSend || !!remoteChat.error) ? <div data-testid={remoteChat.canSend ? "ai-remote-error" : "ai-remote-readonly"} role="alert" style={{ display: "flex", alignItems: "center", gap: 8, margin: "0 12px 6px", color: remoteChat.error ? "var(--theme-danger, #b42318)" : "var(--theme-text-secondary, #667085)", fontSize: 12, fontWeight: 600 }}>{remoteChat.canSend ? null : <span style={{ display: "inline-flex", padding: "1px 6px", borderRadius: 999, border: "1px solid color-mix(in srgb, currentColor 35%, transparent)", lineHeight: 1.4 }}>{localizeText(lang, remoteChat.offline ? "Offline" : "Read-only", remoteChat.offline ? "离线" : "只读", remoteChat.offline ? "離線" : "唯讀")}</span>}<span style={{ fontWeight: 500 }}>{remoteChat.error || (remoteChat.offline ? localizeText(lang, "This computer is offline. You cannot operate it from here.", "对方离线，暂时不能操作。", "對方離線，暫時不能操作。") : (remoteChat.cloud ? localizeText(lang, "This cloud task is read-only", "此云端任务为只读", "此雲端任務為唯讀") : localizeText(lang, "This remote task is read-only", "此远控任务为只读", "此遠控任務為唯讀")))}</span></div> : !showWelcomeView && !wizardScreen && cloudShareReadOnly ? <div data-testid="ai-cloud-share-readonly" style={{ display: "flex", alignItems: "center", gap: 8, margin: "0 12px 6px", color: "var(--theme-text-secondary, #667085)", fontSize: 12, fontWeight: 600 }}><span style={{ display: "inline-flex", padding: "1px 6px", borderRadius: 999, border: "1px solid color-mix(in srgb, currentColor 35%, transparent)", lineHeight: 1.4 }}>{localizeText(lang, "Read-only", "只读", "唯讀")}</span><span style={{ fontWeight: 500 }}>{localizeText(lang, "This shared task is read-only", "此共享任务为只读", "此共享任務為唯讀")}</span><button type="button" data-testid="ai-cloud-share-copy-local" onClick={() => { const source = String(activeTab?.projectPath || "").trim(); if (source) window.dispatchEvent(new CustomEvent("maclaw:copy-read-share-as-local", { detail: { projectPath: source } })); }} style={{ marginLeft: "auto", border: 0, background: "transparent", color: "inherit", font: "inherit", fontWeight: 600, cursor: "pointer", padding: 0 }}>{localizeText(lang, "Copy as local task", "复制为本地任务", "複製為本機任務")}</button></div> : null}
-                {!showWelcomeView && !wizardScreen && <AssistantInputStack active={panelActive} browseFile={remoteChat ? NOOP_CALLBACK : browseFile} canSend={canSend} cancelPending={cancelPending} clearSelectedFile={clearSelectedFile} composeAction={composeAction} editingEntryId={editingEntryId} exitHistoryBrowsing={exitHistoryBrowsing} finishVoicePointer={finishVoicePointer} handleCancel={handleCancel} handleCancelEdit={handleCancelEdit} handleClearInput={handleClearInput} handleDragOver={handleDragOver} handleDrop={handleDrop} fileDropDisabled={!!remoteChat} handleEditEntry={handleEditEntry} handlePaste={handlePaste} handleSaveEdit={handleSaveEdit} handleFireEntry={handleFireEntry} handleSend={handleSend} isEntryInFlight={isQueueEntryInFlight} handleVoiceClick={cloudShareReadOnly || remoteChat ? NOOP_CALLBACK : handleVoiceClick} handleVoicePointerDown={cloudShareReadOnly || remoteChat ? NOOP_CALLBACK : handleVoicePointerDown} handleVoicePointerLeave={handleVoicePointerLeave} inputAreaHeight={inputAreaHeight} inputLocked={inputLocked} hardLockInput={recordingActive || cloudShareReadOnly || (!!remoteChat && !remoteChat.canSend)} inputRef={inputRef} inputValue={composerValue} ownDraft draftEpoch={remoteChat ? remoteDraft.epoch : draft.epoch} inline={false} flushBottom isBusy={composerVisualBusy} cancelTitle={remoteChat ? localizeText(lang, "Stop the running task on the remote", "停止远端正在运行的任务", "停止遠端正在運行的任務") : undefined} cancelSession={remoteChat ? (remoteChat.canSend ? 'remote-stop' : undefined) : cancelSession} isSelectionCollapsedAtBoundary={isSelectionCollapsedAtBoundary} lang={lang} onComposeActionChange={handleComposeActionChange} onFireSlashCommand={handleFireSlashCommand} onInsertTemplate={handleInsertTemplate} onPlusMenuAction={handlePlusMenuAction} onPermissionModeChange={handlePermissionModeChange} pendingAttachments={remoteChat ? EMPTY_PENDING_ATTACHMENTS : pendingAttachments} permissionMode={permissionMode} taskCommandAllowed={taskCommandHint} showWorkspacePermissionOption={isPureCodingEnvironment && !remoteChat} placeholderText={placeholderText} queue={queue} ready={ready} recallHistory={recallHistory} rememberHistoryEdit={rememberHistoryEdit} removeEntry={handleDeleteEntry} removeSelectedFile={removeSelectedFile} reorderEntry={handleReorderEntry} resizeInput={resizeInput} selectedFilePaths={remoteChat ? EMPTY_SELECTED_FILE_PATHS : selectedFilePaths} setPendingAttachments={remoteChat ? NOOP_CALLBACK : setPendingAttachments} showBusySpinner={composerShowBusySpinner} startInputResize={startInputResize} submittedPrompts={submittedPrompts} submittedPromptAttachments={submittedPromptAttachments} onHistoryTextAccepted={acceptHistoryText} theme={t} themeMode={themeMode}
+                {!showWelcomeView && !wizardScreen && <AssistantInputStack active={panelActive} browseFile={remoteChat ? NOOP_CALLBACK : browseFile} canSend={canSend} cancelPending={cancelPending} clearSelectedFile={clearSelectedFile} composeAction={composeAction} editingEntryId={editingEntryId} exitHistoryBrowsing={exitHistoryBrowsing} finishVoicePointer={finishVoicePointer} handleCancel={handleCancel} handleCancelEdit={handleCancelEdit} handleClearInput={handleClearInput} handleDragOver={handleDragOver} handleDrop={handleDrop} fileDropDisabled={!!remoteChat} handleEditEntry={handleEditEntry} handlePaste={handlePaste} handleSaveEdit={handleSaveEdit} handleFireEntry={handleFireEntry} handleSend={handleSend} isEntryInFlight={isQueueEntryInFlight} handleVoiceClick={cloudShareReadOnly || remoteChat ? NOOP_CALLBACK : handleVoiceClick} handleVoicePointerDown={cloudShareReadOnly || remoteChat ? NOOP_CALLBACK : handleVoicePointerDown} handleVoicePointerLeave={handleVoicePointerLeave} inputAreaHeight={inputAreaHeight} inputLocked={inputLocked} hardLockInput={recordingActive || cloudShareReadOnly || (!!remoteChat && !remoteChat.canSend)} inputRef={inputRef} inputValue={composerValue} ownDraft draftEpoch={remoteChat ? remoteDraft.epoch : draft.epoch} inline={false} flushBottom isBusy={composerVisualBusy} cancelTitle={remoteChat ? localizeText(lang, "Stop the running task on the remote", "停止远端正在运行的任务", "停止遠端正在運行的任務") : undefined} cancelSession={remoteChat ? (remoteChat.canSend ? 'remote-stop' : undefined) : cancelSession} isSelectionCollapsedAtBoundary={isSelectionCollapsedAtBoundary} lang={lang} onComposeActionChange={handleComposeActionChange} onFireSlashCommand={handleFireSlashCommand} onInsertTemplate={handleInsertTemplate} onPlusMenuAction={handlePlusMenuAction} onPermissionModeChange={handlePermissionModeChange} onRemoveMCPResource={removePendingMCPResource} pendingAttachments={remoteChat ? EMPTY_PENDING_ATTACHMENTS : pendingAttachments} pendingMCPResources={remoteChat ? EMPTY_PENDING_MCP_RESOURCES : activeMCPResources} permissionMode={permissionMode} taskCommandAllowed={taskCommandHint} showWorkspacePermissionOption={isPureCodingEnvironment && !remoteChat} placeholderText={placeholderText} queue={queue} ready={ready} recallHistory={recallHistory} rememberHistoryEdit={rememberHistoryEdit} removeEntry={handleDeleteEntry} removeSelectedFile={removeSelectedFile} reorderEntry={handleReorderEntry} resizeInput={resizeInput} selectedFilePaths={remoteChat ? EMPTY_SELECTED_FILE_PATHS : selectedFilePaths} setPendingAttachments={remoteChat ? NOOP_CALLBACK : setPendingAttachments} showBusySpinner={composerShowBusySpinner} startInputResize={startInputResize} submittedPrompts={submittedPrompts} submittedPromptAttachments={submittedPromptAttachments} onHistoryTextAccepted={acceptHistoryText} theme={t} themeMode={themeMode}
                     // 云端实例的模型切换芯片与本地一样进输入区底栏：会话实例单级
                     // 菜单，编程实例分 编码/审查 两级；选择只影响这个实例的下一轮。
                     toolbarEndContent={remoteChat ? cloudModelChip : <AssistantQuickModelSwitcher lang={lang} theme={t} active={panelActive} availableProviders={onSwitchTaskProvider ? taskModelProviders : availableProviders} currentModel={onSwitchTaskProvider ? taskModelCurrent : currentModel} modelOptions={onSwitchTaskProvider ? taskModelOptions : modelOptions} modelMultipliers={modelMultipliers} modelsLoading={onSwitchTaskProvider ? !!taskModelLoading : modelsLoading} onSwitchProvider={onSwitchTaskProvider || onSwitchProvider} onSwitchModel={onSwitchTaskModel || onSwitchModel} onOpenModelMenu={onSwitchTaskProvider ? onOpenTaskModelMenu : onOpenModelMenu} onDismissModelMenu={onSwitchTaskProvider ? onDismissTaskModelMenu : onDismissModelMenu} activeProfile={activeExecutionProfile} codingInheritsAssistant={onSwitchTaskProvider ? false : codingInheritsAssistant} providerSelectionPending={onSwitchTaskProvider ? false : providerSelectionPending} profileSavePending={onSwitchTaskProvider ? !!taskModelSavePending : profileSavePending} onOpenLLMSettings={onOpenLLMSettings} onAddCustomModel={onAddCustomModel} chipTestId="composer-model-chip" labelOverride={taskModelLabel} titleOverride={taskModelTitle} onFollowAssignment={onFollowTaskModel} followsAssignment={!!taskModelFollows} codingSection={taskModelCoding} />} trailingToolbarContent={!remoteChat && (activeTab?.type === "local" || activeTab?.type === "project" || activeTab?.type === "expert") ? (
@@ -9067,6 +9078,7 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
             {panelActive && participantInviteTargetTab && <TabParticipantInviteDialog key={participantInviteTargetTab.id} tab={participantInviteTargetTab} lang={lang} theme={t} onClose={() => setParticipantInviteTargetTabId(null)} onAddParticipantToTab={addParticipantToTab} />}
             {panelActive && <ExpertOptimizeEditorDialog lang={lang} draft={expertOptimizeDraft} onClose={clearExpertOptimizeDraft} />}
             {panelActive && repoWiki.settingsOpen ? <RepoWikiSettingsDialog lang={lang} theme={t} enabled={repoWiki.status.enabled} loading={repoWiki.loading} error={repoWiki.status.error} onToggle={repoWiki.setEnabled} onClose={repoWiki.closeSettings} /> : null}
+            <AssistantMCPPickers active={panelActive} lang={lang} theme={t} themeMode={themeMode} resourcePickerOpen={mcpRes.resourcePickerOpen} promptPickerOpen={mcpRes.promptPickerOpen} onCloseResourcePicker={mcpRes.closeResourcePicker} onClosePromptPicker={mcpRes.closePromptPicker} onSelectResource={mcpRes.addPendingMCPResource} onApplyPrompt={mcpRes.handleApplyMCPPrompt} />
             </div>
             {(!showWelcomeView && !projectSearch.open && previewPaneEverOpened) ? (
                 <Suspense fallback={null}>

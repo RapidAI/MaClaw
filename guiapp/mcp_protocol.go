@@ -195,6 +195,16 @@ func (h *mcpHTTP) dispatch(ctx context.Context, method string, params json.RawMe
 		return map[string]any{"tools": mcpToolDefinitions()}, nil
 	case "tools/call":
 		return h.callTool(ctx, params)
+	case "resources/list":
+		return h.listResources(ctx)
+	case "resources/templates/list":
+		return h.listResourceTemplates()
+	case "resources/read":
+		return h.readResource(ctx, params)
+	case "prompts/list":
+		return h.listPrompts()
+	case "prompts/get":
+		return h.getPrompt(params)
 	default:
 		return nil, &mcpRPCError{Code: -32601, Message: "method not found"}
 	}
@@ -373,8 +383,12 @@ func mcpInitializeResult(params json.RawMessage) map[string]any {
 	}
 	return map[string]any{
 		"protocolVersion": version,
-		"capabilities":    map[string]any{"tools": map[string]any{"listChanged": false}},
-		"serverInfo":      map[string]any{"name": "maclaw", "version": serverVersion},
+		"capabilities": map[string]any{
+			"tools":     map[string]any{"listChanged": false},
+			"resources": map[string]any{"subscribe": false, "listChanged": false},
+			"prompts":   map[string]any{"listChanged": false},
+		},
+		"serverInfo": map[string]any{"name": "maclaw", "version": serverVersion},
 	}
 }
 

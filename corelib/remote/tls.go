@@ -12,7 +12,20 @@ import (
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/httpgzip"
+	"github.com/RapidAI/CodeClaw/corelib/proxyutil"
 )
+
+var hubProxy proxyutil.DynamicProxy
+
+// SetHubProxy updates the proxy used by Hub HTTP clients created via NewHubHTTPClient.
+func SetHubProxy(cfg proxyutil.Config) {
+	hubProxy.Set(cfg)
+}
+
+// HubProxyFunc resolves the active Hub proxy (falling back to HTTP_PROXY/HTTPS_PROXY).
+func HubProxyFunc(req *http.Request) (*url.URL, error) {
+	return hubProxy.ProxyFunc(req)
+}
 
 const (
 	HubCAFileEnv      = "MACLAW_HUB_CA_FILE"
@@ -155,7 +168,7 @@ func NewHubHTTPClient() *http.Client {
 		}
 	}
 	transport := &http.Transport{
-		Proxy:                 http.ProxyFromEnvironment,
+		Proxy:                 hubProxy.ProxyFunc,
 		TLSClientConfig:       tlsConfig,
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          512,

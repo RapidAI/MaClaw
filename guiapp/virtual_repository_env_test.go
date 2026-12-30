@@ -100,7 +100,7 @@ func TestVirtualRepositoryEnvVarCRUDAndMappingEditPreservesEnvVars(t *testing.T)
 	}
 
 	app := &App{}
-	createdJSON, err := app.SaveVirtualRepository(mustJSON(t, VirtualRepository{
+	createdJSON, err := app.SaveVirtualRepository(mustJSONString(t, VirtualRepository{
 		Version:  1,
 		Name:     "mousika-env-test",
 		RootPath: rootDir,
@@ -115,7 +115,7 @@ func TestVirtualRepositoryEnvVarCRUDAndMappingEditPreservesEnvVars(t *testing.T)
 	}
 
 	// Save a variable mapping on the default local mapping.
-	savePayload := mustJSON(t, virtualRepositoryEnvVarRequest{
+	savePayload := mustJSONString(t, virtualRepositoryEnvVarRequest{
 		RepositoryID: created.ID,
 		MappingID:    virtualRepositoryLegacyDefaultMappingID,
 		EnvVar: VirtualRepositoryEnvVar{
@@ -140,7 +140,7 @@ func TestVirtualRepositoryEnvVarCRUDAndMappingEditPreservesEnvVars(t *testing.T)
 	}
 
 	// Editing the machine mapping label must NOT wipe its env_vars.
-	updatePayload := mustJSON(t, virtualRepositoryMappingRequest{
+	updatePayload := mustJSONString(t, virtualRepositoryMappingRequest{
 		RepositoryID: created.ID,
 		Mapping: VirtualRepositoryMapping{
 			ID:        mappings[0].ID,
@@ -169,7 +169,7 @@ func TestVirtualRepositoryEnvVarCRUDAndMappingEditPreservesEnvVars(t *testing.T)
 	}
 
 	// Rename variable via original_name.
-	renamePayload := mustJSON(t, virtualRepositoryEnvVarRequest{
+	renamePayload := mustJSONString(t, virtualRepositoryEnvVarRequest{
 		RepositoryID: created.ID,
 		MappingID:    virtualRepositoryLegacyDefaultMappingID,
 		OriginalName: "CMAKE_INSTALL_PREFIX",
@@ -257,9 +257,9 @@ func TestPruneRepositoryCredentialBindingsPreservesAccountCredentials(t *testing
 	repo := &VirtualRepository{
 		ID: "repo-1",
 		Nodes: []VirtualRepositoryNode{
-			{ID: "node-git", Kind: "repository", Repository: &VirtualRepositoryBinding{Kind: "git"}},
-			{ID: "node-gitlab", Kind: "repository", Repository: &VirtualRepositoryBinding{Kind: "git"}},
-			{ID: "node-svn", Kind: "repository", Repository: &VirtualRepositoryBinding{Kind: "svn"}},
+			{ID: "node-git", Repository: &VirtualRepositoryBinding{Kind: "git"}},
+			{ID: "node-gitlab", Repository: &VirtualRepositoryBinding{Kind: "git"}},
+			{ID: "node-svn", Repository: &VirtualRepositoryBinding{Kind: "svn"}},
 		},
 	}
 	virtualRepositoryStateMu.Lock()
@@ -300,7 +300,7 @@ func TestVirtualRepositoryTaskMetaTagsRoundTrip(t *testing.T) {
 	}
 }
 
-func mustJSON(t *testing.T, v any) string {
+func mustJSONString(t *testing.T, v any) string {
 	t.Helper()
 	data, err := json.Marshal(v)
 	if err != nil {

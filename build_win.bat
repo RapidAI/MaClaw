@@ -290,6 +290,15 @@ if !errorlevel! neq 0 (
     echo [WARN] Go build for maclaw-acp-bridge arm64 failed ^(x86 host^); skipping.
 )
 
+REM -- Build gemini-desktop-acp (Gemini for Windows desktop ACP bridge) --
+echo [Step 11a2/14] Compiling gemini-desktop-acp binary...
+set "GOARCH=amd64"
+call :go_build -p 1 -ldflags "-s -w -X main.version=%VERSION%" -o "%OUTPUT_DIR%\gemini-desktop-acp_amd64.exe" ./cmd/gemini-desktop-acp/
+if !errorlevel! neq 0 (
+    echo [ERROR] Go build for gemini-desktop-acp amd64 failed.
+    goto :error
+)
+
 REM Reset Env for NSIS
 set "GOOS="
 set "GOARCH="
@@ -387,6 +396,7 @@ if !errorlevel! neq 0 (
 copy /Y "%OUTPUT_DIR%\maclaw-tui_amd64.exe" "%OUTPUT_DIR%\maclaw-tui.exe" >nul
 copy /Y "%OUTPUT_DIR%\maclaw-cli_amd64.exe" "%OUTPUT_DIR%\maclaw-cli.exe" >nul
 copy /Y "%OUTPUT_DIR%\maclaw-acp-bridge_amd64.exe" "%OUTPUT_DIR%\maclaw-acp-bridge.exe" >nul
+copy /Y "%OUTPUT_DIR%\gemini-desktop-acp_amd64.exe" "%OUTPUT_DIR%\gemini-desktop-acp.exe" >nul
 copy /Y "%OUTPUT_DIR%\plugintest_amd64.exe" "%OUTPUT_DIR%\plugintest.exe" >nul
 copy /Y "%OUTPUT_DIR%\maclaw-tool_amd64.exe" "%OUTPUT_DIR%\maclaw-tool.exe" >nul
 copy /Y "%OUTPUT_DIR%\maclawsrv_amd64.exe" "%OUTPUT_DIR%\maclawsrv.exe" >nul

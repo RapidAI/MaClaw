@@ -4139,6 +4139,34 @@ export function ListMCPServers() {
   return window['go']['main']['App']['ListMCPServers']();
 }
 
+export function ListMCPTools(arg1) {
+  return window['go']['main']['App']['ListMCPTools'](arg1);
+}
+
+export function ListMCPResources(arg1) {
+  return window['go']['main']['App']['ListMCPResources'](arg1);
+}
+
+export function ListAllMCPResources() {
+  return window['go']['main']['App']['ListAllMCPResources']();
+}
+
+export function ReadMCPResource(arg1, arg2) {
+  return window['go']['main']['App']['ReadMCPResource'](arg1, arg2);
+}
+
+export function ListMCPPrompts(arg1) {
+  return window['go']['main']['App']['ListMCPPrompts'](arg1);
+}
+
+export function ListAllMCPPrompts() {
+  return window['go']['main']['App']['ListAllMCPPrompts']();
+}
+
+export function GetMCPPrompt(arg1, arg2, arg3) {
+  return window['go']['main']['App']['GetMCPPrompt'](arg1, arg2, arg3);
+}
+
 export function ListInstalledNotReviewedMCPProviders() {
   return window['go']['main']['App']['ListInstalledNotReviewedMCPProviders']();
 }
@@ -7140,6 +7168,10 @@ export function TestAndSaveMaclawLLMProviders(arg1, arg2, arg3) {
 
 export function TestMaclawLLMProfile(arg1, arg2, arg3) {
   return window['go']['main']['App']['TestMaclawLLMProfile'](arg1, arg2, arg3);
+}
+
+export function DetectSystemProxy() {
+  return window['go']['main']['App']['DetectSystemProxy']();
 }
 
 export function TestProxyConfig(arg1) {

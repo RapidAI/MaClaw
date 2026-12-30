@@ -390,6 +390,7 @@ func mergeSharedClientAppConfig(userCfg, shared corelib.AppConfig) corelib.AppCo
 	out.DefaultProxyScopeMaclaw = shared.DefaultProxyScopeMaclaw
 	out.DefaultProxyScopeCodingTools = shared.DefaultProxyScopeCodingTools
 	out.DefaultProxyScopeAgent = shared.DefaultProxyScopeAgent
+	out.DefaultProxyScopeServer = shared.DefaultProxyScopeServer
 	out.MCPServers = shared.MCPServers
 	out.LocalMCPServers = shared.LocalMCPServers
 	out.SkillHubURLs = shared.SkillHubURLs
@@ -460,6 +461,7 @@ func SharedClientAppConfigOnly(cfg corelib.AppConfig) corelib.AppConfig {
 		DefaultProxyScopeMaclaw:      cfg.DefaultProxyScopeMaclaw,
 		DefaultProxyScopeCodingTools: cfg.DefaultProxyScopeCodingTools,
 		DefaultProxyScopeAgent:       cfg.DefaultProxyScopeAgent,
+		DefaultProxyScopeServer:      cfg.DefaultProxyScopeServer,
 		MCPServers:                   cfg.MCPServers,
 		LocalMCPServers:              cfg.LocalMCPServers,
 		SkillHubURLs:                 cfg.SkillHubURLs,

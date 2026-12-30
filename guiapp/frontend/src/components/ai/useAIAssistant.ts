@@ -196,6 +196,8 @@ interface SendMessageOptions {
      * interception/starts (additive; messages without the flag are unchanged).
      */
     no_workflow_interception?: boolean;
+    /** Optional MCP resource references attached to this turn. */
+    mcp_resources?: Array<{ server_id: string; uri: string; name?: string; mime_type?: string }>;
 }
 
 /** Explicit session context for an action-button dispatch. */
@@ -1737,6 +1739,7 @@ function buildAIAssistantSendPayload(
 	if (options?.im_task_title) payload.im_task_title = String(options.im_task_title).trim();
 	if (options?.im_is_group !== undefined) payload.im_is_group = options.im_is_group === true;
     if (options?.no_workflow_interception) payload.no_workflow_interception = true;
+    if (options?.mcp_resources && options.mcp_resources.length > 0) payload.mcp_resources = options.mcp_resources;
     return payload;
 }
 

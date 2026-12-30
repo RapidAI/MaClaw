@@ -444,6 +444,9 @@ func newHubWebsocketDialer(urlStr string) (websocket.Dialer, error) {
 	// uncompressed.
 	dialer := *websocket.DefaultDialer
 	dialer.EnableCompression = true
+	proxyFn, dialCtx := serverWebSocketProxyConfig()
+	dialer.Proxy = proxyFn
+	dialer.NetDialContext = dialCtx
 	if strings.HasPrefix(strings.ToLower(urlStr), "wss://") {
 		tlsConfig, err := remote.HubTLSConfig()
 		if err != nil {

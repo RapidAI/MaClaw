@@ -4,6 +4,7 @@ import type { PromptHistoryAttachment } from "./promptHistory";
 import type { ComposeAction, FireSlashCommand, PlusMenuActionId } from "./composeAction";
 import type { UseVoiceInputResult } from "./useVoiceInput";
 import type { Theme } from "./aiAssistantPanelTheme";
+import type { AIAssistantMCPResourceRef } from "../remote/MCPManagementTypes";
 
 /** request=interactive; workspace=session path trust (pure coding); full=global full access */
 export type AssistantPermissionMode = "request" | "workspace" | "full";
@@ -76,7 +77,9 @@ export interface AssistantInputComposerProps {
     isBusy: boolean;
     isSelectionCollapsedAtBoundary: (direction: "up" | "down") => boolean;
     lang: string;
+    onRemoveMCPResource?: (serverId: string, uri: string) => void;
     pendingAttachments: AttachmentInfo[];
+    pendingMCPResources?: AIAssistantMCPResourceRef[];
     permissionMode?: AssistantPermissionMode;
     /** Current task chose 以后允许; the mode button itself stays unchanged. */
     taskCommandAllowed?: boolean;

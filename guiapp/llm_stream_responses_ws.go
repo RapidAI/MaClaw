@@ -55,7 +55,10 @@ func openResponsesWSRequestChannel(ctx context.Context, cfg corelib.MaclawLLMCon
 			tlsConfig = transport.TLSClientConfig
 		}
 	}
+	proxyFn, dialCtx := maclawWebSocketProxyConfig()
 	dialer := websocket.Dialer{
+		Proxy:            proxyFn,
+		NetDialContext:   dialCtx,
 		HandshakeTimeout: time.Duration(cfg.EffectiveTimeoutSec()) * time.Second,
 		TLSClientConfig:  tlsConfig,
 	}

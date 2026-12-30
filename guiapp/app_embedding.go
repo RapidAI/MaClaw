@@ -525,7 +525,7 @@ func (a *App) downloadModelFromWithEventContext(parent context.Context, url, des
 		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", resumeOffset))
 	}
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := maclawLLMSharedClient(0).Do(req)
 	if err != nil {
 		if emitErrors {
 			a.emitDownloadProgressNamed(eventName, 0, 0, 0, err.Error())

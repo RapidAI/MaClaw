@@ -1373,3 +1373,125 @@
         animation: none;
     }
 }
+
+/* ── Shared Capabilities Panel (Tools / Resources / Prompts) ── */
+
+.mcp-cap-tabs {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 10px;
+    border-bottom: 1px solid var(--theme-border-subtle);
+    padding-bottom: 6px;
+}
+
+.mcp-cap-tab {
+    padding: 4px 10px;
+    border: 1px solid transparent;
+    border-radius: var(--radius-md);
+    background: transparent;
+    color: var(--theme-text-secondary);
+    font-size: var(--font-size-xs);
+    font-weight: 500;
+    cursor: pointer;
+}
+
+.mcp-cap-tab:hover {
+    color: var(--theme-text-primary);
+    background: var(--theme-surface-muted);
+}
+
+.mcp-cap-tab--active {
+    color: var(--theme-primary);
+    background: color-mix(in srgb, var(--theme-primary) 10%, transparent);
+    border-color: color-mix(in srgb, var(--theme-primary) 28%, transparent);
+    font-weight: 600;
+}
+
+.mcp-cap-section {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.mcp-cap-subsection {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.mcp-cap-item {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.mcp-cap-item__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.mcp-cap-item__uri {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    font-size: var(--font-size-2xs);
+    color: var(--theme-text-muted);
+    word-break: break-all;
+}
+
+.mcp-cap-args {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin-top: 2px;
+}
+
+.mcp-cap-preview-box {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 12px;
+    border: 1px solid var(--theme-border);
+    border-radius: var(--radius-md);
+    background: var(--theme-surface);
+}
+
+.mcp-cap-form {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 8px;
+}
+
+.mcp-cap-field {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    flex: 1 1 160px;
+    min-width: 140px;
+    font-size: var(--font-size-2xs);
+    color: var(--theme-text-secondary);
+}
+
+.mcp-cap-pre {
+    margin: 0;
+    padding: 8px 10px;
+    max-height: 240px;
+    overflow: auto;
+    border-radius: var(--radius-sm);
+    background: var(--theme-surface-muted);
+    font-size: var(--font-size-2xs);
+    line-height: 1.5;
+    white-space: pre-wrap;
+    word-break: break-word;
+    color: var(--theme-text-primary);
+}
+
+.mcp-cap-error {
+    font-size: var(--font-size-xs);
+    color: var(--theme-danger);
+}

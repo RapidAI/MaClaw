@@ -37,7 +37,7 @@ func (a *App) DownloadMaclawAppPackageFromHub(capabilityID string) (map[string]a
 	if base == "" || token == "" {
 		return nil, fmt.Errorf("enterprise Hub marketplace URL or auth token is not configured")
 	}
-	pkg, err := maclawappcontract.DownloadGUIInstallHubPackage(context.Background(), &http.Client{Timeout: 60 * time.Second}, base, token, capabilityID)
+	pkg, err := maclawappcontract.DownloadGUIInstallHubPackage(context.Background(), serverHTTPClient(60*time.Second), base, token, capabilityID)
 	if err != nil {
 		return nil, err
 	}
@@ -629,7 +629,7 @@ func (a *App) syncMaclawAppPackageSubmissionToHub(ctx context.Context, submissio
 	if err != nil {
 		return nil, err
 	}
-	client := &http.Client{Timeout: timeout}
+	client := serverHTTPClient(timeout)
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
@@ -716,7 +716,7 @@ func (a *App) RefreshMaclawAppPackageSubmissionFromHub(submissionID string) (map
 		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
-	client := &http.Client{Timeout: 30 * time.Second}
+	client := serverHTTPClient(30 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err

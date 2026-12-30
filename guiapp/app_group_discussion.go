@@ -931,7 +931,7 @@ func (a *App) groupDiscussionGenerateContribution(cfg corelib.AppConfig, invite 
 		map[string]string{"role": "system", "content": groupDiscussionContributionPrompt},
 		map[string]string{"role": "user", "content": buildGroupDiscussionContributionInput(profile, cfg, invite)},
 	}
-	client := &http.Client{Timeout: 45 * time.Second}
+	client := maclawLLMSharedClient(45 * time.Second)
 	ctx := llm.WithRequestTrace(context.Background(), llm.RequestTrace{Caller: "group-discussion-contribution", OwnerID: groupDiscussionOwnerID(invite.SessionID), RequestID: invite.RequestID})
 	resp, err := doSimpleLLMRequest(ctx, llmCfg, messages, client, 45*time.Second)
 	if err != nil {
@@ -1090,7 +1090,7 @@ func (a *App) groupDiscussionGenerateResultSummary(detail a2a.HubDiscussionDetai
 	if strings.TrimSpace(llmCfg.URL) == "" || strings.TrimSpace(llmCfg.Model) == "" {
 		return GroupDiscussionSummarizeResult{}, fmt.Errorf("MaClaw LLM is not configured")
 	}
-	client := &http.Client{Timeout: 45 * time.Second}
+	client := maclawLLMSharedClient(45 * time.Second)
 	if shouldUseLayeredGroupDiscussionSummary(detail) {
 		if result, err := a.groupDiscussionGenerateLayeredResultSummary(detail, llmCfg, client); err == nil && strings.TrimSpace(result.Summary) != "" {
 			return result, nil

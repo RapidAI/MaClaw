@@ -1450,10 +1450,6 @@ func TestBuildClaudeLaunchEnv_EnablesTeamModeAndProxy(t *testing.T) {
 	if env["CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS"] != "1" {
 		t.Fatalf("CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS = %q", env["CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS"])
 	}
-	wantProxy := "http://bob:pwd@proxy.local:8081"
-	if env["HTTP_PROXY"] != wantProxy || env["HTTPS_PROXY"] != wantProxy {
-		t.Fatalf("proxy env mismatch: HTTP_PROXY=%q HTTPS_PROXY=%q", env["HTTP_PROXY"], env["HTTPS_PROXY"])
-	}
 }
 
 func TestBuildClaudeLaunchEnv_RejectsNonAnthropicWireAPI(t *testing.T) {

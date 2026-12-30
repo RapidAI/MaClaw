@@ -39,12 +39,16 @@ Match any visible text; otherwise English. Empty name if unreadable.`
 var computerUseCaptionHTTP = newComputerUseCaptionHTTPClient()
 
 func newComputerUseCaptionHTTPClient() *http.Client {
-	transport := http.DefaultTransport
-	if dt, ok := http.DefaultTransport.(*http.Transport); ok {
-		cloned := dt.Clone()
-		cloned.MaxIdleConnsPerHost = computerUseCaptionConcurrency
-		transport = cloned
+	var transport *http.Transport
+	if dt, ok := http.DefaultTransport.(*http.Transport); ok && dt != nil {
+		transport = dt.Clone()
+		transport.MaxIdleConnsPerHost = computerUseCaptionConcurrency
+	} else {
+		transport = &http.Transport{
+			MaxIdleConnsPerHost: computerUseCaptionConcurrency,
+		}
 	}
+	transport.Proxy = llmOrEnvProxy
 	// Bound each call with request context, not Client.Timeout, so a 401/429
 	// cancel aborts in-flight Do() instead of racing a client-level timer.
 	return &http.Client{Transport: transport}

@@ -7,6 +7,9 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/RapidAI/CodeClaw/corelib/proxyutil"
 )
 
 // TestMCPPrivateClientFollowsRedirectGuard proves the private-network MCP
@@ -87,4 +90,60 @@ func mustURL(t *testing.T, raw string) *url.URL {
 		t.Fatalf("bad test URL %q: %v", raw, err)
 	}
 	return parsed
+}
+
+func TestMCPPublicProxyRoutesOnlyPublicHosts(t *testing.T) {
+	t.Cleanup(func() {
+		SetPublicProxy(proxyutil.Config{})
+	})
+
+	SetPublicProxy(proxyutil.Config{Enabled: false})
+	clientOff := newMCPPrivateClient(30 * time.Second)
+	tr, ok := clientOff.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("transport = %T", clientOff.Transport)
+	}
+	if tr.Proxy != nil {
+		t.Fatal("disabled public proxy must keep transport.Proxy == nil")
+	}
+
+	SetPublicProxy(proxyutil.Config{
+		Enabled:  true,
+		Protocol: "http",
+		Host:     "127.0.0.1",
+		Port:     "7890",
+		Bypass:   "skip.example.com",
+	})
+	clientOn := newMCPPrivateClient(30 * time.Second)
+	tr, ok = clientOn.Transport.(*http.Transport)
+	if !ok || tr.Proxy == nil {
+		t.Fatal("enabled public proxy must install transport.Proxy")
+	}
+
+	u, err := tr.Proxy(&http.Request{URL: &url.URL{Scheme: "https", Host: "mcp.example.com", Path: "/sse"}})
+	if err != nil || u == nil || u.Host != "127.0.0.1:7890" {
+		t.Fatalf("public MCP host proxy = (%v, %v), want 127.0.0.1:7890", u, err)
+	}
+
+	if u, err := tr.Proxy(&http.Request{URL: &url.URL{Scheme: "https", Host: "skip.example.com", Path: "/sse"}}); err != nil || u != nil {
+		t.Fatalf("bypassed public MCP host should return nil proxy, got (%v, %v)", u, err)
+	}
+
+	for _, host := range []string{
+		"127.0.0.1:8787",
+		"localhost:8787",
+		"192.168.1.50:8787",
+		"10.0.0.8:8787",
+		"172.16.0.10:8787",
+	} {
+		if u, err := tr.Proxy(&http.Request{URL: &url.URL{Scheme: "http", Host: host, Path: "/mcp"}}); err != nil || u != nil {
+			t.Fatalf("private/local MCP %s should not use proxy, got (%v, %v)", host, u, err)
+		}
+	}
+
+	for _, host := range []string{"169.254.169.254", "100.64.0.10:8787"} {
+		if _, err := tr.Proxy(&http.Request{URL: &url.URL{Scheme: "http", Host: host, Path: "/latest/meta-data/"}}); err == nil {
+			t.Fatalf("blocked host %s must fail closed even when public proxy is enabled", host)
+		}
+	}
 }

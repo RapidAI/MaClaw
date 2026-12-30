@@ -614,7 +614,8 @@ func (a *App) localRelayOnce(ctx context.Context, agent *localrelay.Agent) error
 			header.Set("X-Machine-ID", machineID)
 		}
 	}
-	dialer := websocket.Dialer{Proxy: http.ProxyFromEnvironment, HandshakeTimeout: 20 * time.Second, ReadBufferSize: 64 << 10, WriteBufferSize: 64 << 10}
+	proxyFn, dialCtx := serverWebSocketProxyConfig()
+	dialer := websocket.Dialer{Proxy: proxyFn, NetDialContext: dialCtx, HandshakeTimeout: 20 * time.Second, ReadBufferSize: 64 << 10, WriteBufferSize: 64 << 10}
 	dctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	ws, resp, err := dialer.DialContext(dctx, wsURL+localrelay.LinkPath, header)
 	cancel()

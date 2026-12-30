@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
-	"net/http"
 	"strings"
 	"time"
 	"unicode"
@@ -227,7 +226,7 @@ func (a *App) NormalizeVoiceCommand(text string) VoiceCommandNormalizationResult
 		},
 	}
 
-	client := &http.Client{Timeout: voiceCommandNormalizationTimeout}
+	client := maclawLLMSharedClient(voiceCommandNormalizationTimeout)
 	ctx := llm.WithRequestTrace(context.Background(), llm.RequestTrace{Caller: "voice-command-normalization"})
 	resp, err := doSimpleLLMRequest(ctx, cfg, messages, client, voiceCommandNormalizationTimeout)
 	if err != nil {
@@ -314,7 +313,7 @@ func (a *App) correctASRTextWithLLM(input string) string {
 			"content": input,
 		},
 	}
-	client := &http.Client{Timeout: voiceCommandNormalizationTimeout}
+	client := maclawLLMSharedClient(voiceCommandNormalizationTimeout)
 	ctx := llm.WithRequestTrace(context.Background(), llm.RequestTrace{Caller: "asr-text-correction"})
 	resp, err := doSimpleLLMRequest(ctx, cfg, messages, client, voiceCommandNormalizationTimeout)
 	if err != nil {

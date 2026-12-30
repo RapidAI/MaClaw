@@ -8,6 +8,7 @@ import type { AttachmentInfo, BufferEntry } from "./useBufferQueue";
 import type { PromptHistoryAttachment } from "./promptHistory";
 import type { UseVoiceInputResult } from "./useVoiceInput";
 import type { AssistantPermissionMode } from "./AssistantInputComposerTypes";
+import type { AIAssistantMCPResourceRef } from "../remote/MCPManagementTypes";
 import { tailText } from "../../i18n/mnTail"
 
 interface AssistantInputStackProps {
@@ -67,7 +68,9 @@ interface AssistantInputStackProps {
     isBusy: boolean;
     isSelectionCollapsedAtBoundary: (direction: "up" | "down") => boolean;
     lang: string;
+    onRemoveMCPResource?: (serverId: string, uri: string) => void;
     pendingAttachments: AttachmentInfo[];
+    pendingMCPResources?: AIAssistantMCPResourceRef[];
     permissionMode?: AssistantPermissionMode;
     taskCommandAllowed?: boolean;
     showPermissionMode?: boolean;
@@ -116,7 +119,7 @@ function AssistantInputStackImpl(props: AssistantInputStackProps) {
         handleSaveEdit, handleFireEntry, handleSend, handleTextareaClick, handleTextareaKeyDownBefore, handleTextareaKeyUp,
         handleVoiceClick, handleVoicePointerDown, handleVoicePointerLeave, inputAreaHeight, inputBarTestId,
         isEntryInFlight,
-        inputLocked, hardLockInput = false, inputOverlay, allowInputOverflow = true, inputRef, inputRowTestId, inputValue, ownDraft, draftEpoch, inline, flushBottom = false, isBusy, isSelectionCollapsedAtBoundary, lang, onComposeActionChange, onFireSlashCommand, onInsertTemplate, onPlusMenuAction, pendingAttachments,
+        inputLocked, hardLockInput = false, inputOverlay, allowInputOverflow = true, inputRef, inputRowTestId, inputValue, ownDraft, draftEpoch, inline, flushBottom = false, isBusy, isSelectionCollapsedAtBoundary, lang, onComposeActionChange, onFireSlashCommand, onInsertTemplate, onPlusMenuAction, onRemoveMCPResource, pendingAttachments, pendingMCPResources,
         pendingAttachmentsTestId, permissionMode, taskCommandAllowed, showPermissionMode, showWorkspacePermissionOption, onPermissionModeChange, placeholderText, queue, queuePanelTestId, ready, recallHistory, rememberHistoryEdit, removeEntry, removeSelectedFile, reorderEntry,
         resizeInput, selectedFilePaths, setPendingAttachments, showBusySpinner, showMemoryUsage, showResizeHandle = true,
         showVoiceInput, submittedPrompts, submittedPromptAttachments, onHistoryTextAccepted, sendButtonStyle, sendButtonTestId, startInputResize, textareaAriaLabel, textareaTestId, theme: t,
@@ -223,7 +226,9 @@ function AssistantInputStackImpl(props: AssistantInputStackProps) {
                     isBusy={isBusy}
                     isSelectionCollapsedAtBoundary={isSelectionCollapsedAtBoundary}
                     lang={lang}
+                    onRemoveMCPResource={onRemoveMCPResource}
                     pendingAttachments={pendingAttachments}
+                    pendingMCPResources={pendingMCPResources}
                     pendingAttachmentsTestId={pendingAttachmentsTestId}
                     permissionMode={permissionMode}
                     taskCommandAllowed={taskCommandAllowed}

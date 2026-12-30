@@ -63,6 +63,7 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/memory"
 	"github.com/RapidAI/CodeClaw/corelib/oauth"
 	"github.com/RapidAI/CodeClaw/corelib/permission"
+	"github.com/RapidAI/CodeClaw/corelib/proxyutil"
 	"github.com/RapidAI/CodeClaw/corelib/remote"
 	"github.com/RapidAI/CodeClaw/corelib/security"
 	"github.com/RapidAI/CodeClaw/corelib/session"
@@ -4575,15 +4576,14 @@ func (a *App) resolveProjectProxyURL(config corelib.AppConfig, projectDir string
 		return ""
 	}
 
-	scheme := config.DefaultProxyProtocol
-	if scheme == "" {
-		scheme = "http"
-	}
-
-	if proxyUsername != "" && proxyPassword != "" {
-		return fmt.Sprintf("%s://%s:%s@%s:%s", scheme, proxyUsername, proxyPassword, proxyHost, proxyPort)
-	}
-	return fmt.Sprintf("%s://%s:%s", scheme, proxyHost, proxyPort)
+	return proxyutil.Config{
+		Enabled:  true,
+		Protocol: config.DefaultProxyProtocol,
+		Host:     proxyHost,
+		Port:     proxyPort,
+		Username: proxyUsername,
+		Password: proxyPassword,
+	}.ProxyURL()
 }
 
 // Named flags for whether launch-env builders may rewrite each tool's native
@@ -4673,7 +4673,6 @@ func (a *App) buildClaudeLaunchEnv(
 		}
 	}
 
-	a.injectProxyEnv(env, config, projectDir, useProxy)
 
 	if !writeNativeConfig {
 		return env, nil
@@ -4762,7 +4761,6 @@ func (a *App) buildCodexLaunchEnv(
 		}
 	}
 
-	a.injectProxyEnv(env, config, projectDir, useProxy)
 
 	return env, nil
 }
@@ -4808,7 +4806,6 @@ func (a *App) buildOpencodeLaunchEnv(
 		}
 	}
 
-	a.injectProxyEnv(env, config, projectDir, useProxy)
 
 	return env, nil
 }
@@ -4856,7 +4853,6 @@ func (a *App) buildIFlowLaunchEnv(
 		}
 	}
 
-	a.injectProxyEnv(env, config, projectDir, useProxy)
 
 	return env, nil
 }
@@ -4904,7 +4900,6 @@ func (a *App) buildKiloLaunchEnv(
 		}
 	}
 
-	a.injectProxyEnv(env, config, projectDir, useProxy)
 
 	return env, nil
 }
@@ -5008,7 +5003,6 @@ func (a *App) buildExtraToolLaunchEnv(
 		}
 	}
 
-	a.injectProxyEnv(env, config, projectDir, useProxy)
 
 	return env, nil
 }
@@ -8426,6 +8420,9 @@ func (a *App) SaveConfig(config corelib.AppConfig) error {
 			}
 		}(hubClient, config, (devicePetChanged && !config.HardwareAllowCustomPets) || hardwareCustomPetsDisabled, hardwareWelcomeChanged, hardwareVolumeChanged, hardwareBrightnessChanged)
 	}
+	if !oldConfigLoaded || proxyConfigChanged(oldConfig, config) {
+		a.applyConfiguredProxies(config)
+	}
 	log.Printf("[config] SaveConfig:done total=%s config_path=%q configured_data_dir=%q configured_working_dir=%q effective_base_dir=%q effective_data_dir=%q ai_conversation=%q",
 		time.Since(start), path, strings.TrimSpace(config.DataDir), strings.TrimSpace(config.WorkingDirectory), a.getMaclawBaseDir(), a.GetDataDir(), filepath.Join(a.GetDataDir(), "ai_assistant_conversation.json"))
 	return nil
@@ -10479,6 +10476,13 @@ func (a *App) PatchConfigFields(patch map[string]interface{}) (corelib.AppConfig
 			}
 			cfg.DefaultProxyScopeAgent = v
 			proxyChanged = true
+		case "default_proxy_scope_server":
+			v, err := boolField(key, value)
+			if err != nil {
+				return corelib.AppConfig{}, err
+			}
+			cfg.DefaultProxyScopeServer = v
+			proxyChanged = true
 		case "pause_env_check":
 			v, err := boolField(key, value)
 			if err != nil {
@@ -11974,7 +11978,7 @@ func mirrorHost(baseURL string) string {
 
 func updateHTTPClient(responseHeaderTimeout time.Duration) *http.Client {
 	transport := &http.Transport{
-		Proxy:                 http.ProxyFromEnvironment,
+		Proxy:                 serverOrEnvProxy,
 		DialContext:           (&net.Dialer{Timeout: 6 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
 		TLSHandshakeTimeout:   6 * time.Second,
 		ResponseHeaderTimeout: responseHeaderTimeout,

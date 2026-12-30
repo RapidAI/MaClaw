@@ -6,6 +6,8 @@ import { useChatMediaMenu } from "./chatMediaMenu";
 import type { AttachmentInfo } from "./useBufferQueue";
 import { isImageFilePath } from "./useAIAssistant";
 import { type Theme } from "./aiAssistantPanelTheme";
+import type { AIAssistantMCPResourceRef } from "../remote/MCPManagementTypes";
+import { AssistantMCPResourceChips } from "./AssistantMCPResourceChips";
 import "./ensureAIAssistantPanelStyles";
 import { attachmentFileName, attachmentKindLabel, fileTypeIconCacheKey, loadFileTypeIcon, resolvedFileTypeIcons } from "./attachmentFileTypeIcon";
 export { resetAttachmentFileTypeIconCacheForTests } from "./attachmentFileTypeIcon";
@@ -14,8 +16,10 @@ interface AssistantAttachmentsStripProps {
     cancelPending: boolean;
     clearSelectedFile?: () => void;
     lang: string;
+    onRemoveMCPResource?: (serverId: string, uri: string) => void;
     pendingAttachmentsTestId?: string;
     pendingAttachments: AttachmentInfo[];
+    pendingMCPResources?: AIAssistantMCPResourceRef[];
     removeSelectedFile?: (filePath: string) => void;
     selectedFilePaths: string[];
     setPendingAttachments: Dispatch<SetStateAction<AttachmentInfo[]>>;
@@ -236,8 +240,10 @@ export const AssistantAttachmentsStrip = memo(function AssistantAttachmentsStrip
     cancelPending,
     clearSelectedFile,
     lang,
+    onRemoveMCPResource,
     pendingAttachmentsTestId = "ai-pending-attachments",
     pendingAttachments,
+    pendingMCPResources,
     removeSelectedFile,
     selectedFilePaths,
     setPendingAttachments,
@@ -250,7 +256,8 @@ export const AssistantAttachmentsStrip = memo(function AssistantAttachmentsStrip
         if (removeSelectedFile) removeSelectedFile(filePath);
         else clearSelectedFile?.();
     }, [removeSelectedFile, clearSelectedFile]);
-    const hasAttachments = pendingAttachments.length > 0 || selectedFilePaths.length > 0;
+    const mcpResources = pendingMCPResources || [];
+    const hasAttachments = pendingAttachments.length > 0 || selectedFilePaths.length > 0 || mcpResources.length > 0;
 
     if (!hasAttachments) return null;
 
@@ -306,6 +313,7 @@ export const AssistantAttachmentsStrip = memo(function AssistantAttachmentsStrip
                     />
                 );
             })}
+            <AssistantMCPResourceChips resources={mcpResources} lang={lang} theme={t} disabled={cancelPending} onRemove={onRemoveMCPResource} rowStyle={attachmentRowStyle(t)} removeBtnStyle={removeButtonStyle(t, cancelPending)} />
         </div>
     );
 });

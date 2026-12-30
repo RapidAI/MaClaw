@@ -16,6 +16,7 @@ import {
     makeBackdropProps,
     type LocalMCPServer,
 } from "./MCPManagementTypes";
+import { MCPServerCapabilitiesPanel } from "./MCPServerCapabilitiesPanel";
 import { useModalEscapeClose } from "./useModalEscapeClose";
 
 type StatusFilter = "all" | "running" | "stopped" | "disabled";
@@ -36,6 +37,8 @@ export function MCPLocalPanel({ translate, onSummaryChange, onMutated }: Props) 
     const [error, setError] = useState("");
     const [busy, setBusy] = useState(false);
     const [statusMap, setStatusMap] = useState<Record<string, boolean>>({});
+    const [capCountMap, setCapCountMap] = useState<Record<string, { tools?: number; resources?: number; prompts?: number }>>({});
+    const [expandedServerId, setExpandedServerId] = useState<string | null>(null);
     const [searchQuery, setSearchQuery] = useState("");
     const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
     const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -74,11 +77,20 @@ export function MCPLocalPanel({ translate, onSummaryChange, onMutated }: Props) 
         try {
             const statuses = await GetLocalMCPServerStatuses();
             const map: Record<string, boolean> = {};
+            const counts: Record<string, { tools?: number; resources?: number; prompts?: number }> = {};
             if (Array.isArray(statuses)) {
-                for (const s of statuses) map[s.id] = s.running;
+                for (const s of statuses as Array<{ id: string; running: boolean; tool_count?: number; resource_count?: number; prompt_count?: number }>) {
+                    map[s.id] = s.running;
+                    counts[s.id] = {
+                        tools: s.tool_count,
+                        resources: s.resource_count,
+                        prompts: s.prompt_count,
+                    };
+                }
             }
             statusMapRef.current = map;
             setStatusMap(map);
+            setCapCountMap(counts);
             emitLocalSummary(targetList ?? serversRef.current, map);
         } catch {
             // Ignore status polling failures in headless or offline contexts.
@@ -554,6 +566,19 @@ export function MCPLocalPanel({ translate, onSummaryChange, onMutated }: Props) 
                                         )}
                                     </div>
                                     <div className="mcp-card__actions">
+                                        {!s.disabled && statusMap[s.id] && (
+                                            <button
+                                                type="button"
+                                                className="btn-secondary mcp-card-btn"
+                                                data-active={expandedServerId === s.id ? "true" : "false"}
+                                                onClick={() => setExpandedServerId((prev) => (prev === s.id ? null : s.id))}
+                                                disabled={busy}
+                                            >
+                                                {expandedServerId === s.id
+                                                    ? translate("mcpCollapse")
+                                                    : `${translate("mcpTools")}${capCountMap[s.id]?.resources || capCountMap[s.id]?.prompts ? ` · R:${capCountMap[s.id]?.resources ?? 0} · P:${capCountMap[s.id]?.prompts ?? 0}` : ""}`}
+                                            </button>
+                                        )}
                                         {s.runtime_sync_status && s.source === "marketplace" && s.capability && (
                                             <button type="button" className="btn-secondary mcp-card-btn" onClick={() => { void handleRuntimeRetry(s); }} disabled={busy}>
                                                 {translate("mcpRuntimeRetry")}
@@ -579,6 +604,13 @@ export function MCPLocalPanel({ translate, onSummaryChange, onMutated }: Props) 
                                         )}
                                     </div>
                                 </div>
+                                {expandedServerId === s.id && (
+                                    <MCPServerCapabilitiesPanel
+                                        serverId={s.id}
+                                        serverName={s.name}
+                                        translate={translate}
+                                    />
+                                )}
                             </div>
                         );
                     })}

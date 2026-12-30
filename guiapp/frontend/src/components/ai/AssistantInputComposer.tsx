@@ -23,7 +23,7 @@ export const AssistantInputComposer = memo(function AssistantInputComposer(props
         handleVoicePointerDown, handleVoicePointerLeave, inputAreaHeight, inputBarTestId = "ai-input-bar", inputLocked,
         hardLockInput = false,
         inputOverlay, inputRef, inputRowTestId = "ai-input-row", inputValue, inline, flushBottom = false, isBusy, isSelectionCollapsedAtBoundary,
-        lang, onComposeActionChange, onFireSlashCommand, onInsertTemplate, onPlusMenuAction, pendingAttachments,
+        lang, onComposeActionChange, onFireSlashCommand, onInsertTemplate, onPlusMenuAction, onRemoveMCPResource, pendingAttachments, pendingMCPResources,
         pendingAttachmentsTestId, permissionMode, taskCommandAllowed, showPermissionMode, showWorkspacePermissionOption, onPermissionModeChange, placeholderText, ready, recallHistory, rememberHistoryEdit, removeSelectedFile,
         resizeInput, selectedFilePaths, sendButtonStyle, sendButtonTestId, setPendingAttachments, showBusySpinner,
         showMemoryUsage = true, showVoiceInput = true, submittedPrompts: submittedPromptsProp, submittedPromptAttachments, onHistoryTextAccepted, textareaAriaLabel, textareaTestId = "ai-input",
@@ -154,7 +154,9 @@ export const AssistantInputComposer = memo(function AssistantInputComposer(props
                 cancelPending={cancelPending}
                 clearSelectedFile={clearSelectedFile}
                 lang={lang}
+                onRemoveMCPResource={onRemoveMCPResource}
                 pendingAttachments={pendingAttachments}
+                pendingMCPResources={pendingMCPResources}
                 pendingAttachmentsTestId={pendingAttachmentsTestId}
                 removeSelectedFile={removeSelectedFile}
                 selectedFilePaths={selectedFilePaths}

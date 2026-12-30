@@ -5475,7 +5475,7 @@ func probeVisionOpenAIContext(ctx context.Context, cfg corelib.MaclawLLMConfig, 
 			},
 		},
 	}
-	client := &http.Client{Timeout: 35 * time.Second}
+	client := maclawLLMSharedClient(35 * time.Second)
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -5631,7 +5631,7 @@ func probeVisionAnthropicContext(ctx context.Context, cfg corelib.MaclawLLMConfi
 			},
 		},
 	}
-	client := &http.Client{Timeout: 35 * time.Second}
+	client := maclawLLMSharedClient(35 * time.Second)
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -5668,7 +5668,7 @@ func probeVisionResponsesAPIResult(probeCfg corelib.MaclawLLMConfig) visionProbe
 }
 
 func probeVisionResponsesAPIContext(ctx context.Context, probeCfg corelib.MaclawLLMConfig) visionProbeResult {
-	client := &http.Client{Timeout: 35 * time.Second}
+	client := maclawLLMSharedClient(35 * time.Second)
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -8877,7 +8877,7 @@ func fetchProviderModelsHTTPClient() *http.Client {
 	if fetchProviderModelsHTTPClientForTest != nil {
 		return fetchProviderModelsHTTPClientForTest
 	}
-	return &http.Client{Timeout: 15 * time.Second}
+	return maclawLLMSharedClient(15 * time.Second)
 }
 
 func setFetchProviderModelsHTTPClientForTest(client *http.Client) {
@@ -9402,7 +9402,7 @@ func (a *App) fetchCodexSubscriptionModels(baseURL, frontendKey, userAgent strin
 	endpoint = strings.TrimSuffix(endpoint, "/models")
 	endpoint = strings.TrimRight(endpoint, "/") + "/codex/models"
 
-	client := &http.Client{Timeout: 15 * time.Second}
+	client := maclawLLMSharedClient(15 * time.Second)
 	req, err := http.NewRequest(http.MethodGet, endpoint, nil)
 	if err != nil {
 		log.Printf("[FetchProviderModels] codex: build request failed: %v", err)

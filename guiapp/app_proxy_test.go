@@ -230,8 +230,11 @@ func TestSaveProxyConfigNormalizesFormValues(t *testing.T) {
 
 func TestRedactProxySecrets(t *testing.T) {
 	pc := proxyutil.Config{Username: "alice", Password: "p@ss word"}
-	got := redactProxySecrets("proxy auth failed user=alice pass=p@ss word extra="+url.QueryEscape("p@ss word"), pc)
-	if strings.Contains(got, "alice") || strings.Contains(got, "p@ss") {
+	got := redactProxySecrets(
+		"proxy auth failed user=alice pass=p@ss word q="+url.QueryEscape("p@ss word")+" p="+url.PathEscape("p@ss word")+" u="+url.UserPassword("alice", "p@ss word").String(),
+		pc,
+	)
+	if strings.Contains(got, "alice") || strings.Contains(got, "p@ss") || strings.Contains(got, "%20word") {
 		t.Fatalf("secrets leaked: %q", got)
 	}
 
@@ -352,5 +355,202 @@ func TestConnectionProbeOutputCapLeavesVisionBudget(t *testing.T) {
 	})
 	if shortXAI.MaxOutputTokens != 16 {
 		t.Fatalf("explicit short xAI cap = %d", shortXAI.MaxOutputTokens)
+	}
+}
+
+func TestParseWindowsProxyServerAndOverride(t *testing.T) {
+	cases := []struct {
+		raw      string
+		wantOK   bool
+		wantProt string
+		wantHost string
+		wantPort string
+	}{
+		{"127.0.0.1:7890", true, "http", "127.0.0.1", "7890"},
+		{"http=127.0.0.1:7890;https=127.0.0.1:7891;socks=127.0.0.1:7892", true, "http", "127.0.0.1", "7891"},
+		{"socks=127.0.0.1:1080", true, "socks5", "127.0.0.1", "1080"},
+		{"[::1]:7890", true, "http", "::1", "7890"},
+		{"", false, "", "", ""},
+	}
+	for _, tc := range cases {
+		info, ok := parseWindowsProxyServer(tc.raw, "")
+		if ok != tc.wantOK || info.Protocol != tc.wantProt || info.Host != tc.wantHost || info.Port != tc.wantPort {
+			t.Errorf("parseWindowsProxyServer(%q) = (%+v, %v), want (%q, %q, %q, %v)",
+				tc.raw, info, ok, tc.wantProt, tc.wantHost, tc.wantPort, tc.wantOK)
+		}
+	}
+
+	gotBypass := normalizeWindowsProxyOverride("<local>;*.corp.internal;10.*")
+	if !strings.Contains(gotBypass, "localhost") || !strings.Contains(gotBypass, "127.*") || !strings.Contains(gotBypass, "::1") || !strings.Contains(gotBypass, "*.corp.internal") {
+		t.Fatalf("normalizeWindowsProxyOverride = %q", gotBypass)
+	}
+}
+
+func TestSaveConfigHotReloadsServerAndAllScopes(t *testing.T) {
+	t.Cleanup(func() {
+		setMaclawLLMProxy(proxyutil.Config{})
+		setAgentToolProxy(proxyutil.Config{})
+		setServerNetProxy(proxyutil.Config{})
+	})
+	tmpHome := t.TempDir()
+	t.Setenv("USERPROFILE", tmpHome)
+	t.Setenv("HOME", tmpHome)
+
+	app := &App{testHomeDir: tmpHome}
+	cfg, err := app.LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	cfg.DefaultProxyEnabled = true
+	cfg.DefaultProxyProtocol = "http"
+	cfg.DefaultProxyHost = "127.0.0.1"
+	cfg.DefaultProxyPort = "7899"
+	cfg.DefaultProxyScopeMaclaw = true
+	cfg.DefaultProxyScopeAgent = true
+	cfg.DefaultProxyScopeServer = true
+	if err := app.SaveConfig(cfg); err != nil {
+		t.Fatalf("SaveConfig: %v", err)
+	}
+
+	req := &http.Request{URL: &url.URL{Scheme: "https", Host: "hub.example.com", Path: "/api/health"}}
+	u, err := serverOrEnvProxy(req)
+	if err != nil || u == nil || u.Host != "127.0.0.1:7899" {
+		t.Fatalf("serverOrEnvProxy = (%v, %v), want 127.0.0.1:7899", u, err)
+	}
+	u2, err := llmOrEnvProxy(req)
+	if err != nil || u2 == nil || u2.Host != "127.0.0.1:7899" {
+		t.Fatalf("llmOrEnvProxy = (%v, %v), want 127.0.0.1:7899", u2, err)
+	}
+
+	if _, err := app.PatchConfigFields(map[string]interface{}{"default_proxy_scope_server": false}); err != nil {
+		t.Fatalf("PatchConfigFields disable server scope: %v", err)
+	}
+	u3, err := serverOrEnvProxy(req)
+	if err != nil {
+		t.Fatalf("serverOrEnvProxy after disable: %v", err)
+	}
+	if u3 != nil && u3.Host == "127.0.0.1:7899" {
+		t.Fatal("server proxy still active after disabling default_proxy_scope_server")
+	}
+}
+
+func TestProxyConfigDualTargetHubCenterAndFallback(t *testing.T) {
+	healthOK := true
+	hubCenter := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Via-Test-Proxy") != "1" {
+			http.Error(w, "direct access blocked", http.StatusForbidden)
+			return
+		}
+		if r.URL.Path == "/api/health" {
+			if healthOK {
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"ok":true}`))
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if r.URL.Path == "/api/client/quality" {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"ok":true}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(hubCenter.Close)
+
+	probe := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Via-Test-Proxy") != "1" {
+			http.Error(w, "direct access blocked", http.StatusForbidden)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(probe.Close)
+
+	trace := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("ip=198.51.100.7\n"))
+	}))
+	t.Cleanup(trace.Close)
+
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		out, err := http.NewRequest(r.Method, r.URL.String(), r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		out.Header = r.Header.Clone()
+		out.Header.Set("X-Via-Test-Proxy", "1")
+		resp, err := http.DefaultClient.Do(out)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		defer resp.Body.Close()
+		for k, vs := range resp.Header {
+			for _, v := range vs {
+				w.Header().Add(k, v)
+			}
+		}
+		w.WriteHeader(resp.StatusCode)
+		_, _ = io.Copy(w, resp.Body)
+	}))
+	t.Cleanup(proxy.Close)
+
+	u, _ := url.Parse(proxy.URL)
+	host, port, _ := net.SplitHostPort(u.Host)
+
+	prevProbe, prevTrace := proxyProbeURL, proxyTraceURL
+	proxyProbeURL, proxyTraceURL = probe.URL, trace.URL
+	t.Cleanup(func() {
+		proxyProbeURL, proxyTraceURL = prevProbe, prevTrace
+	})
+
+	tmpHome := t.TempDir()
+	t.Setenv("USERPROFILE", tmpHome)
+	t.Setenv("HOME", tmpHome)
+
+	app := &App{testHomeDir: tmpHome}
+	cfg, _ := app.LoadConfig()
+	cfg.RemoteHubCenterURL = hubCenter.URL
+	if err := app.SaveConfig(cfg); err != nil {
+		t.Fatalf("SaveConfig hubcenter: %v", err)
+	}
+
+	res, err := app.TestProxyConfig(map[string]interface{}{
+		"enabled":  true,
+		"protocol": "http",
+		"host":     host,
+		"port":     port,
+	})
+	if err != nil {
+		t.Fatalf("TestProxyConfig (health 200): %v", err)
+	}
+	if ok, _ := res["ok"].(bool); !ok {
+		t.Fatalf("expected ok=true, got %#v", res)
+	}
+	hc, _ := res["hubcenter"].(map[string]interface{})
+	if hcOK, _ := hc["ok"].(bool); !hcOK {
+		t.Fatalf("expected hubcenter.ok=true, got %#v", hc)
+	}
+	inet, _ := res["internet"].(map[string]interface{})
+	if inetOK, _ := inet["ok"].(bool); !inetOK {
+		t.Fatalf("expected internet.ok=true, got %#v", inet)
+	}
+
+	// Now test 404 fallback from /api/health -> /api/client/quality.
+	healthOK = false
+	res2, err := app.TestProxyConfig(map[string]interface{}{
+		"enabled":  true,
+		"protocol": "http",
+		"host":     host,
+		"port":     port,
+	})
+	if err != nil {
+		t.Fatalf("TestProxyConfig (health 404 fallback): %v", err)
+	}
+	hc2, _ := res2["hubcenter"].(map[string]interface{})
+	if hcOK, _ := hc2["ok"].(bool); !hcOK {
+		t.Fatalf("expected hubcenter fallback ok=true, got %#v", hc2)
 	}
 }

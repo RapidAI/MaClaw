@@ -79,6 +79,23 @@ func (c *RemoteHubClient) ReconnectNow(reason string) {
 	c.triggerReconnect()
 }
 
+// ReconnectForProxyChange forces the Hub WebSocket connection to re-establish
+// using the newly configured server proxy without turning off allowReconnect.
+func (c *RemoteHubClient) ReconnectForProxyChange() {
+	if c == nil || !c.allowReconnect.Load() {
+		return
+	}
+	c.mu.Lock()
+	conn := c.conn
+	c.mu.Unlock()
+	if conn != nil {
+		log.Printf("[hub-client] closing active connection to apply new proxy settings")
+		_ = conn.Close()
+		return
+	}
+	c.ReconnectNow("proxy-changed")
+}
+
 // watchHubConnection restarts reconnecting if it ever stopped while the
 // client should be online, and notices a sleep/resume by the wall clock
 // jumping well past the tick.

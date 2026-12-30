@@ -98,6 +98,10 @@ type MCPServerView struct {
 	Source                 corelib.MCPServerSource         `json:"source"`
 	Capability             *corelib.MCPServerCapabilityRef `json:"capability,omitempty"`
 	Tools                  []MCPToolView                   `json:"tools"`
+	Capabilities           *MCPServerCapabilitiesView      `json:"capabilities,omitempty"`
+	Resources              []MCPResourceView               `json:"resources,omitempty"`
+	ResourceTemplates      []MCPResourceTemplateView       `json:"resource_templates,omitempty"`
+	Prompts                []MCPPromptView                 `json:"prompts,omitempty"`
 	HealthStatus           mcpHealthStatus                 `json:"health_status"`
 	FailCount              int                             `json:"fail_count"`
 	LastCheckAt            time.Time                       `json:"last_check_at"`
@@ -137,6 +141,11 @@ type MCPRegistry struct {
 	health map[string]*mcpHealthState
 	// Cached tool lists from the last successful tools/list call.
 	toolsCache map[string][]MCPToolView
+	// Cached capabilities, resources, templates, and prompts per server.
+	capabilitiesCache      map[string]mcputil.ServerCapabilities
+	resourcesCache         map[string][]MCPResourceView
+	resourceTemplatesCache map[string][]MCPResourceTemplateView
+	promptsCache           map[string][]MCPPromptView
 	// MCP session tracking (per-server Streamable HTTP sessions).
 	sessionMu        sync.RWMutex
 	sessions         map[string]*mcpSession
@@ -543,6 +552,19 @@ func (r *MCPRegistry) ListServers() []MCPServerView {
 			if tools, ok := r.toolsCache[s.ID]; ok {
 				v.Tools = tools
 			}
+			if caps, ok := r.capabilitiesCache[s.ID]; ok {
+				cv := mcpCapsToView(caps)
+				v.Capabilities = &cv
+			}
+			if resources, ok := r.resourcesCache[s.ID]; ok {
+				v.Resources = resources
+			}
+			if templates, ok := r.resourceTemplatesCache[s.ID]; ok {
+				v.ResourceTemplates = templates
+			}
+			if prompts, ok := r.promptsCache[s.ID]; ok {
+				v.Prompts = prompts
+			}
 		}
 		views = append(views, v)
 	}
@@ -804,6 +826,11 @@ func (r *MCPRegistry) ensureSessionContextMode(ctx context.Context, target *core
 			return err
 		}
 	}
+	r.setServerCapabilities(target.ID, mcputil.ParseServerCapabilities(initPayload))
+	// Best-effort notifications/initialized for strict MCP 2025 servers.
+	if _, noteErr := r.doMCPRoundTripContext(ctx, target, mcputil.NewInitializedNotification(), owner); noteErr != nil {
+		log.Printf("[MCPRegistry] notifications/initialized for %s owner=%q ignored: %v", target.ID, strings.TrimSpace(owner), noteErr)
+	}
 	log.Printf("[MCPRegistry] ensure_session done server=%s owner=%q elapsed=%s", target.ID, strings.TrimSpace(owner), time.Since(startedAt).Round(time.Millisecond))
 	return nil
 }
@@ -1015,6 +1042,7 @@ func (r *MCPRegistry) healthCheckContextMode(ctx context.Context, serverID strin
 	}
 	r.mu.Unlock()
 	r.publishReviewedMCPContracts(serverID, views)
+	r.refreshOptionalCapabilities(ctx, target)
 
 	if strict && r.app != nil {
 		// A successful checked probe is the authoritative recovery event for a
@@ -2265,8 +2293,12 @@ func (a *App) SetLocalMCPAutoStart(serverID string, enabled bool) error {
 
 // LocalMCPServerStatus represents the runtime status of a local MCP server.
 type LocalMCPServerStatus struct {
-	ID      string `json:"id"`
-	Running bool   `json:"running"`
+	ID            string                     `json:"id"`
+	Running       bool                       `json:"running"`
+	Capabilities  *MCPServerCapabilitiesView `json:"capabilities,omitempty"`
+	ToolCount     int                        `json:"tool_count,omitempty"`
+	ResourceCount int                        `json:"resource_count,omitempty"`
+	PromptCount   int                        `json:"prompt_count,omitempty"`
 }
 
 func (a *App) resolveMCPServerRef(serverRef string) (resolvedID string, isLocal bool, err error) {
@@ -2303,11 +2335,17 @@ func (a *App) GetLocalMCPServerStatuses() []LocalMCPServerStatus {
 	entries := a.mcpRegistry.ListLocalServers()
 	result := make([]LocalMCPServerStatus, len(entries))
 	for i, e := range entries {
-		running := false
-		if a.localMCPManager != nil {
-			running = a.localMCPManager.IsRunning(e.ID)
+		status := LocalMCPServerStatus{ID: e.ID}
+		if a.localMCPManager != nil && a.localMCPManager.IsRunning(e.ID) {
+			status.Running = true
+			caps := a.localMCPManager.GetServerCapabilities(e.ID)
+			status.Capabilities = &caps
+			status.ToolCount = len(a.localMCPManager.GetServerTools(e.ID))
+			res, tmpl := a.localMCPManager.GetServerResources(e.ID)
+			status.ResourceCount = len(res) + len(tmpl)
+			status.PromptCount = len(a.localMCPManager.GetServerPrompts(e.ID))
 		}
-		result[i] = LocalMCPServerStatus{ID: e.ID, Running: running}
+		result[i] = status
 	}
 	return result
 }

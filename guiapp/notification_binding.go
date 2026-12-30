@@ -25,11 +25,11 @@ func newNotifHTTPClient() *http.Client {
 		cloned = tr.Clone()
 	} else {
 		cloned = &http.Transport{
-			Proxy:               http.ProxyFromEnvironment,
 			ForceAttemptHTTP2:   true,
 			TLSHandshakeTimeout: 10 * time.Second,
 		}
 	}
+	cloned.Proxy = serverOrEnvProxy
 	cloned.MaxIdleConns = 16
 	cloned.MaxIdleConnsPerHost = 8
 	cloned.IdleConnTimeout = 90 * time.Second

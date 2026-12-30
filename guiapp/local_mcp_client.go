@@ -37,8 +37,12 @@ type LocalMCPClient struct {
 	pendingMu sync.Mutex
 	pending   map[int64]chan localMCPPendingResponse
 	nextID    atomic.Int64
-	tools     []MCPToolView
-	running   bool
+	tools             []MCPToolView
+	capabilities      mcputil.ServerCapabilities
+	resources         []MCPResourceView
+	resourceTemplates []MCPResourceTemplateView
+	prompts           []MCPPromptView
+	running           bool
 	// processExited tracks watchProcess's Wait completion. running alone is
 	// not enough: readLoop clears it on stdout EOF while the child process may
 	// still be alive, and Stop must still terminate that process.
@@ -436,10 +440,14 @@ func (c *LocalMCPClient) initializeContext(ctx context.Context) error {
 		},
 	}
 
-	_, err := c.sendRequestContext(ctx, "initialize", initParams)
+	initResp, err := c.sendRequestContext(ctx, "initialize", initParams)
 	if err != nil {
 		return err
 	}
+	caps := mcputil.ParseServerCapabilities(initResp)
+	c.stateMu.Lock()
+	c.capabilities = caps
+	c.stateMu.Unlock()
 
 	// Send initialized notification (no id, no response expected).
 	if err := ctx.Err(); err != nil {

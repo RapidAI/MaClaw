@@ -2382,6 +2382,7 @@ type AIAssistantSendRequest struct {
 	Text                        string                      `json:"text"`
 	RequestID                   string                      `json:"request_id,omitempty"`
 	RecentMessages              []AIAssistantContextMessage `json:"recent_messages,omitempty"`
+	MCPResources                []AIAssistantMCPResourceRef `json:"mcp_resources,omitempty"`
 	ResumeSlotID                string                      `json:"resume_slot_id,omitempty"`
 	StartNewTask                bool                        `json:"start_new_task,omitempty"`
 	DismissSlotID               string                      `json:"dismiss_slot_id,omitempty"`
@@ -3789,6 +3790,11 @@ func (a *App) runAIAssistantMessageAsyncForUser(req AIAssistantSendRequest, hubC
 	if shouldReconcileAIAssistantClientHistory(req, msg.UserID) {
 		status(i18n.MsgStatusSyncContext)
 		a.reconcileAIAssistantClientHistory(handler, msg.UserID, req.RecentMessages)
+	}
+	if len(req.MCPResources) > 0 {
+		if resourceCtx := a.buildMCPResourceTurnContext(req.MCPResources, msg.UserID); resourceCtx != "" {
+			msg.Text = msg.Text + resourceCtx
+		}
 	}
 	status(i18n.MsgStatusAnalyzing)
 	agentLoopStartedAt := time.Now()

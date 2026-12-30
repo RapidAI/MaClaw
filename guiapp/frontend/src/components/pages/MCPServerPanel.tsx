@@ -71,6 +71,22 @@ const MCP_TOOLS = [
     ['pack_artifacts', '打包选定的任务文件，返回清单和哈希'],
 ] as const;
 
+const MCP_RESOURCES = [
+    ['maclaw://capabilities', '接口版本、支持功能、模型配置与浏览器测试能力摘要'],
+    ['maclaw://models', '本机已配置的可用服务商和模型目录（不含密钥）'],
+    ['maclaw://tasks', '本机最近任务摘要列表（并在 resources/list 中展开最近任务 URI）'],
+    ['maclaw://task?project_path={project_path}', '按编码后的工作目录读取单任务状态与步骤详情'],
+    ['maclaw://task/log?project_path={project_path}&run_id={run_id}', '读取指定任务的执行进展、工具调用与错误日志'],
+    ['maclaw://task/artifacts?project_path={project_path}', '列出指定任务工作目录的文件清单与哈希'],
+    ['maclaw://task/artifact?project_path={project_path}&path={path}', '只读获取工作目录内指定文件的内容（受安全边界校验）'],
+] as const;
+
+const MCP_PROMPTS = [
+    ['create_coding_task', '在指定项目目录创建并推进编码任务的标准模板（参数：project_path, goal, mode）'],
+    ['diagnose_task_failure', '结合状态与日志定位任务失败根因的排查模板（参数：project_path, run_id）'],
+    ['review_task_artifacts', '审查任务工作目录产物与变更风险的复核模板（参数：project_path）'],
+] as const;
+
 export function MCPServerPanel({ lang, onBack }: { lang: string; onBack: () => void }) {
     const { showConfirm } = useDialog();
     const [status, setStatus] = useState<MCPHostStatus>({ enabled: false, running: false });
@@ -346,6 +362,22 @@ export function MCPServerPanel({ lang, onBack }: { lang: string; onBack: () => v
                             <h3 className="utilities-deploy-card__title">{tailText(lang, 'Tools', '工具')}</h3>
                             <ul>
                                 {MCP_TOOLS.map(([name, desc]) => (
+                                    <li key={name}><code>{name}</code> {desc}</li>
+                                ))}
+                            </ul>
+                        </div>
+                        <div data-testid="mcp-server-resources">
+                            <h3 className="utilities-deploy-card__title">{tailText(lang, 'Resources', '资源', '資源')}</h3>
+                            <ul>
+                                {MCP_RESOURCES.map(([uri, desc]) => (
+                                    <li key={uri}><code>{uri}</code> {desc}</li>
+                                ))}
+                            </ul>
+                        </div>
+                        <div data-testid="mcp-server-prompts">
+                            <h3 className="utilities-deploy-card__title">{tailText(lang, 'Prompts', '提示词模板', '提示詞範本')}</h3>
+                            <ul>
+                                {MCP_PROMPTS.map(([name, desc]) => (
                                     <li key={name}><code>{name}</code> {desc}</li>
                                 ))}
                             </ul>

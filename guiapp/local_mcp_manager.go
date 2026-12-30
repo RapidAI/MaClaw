@@ -337,6 +337,7 @@ func (m *LocalMCPManager) syncFromConfigSelection(parent context.Context, only m
 			continue
 		}
 		log.Printf("[LocalMCP] started %s with %d tools", entry.Name, len(tools))
+		m.discoverOptionalCapabilities(runCtx, client)
 		if err := localMCPSyncInterrupted(parent, m.ctx); err != nil {
 			client.Stop()
 			return err

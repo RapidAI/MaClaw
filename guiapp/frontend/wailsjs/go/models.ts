@@ -2307,6 +2307,7 @@ export namespace corelib {
 	    default_proxy_scope_maclaw?: boolean;
 	    default_proxy_scope_coding_tools?: boolean;
 	    default_proxy_scope_agent?: boolean;
+	    default_proxy_scope_server?: boolean;
 	    remote_enabled: boolean;
 	    remote_hub_id?: string;
 	    remote_hub_url: string;
@@ -2655,6 +2656,7 @@ export namespace corelib {
 	        this.default_proxy_scope_maclaw = source["default_proxy_scope_maclaw"];
 	        this.default_proxy_scope_coding_tools = source["default_proxy_scope_coding_tools"];
 	        this.default_proxy_scope_agent = source["default_proxy_scope_agent"];
+	        this.default_proxy_scope_server = source["default_proxy_scope_server"];
 	        this.remote_enabled = source["remote_enabled"];
 	        this.remote_hub_id = source["remote_hub_id"];
 	        this.remote_hub_url = source["remote_hub_url"];
@@ -8147,6 +8149,7 @@ export namespace main {
 	    text: string;
 	    request_id?: string;
 	    recent_messages?: AIAssistantContextMessage[];
+	    mcp_resources?: Array<{ server_id: string; server_name?: string; uri: string; name?: string; mime_type?: string }>;
 	    resume_slot_id?: string;
 	    start_new_task?: boolean;
 	    dismiss_slot_id?: string;
@@ -8172,6 +8175,7 @@ export namespace main {
 	        this.text = source["text"];
 	        this.request_id = source["request_id"];
 	        this.recent_messages = this.convertValues(source["recent_messages"], AIAssistantContextMessage);
+	        this.mcp_resources = source["mcp_resources"];
 	        this.resume_slot_id = source["resume_slot_id"];
 	        this.start_new_task = source["start_new_task"];
 	        this.dismiss_slot_id = source["dismiss_slot_id"];

@@ -38,7 +38,7 @@ type botStoredFile struct {
 	Data    string `json:"data"`
 }
 
-var botFileHTTP = &http.Client{Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, ResponseHeaderTimeout: 60 * time.Second, IdleConnTimeout: 90 * time.Second}}
+var botFileHTTP = &http.Client{Transport: &http.Transport{Proxy: serverOrEnvProxy, ResponseHeaderTimeout: 60 * time.Second, IdleConnTimeout: 90 * time.Second}}
 
 // botFileFetcher downloads from Hub with this person's machine credential.
 func (a *App) botFileFetcher() localrelay.Fetcher {

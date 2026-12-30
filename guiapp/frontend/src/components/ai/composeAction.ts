@@ -14,7 +14,7 @@ export type ComposeAction = "goal" | "btw" | "moa" | "computer";
 export type FireSlashCommand = "/memory" | "/compress" | "/help";
 
 /** Local UI actions from the + menu (not slash commands). */
-export type PlusMenuActionId = "newConversation";
+export type PlusMenuActionId = "newConversation" | "mcpResource" | "mcpPrompt";
 
 /** Default /loop template inserted into the input for the user to complete. */
 export const LOOP_COMMAND_TEMPLATE = `/loop "go test ./..." `;
@@ -64,6 +64,28 @@ export const PLUS_MENU_ITEMS: PlusMenuItemDef[] = [
         hintEn: "Clear the current session and return to task entry",
         actionId: "newConversation",
         disableWhenBusy: true,
+    },
+    {
+        id: "mcpResource",
+        kind: "action",
+        icon: "folder",
+        testId: "ai-plus-menu-mcp-resource",
+        labelZh: "附加 MCP 资源",
+        labelEn: "Attach MCP Resource",
+        hintZh: "从已连接的 MCP 服务器选择只读资源附加到本轮上下文",
+        hintEn: "Attach a read-only resource from a connected MCP server",
+        actionId: "mcpResource",
+    },
+    {
+        id: "mcpPrompt",
+        kind: "action",
+        icon: "terminal",
+        testId: "ai-plus-menu-mcp-prompt",
+        labelZh: "使用 MCP 提示词",
+        labelEn: "Use MCP Prompt",
+        hintZh: "从已连接的 MCP 服务器展开提示词模板到输入框",
+        hintEn: "Expand a prompt template from a connected MCP server",
+        actionId: "mcpPrompt",
     },
     {
         id: "goal",

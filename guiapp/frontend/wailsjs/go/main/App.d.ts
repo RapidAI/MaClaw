@@ -2077,6 +2077,20 @@ export function ListLocalMCPServers():Promise<Array<main.LocalMCPServerView>>;
 
 export function ListMCPServers():Promise<Array<main.MCPServerView>>;
 
+export function ListMCPTools(arg1:string):Promise<Array<any>>;
+
+export function ListMCPResources(arg1:string):Promise<any>;
+
+export function ListAllMCPResources():Promise<Array<any>>;
+
+export function ReadMCPResource(arg1:string,arg2:string):Promise<any>;
+
+export function ListMCPPrompts(arg1:string):Promise<Array<any>>;
+
+export function ListAllMCPPrompts():Promise<Array<any>>;
+
+export function GetMCPPrompt(arg1:string,arg2:string,arg3:Record<string,string>):Promise<any>;
+
 export function ListInstalledNotReviewedMCPProviders():Promise<main.InstalledNotReviewedMCPView>;
 
 export function ListMaclawAppApprovalInstances(arg1:string,arg2:string,arg3:number):Promise<Array<main.maclawAppApprovalInstance>>;
@@ -3575,6 +3589,7 @@ export function TestAndSaveMaclawLLMProviders(arg1:Array<corelib.MaclawLLMProvid
 
 export function TestMaclawLLMProfile(arg1:string,arg2:string,arg3:string):Promise<main.MaclawLLMProfileProbeResult>;
 
+export function DetectSystemProxy():Promise<Record<string, any>>;
 export function TestProxyConfig(arg1:Record<string, any>):Promise<Record<string, any>>;
 
 export function TestRemoteSSHConnection(arg1:string,arg2:string,arg3:string,arg4:string,arg5:number):Promise<string>;

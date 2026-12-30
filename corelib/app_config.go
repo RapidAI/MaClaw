@@ -254,8 +254,9 @@ type AppConfig struct {
 	DefaultProxyPassword         string   `json:"default_proxy_password"`
 	DefaultProxyBypass           string   `json:"default_proxy_bypass,omitempty"`             // semicolon-separated bypass list
 	DefaultProxyScopeMaclaw      bool     `json:"default_proxy_scope_maclaw,omitempty"`       // MacClaw LLM
-	DefaultProxyScopeCodingTools bool     `json:"default_proxy_scope_coding_tools,omitempty"` // coding tools (macOS/Linux only)
-	DefaultProxyScopeAgent       bool     `json:"default_proxy_scope_agent,omitempty"`        // web_search / web_fetch
+	DefaultProxyScopeCodingTools bool     `json:"default_proxy_scope_coding_tools,omitempty"` // coding tools (Claude / Codex / OpenCode etc.)
+	DefaultProxyScopeAgent       bool     `json:"default_proxy_scope_agent,omitempty"`        // agent tools (web_search / web_fetch / public MCP / bash)
+	DefaultProxyScopeServer      bool     `json:"default_proxy_scope_server,omitempty"`       // Hub / HubCenter server connections
 	RemoteEnabled                bool     `json:"remote_enabled"`
 	RemoteHubID                  string   `json:"remote_hub_id,omitempty"`
 	RemoteHubURL                 string   `json:"remote_hub_url"`

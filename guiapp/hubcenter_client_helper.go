@@ -153,6 +153,7 @@ func (a *App) rememberHubCenterSelection(base string, discovered []string) {
 }
 
 func (a *App) getHubCenterJSON(ctx context.Context, client *http.Client, path string, limit int64, dest interface{}) (string, []string, error) {
+	client = wrapServerHTTPClient(client)
 	bases, err := a.resolveHubCenterCandidates(ctx, client)
 	if err != nil {
 		return "", nil, err
@@ -161,6 +162,7 @@ func (a *App) getHubCenterJSON(ctx context.Context, client *http.Client, path st
 }
 
 func (a *App) getHubCenterJSONFromCandidates(ctx context.Context, client *http.Client, bases []string, path string, limit int64, dest interface{}) (string, []string, error) {
+	client = wrapServerHTTPClient(client)
 	bases = remote.NormalizeHubCenterURLs(bases)
 	if len(bases) == 0 {
 		return "", nil, fmt.Errorf("hubcenter URL not configured")

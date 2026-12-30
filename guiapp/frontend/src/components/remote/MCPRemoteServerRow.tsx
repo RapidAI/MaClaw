@@ -1,10 +1,11 @@
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import {
     healthTone,
     type MCPSecretStatus,
     type MCPServerView,
     type MCPToolView,
 } from "./MCPManagementTypes";
+import { MCPServerCapabilitiesPanel } from "./MCPServerCapabilitiesPanel";
 
 type Props = {
     server: MCPServerView;
@@ -98,7 +99,6 @@ function MCPRemoteServerRowInner({
     translate,
 }: Props) {
     const [copiedUrl, setCopiedUrl] = useState(false);
-    const [toolQuery, setToolQuery] = useState("");
     const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const isExpanded = expandedServerID === server.id;
     const showHealthDetail = healthDetailID === server.id;
@@ -109,25 +109,11 @@ function MCPRemoteServerRowInner({
         };
     }, []);
 
-    useEffect(() => {
-        if (!isExpanded) setToolQuery("");
-    }, [isExpanded, server.id]);
-
     const toolCount = server.tools ? server.tools.length : 0;
     const toolCountDisplay = server.health_status === "checking" ? "…" : String(toolCount);
     const tone = healthTone(server.health_status);
     const pillToneClass = tone === "neutral" ? "" : ` mcp-pill--${tone}`;
     const srcTag = sourceLabel(server.source, translate);
-
-    const filteredTools = useMemo(() => {
-        const q = toolQuery.trim().toLowerCase();
-        if (!q) return expandedTools;
-        return expandedTools.filter(
-            (tool) =>
-                (tool.name || "").toLowerCase().includes(q) ||
-                (tool.description || "").toLowerCase().includes(q),
-        );
-    }, [expandedTools, toolQuery]);
 
     const handleCopyUrl = async () => {
         if (!server.endpoint_url) return;
@@ -307,42 +293,16 @@ function MCPRemoteServerRowInner({
             )}
 
             {isExpanded && (
-                <div className="mcp-detail-well">
-                    {toolsLoading ? (
-                        <div className="mcp-secret-editor__hint">{translate("mcpLoadingTools")}</div>
-                    ) : expandedTools.length > 0 ? (
-                        <>
-                            <div className="mcp-tools-head">
-                                <span className="mcp-tools-head__title">
-                                    {translate("mcpToolList")} ({filteredTools.length}/{expandedTools.length})
-                                </span>
-                                {expandedTools.length > 6 && (
-                                    <input
-                                        className="form-input mcp-tools-search"
-                                        value={toolQuery}
-                                        onChange={(e) => setToolQuery(e.target.value)}
-                                        placeholder={translate("mcpToolSearchPlaceholder")}
-                                        spellCheck={false}
-                                    />
-                                )}
-                            </div>
-                            {filteredTools.length > 0 ? (
-                                <div className="mcp-tools-grid">
-                                    {filteredTools.map((tool) => (
-                                        <div key={tool.name} className="mcp-tool-item">
-                                            <div className="mcp-tool-item__name">{tool.name}</div>
-                                            <div className="mcp-tool-item__desc">{tool.description || translate("mcpNoDescription")}</div>
-                                        </div>
-                                    ))}
-                                </div>
-                            ) : (
-                                <div className="mcp-secret-editor__hint">{translate("mcpNoMatchingTools")}</div>
-                            )}
-                        </>
-                    ) : (
-                        <div className="mcp-secret-editor__hint">{translate("mcpNoTools")}</div>
-                    )}
-                </div>
+                <MCPServerCapabilitiesPanel
+                    serverId={server.id}
+                    serverName={server.name}
+                    translate={translate}
+                    preloadedTools={expandedTools}
+                    preloadedResources={server.resources}
+                    preloadedTemplates={server.resource_templates}
+                    preloadedPrompts={server.prompts}
+                    toolsLoading={toolsLoading}
+                />
             )}
         </div>
     );

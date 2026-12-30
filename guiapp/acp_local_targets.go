@@ -594,6 +594,7 @@ func localACPTargetDiscoveryEntries() []localACPDiscoveryEntry {
 		localAppData = filepath.Join(home, "AppData", "Local")
 	}
 	agy := resolveAgyCLIPath(home, localAppData)
+	geminiDesktopACP := resolveGeminiDesktopACPBridge()
 	agentapiCLI := ""
 	agentapiLS := ""
 	if home != "" {
@@ -615,6 +616,18 @@ func localACPTargetDiscoveryEntries() []localACPDiscoveryEntry {
 		},
 		{
 			candidate:    LocalACPTargetCandidate{ID: "antigravity-agentapi", Name: "Antigravity agentapi", Kind: "stdio", Command: agentapiLS},
+			autoRegister: false,
+		},
+		// Gemini for Windows desktop ACP bridge. The task-mode entry is the
+		// default (it attaches the session cwd as the task folder); the
+		// chat-mode entry is offered as a separate selectable target because
+		// the mode is fixed per provider process (-mode task|chat).
+		{
+			candidate:    LocalACPTargetCandidate{ID: geminiDesktopACPProviderID, Name: "Gemini 桌面端（任务模式）", Kind: "stdio", Command: geminiDesktopACP, Args: []string{"-mode", "task"}},
+			autoRegister: true,
+		},
+		{
+			candidate:    LocalACPTargetCandidate{ID: geminiDesktopACPChatProviderID, Name: "Gemini 桌面端（对话模式）", Kind: "stdio", Command: geminiDesktopACP, Args: []string{"-mode", "chat"}},
 			autoRegister: false,
 		},
 	}
@@ -662,6 +675,20 @@ func localACPTargetDiscoveryEntries() []localACPDiscoveryEntry {
 		} else {
 			c.Exists = false
 			c.Detail = "文件不存在"
+		}
+	}
+	for i := range entries {
+		c := &entries[i].candidate
+		if c.ID != geminiDesktopACPProviderID && c.ID != geminiDesktopACPChatProviderID {
+			continue
+		}
+		switch {
+		case !c.Exists:
+			c.Detail = "未找到 gemini-desktop-acp.exe（运行 build_win.bat，或 go build -o dist/gemini-desktop-acp.exe ./cmd/gemini-desktop-acp/）"
+		case c.ID == geminiDesktopACPProviderID:
+			c.Detail = "复用 Gemini for Windows 已登录账号；任务模式自动附加会话工作目录到 Gemini 任务"
+		default:
+			c.Detail = "复用 Gemini for Windows 已登录账号；对话模式不需要工作目录"
 		}
 	}
 	return entries

@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"net/http"
 	"os"
 	"path/filepath"
 	"time"
@@ -74,7 +73,7 @@ func (a *App) visionRecognizeImage(pngB64, prompt string) (string, error) {
 		},
 	}
 
-	client := &http.Client{Timeout: 75 * time.Second}
+	client := maclawLLMSharedClient(75 * time.Second)
 	ctx := llm.WithRequestTrace(baseCtx, llm.RequestTrace{Caller: "vision-ocr", OwnerID: "vision-ocr"})
 	resp, err := doSimpleLLMRequest(ctx, cfg, messages, client, 60*time.Second)
 	if err != nil {

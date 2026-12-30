@@ -119,10 +119,11 @@ type ToolResult struct {
 }
 
 type clientSession struct {
-	id       string
-	protocol string
-	gen      uint64
-	expires  time.Time
+	id           string
+	protocol     string
+	capabilities ServerCapabilities
+	gen          uint64
+	expires      time.Time
 }
 
 type clientSessionFlight struct {
@@ -509,7 +510,8 @@ func (c *Client) handshake(ctx context.Context) (clientSession, error) {
 		}); err != nil {
 			return clientSession{}, fmt.Errorf("MCP notifications/initialized failed: %w", err)
 		}
-		return clientSession{id: resp.SessionID, protocol: negotiated}, nil
+		caps := ParseServerCapabilities(resp.Result)
+		return clientSession{id: resp.SessionID, protocol: negotiated, capabilities: caps}, nil
 	}
 	if lastErr != nil {
 		return clientSession{}, fmt.Errorf("MCP initialize failed for all supported protocol versions: %w", lastErr)
@@ -634,6 +636,19 @@ func (c *Client) roundTripWithProgress(ctx context.Context, method string, param
 	}
 	c.noteSessionSuccess(fresh.gen, resp.SessionID)
 	return resp, nil
+}
+
+// Capabilities returns the server capabilities negotiated during initialize,
+// initializing a session first if needed.
+func (c *Client) Capabilities(ctx context.Context) (ServerCapabilities, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	sess, _, err := c.ensureSession(ctx)
+	if err != nil {
+		return ServerCapabilities{}, err
+	}
+	return sess.capabilities, nil
 }
 
 // ListTools returns the server's tools, following nextCursor until the list
