@@ -90,11 +90,12 @@ func (g *MRDPWebRTCGateway) HandleOffer(ctx context.Context, offer mrdp.SignalMe
 	}
 
 	g.mu.Lock()
-	if old, exists := g.peers[offer.SessionID]; exists {
-		_ = old.Close()
-	}
+	old := g.peers[offer.SessionID]
 	g.peers[offer.SessionID] = pc
 	g.mu.Unlock()
+	if old != nil {
+		_ = old.Close()
+	}
 
 	local := pc.LocalDescription()
 	return mrdp.SignalMessage{

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { EventsOn } from '../../../wailsjs/runtime';
 import { tailText } from '../../i18n/mnTail';
 import { RemoteDesktopViewport } from './RemoteDesktopViewport';
@@ -83,15 +83,17 @@ export function RemoteControlPanel({ lang, onBack }: { lang: string; onBack: () 
     const [notice, setNotice] = useState('');
     const [activeRemote, setActiveRemote] = useState<RemoteControlGrant | null>(null);
     const [activeStreamURL, setActiveStreamURL] = useState('');
+    const openSeqRef = useRef(0);
 
     const openRemoteGrant = async (grant: RemoteControlGrant) => {
+        const seq = ++openSeqRef.current;
         setActiveStreamURL('');
         setActiveRemote(grant);
         const getURL = remoteApp()?.GetRemoteControlStreamURL;
         if (!getURL) return;
         try {
             const url = await getURL(grant.id);
-            if (url) setActiveStreamURL(url);
+            if (seq === openSeqRef.current && url) setActiveStreamURL(url);
         } catch {
             // Keep viewport open with waiting state when direct stream URL is unavailable.
         }
@@ -360,7 +362,7 @@ export function RemoteControlPanel({ lang, onBack }: { lang: string; onBack: () 
                     lang={lang}
                     grant={activeRemote}
                     streamURL={activeStreamURL}
-                    onClose={() => { setActiveRemote(null); setActiveStreamURL(''); }}
+                    onClose={() => { openSeqRef.current += 1; setActiveRemote(null); setActiveStreamURL(''); }}
                 />
             ) : null}
         </div>

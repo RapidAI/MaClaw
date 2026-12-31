@@ -340,7 +340,10 @@ func (c *X11ShmX264Capture) Monitors() []mrdp.Monitor {
 
 // Resize switches the Xorg dummy display resolution via xrandr and reopens
 // XShm + libx264 at the new even-aligned geometry without restarting Xorg.
+// Holds c.mu across xrandr + reopen so concurrent GrabAndEncode cannot hit XShm BadMatch.
 func (c *X11ShmX264Capture) Resize(width, height, _ int) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	nw, nh, ok := mrdp.ClampResize(width, height)
 	if !ok || !c.HasXRandR {
 		return fmt.Errorf("rdpd: resize %dx%d rejected (xrandr=%v)", width, height, c.HasXRandR)
@@ -349,8 +352,6 @@ func (c *X11ShmX264Capture) Resize(width, height, _ int) error {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("rdpd: xrandr resize failed: %v (%s)", err, string(out))
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	if c.enc != nil {
 		C.mrdp_x264_close(c.enc)
 		c.enc = nil

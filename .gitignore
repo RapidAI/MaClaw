@@ -552,3 +552,6 @@ build/maclaw-hub.deploy*
 
 # GUI build error logs (transient artifacts, one per failed build attempt)
 build_gui_*.err
+
+# Staged prebuilt maclaw-rdpd binary copied during desktop-image builds
+desktopd/image/maclaw-rdpd
