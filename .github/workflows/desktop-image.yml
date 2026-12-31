@@ -13,6 +13,9 @@ on:
       - main
     paths:
       - 'desktopd/image/**'
+      - 'corelib/mrdp/**'
+      - 'rdpd/**'
+      - 'cmd/maclaw-rdpd/**'
       - '.github/workflows/desktop-image.yml'
     tags:
       - 'maclaw-gui-v*'
@@ -60,6 +63,16 @@ jobs:
             org.opencontainers.image.licenses=LicenseRef-MaClaw-Dual-GPL-or-Commercial
             org.opencontainers.image.vendor=RapidAI
 
+      - name: Build maclaw-rdpd (Linux CGO binary) for /usr/bin/maclaw-rdpd
+        run: |
+          set -eu
+          docker build -f desktopd/image/Dockerfile.rdpd-cgo -t maclaw-rdpd-cgo:ci .
+          cid="$(docker create maclaw-rdpd-cgo:ci)"
+          trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+          docker cp "$cid:/out/maclaw-rdpd" desktopd/image/maclaw-rdpd
+          chmod 0755 desktopd/image/maclaw-rdpd
+          ls -lh desktopd/image/maclaw-rdpd
+
       # CI uses Docker Hub's debian and deb.debian.org (no Tencent mirror).
       # linux/amd64 only: close_range_shim is built for x86_64.
       - name: Build (load for checks)
@@ -89,6 +102,11 @@ jobs:
           docker run --rm --entrypoint sh "$LOCAL_TAG" -c '
             set -e
             test -f /desktop_supervisor.py && test -f /usr/share/novnc/vnc.html
+            test -x /usr/bin/maclaw-rdpd
+            test -f /usr/lib/x86_64-linux-gnu/fcitx5/libmaclaw_ime.so
+            test -f /usr/share/fcitx5/addon/maclaw-ime.conf
+            test -f /etc/maclaw/xorg-dummy.conf
+            command -v Xorg >/dev/null
             for tool in python3 Xvfb x11vnc websockify xdotool chromium startxfce4 dbus-launch import fcitx5; do
               command -v "$tool" >/dev/null || { echo "missing $tool"; exit 1; }
             done

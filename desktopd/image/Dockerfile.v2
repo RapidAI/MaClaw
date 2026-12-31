@@ -101,6 +101,10 @@ COPY --from=shim /src/libclose_range_shim.so /usr/lib/x86_64-linux-gnu/libclose_
 COPY --from=maclaw-ime /src/libmaclaw_ime.so /usr/lib/x86_64-linux-gnu/fcitx5/libmaclaw_ime.so
 COPY fcitx5-maclaw-ime/maclaw-ime.conf /usr/share/fcitx5/addon/maclaw-ime.conf
 COPY xorg-dummy.conf /etc/maclaw/xorg-dummy.conf
+# Optional prebuilt maclaw-rdpd binary staged by CI (.github/workflows/desktop-image.yml).
+# Placed in /usr/bin (never /opt or /usr/local, which are masked by user volumes).
+COPY .dockerignore maclaw-rdpd* /tmp/rdpd-stage/
+RUN if [ -f /tmp/rdpd-stage/maclaw-rdpd ]; then install -m 0755 /tmp/rdpd-stage/maclaw-rdpd /usr/bin/maclaw-rdpd; fi; rm -rf /tmp/rdpd-stage
 RUN echo /usr/lib/x86_64-linux-gnu/libclose_range_shim.so > /etc/ld.so.preload
 COPY fcitx5-profile /etc/xdg/fcitx5/profile
 # Clean desktop theme: xfwm4 (MaClaw-Frost, copied from Arc) + picom (xrender, shadows/fades) + bottom
