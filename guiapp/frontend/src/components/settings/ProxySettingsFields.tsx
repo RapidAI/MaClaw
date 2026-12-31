@@ -89,22 +89,30 @@ export const ProxySettingsFields = ({
                                 {detecting ? t('proxyDetectingSystem') : t('proxyDetectSystem')}
                             </button>
                         )}
-                        {LOCAL_PROXY_PRESETS.map((preset) => (
-                            <button
-                                key={preset.id}
-                                type="button"
-                                className="proxy-chip-btn"
-                                onClick={() =>
-                                    updateConfig({
-                                        default_proxy_protocol: preset.protocol,
-                                        default_proxy_host: preset.host,
-                                        default_proxy_port: preset.port,
-                                    })
-                                }
-                            >
-                                {preset.label}
-                            </button>
-                        ))}
+                        {LOCAL_PROXY_PRESETS.map((preset) => {
+                            const presetActive =
+                                activeProtocol === preset.protocol &&
+                                (config?.default_proxy_host || '').trim() === preset.host &&
+                                rawPort.trim() === preset.port;
+                            return (
+                                <button
+                                    key={preset.id}
+                                    type="button"
+                                    className="proxy-chip-btn"
+                                    data-active={presetActive ? 'true' : 'false'}
+                                    aria-pressed={presetActive}
+                                    onClick={() =>
+                                        updateConfig({
+                                            default_proxy_protocol: preset.protocol,
+                                            default_proxy_host: preset.host,
+                                            default_proxy_port: preset.port,
+                                        })
+                                    }
+                                >
+                                    {preset.label}
+                                </button>
+                            );
+                        })}
                     </div>
                 </div>
 

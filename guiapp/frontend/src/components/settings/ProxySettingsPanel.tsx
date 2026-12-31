@@ -12,6 +12,7 @@ import {
     isValidProxyPort,
     proxyFormPayload,
 } from './proxySettingsHelpers';
+import './ProxySettingsPanel.css';
 
 type ProxySettingsPanelProps = {
     config: corelib.AppConfig | null;
