@@ -13,5 +13,9 @@ func (s *Service) RevokeMRDPSession(ctx context.Context, tenantID, userID, botKe
 		s.MRDPWebRTC.CloseSession(sessionID)
 	}
 	coord := s.mrdpLeaseCoordinator()
-	return coord.Release(ctx, tenantID, userID, botKey, mrdp.RoleHuman, actorID, "revoked")
+	rec, err := coord.Release(ctx, tenantID, userID, botKey, mrdp.RoleHuman, actorID, "revoked")
+	if err == nil {
+		s.notifyMRDPLeaseSync(ctx, rec)
+	}
+	return rec, err
 }

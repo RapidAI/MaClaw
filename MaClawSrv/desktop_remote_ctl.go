@@ -20,6 +20,9 @@ var desktopRemoteCtl func(ctx context.Context, tenantID, userID, display string,
 // the screen size and scale; an older Hub that ignores the options returns a
 // full PNG, which is then the identity frame.
 func (c *desktopHubClient) screenshotWith(ctx context.Context, tenantID, userID, display, name string, opts desktop.ShotOptions) (desktop.Shot, string, error) {
+	if !isDesktopBackgroundShot(ctx) {
+		defer desktopForegroundShotBegin(tenantID, userID)()
+	}
 	var out struct {
 		MIME         string             `json:"mime"`
 		Image        string             `json:"image_base64"`

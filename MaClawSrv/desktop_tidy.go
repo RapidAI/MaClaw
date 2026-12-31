@@ -76,6 +76,9 @@ func desktopTidyOnce(ctx context.Context, scope agentruntime.Scope, action strin
 	if !desktopTidyEnabled() || action == "deliver" {
 		return
 	}
+	if !desktopRunSessionCapabilities(scope).SupportsTidy {
+		return
+	}
 	if phase, keyed := desktopPhase(ctx); !keyed || phase != "execute" {
 		return
 	}

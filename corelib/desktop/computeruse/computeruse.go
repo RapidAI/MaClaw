@@ -374,7 +374,7 @@ func stepID(step *Step, m map[string]any) error {
 	}
 	n, good := Number(value)
 	if !good || n < 1 || n > 10000 || n != math.Trunc(n) {
-		return fmt.Errorf("id must be an element number from app_probe")
+		return fmt.Errorf("id must be an element number from app_probe (integer 1..10000; run app_probe first and pass its element number, not a window_id or text label)")
 	}
 	step.ID = int(n)
 	return nil

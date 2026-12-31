@@ -2,11 +2,15 @@ package guiapp
 
 import (
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
 	"unicode/utf8"
 
+	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/agent"
 	v2 "github.com/RapidAI/CodeClaw/corelib/workflow/v2"
 )
@@ -146,6 +150,134 @@ func TestCodingRequestClassifierPromptTreatsWorkspaceClearAsImplementation(t *te
 	}
 	if strings.Contains(codingRequestClassifierSystemPrompt, "actually run something is operational with acceptance launch") {
 		t.Fatal("classifier prompt must not treat every run request as a project launch")
+	}
+	if !strings.Contains(codingRequestClassifierSystemPrompt, "Session context:") {
+		t.Fatalf("classifier prompt must explain how to classify follow-ups with session context: %s", codingRequestClassifierSystemPrompt)
+	}
+}
+
+func TestCodingInquiryGitSubmoduleAndConfigReadOnly(t *testing.T) {
+	for _, cmd := range []string{
+		"git submodule status",
+		`git -C E:\workprj\mousia_v6\filetype submodule status`,
+		"git submodule status --recursive",
+		"git submodule status -- common",
+		"git config --local --list",
+		"git config --list",
+		"git config -l",
+		"git config --get remote.origin.url",
+		"git config --file .gitmodules --list",
+	} {
+		if msg := rejectCodingInquiryShellCommand(cmd); msg != "" {
+			t.Fatalf("read-only git inspection %q unexpectedly rejected: %s", cmd, msg)
+		}
+	}
+	for _, cmd := range []string{
+		"git submodule",
+		"git submodule init",
+		"git submodule update --init common",
+		"git submodule foreach echo hi",
+		"git config user.name test",
+		"git config --add core.pager sh",
+		"git config --unset user.name",
+		"git config --edit",
+		"git config -e",
+		"git config --list --unset user.name",
+	} {
+		if msg := rejectCodingInquiryShellCommand(cmd); msg == "" {
+			t.Fatalf("mutating/unsupported git command %q unexpectedly allowed", cmd)
+		}
+	}
+}
+
+func TestFormatCodingRequestClassifierInputIncludesSessionContext(t *testing.T) {
+	raw := "common是在submodule中，需要checkout时取出"
+	if got := formatCodingRequestClassifierInput(raw, stickyCodingWorkbenchMemory{}); got != raw {
+		t.Fatalf("fresh session must send bare user text, got %q", got)
+	}
+	if got := formatCodingRequestClassifierInput(raw, stickyCodingWorkbenchMemory{TurnCount: 2}); got != raw {
+		t.Fatalf("turn count without context text must send bare user text, got %q", got)
+	}
+	dedup := formatCodingRequestClassifierInput(raw, stickyCodingWorkbenchMemory{
+		TurnCount:    1,
+		SessionPlan:  "编译并安装",
+		LastUserText: "编译并安装",
+	})
+	if strings.Contains(dedup, "Previous user message:") {
+		t.Fatalf("must not repeat Session goal as Previous user message:\n%s", dedup)
+	}
+	mem := stickyCodingWorkbenchMemory{
+		TurnCount:    2,
+		SessionPlan:  "编译并安装",
+		LastUserText: "在项目目录中使用cmake编译整个工程",
+		LastSummary:  "构建失败：common 目录为空，缺少头文件",
+	}
+	got := formatCodingRequestClassifierInput(raw, mem)
+	for _, want := range []string{
+		"Session context:",
+		"Turn: 3",
+		"Session goal: 编译并安装",
+		"Previous user message: 在项目目录中使用cmake编译整个工程",
+		"Previous turn summary: 构建失败：common 目录为空，缺少头文件",
+		"Current user message:\n" + raw,
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("classifier input missing %q:\n%s", want, got)
+		}
+	}
+}
+
+func TestResolveCodingRequestDecisionPassesSessionContext(t *testing.T) {
+	var capturedBody string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		capturedBody = string(body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"kind\":\"operational\",\"needs_plan\":false,\"acceptance\":\"command\"}"}}]}`))
+	}))
+	defer srv.Close()
+
+	app := &App{testHomeDir: t.TempDir()}
+	t.Cleanup(func() {
+		if app.memoryStore != nil {
+			app.memoryStore.Stop()
+		}
+		app.closeSemanticInvocationStore()
+	})
+	if err := app.SaveMaclawLLMProviders([]corelib.MaclawLLMProvider{{
+		Name:          "TestLLM",
+		URL:           srv.URL,
+		Model:         "test-model",
+		Protocol:      "openai",
+		IsCustom:      true,
+		AuthType:      "none",
+		ContextLength: 16000,
+	}}, "TestLLM"); err != nil {
+		t.Fatalf("SaveMaclawLLMProviders: %v", err)
+	}
+	h := &IMMessageHandler{app: app, client: srv.Client()}
+
+	const userID = "desktop-user:test-session-ctx"
+	h.stickyCodingWorkbenchMemory.Store(stickyCodingMemoryKey(userID), stickyCodingWorkbenchMemory{
+		TurnCount:    2,
+		SessionPlan:  "编译并安装",
+		LastUserText: "在项目目录中使用cmake编译整个工程",
+		LastSummary:  "构建失败：common 目录为空",
+	})
+
+	decision := h.resolveCodingRequestDecision(userID, "common是在submodule中，需要checkout时取出")
+	if decision.Kind != codingRequestOperational || decision.Acceptance != codingOperationalAcceptanceCommand {
+		t.Fatalf("unexpected decision: %#v", decision)
+	}
+	for _, want := range []string{
+		"Session context:",
+		"编译并安装",
+		"构建失败：common 目录为空",
+		"common是在submodule中，需要checkout时取出",
+	} {
+		if !strings.Contains(capturedBody, want) {
+			t.Fatalf("classifier request body missing %q:\n%s", want, capturedBody)
+		}
 	}
 }
 

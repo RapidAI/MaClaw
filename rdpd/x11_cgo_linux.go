@@ -39,6 +39,61 @@ static int mrdp_x11_click(Display *dpy, int x, int y, int button) {
     return 0;
 }
 
+static int mrdp_x11_move(Display *dpy, int x, int y) {
+    if (!dpy) return -1;
+    XTestFakeMotionEvent(dpy, -1, x, y, CurrentTime);
+    XFlush(dpy);
+    return 0;
+}
+
+static int mrdp_x11_double_click(Display *dpy, int x, int y, int button) {
+    if (!dpy) return -1;
+    XTestFakeMotionEvent(dpy, -1, x, y, CurrentTime);
+    for (int i = 0; i < 2; i++) {
+        XTestFakeButtonEvent(dpy, (unsigned int)button, True, CurrentTime);
+        XTestFakeButtonEvent(dpy, (unsigned int)button, False, CurrentTime);
+    }
+    XFlush(dpy);
+    return 0;
+}
+
+static int mrdp_x11_wheel(Display *dpy, int x, int y, int dy) {
+    if (!dpy) return -1;
+    XTestFakeMotionEvent(dpy, -1, x, y, CurrentTime);
+    unsigned int btn = (dy < 0) ? 4 : 5;
+    int steps = dy < 0 ? -dy : dy;
+    if (steps <= 0) steps = 1;
+    if (steps > 10) steps = 10;
+    for (int i = 0; i < steps; i++) {
+        XTestFakeButtonEvent(dpy, btn, True, CurrentTime);
+        XTestFakeButtonEvent(dpy, btn, False, CurrentTime);
+    }
+    XFlush(dpy);
+    return 0;
+}
+
+static int mrdp_x11_drag(Display *dpy, int x1, int y1, int x2, int y2, int button) {
+    if (!dpy) return -1;
+    XTestFakeMotionEvent(dpy, -1, x1, y1, CurrentTime);
+    XTestFakeButtonEvent(dpy, (unsigned int)button, True, CurrentTime);
+    XTestFakeMotionEvent(dpy, -1, x2, y2, CurrentTime);
+    XTestFakeButtonEvent(dpy, (unsigned int)button, False, CurrentTime);
+    XFlush(dpy);
+    return 0;
+}
+
+static int mrdp_x11_key(Display *dpy, const char *name) {
+    if (!dpy || !name || !name[0]) return -1;
+    KeySym sym = XStringToKeysym(name);
+    if (sym == NoSymbol) return -2;
+    KeyCode kc = XKeysymToKeycode(dpy, sym);
+    if (kc == 0) return -3;
+    XTestFakeKeyEvent(dpy, kc, True, CurrentTime);
+    XTestFakeKeyEvent(dpy, kc, False, CurrentTime);
+    XFlush(dpy);
+    return 0;
+}
+
 typedef struct {
     Display *dpy;
     int scr;
@@ -457,7 +512,35 @@ func NewX11InputBackend(displayID string, width, height int, imeSocket string) (
 	return &X11InputBackend{dpy: dpy, w: width, h: height, ime: imeSocket}, nil
 }
 
-func (b *X11InputBackend) ExecuteAction(_ context.Context, act mrdp.BotAction, _ []mrdp.UINode) error {
+func clampCoord(v float64, limit int) int {
+	if limit <= 1 {
+		return 0
+	}
+	px := int(v * float64(limit))
+	if px < 0 {
+		return 0
+	}
+	if px >= limit {
+		return limit - 1
+	}
+	return px
+}
+
+func (b *X11InputBackend) ExecuteAction(ctx context.Context, act mrdp.BotAction, _ []mrdp.UINode) error {
+	if act.Kind == "text_commit" {
+		b.mu.Lock()
+		ime := b.ime
+		extra := b.extra
+		b.mu.Unlock()
+		if act.Text != "" && SelectTextCommitRoute(act.Text, ime != "") == TextRouteFcitx5IME {
+			return CommitViaFcitx5Socket(ctx, ime, act.Text)
+		}
+		if extra != nil {
+			return extra.ExecuteAction(ctx, act, nil)
+		}
+		return nil
+	}
+
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.dpy == nil {
@@ -467,17 +550,51 @@ func (b *X11InputBackend) ExecuteAction(_ context.Context, act mrdp.BotAction, _
 	if btn <= 0 {
 		btn = 1
 	}
+	px := clampCoord(act.X, b.w)
+	py := clampCoord(act.Y, b.h)
 	switch act.Kind {
 	case "click":
-		px := int(act.X * float64(b.w))
-		py := int(act.Y * float64(b.h))
 		if C.mrdp_x11_click(b.dpy, C.int(px), C.int(py), C.int(btn)) != 0 {
 			return fmt.Errorf("rdpd: XTest click failed")
 		}
 		return nil
+	case "double_click":
+		if C.mrdp_x11_double_click(b.dpy, C.int(px), C.int(py), C.int(btn)) != 0 {
+			return fmt.Errorf("rdpd: XTest double_click failed")
+		}
+		return nil
+	case "move":
+		if C.mrdp_x11_move(b.dpy, C.int(px), C.int(py)) != 0 {
+			return fmt.Errorf("rdpd: XTest move failed")
+		}
+		return nil
+	case "wheel":
+		dy := act.Button
+		if dy == 0 {
+			dy = 1
+		}
+		if C.mrdp_x11_wheel(b.dpy, C.int(px), C.int(py), C.int(dy)) != 0 {
+			return fmt.Errorf("rdpd: XTest wheel failed")
+		}
+		return nil
+	case "drag":
+		if C.mrdp_x11_drag(b.dpy, C.int(px), C.int(py), C.int(px), C.int(py), C.int(btn)) != 0 {
+			return fmt.Errorf("rdpd: XTest drag failed")
+		}
+		return nil
+	case "key":
+		if act.Code == "" {
+			return fmt.Errorf("rdpd: key action missing code")
+		}
+		cs := C.CString(act.Code)
+		defer C.free(unsafe.Pointer(cs))
+		if rc := C.mrdp_x11_key(b.dpy, cs); rc != 0 {
+			return fmt.Errorf("rdpd: XTest key %q failed rc=%d", act.Code, int(rc))
+		}
+		return nil
 	default:
 		if b.extra != nil {
-			return b.extra.ExecuteAction(context.Background(), act, nil)
+			return b.extra.ExecuteAction(ctx, act, nil)
 		}
 		return nil
 	}

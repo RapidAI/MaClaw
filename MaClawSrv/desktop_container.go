@@ -193,6 +193,9 @@ func operateDesktopContainer(ctx context.Context, scope agentruntime.Scope, acti
 }
 
 func desktopContainerFile(ctx context.Context, scope agentruntime.Scope, action string, args map[string]any) (string, error) {
+	if !desktopRunSessionCapabilities(scope).SupportsContainerFile {
+		return "", fmt.Errorf("this desktop session does not support container file actions; use app_open, app_probe, app_run, window, or computer actions instead")
+	}
 	wire := strings.TrimPrefix(action, "file_")
 	filePath := desktopArg(args, "path")
 	if wire == "list" && filePath == "" {
@@ -238,6 +241,9 @@ func desktopContainerBash(ctx context.Context, scope agentruntime.Scope, command
 }
 
 func desktopContainerBashSecrets(ctx context.Context, scope agentruntime.Scope, command string, names []string) (string, error) {
+	if !desktopRunSessionCapabilities(scope).SupportsBash {
+		return "", fmt.Errorf("this desktop session does not support container bash; use app_open, app_probe, app_run, window, or computer actions instead")
+	}
 	if err := desktopBashConfined(scope, command); err != nil {
 		return "", err
 	}

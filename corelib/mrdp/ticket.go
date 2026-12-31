@@ -77,16 +77,27 @@ func VerifyTicket(secret []byte, token string, now time.Time) (DataGrantTicket, 
 
 // TokenDigest returns the SHA-256 hex digest of a bearer token so maps can be
 // keyed by digest rather than raw secret bytes (matches desktopd/mcp.go).
+// Empty or whitespace-only tokens return "" so callers fail closed instead of
+// treating sha256("") as a valid credential.
 func TokenDigest(token string) string {
-	sum := sha256.Sum256([]byte(strings.TrimSpace(token)))
+	trimmed := strings.TrimSpace(token)
+	if trimmed == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(trimmed))
 	return hex.EncodeToString(sum[:])
 }
 
 // EqualTokenDigest compares a raw token against an expected SHA-256 hex digest
-// in constant time.
+// in constant time. Empty tokens or empty expected digests always return false.
 func EqualTokenDigest(token, expectedDigest string) bool {
-	got := sha256.Sum256([]byte(strings.TrimSpace(token)))
-	want, err := hex.DecodeString(strings.TrimSpace(expectedDigest))
+	trimmed := strings.TrimSpace(token)
+	exp := strings.TrimSpace(expectedDigest)
+	if trimmed == "" || exp == "" {
+		return false
+	}
+	got := sha256.Sum256([]byte(trimmed))
+	want, err := hex.DecodeString(exp)
 	if err != nil || len(want) != len(got) {
 		return false
 	}

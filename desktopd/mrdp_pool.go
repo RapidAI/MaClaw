@@ -9,7 +9,7 @@ import (
 )
 
 // MRDPPool caches pooled keep-alive MRDPClient connections for running containers.
-// Stopped containers must be forgotten via Forget() so port 6081 is never probed
+// Stopped containers must be forgotten via Forget() so port 19100 is never probed
 // while a desktop is sleeping (sleep.go invariant).
 type MRDPPool struct {
 	mu      sync.Mutex
@@ -31,6 +31,14 @@ func (p *MRDPPool) GetOrCreate(containerKey, host, token string) *MRDPClient {
 	c := NewMRDPClient(host, token)
 	p.clients[containerKey] = c
 	return c
+}
+
+// Lookup returns an already-cached client without creating or probing a new one.
+func (p *MRDPPool) Lookup(containerKey string) (*MRDPClient, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	c, ok := p.clients[containerKey]
+	return c, ok
 }
 
 // Forget removes a container client (called on stop/sleep/restart).

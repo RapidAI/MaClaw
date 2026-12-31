@@ -9,8 +9,8 @@ import (
 
 func TestDefaultPlanContracts(t *testing.T) {
 	container := DefaultPlan("linux", "/root", "", "x11", true)
-	if container.BinaryPath != "/usr/bin/maclaw-rdpd" {
-		t.Fatalf("container binary must be /usr/bin/maclaw-rdpd, got %s", container.BinaryPath)
+	if container.BinaryPath != "/maclaw-rdpd" {
+		t.Fatalf("container binary must be /maclaw-rdpd, got %s", container.BinaryPath)
 	}
 	if strings.HasPrefix(container.BinaryPath, "/opt") || strings.HasPrefix(container.BinaryPath, "/usr/local") {
 		t.Fatalf("container binary violates Dockerfile.v2 volume contract: %s", container.BinaryPath)

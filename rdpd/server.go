@@ -10,8 +10,9 @@ import (
 )
 
 // Server exposes maclaw-rdpd's multiplexed control & Bot RPC HTTP API.
-// Inside cloud containers it listens on internal port 6081; on physical hosts
-// it listens on a user-exclusive Unix socket (0600) or SID-scoped named pipe.
+// Inside cloud containers it listens on internal port 19100 (separate from
+// VNC websockify 6081+ and CDP/file proxy 19020+); on physical hosts it listens
+// on a user-exclusive Unix socket (0600) or SID-scoped named pipe.
 type Server struct {
 	tokenDigest string
 	version     string

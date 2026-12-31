@@ -854,43 +854,48 @@ func (f desktopRunFinish) Sentence() string {
 
 func desktopRunFinishSentence(f desktopRunFinish) string {
 	if f.Status == "success" {
-		s := "做成了。"
 		hasPaymentSuccess := false
 		for _, line := range f.Results {
 			if strings.TrimSpace(line) == "支付结果：成功" {
-				s = "购物成功。"
 				hasPaymentSuccess = true
 				break
 			}
 		}
+		var s string
 		if len(f.Results) > 0 {
 			joined := strings.Join(f.Results, "\n")
-			// Never prepend a contradictory "做成了。" in front of a reply that
-			// explicitly states the action did not succeed, is rate-limited, or
-			// is still blocked (e.g. "现在没改成：GitHub 接口配额用完了").
-			if !hasPaymentSuccess && desktopOutcomeSaysNotDone.MatchString(joined) {
-				s = joined
+			if hasPaymentSuccess {
+				s = "购物成功。\n" + joined
 			} else {
-				s += "\n" + joined
+				// Return the model's own result text directly without prepending
+				// a host-generated "做成了。" prefix, which can contradict the body
+				// and does not generalize across languages.
+				s = joined
+			}
+		}
+		appendLine := func(line string) {
+			if s == "" {
+				s = line
+			} else {
+				s += "\n" + line
 			}
 		}
 		switch f.Next {
 		case "improve":
-			s += "\n接下来我继续改进"
+			line := "接下来我继续改进"
 			if f.Plan != "" {
-				s += "：" + f.Plan
+				line += "：" + f.Plan
 			}
-			s += "。"
+			appendLine(line + "。")
 		case "ask_user":
+			line := "这一步要你定"
 			if f.Remediated {
-				s += "\n我没能自己接着改进"
-			} else {
-				s += "\n这一步要你定"
+				line = "我没能自己接着改进"
 			}
 			if f.Plan != "" {
-				s += "：" + f.Plan
+				line += "：" + f.Plan
 			}
-			s += "。"
+			appendLine(line + "。")
 		}
 		return s
 	}
@@ -1259,7 +1264,17 @@ func desktopRunContinueSendDefault(ctx context.Context, svc *agentservice.Servic
 			if commitmentID := strings.TrimSpace(parent.Metadata["commitment_id"]); commitmentID != "" {
 				meta["commitment_id"] = commitmentID
 			}
+			if ct := strings.TrimSpace(parent.Metadata["commitment_title"]); ct != "" {
+				meta["commitment_title"] = ct
+			} else if strings.ToLower(strings.TrimSpace(parent.Metadata["control_input"])) != "true" {
+				if bt := strings.TrimSpace(parent.Metadata["bot_task"]); bt != "" {
+					meta["commitment_title"] = bt
+				}
+			}
 		}
+	}
+	if strings.TrimSpace(meta["commitment_title"]) == "" && strings.TrimSpace(meta["commitment_id"]) == "" && strings.TrimSpace(plan) != "" {
+		meta["commitment_title"] = strings.TrimSpace(plan)
 	}
 	_, run, err := svc.SendMessageAsync(ctx, p, instanceID, agentservice.SendMessageInput{
 		Content:   prompt,

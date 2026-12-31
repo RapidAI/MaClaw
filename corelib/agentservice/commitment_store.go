@@ -865,6 +865,16 @@ func (s *SQLiteStore) finishExecutionLeaseWithVerificationOnce(ctx context.Conte
 		return ErrStaleCommitmentEpoch
 	}
 	status, wait, health, closeReason := commitmentProjectionForRunOutcome(outcome, taskOutcome)
+	if ScheduleTaskIDFromCommitmentID(l.CommitmentID) != "" &&
+		status == CommitmentStatusWaiting && wait == CommitmentWaitUserInput &&
+		strings.ToLower(strings.TrimSpace(taskOutcome)) != TaskOutcomeAwaitingUser {
+		// Recurring schedule commitments only pause for user_input when the
+		// round explicitly asked the user (awaiting_user). Partial, unverified,
+		// or transient blocked rounds return to waiting/timer so the next
+		// scheduled occurrence re-runs cleanly instead of nagging with generic
+		// verification prompts.
+		wait = CommitmentWaitTimer
+	}
 	nextAction := commitmentNextActionForProjection(status, wait)
 	preserveUserPause := false
 	if strings.TrimSpace(outcome) == string(RunStatusInterrupted) || wait == CommitmentWaitExternalJob {
@@ -1522,6 +1532,11 @@ func (s *SQLiteStore) ProjectRecoveredRunOutcome(ctx context.Context, commitment
 func (s *SQLiteStore) ProjectRecoveredRunOutcomeWithVerification(ctx context.Context, commitmentID string, epoch int, outcome, taskOutcome, detail string, verification CommitmentVerificationInput) error {
 	now := time.Now().UTC()
 	status, wait, health, closeReason := commitmentProjectionForRunOutcome(outcome, taskOutcome)
+	if ScheduleTaskIDFromCommitmentID(commitmentID) != "" &&
+		status == CommitmentStatusWaiting && wait == CommitmentWaitUserInput &&
+		strings.ToLower(strings.TrimSpace(taskOutcome)) != TaskOutcomeAwaitingUser {
+		wait = CommitmentWaitTimer
+	}
 	nextAction := commitmentNextActionForProjection(status, wait)
 	verifiedCompletion := strings.TrimSpace(taskOutcome) == TaskOutcomeDone &&
 		verificationEvidenceAccepted(verification.EvidenceClass) && strings.TrimSpace(verification.Evidence) != "" &&

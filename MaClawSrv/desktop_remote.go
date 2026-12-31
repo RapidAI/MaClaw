@@ -74,10 +74,11 @@ func desktopHubClientFromEnv() *desktopHubClient {
 
 func (c *desktopHubClient) Session(ctx context.Context, tenantID, userID string) (desktopEndpoint, error) {
 	var out struct {
-		CDP      string `json:"cdp_url"`
-		Display  string `json:"display"`
-		Device   string `json:"desktop_type"`
-		HostKind string `json:"host_kind"`
+		CDP          string                       `json:"cdp_url"`
+		Display      string                       `json:"display"`
+		Device       string                       `json:"desktop_type"`
+		HostKind     string                       `json:"host_kind"`
+		Capabilities *desktop.SessionCapabilities `json:"session_capabilities,omitempty"`
 	}
 	if err := c.post(ctx, "/api/v1/desktop-services/session", map[string]string{
 		"tenant_id": tenantID,
@@ -90,7 +91,7 @@ func (c *desktopHubClient) Session(ctx context.Context, tenantID, userID string)
 	// HTTP field and is not copied onto Device, or the round would refuse
 	// action=computer as if this were a phone.
 	if out.HostKind == "gui" && strings.TrimSpace(out.Display) == ":gui" {
-		return desktopEndpoint{Display: ":gui", HostKind: "gui"}, nil
+		return desktopEndpoint{Display: ":gui", HostKind: "gui", Capabilities: out.Capabilities}, nil
 	}
 	// A phone or tablet has no browser. Its display is the adb serial of
 	// the bot's own container, and the session is valid without a CDP URL.
@@ -98,12 +99,12 @@ func (c *desktopHubClient) Session(ctx context.Context, tenantID, userID string)
 		if !desktop.ValidRedroidADBSerial(out.Display) {
 			return desktopEndpoint{}, desktopInvalidBodyError{}
 		}
-		return desktopEndpoint{Display: out.Display, Device: strings.TrimSpace(out.Device)}, nil
+		return desktopEndpoint{Display: out.Display, Device: strings.TrimSpace(out.Device), Capabilities: out.Capabilities}, nil
 	}
 	if strings.TrimSpace(out.CDP) == "" || !desktop.ValidDisplay(out.Display) {
 		return desktopEndpoint{}, desktopInvalidBodyError{}
 	}
-	return desktopEndpoint{CDP: out.CDP, Display: out.Display}, nil
+	return desktopEndpoint{CDP: out.CDP, Display: out.Display, Capabilities: out.Capabilities}, nil
 }
 
 // Memory reads the desktop container's used and limit bytes from Hub.
@@ -467,9 +468,15 @@ func (e *desktopUnreachableError) Error() string {
 func (e *desktopUnreachableError) Unwrap() error { return e.cause }
 
 // desktopInvalidBodyError is a 2xx body that is not the expected JSON.
-type desktopInvalidBodyError struct{}
+type desktopInvalidBodyError struct {
+	Status      int
+	ContentType string
+}
 
-func (desktopInvalidBodyError) Error() string {
+func (e desktopInvalidBodyError) Error() string {
+	if e.Status > 0 || strings.TrimSpace(e.ContentType) != "" {
+		return fmt.Sprintf("desktop service returned invalid status (http=%d content_type=%q)", e.Status, strings.TrimSpace(e.ContentType))
+	}
 	return "desktop service returned invalid status"
 }
 
@@ -697,7 +704,7 @@ func (c *desktopHubClient) postLimitHeaders(ctx context.Context, path string, bo
 	}
 	if dest != nil && len(bytes.TrimSpace(payload)) > 0 {
 		if err := json.Unmarshal(payload, dest); err != nil {
-			return desktopInvalidBodyError{}
+			return desktopInvalidBodyError{Status: resp.StatusCode, ContentType: resp.Header.Get("Content-Type")}
 		}
 	}
 	return nil
@@ -745,7 +752,7 @@ func (c *desktopHubClient) postDirect(ctx context.Context, rawURL string, body a
 	}
 	if dest != nil && len(bytes.TrimSpace(payload)) > 0 {
 		if err := json.Unmarshal(payload, dest); err != nil {
-			return fmt.Errorf("desktop service returned invalid status")
+			return desktopInvalidBodyError{Status: resp.StatusCode, ContentType: resp.Header.Get("Content-Type")}
 		}
 	}
 	return nil

@@ -90,3 +90,24 @@ func TestServerAuthAndObserveEndpoint(t *testing.T) {
 		t.Fatalf("expected 200, got %d body=%s", w2.Code, w2.Body.String())
 	}
 }
+
+func TestServerRejectsEmptyToken(t *testing.T) {
+	srv := NewServer("", "test", "ctr-1", nil)
+	h := srv.Handler()
+
+	// Missing Authorization header must be rejected.
+	w1 := httptest.NewRecorder()
+	h.ServeHTTP(w1, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	if w1.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without header, got %d", w1.Code)
+	}
+
+	// Empty Bearer token must also be rejected.
+	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	req.Header.Set("Authorization", "Bearer ")
+	w2 := httptest.NewRecorder()
+	h.ServeHTTP(w2, req)
+	if w2.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for empty bearer token, got %d", w2.Code)
+	}
+}

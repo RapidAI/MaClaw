@@ -55,8 +55,8 @@ func DefaultPlan(goos, homeDir, userSID, desktopEnv string, isContainer bool) Pl
 		if isContainer {
 			return Plan{
 				OS:              "linux",
-				BinaryPath:      "/usr/bin/maclaw-rdpd", // Never /opt or /usr/local per Dockerfile.v2 contract
-				IPCAddress:      ":6081",
+				BinaryPath:      "/maclaw-rdpd", // Root path: avoids shadowing by legacy /usr package volumes
+				IPCAddress:      ":19100",
 				DisplayBackend:  "x11",
 				NeedsMainAppFix: false,
 			}

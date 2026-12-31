@@ -303,7 +303,7 @@ func TestRunFinishSuccessStatesTheResult(t *testing.T) {
 		t.Fatalf("outcome %v", md)
 	}
 	got := md["send_to_user"]
-	if !strings.HasPrefix(got, "做成了。") || !strings.Contains(got, "f1 0.91") || !strings.Contains(got, "分类可用。") {
+	if strings.HasPrefix(got, "做成了。") || !strings.Contains(got, "f1 0.91") || !strings.Contains(got, "分类可用。") {
 		t.Fatalf("sentence %q", got)
 	}
 	if strings.Contains(got, "BEST_VAL_METRICS") || strings.Contains(got, "{") {
@@ -689,7 +689,7 @@ func TestRunFinishSuccessNamesAndStartsAnImprovement(t *testing.T) {
 	if md["outcome_status"] != "success" || md["outcome_next"] != "improve" || md["outcome_plan"] != "给少数类加权后再训一轮" {
 		t.Fatalf("fields %v", md)
 	}
-	if !strings.HasPrefix(got, "做成了。") || !strings.Contains(got, "接下来我继续改进：给少数类加权后再训一轮") || strings.Contains(got, "{") {
+	if strings.HasPrefix(got, "做成了。") || !strings.Contains(got, "接下来我继续改进：给少数类加权后再训一轮") || strings.Contains(got, "{") {
 		t.Fatalf("sentence %q", got)
 	}
 	stored, ok := desktopStoredFinishSentence(run)

@@ -1,11 +1,13 @@
 package desktopd
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/mrdp"
+	"github.com/pion/webrtc/v4"
 )
 
 // registerMRDPLeaseRoutes mounts desktopd's authoritative MRDP/2 lease query
@@ -75,6 +77,7 @@ func registerMRDPLeaseRoutes(mux *http.ServeMux, svc *Service, authOK func(*http
 			writeErr(w, http.StatusConflict, err.Error())
 			return
 		}
+		svc.notifyMRDPLeaseSync(r.Context(), rec)
 		writeJSON(w, http.StatusOK, rec)
 	})
 
@@ -92,7 +95,14 @@ func registerMRDPLeaseRoutes(mux *http.ServeMux, svc *Service, authOK func(*http
 		if !decodeBody(w, r, &offer) {
 			return
 		}
-		ans, err := svc.MRDPWebRTC.HandleOffer(r.Context(), offer, nil)
+		onChannel := func(label string, dc *webrtc.DataChannel) {
+			if svc.MRDPWebRTCOnChannel != nil {
+				svc.MRDPWebRTCOnChannel(offer.SessionID, label, dc)
+				return
+			}
+			svc.defaultMRDPWebRTCChannel(offer.SessionID, label, dc)
+		}
+		ans, err := svc.MRDPWebRTC.HandleOffer(r.Context(), offer, onChannel)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
@@ -148,4 +158,62 @@ func (s *Service) mrdpLeaseCoordinator() *MRDPLeaseCoordinator {
 		return s.MRDPLeases
 	}
 	return defaultMRDPLeases
+}
+
+// notifyMRDPLeaseSync best-effort pushes an authoritative lease update to the
+// running container's maclaw-rdpd daemon (never wakes stopped containers).
+func (s *Service) notifyMRDPLeaseSync(ctx context.Context, rec mrdp.LeaseRecord) {
+	if s == nil {
+		return
+	}
+	if s.MRDPLeaseSyncFunc != nil {
+		s.MRDPLeaseSyncFunc(ctx, rec)
+		return
+	}
+	if s.MRDPPool == nil {
+		return
+	}
+	key := rec.TenantID + ":" + rec.UserID
+	client, ok := s.MRDPPool.Lookup(key)
+	if !ok {
+		return
+	}
+	go func() {
+		syncCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = client.SyncLease(syncCtx, rec.BotKey, rec.State, rec.HolderID)
+	}()
+}
+
+// defaultMRDPWebRTCChannel wires basic MRDP/2 DataChannel handling (control
+// ping/pong keepalive) so negotiated WebRTC sessions never discard traffic on a
+// nil callback.
+func (s *Service) defaultMRDPWebRTCChannel(_ string, label string, dc *webrtc.DataChannel) {
+	if dc == nil {
+		return
+	}
+	dc.OnMessage(func(msg webrtc.DataChannelMessage) {
+		if msg.IsString || len(msg.Data) < mrdp.HeaderSize {
+			return
+		}
+		f, err := mrdp.DecodeFrame(msg.Data)
+		if err != nil {
+			return
+		}
+		if label == "ch_control" || f.Header.Channel == mrdp.ChanControl {
+			if f.Header.MsgType == mrdp.MsgPing {
+				pong, encErr := mrdp.EncodeFrame(mrdp.Frame{
+					Header: mrdp.Header{
+						Channel:     mrdp.ChanControl,
+						MsgType:     mrdp.MsgPong,
+						Seq:         f.Header.Seq,
+						TimestampUS: f.Header.TimestampUS,
+					},
+				})
+				if encErr == nil {
+					_ = dc.Send(pong)
+				}
+			}
+		}
+	})
 }

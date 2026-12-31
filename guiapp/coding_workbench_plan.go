@@ -126,8 +126,36 @@ operational: the user wants work that may run commands but must not change proje
 implementation: the user asks to modify, create, fix, refactor, delete, or clear workspace files. Clearing or emptying the current project directory is implementation, never operational. Omit acceptance.
 needs_plan is true for an implementation request that is more than one local edit: several files, a feature plus tests, UI plus logic, a richer rewrite, or more than one distinct deliverable. One-line typo, rename, or comment-only fixes stay needs_plan=false. Inquiry and operational always use needs_plan=false.
 Questions about how a command works are inquiry, even when they mention build, test, run, or compile. Asking to run, build, test, or demonstrate the project is operational with acceptance launch. Asking to run a host tool, install or remove a package, or check the machine is operational with acceptance command. The verb alone does not choose the contract; judge what the user wants done.
+When a "Session context:" block is provided, interpret the current user message in light of the ongoing session goal and previous turn. A follow-up that supplies missing information, constraints, corrections, or instructions needed to continue an active build, operational, or implementation task is NOT inquiry: classify it as operational (with the appropriate acceptance) if it only needs commands, or implementation if it may also change workspace files or repository state. Only classify such a follow-up as inquiry when the user is clearly asking for an explanation, inspection, location, or answer without asking to proceed or act.
 When kind is operational, acceptance is required. When kind is not operational, omit acceptance. An omitted acceptance is treated as launch and does not cover a host action.
 Do not infer intent from isolated words; judge the complete request.`
+
+func formatCodingRequestClassifierInput(userText string, mem stickyCodingWorkbenchMemory) string {
+	userText = strings.TrimSpace(userText)
+	goal := strings.TrimSpace(mem.SessionPlan)
+	prevUser := strings.TrimSpace(mem.LastUserText)
+	prevSummary := strings.TrimSpace(mem.LastSummary)
+	if goal == "" && prevUser == "" && prevSummary == "" {
+		return userText
+	}
+	var b strings.Builder
+	b.WriteString("Session context:\n")
+	if mem.TurnCount > 0 {
+		fmt.Fprintf(&b, "Turn: %d\n", mem.TurnCount+1)
+	}
+	if goal != "" {
+		fmt.Fprintf(&b, "Session goal: %s\n", truncateRunesV2(goal, 240))
+	}
+	if prevUser != "" && prevUser != goal {
+		fmt.Fprintf(&b, "Previous user message: %s\n", truncateRunesV2(prevUser, 240))
+	}
+	if prevSummary != "" {
+		fmt.Fprintf(&b, "Previous turn summary: %s\n", truncateRunesV2(prevSummary, 400))
+	}
+	b.WriteString("\nCurrent user message:\n")
+	b.WriteString(userText)
+	return b.String()
+}
 
 func (h *IMMessageHandler) resolveCodingRequestDecision(userID, userText string) codingRequestDecision {
 	// An explicit workspace wipe is file mutation. Do not let the lightweight
@@ -150,7 +178,8 @@ func (h *IMMessageHandler) resolveCodingRequestDecision(userID, userText string)
 	if strings.TrimSpace(cfg.URL) == "" || strings.TrimSpace(cfg.Model) == "" {
 		return fallback
 	}
-	if decision, ok := parseCodingRequestDecision(h.callLightweightLLMOnce(cfg, codingRequestClassifierSystemPrompt, userText, 15)); ok {
+	classifierInput := formatCodingRequestClassifierInput(userText, h.getStickyCodingWorkbenchMemory(userID))
+	if decision, ok := parseCodingRequestDecision(h.callLightweightLLMOnce(cfg, codingRequestClassifierSystemPrompt, classifierInput, 15)); ok {
 		return applyCodingRequestPlanFloor(decision, userText)
 	}
 	// A missing or malformed classifier answer must never grant a looser mode.
@@ -1628,8 +1657,97 @@ func codingInquiryGitSubcommandAllowed(args []string) bool {
 		return gitTagListingOnly(rest)
 	case "remote":
 		return gitRemoteListingOnly(rest)
+	case "submodule":
+		return gitSubmoduleStatusOnly(rest)
+	case "config":
+		return gitConfigReadOnly(rest)
 	}
 	return false
+}
+
+// gitSubmoduleStatusOnly admits `git submodule status` (with read-only flags)
+// and rejects every other submodule action (init, update, add, foreach, sync, ...).
+func gitSubmoduleStatusOnly(rest []string) bool {
+	sawStatus := false
+	afterDoubleDash := false
+	for _, raw := range rest {
+		arg := strings.TrimSpace(normalizeShellCommandToken(raw))
+		if arg == "" {
+			continue
+		}
+		if afterDoubleDash {
+			continue
+		}
+		if arg == "--" {
+			if !sawStatus {
+				return false
+			}
+			afterDoubleDash = true
+			continue
+		}
+		lower := strings.ToLower(arg)
+		if !sawStatus {
+			switch lower {
+			case "-q", "--quiet":
+				continue
+			case "status":
+				sawStatus = true
+				continue
+			default:
+				return false
+			}
+		}
+		if strings.HasPrefix(lower, "-") {
+			switch lower {
+			case "--cached", "--recursive", "-q", "--quiet":
+				continue
+			default:
+				return false
+			}
+		}
+	}
+	return sawStatus
+}
+
+// gitConfigReadOnly admits read-only listing/lookup forms of `git config`
+// (`--list`/`-l`, `--get`, `--get-all`, `--get-regexp`) and fails closed on
+// writes, edits, unsets, or unrecognized flags.
+func gitConfigReadOnly(rest []string) bool {
+	sawReadAction := false
+	expectValue := false
+	for _, raw := range rest {
+		arg := strings.TrimSpace(normalizeShellCommandToken(raw))
+		if arg == "" {
+			continue
+		}
+		if expectValue {
+			expectValue = false
+			continue
+		}
+		lower := strings.ToLower(arg)
+		if lower == "--" {
+			break
+		}
+		if !strings.HasPrefix(lower, "-") {
+			continue
+		}
+		name := gitFlagName(lower)
+		switch name {
+		case "--list", "-l", "--get", "--get-all", "--get-regexp":
+			sawReadAction = true
+		case "--local", "--global", "--system", "--worktree",
+			"--show-origin", "--show-scope", "--includes", "--no-includes",
+			"--null", "-z", "--name-only", "--bool", "--int", "--bool-or-int",
+			"--path", "--expiry-date", "--fixed-value":
+		case "--file", "-f", "--blob", "--type", "--default":
+			if !strings.Contains(lower, "=") {
+				expectValue = true
+			}
+		default:
+			return false
+		}
+	}
+	return sawReadAction
 }
 
 // gitFlagName strips an inline `=value` so `--sort=x` matches `--sort`.

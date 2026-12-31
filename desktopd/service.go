@@ -24,6 +24,8 @@ import (
 
 	"github.com/RapidAI/CodeClaw/corelib/desktop"
 	"github.com/RapidAI/CodeClaw/corelib/desktopbot"
+	"github.com/RapidAI/CodeClaw/corelib/mrdp"
+	"github.com/pion/webrtc/v4"
 )
 
 const (
@@ -170,8 +172,16 @@ type Service struct {
 	// MRDPLeases owns the host-side authoritative MRDP/2 lease state backed by
 	// SQLite. When nil, a process-default in-memory coordinator is used.
 	MRDPLeases *MRDPLeaseCoordinator
+	// MRDPPool caches keep-alive clients for running containers (never wakes stopped ones).
+	MRDPPool *MRDPPool
+	// MRDPLeaseSyncFunc optionally receives authoritative lease updates to push
+	// to a running container's maclaw-rdpd daemon.
+	MRDPLeaseSyncFunc func(ctx context.Context, rec mrdp.LeaseRecord)
 	// MRDPWebRTC terminates all WebRTC sessions on a single host UDP port.
 	MRDPWebRTC *MRDPWebRTCGateway
+	// MRDPWebRTCOnChannel optionally overrides the default DataChannel handler
+	// invoked by POST /v1/mrdp/webrtc/offer.
+	MRDPWebRTCOnChannel func(sessionID, label string, dc *webrtc.DataChannel)
 	// RedroidUsernsHost forces --userns=host for new redroid containers
 	// during a phase-3 userns-remap window. dockerd's daemon.json
 	// userns-remap value is also detected automatically; this switch lets

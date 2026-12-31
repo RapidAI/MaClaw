@@ -523,7 +523,7 @@ image_context_missing() {
       # source (URLs fetched by ADD are not).
       while [ $# -gt 1 ]; do
         case "$1" in
-          http://*|https://*) ;;
+          http://*|https://*|*\**|*\?*|*\[*) ;;
           *) [ -e "$ctx/$1" ] || echo "$1" ;;
         esac
         shift

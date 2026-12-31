@@ -35,7 +35,7 @@ func MRDPCapabilitiesSummary() map[string]any {
 }
 
 // MRDPClient talks to a single running container's maclaw-rdpd over a persistent
-// HTTP keep-alive connection pool on internal port 6081 (never wakes stopped containers).
+// HTTP keep-alive connection pool on internal port 19100 (never wakes stopped containers).
 type MRDPClient struct {
 	BaseURL string
 	Token   string
@@ -55,7 +55,7 @@ func NewMRDPClient(host string, token string) *MRDPClient {
 	}
 }
 
-// Health checks whether the running container serves maclaw-rdpd on port 6081.
+// Health checks whether the running container serves maclaw-rdpd on port 19100.
 // Callers must verify container.Running before calling (sleep invariant).
 func (c *MRDPClient) Health(ctx context.Context) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.BaseURL+"/healthz", nil)

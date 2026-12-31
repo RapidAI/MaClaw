@@ -147,3 +147,22 @@ func TestSafetyHelpers(t *testing.T) {
 		t.Fatalf("unexpected ClampResize: %d %d %v", w, h, ok)
 	}
 }
+
+func TestTokenDigestRejectsEmpty(t *testing.T) {
+	if got := TokenDigest(""); got != "" {
+		t.Fatalf("expected empty digest for empty token, got %q", got)
+	}
+	if got := TokenDigest("   "); got != "" {
+		t.Fatalf("expected empty digest for whitespace token, got %q", got)
+	}
+	if EqualTokenDigest("", "") {
+		t.Fatal("empty token must not match empty digest")
+	}
+	if EqualTokenDigest("", TokenDigest("real-token")) {
+		t.Fatal("empty token must not match real digest")
+	}
+	validDigest := TokenDigest("real-token")
+	if !EqualTokenDigest("real-token", validDigest) {
+		t.Fatal("expected valid token to match its own digest")
+	}
+}

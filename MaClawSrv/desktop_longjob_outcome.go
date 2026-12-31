@@ -398,18 +398,25 @@ func desktopLongJobOutcomeSendDefault(ctx context.Context, j *desktopLongJob, pr
 		return "", fmt.Errorf("no service principal for this job")
 	}
 	principal := agentservice.Principal{TenantID: j.PrincipalTenant, UserID: j.PrincipalUser}
+	srcTask := desktopControlSourceTask(ctx, svc, principal, j)
 	metadata := map[string]string{
 		"long_job_id":       j.ID,
 		"long_job_outcome":  desktopLongJobGoalKey(j),
 		"client_message_id": "longjob-outcome:" + j.ID,
 		"control_input":     "true",
-		"bot_task":          desktopControlTaskLabel("outcome", desktopControlSourceTask(ctx, svc, principal, j)),
+		"bot_task":          desktopControlTaskLabel("outcome", srcTask),
+	}
+	if srcTask != "" {
+		metadata["commitment_title"] = srcTask
 	}
 	if sourceRun := strings.TrimSpace(j.SourceRun); sourceRun != "" {
 		metadata["source_run_id"] = sourceRun
 		if c, err := svc.GetCommitmentForRun(ctx, sourceRun); err == nil && strings.TrimSpace(c.ID) != "" {
 			metadata["commitment_id"] = c.ID
 			metadata["bot_id"] = c.BotID
+			if strings.TrimSpace(metadata["commitment_title"]) == "" && strings.TrimSpace(c.Title) != "" {
+				metadata["commitment_title"] = strings.TrimSpace(c.Title)
+			}
 			prompt = desktopLongJobPromptWithCommitmentSpec(prompt, c)
 		}
 	}

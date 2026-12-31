@@ -895,3 +895,112 @@ func TestQualifyGenericCommitmentPromptNamesLegacyTask(t *testing.T) {
 		t.Fatalf("explicit question must remain untouched, got %q", same)
 	}
 }
+
+func TestScheduleCommitmentPartialReturnsToTimerAndHealsStaleWait(t *testing.T) {
+	store, svc, p, _, sess := newMachineWaitFixture(t)
+	ctx := context.Background()
+	schedID := ScheduleCommitmentID("sched-daily-paper")
+	c, _, err := store.CreateCommitmentIdempotent(ctx, CreateCommitmentInput{
+		ID:        schedID,
+		MessageID: ScheduleCommitmentMessageID("sched-daily-paper"),
+		TenantID:  p.TenantID,
+		UserID:    p.UserID,
+		BotID:     "bot_paper",
+		SessionID: sess.ID,
+		Title:     "daily-paper-publish",
+		Request:   "每天 8 点发布热门论文",
+	})
+	if err != nil {
+		t.Fatalf("CreateCommitmentIdempotent: %v", err)
+	}
+	epoch, err := store.BeginExecution(ctx, c.ID, "run_sched_partial", "maclawsrv", "w1", time.Minute)
+	if err != nil {
+		t.Fatalf("BeginExecution: %v", err)
+	}
+	lease, err := store.ActiveLeaseForRun(ctx, "run_sched_partial")
+	if err != nil {
+		t.Fatalf("ActiveLeaseForRun: %v", err)
+	}
+	if err := store.FinishExecutionLeaseWithVerificationInput(ctx, lease.LeaseID, epoch, string(RunStatusSucceeded), TaskOutcomePartial, "", CommitmentVerificationInput{}); err != nil {
+		t.Fatalf("FinishExecutionLeaseWithVerificationInput: %v", err)
+	}
+	got, err := store.GetCommitment(ctx, c.ID)
+	if err != nil {
+		t.Fatalf("GetCommitment: %v", err)
+	}
+	if got.Status != CommitmentStatusWaiting || got.WaitReason != CommitmentWaitTimer {
+		t.Fatalf("schedule partial round got status=%s wait=%s, want waiting/timer", got.Status, got.WaitReason)
+	}
+
+	// Explicit awaiting_user on a schedule commitment still pauses in user_input.
+	epoch2, err := store.BeginExecution(ctx, c.ID, "run_sched_ask", "maclawsrv", "w1", time.Minute)
+	if err != nil {
+		t.Fatalf("BeginExecution 2: %v", err)
+	}
+	lease2, err := store.ActiveLeaseForRun(ctx, "run_sched_ask")
+	if err != nil {
+		t.Fatalf("ActiveLeaseForRun 2: %v", err)
+	}
+	if err := store.FinishExecutionLeaseWithVerificationInput(ctx, lease2.LeaseID, epoch2, string(RunStatusPaused), TaskOutcomeAwaitingUser, "", CommitmentVerificationInput{}); err != nil {
+		t.Fatalf("FinishExecutionLeaseWithVerificationInput 2: %v", err)
+	}
+	got2, _ := store.GetCommitment(ctx, c.ID)
+	if got2.Status != CommitmentStatusWaiting || got2.WaitReason != CommitmentWaitUserInput {
+		t.Fatalf("schedule awaiting_user got status=%s wait=%s, want waiting/user_input", got2.Status, got2.WaitReason)
+	}
+
+	// Legacy stuck schedule commitment with generic verification question heals back to timer.
+	if err := store.SetCommitmentOpenQuestion(ctx, c.ID, got2.ExecutionEpoch, legacyOutcomePromptUnverified); err != nil {
+		t.Fatalf("SetCommitmentOpenQuestion: %v", err)
+	}
+	if !svc.HealStaleScheduleCommitmentWait(ctx, c.ID) {
+		t.Fatal("expected HealStaleScheduleCommitmentWait to heal legacy generic user_input wait")
+	}
+	healed, _ := store.GetCommitment(ctx, c.ID)
+	if healed.Status != CommitmentStatusWaiting || healed.WaitReason != CommitmentWaitTimer || healed.OpenQuestion != "" {
+		t.Fatalf("healed commitment unexpected: status=%s wait=%s q=%q", healed.Status, healed.WaitReason, healed.OpenQuestion)
+	}
+}
+
+func TestResolveCommitmentTitleInheritsBusinessTitleOverControlLabel(t *testing.T) {
+	store, _, p, _, sess := newMachineWaitFixture(t)
+	ctx := context.Background()
+	parent, _, err := store.CreateCommitmentIdempotent(ctx, CreateCommitmentInput{
+		MessageID: "msg_parent_biz",
+		TenantID:  p.TenantID,
+		UserID:    p.UserID,
+		BotID:     "bot_1",
+		SessionID: sess.ID,
+		Title:     "给钻石迷情打 v1.0.1 安装包",
+		Request:   "给钻石迷情打 v1.0.1 安装包",
+	})
+	if err != nil {
+		t.Fatalf("CreateCommitmentIdempotent: %v", err)
+	}
+
+	// 1. Explicit commitment_title takes highest priority.
+	got1 := resolveCommitmentTitleForRun(ctx, store, p, sess.ID, map[string]string{
+		"control_input":    "true",
+		"commitment_title": "发布 angrybird v1.0.4",
+	}, Run{Metadata: map[string]string{botTaskMetaKey: "自动继续上一步"}})
+	if got1 != "发布 angrybird v1.0.4" {
+		t.Fatalf("got1=%q, want explicit commitment_title", got1)
+	}
+
+	// 2. Without commitment_title, control_input inherits parent commitment Title.
+	got2 := resolveCommitmentTitleForRun(ctx, store, p, sess.ID, map[string]string{
+		"control_input": "true",
+		"commitment_id": parent.ID,
+	}, Run{Metadata: map[string]string{botTaskMetaKey: "自动继续上一步"}})
+	if got2 != parent.Title {
+		t.Fatalf("got2=%q, want parent title %q", got2, parent.Title)
+	}
+
+	// 3. Without commitment_id, control_input falls back to session's most recent non-control commitment Title.
+	got3 := resolveCommitmentTitleForRun(ctx, store, p, sess.ID, map[string]string{
+		"control_input": "true",
+	}, Run{Metadata: map[string]string{botTaskMetaKey: "自动继续上一步"}})
+	if got3 != parent.Title {
+		t.Fatalf("got3=%q, want session title %q", got3, parent.Title)
+	}
+}

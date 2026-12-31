@@ -173,6 +173,23 @@ func (h *supplementHook) DeferAskUser(*agent.AskUserRequest) bool {
 	return h.pending()
 }
 
+// appliedSupplements returns a snapshot of every supplement already folded into
+// this run's conversation, so outcome verification evaluates the latest user
+// instructions alongside the original request.
+func (h *supplementHook) appliedSupplements() []string {
+	if h == nil {
+		return nil
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.merged) == 0 {
+		return nil
+	}
+	out := make([]string, len(h.merged))
+	copy(out, h.merged)
+	return out
+}
+
 // OnToolExecuted is a no-op. It is implemented rather than embedded because a
 // hook type must satisfy the whole interface; behaviour stays the documented
 // default from agent.DefaultLoopHooks.

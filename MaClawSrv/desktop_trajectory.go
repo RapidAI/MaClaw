@@ -323,7 +323,7 @@ func desktopRecordStep(ctx context.Context, scope agentruntime.Scope, args map[s
 	if step.Image != "" {
 		step.Image = fmt.Sprintf("step-%03d.%s", step.Seq, step.Image)
 	}
-	if !desktopTrajectoryEnabled() || st.dir == "" {
+	if !desktopTrajectoryEnabled() || st.dir == "" || !desktopRunSessionCapabilities(st.scope).SupportsTrajectory {
 		st.mu.Unlock()
 		return
 	}

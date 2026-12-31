@@ -1059,6 +1059,41 @@ type desktopEndpoint struct {
 	// HostKind is "gui" when this endpoint is the computer's own screen.
 	// The bot record's desktop_type is not copied here.
 	HostKind string
+	// Capabilities is the session's advertised capability set (optional for
+	// older nodes; EffectiveCapabilities falls back to desktop_type/host_kind).
+	Capabilities *desktop.SessionCapabilities
+}
+
+func (ep desktopEndpoint) EffectiveCapabilities() desktop.SessionCapabilities {
+	if ep.Capabilities != nil {
+		return *ep.Capabilities
+	}
+	return desktop.SessionCapabilitiesForDesktop(ep.Device, ep.HostKind, ep.Display)
+}
+
+// desktopRunSessionCapabilities returns the bound session capabilities for the
+// run, defaulting to Linux container capabilities when no endpoint is bound yet.
+func desktopRunSessionCapabilities(scope agentruntime.Scope) desktop.SessionCapabilities {
+	runID := strings.TrimSpace(scope.RunID)
+	if runID == "" {
+		return desktop.DefaultLinuxSessionCapabilities()
+	}
+	v, ok := desktopRoundWakes.Load(runID)
+	if !ok {
+		return desktop.DefaultLinuxSessionCapabilities()
+	}
+	wake, ok := v.(*desktopRoundWake)
+	if !ok || wake == nil {
+		return desktop.DefaultLinuxSessionCapabilities()
+	}
+	wake.mu.Lock()
+	have := wake.have
+	ep := wake.endpoint
+	wake.mu.Unlock()
+	if !have {
+		return desktop.DefaultLinuxSessionCapabilities()
+	}
+	return ep.EffectiveCapabilities()
 }
 
 type desktopBinding struct {

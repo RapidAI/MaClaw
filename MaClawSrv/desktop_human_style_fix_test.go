@@ -28,13 +28,17 @@ func TestDesktopRunFinishSentenceOmitsContradictorySuccessPrefix(t *testing.T) {
 		}
 	}
 
-	// Genuine completion still gets the receipt prefix.
+	// Genuine completion also returns the model's own prose without a host "做成了。" prefix.
 	ok := desktopRunFinishSentence(desktopRunFinish{
 		Status:  "success",
 		Results: []string{"已发布《测试文章》 https://example.com/1"},
 	})
-	if !strings.HasPrefix(ok, "做成了。") {
-		t.Fatalf("expected 做成了。 prefix for genuine completion, got %q", ok)
+	if strings.HasPrefix(ok, "做成了。") || ok != "已发布《测试文章》 https://example.com/1" {
+		t.Fatalf("expected clean body without host 做成了。 prefix, got %q", ok)
+	}
+	// Empty results must not produce an isolated bare "做成了。" bubble.
+	if empty := desktopRunFinishSentence(desktopRunFinish{Status: "success"}); empty != "" {
+		t.Fatalf("expected empty string for empty success results, got %q", empty)
 	}
 }
 

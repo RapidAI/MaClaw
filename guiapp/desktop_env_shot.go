@@ -11,11 +11,13 @@ import (
 	"image/draw"
 	"image/jpeg"
 	"image/png"
+	"log"
 	"os"
 	"os/exec"
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/desktop"
@@ -53,10 +55,48 @@ func (s desktopEnvShot) toDesktopShot() desktop.Shot {
 	}
 }
 
+// desktopEnvCaptureShotTimeout bounds one host screen capture so a stalled
+// OS capture call fails fast (HTTP 502) instead of hanging the caller until
+// its 90s hard step timeout.
+var desktopEnvCaptureShotTimeout = 10 * time.Second
+
+// desktopEnvShotInFlight caps concurrent OS screen captures at 1 so a hung
+// display driver cannot accumulate leaked capture goroutines under retries.
+var desktopEnvShotInFlight atomic.Int32
+
 // desktopEnvCaptureShot takes the picture of this computer. The tests
 // swap it so they do not need a real screen.
 var desktopEnvCaptureShot = func(s *desktopEnvService) (desktopEnvShot, error) {
-	return s.captureHostShot()
+	return s.captureHostShotWithTimeout(desktopEnvCaptureShotTimeout)
+}
+
+func (s *desktopEnvService) captureHostShotWithTimeout(timeout time.Duration) (desktopEnvShot, error) {
+	if timeout <= 0 {
+		return s.captureHostShot()
+	}
+	if !desktopEnvShotInFlight.CompareAndSwap(0, 1) {
+		log.Printf("[desktop-env] captureHostShot rejected: previous capture still in flight")
+		return desktopEnvShot{}, errors.New("host screen capture is busy (previous capture still in flight)")
+	}
+	type shotRes struct {
+		shot desktopEnvShot
+		err  error
+	}
+	ch := make(chan shotRes, 1)
+	go func() {
+		defer desktopEnvShotInFlight.Store(0)
+		shot, err := s.captureHostShot()
+		ch <- shotRes{shot: shot, err: err}
+	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case res := <-ch:
+		return res.shot, res.err
+	case <-timer.C:
+		log.Printf("[desktop-env] captureHostShot timed out after %s", timeout)
+		return desktopEnvShot{}, fmt.Errorf("host screen capture timed out after %s", timeout)
+	}
 }
 
 // captureHostShot photographs this computer's screen and works out how

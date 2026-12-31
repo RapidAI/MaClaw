@@ -102,6 +102,7 @@ jobs:
           docker run --rm --entrypoint sh "$LOCAL_TAG" -c '
             set -e
             test -f /desktop_supervisor.py && test -f /usr/share/novnc/vnc.html
+            test -x /maclaw-rdpd
             test -x /usr/bin/maclaw-rdpd
             test -f /usr/lib/x86_64-linux-gnu/fcitx5/libmaclaw_ime.so
             test -f /usr/share/fcitx5/addon/maclaw-ime.conf

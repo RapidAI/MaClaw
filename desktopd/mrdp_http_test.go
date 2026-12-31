@@ -2,6 +2,7 @@ package desktopd
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -18,7 +19,13 @@ func TestMRDPLeaseHTTPRoutes(t *testing.T) {
 	}
 	defer store.Close()
 
-	svc := &Service{MRDPLeases: NewMRDPLeaseCoordinator(store)}
+	var synced []mrdp.LeaseRecord
+	svc := &Service{
+		MRDPLeases: NewMRDPLeaseCoordinator(store),
+		MRDPLeaseSyncFunc: func(_ context.Context, rec mrdp.LeaseRecord) {
+			synced = append(synced, rec)
+		},
+	}
 	mux := http.NewServeMux()
 	authOK := func(r *http.Request) bool { return r.Header.Get("Authorization") == "Bearer tok" }
 	registerMRDPLeaseRoutes(mux, svc, authOK)
@@ -82,5 +89,8 @@ func TestMRDPLeaseHTTPRoutes(t *testing.T) {
 	var got mrdp.LeaseRecord
 	if err := json.Unmarshal(w4.Body.Bytes(), &got); err != nil || got.State != mrdp.LeaseBotActive {
 		t.Fatalf("unexpected handback state: %+v err=%v", got, err)
+	}
+	if len(synced) != 2 || synced[0].State != mrdp.LeaseHumanTakeover || synced[1].State != mrdp.LeaseBotActive {
+		t.Fatalf("expected lease sync callbacks for takeover and handback, got %+v", synced)
 	}
 }

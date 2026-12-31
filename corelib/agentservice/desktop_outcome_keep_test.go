@@ -170,3 +170,23 @@ func TestDesktopOutcomeJudgeSeesWebAndBotPDFEvidence(t *testing.T) {
 		t.Fatalf("judge did not receive support evidence: %s", body)
 	}
 }
+
+func TestDesktopOutcomeAskIncludesAppliedSupplements(t *testing.T) {
+	hook := &supplementHook{
+		runID: "run_sup_judge",
+		take: func() []*RunSupplement {
+			return []*RunSupplement{{ID: "sup_1", Content: "在记事本中输入 码卡龙简历"}}
+		},
+	}
+	if out := hook.TransformConversation([]interface{}{map[string]string{"role": "user", "content": "打开记事本"}}); len(out) == 0 {
+		t.Fatal("expected supplement to be folded into conversation")
+	}
+	cb := &coreAgentCallbacks{
+		messageMetadata:      map[string]string{"bot_phase": "execute"},
+		appliedSupplementsFn: hook.appliedSupplements,
+	}
+	got := desktopOutcomeAsk(cb, "打开记事本")
+	if !strings.Contains(got, "打开记事本") || !strings.Contains(got, "在记事本中输入 码卡龙简历") {
+		t.Fatalf("desktopOutcomeAsk dropped applied supplement: %q", got)
+	}
+}

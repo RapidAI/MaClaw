@@ -27,6 +27,67 @@ var commitmentWaitingCloseAfter = 72 * time.Hour
 // durable commitment row and an execution lease when the backing store is the
 // authoritative SQLite store. Intake routing still owns whether a message
 // should start a run; this preserves the admitted fact for recovery/routing.
+// resolveCommitmentTitleForRun picks the durable business title for a new or
+// shadow commitment. Machine-injected control turns (control_input=true) carry
+// a short UI label in bot_task (e.g. "自动继续上一步") and must inherit the
+// real business title from commitment_title, the parent commitment, or the
+// session's most recent non-control commitment instead of overwriting Title.
+func resolveCommitmentTitleForRun(ctx context.Context, db *SQLiteStore, p Principal, sessionID string, meta map[string]string, run Run) string {
+	if t := strings.TrimSpace(meta["commitment_title"]); t != "" {
+		return t
+	}
+	if t := strings.TrimSpace(run.Metadata["commitment_title"]); t != "" {
+		return t
+	}
+	isControl := false
+	switch strings.ToLower(strings.TrimSpace(meta["control_input"])) {
+	case "1", "true", "yes":
+		isControl = true
+	}
+	if !isControl {
+		switch strings.ToLower(strings.TrimSpace(run.Metadata["control_input"])) {
+		case "1", "true", "yes":
+			isControl = true
+		}
+	}
+	if isControl && db != nil {
+		parentID := strings.TrimSpace(meta["commitment_id"])
+		if parentID == "" {
+			parentID = strings.TrimSpace(run.Metadata["commitment_id"])
+		}
+		if parentID != "" {
+			if parent, err := db.GetCommitment(ctx, parentID); err == nil {
+				if pt := strings.TrimSpace(parent.Title); pt != "" && !isGenericControlTaskTitle(pt) {
+					return pt
+				}
+			}
+		}
+		if strings.TrimSpace(sessionID) != "" {
+			if items, err := db.ListCommitmentsForUser(ctx, p.TenantID, p.UserID, 25); err == nil {
+				for _, item := range items {
+					if strings.TrimSpace(item.SessionID) != strings.TrimSpace(sessionID) {
+						continue
+					}
+					if pt := strings.TrimSpace(item.Title); pt != "" && !isGenericControlTaskTitle(pt) {
+						return pt
+					}
+				}
+			}
+		}
+	}
+	return strings.TrimSpace(run.Metadata[botTaskMetaKey])
+}
+
+func isGenericControlTaskTitle(title string) bool {
+	switch strings.TrimSpace(title) {
+	case "自动继续上一步", "后台任务完成汇报", "后台长任务巡查",
+		"Resuming the previous step", "Background task report", "Background job check":
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *Service) shadowCreateCommitmentForRun(ctx context.Context, p Principal, instanceID, sessionID, content string, meta map[string]string, userMsg Message, run Run) {
 	db, ok := s.store.(*SQLiteStore)
 	if !ok || db == nil || strings.TrimSpace(userMsg.ID) == "" || strings.TrimSpace(run.ID) == "" {
@@ -39,7 +100,7 @@ func (s *Service) shadowCreateCommitmentForRun(ctx context.Context, p Principal,
 	if botID == "" {
 		botID = strings.TrimSpace(instanceID)
 	}
-	title := strings.TrimSpace(run.Metadata[botTaskMetaKey])
+	title := resolveCommitmentTitleForRun(ctx, db, p, sessionID, meta, run)
 	messageID := strings.TrimSpace(userMsg.ID)
 	commitmentID := ""
 	if scheduleTaskID := strings.TrimSpace(meta["schedule_task"]); scheduleTaskID != "" {
@@ -3942,6 +4003,45 @@ func (s *Service) GetCommitmentForRun(ctx context.Context, runID string) (Commit
 		return Commitment{}, fmt.Errorf("commitment store is unavailable")
 	}
 	return db.CommitmentForRun(ctx, strings.TrimSpace(runID))
+}
+
+// HealStaleScheduleCommitmentWait heals a recurring schedule commitment that
+// was parked in waiting/user_input by legacy code with no explicit user
+// question (empty open_question or one of the 4 exact host-generated generic
+// verification prompts) back to waiting/timer so it stops nagging.
+func (s *Service) HealStaleScheduleCommitmentWait(ctx context.Context, commitmentID string) bool {
+	if s == nil || ScheduleTaskIDFromCommitmentID(commitmentID) == "" {
+		return false
+	}
+	db, ok := s.store.(*SQLiteStore)
+	if !ok || db == nil {
+		return false
+	}
+	c, err := db.GetCommitment(ctx, commitmentID)
+	if err != nil || c.Status != CommitmentStatusWaiting || c.WaitReason != CommitmentWaitUserInput {
+		return false
+	}
+	q := strings.TrimSpace(c.OpenQuestion)
+	if q != "" && !isExactHostGenericOpenQuestion(q) {
+		return false
+	}
+	if err := db.SetCommitmentWait(ctx, c.ID, c.ExecutionEpoch, CommitmentWaitTimer, commitmentNextActionForProjection(CommitmentStatusWaiting, CommitmentWaitTimer), ""); err != nil {
+		return false
+	}
+	log.Printf("[commitment] healed stale schedule user_input wait -> timer commitment=%s", c.ID)
+	return true
+}
+
+func isExactHostGenericOpenQuestion(q string) bool {
+	switch strings.TrimSpace(q) {
+	case "这项任务只完成了一部分，需要我继续处理剩余部分，还是先到这里就行？",
+		"这项任务的结果还没完全核实，需要我再检查一遍，还是这样就可以了？",
+		"这一步遇到阻碍停下来了，需要我换种方式重试，还是先停止？",
+		"这项任务已暂停等待你的确认，要继续执行还是停止？":
+		return true
+	default:
+		return false
+	}
 }
 
 // CloseScheduleCommitment closes a host-owned recurring timer projection when

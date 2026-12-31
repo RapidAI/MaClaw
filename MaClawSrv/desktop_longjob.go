@@ -1459,7 +1459,12 @@ func desktopLongJobResumeAs(ctx context.Context, j *desktopLongJob, dec desktopL
 		// the only place those words exist; carry it into the continuation.
 		prompt = desktopLongJobPromptWithCommitmentSpec(prompt, c)
 	}
-	in := agentservice.SendMessageInput{Content: prompt, SessionID: j.SessionID, Metadata: map[string]string{"long_job_id": j.ID, "long_job_watch": string(dec), "source_run_id": j.SourceRun, "control_input": "true", "bot_task": desktopControlTaskLabel("watch", desktopControlSourceTask(ctx, svc, principal, j))}}
+	srcTask := desktopControlSourceTask(ctx, svc, principal, j)
+	watchMeta := map[string]string{"long_job_id": j.ID, "long_job_watch": string(dec), "source_run_id": j.SourceRun, "control_input": "true", "bot_task": desktopControlTaskLabel("watch", srcTask)}
+	if srcTask != "" {
+		watchMeta["commitment_title"] = srcTask
+	}
+	in := agentservice.SendMessageInput{Content: prompt, SessionID: j.SessionID, Metadata: watchMeta}
 	// The turn gets its own file slot, so action=deliver works here too; the
 	// follower says the files with the turn's reply (desktop_longjob_files.go).
 	files := &desktopWatchFiles{}

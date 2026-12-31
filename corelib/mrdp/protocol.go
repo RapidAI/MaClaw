@@ -21,8 +21,9 @@ const (
 	HeaderSize = 16
 
 	// DefaultContainerPort is the internal bridge port maclaw-rdpd listens on
-	// inside cloud desktop containers (no host bind-mount required).
-	DefaultContainerPort = 6081
+	// inside cloud desktop containers (kept separate from VNC websockify 6081+
+	// and CDP/file proxy 19020+ ports).
+	DefaultContainerPort = 19100
 
 	// QueryParam enables MRDP/2 negotiation over existing /h264 WebSocket routes
 	// without Sec-WebSocket-Protocol (avoids RFC 6455 browser handshake errors

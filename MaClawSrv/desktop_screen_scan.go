@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -61,14 +62,70 @@ type desktopScreenScanEntry struct {
 }
 
 var (
-	desktopScreenScans         sync.Map // desktop user key -> desktopScreenScanEntry
-	desktopScreenScanInFlight  sync.Map // desktop user key -> chan struct{}
+	desktopScreenScans            sync.Map // desktop user key -> desktopScreenScanEntry
+	desktopScreenScanInFlight     sync.Map // desktop user key -> chan struct{}
+	desktopForegroundShotInFlight sync.Map // desktop user key -> *int32
 )
+
+type desktopBackgroundShotKey struct{}
+
+func withDesktopBackgroundShot(ctx context.Context) context.Context {
+	return context.WithValue(ctx, desktopBackgroundShotKey{}, true)
+}
+
+func isDesktopBackgroundShot(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(desktopBackgroundShotKey{}).(bool)
+	return v
+}
+
+func desktopForegroundShotKey(tenantID, userID string) string {
+	t := strings.TrimSpace(tenantID)
+	u := strings.TrimSpace(userID)
+	if u == "" {
+		return ""
+	}
+	return t + "/" + u
+}
+
+// desktopForegroundShotBegin marks a foreground screenshot in flight for this
+// desktop so background screen-scan yields instead of contending on the same
+// host capture/tunnel connection.
+func desktopForegroundShotBegin(tenantID, userID string) func() {
+	key := desktopForegroundShotKey(tenantID, userID)
+	if key == "" {
+		return func() {}
+	}
+	var zero int32
+	v, _ := desktopForegroundShotInFlight.LoadOrStore(key, &zero)
+	cnt := v.(*int32)
+	atomic.AddInt32(cnt, 1)
+	return func() {
+		atomic.AddInt32(cnt, -1)
+	}
+}
+
+func desktopForegroundShotActive(tenantID, userID string) bool {
+	key := desktopForegroundShotKey(tenantID, userID)
+	if key == "" {
+		return false
+	}
+	v, ok := desktopForegroundShotInFlight.Load(key)
+	if !ok {
+		return false
+	}
+	return atomic.LoadInt32(v.(*int32)) > 0
+}
 
 // desktopStartScreenScan launches at most one background screenshot+OCR+verdict
 // capture per desktop user. Returns the completion channel and whether this
 // call started a new goroutine (false when one was already running).
 func desktopStartScreenScan(scope agentruntime.Scope, key string) (chan struct{}, bool) {
+	if desktopForegroundShotActive(scope.TenantID, scope.UserID) {
+		return nil, false
+	}
 	done := make(chan struct{})
 	if existing, loaded := desktopScreenScanInFlight.LoadOrStore(key, done); loaded {
 		if ch, ok := existing.(chan struct{}); ok {
@@ -224,13 +281,17 @@ func desktopCaptureScreenOCRText(ctx context.Context, scope agentruntime.Scope) 
 		log.Printf("[screen-scan] skip: no display resolved run=%s", scope.RunID)
 		return "", nil
 	}
+	if desktopForegroundShotActive(scope.TenantID, scope.UserID) {
+		return "", nil
+	}
+	bgCtx := withDesktopBackgroundShot(ctx)
 	var shot desktop.Shot
 	var err error
 	switch {
 	case desktopRemoteShot != nil:
-		shot, err = desktopRemoteShot(ctx, scope.TenantID, scope.UserID, display, desktop.ShotOptions{})
+		shot, err = desktopRemoteShot(bgCtx, scope.TenantID, scope.UserID, display, desktop.ShotOptions{})
 	case desktopHubClientFromEnv() != nil:
-		shot, _, err = desktopHubClientFromEnv().screenshotWith(ctx, scope.TenantID, scope.UserID, display, "", desktop.ShotOptions{})
+		shot, _, err = desktopHubClientFromEnv().screenshotWith(bgCtx, scope.TenantID, scope.UserID, display, "", desktop.ShotOptions{})
 	default:
 		return "", nil
 	}

@@ -24,8 +24,38 @@ class TestMRDPWatchdog(unittest.TestCase):
         self.assertFalse(cb.degraded)
 
     def test_build_argv(self):
-        argv = wd.build_argv("/usr/bin/maclaw-rdpd", 6081, "ctr-1")
-        self.assertEqual(argv, ["/usr/bin/maclaw-rdpd", "-listen", "0.0.0.0:6081", "-executor-id", "ctr-1"])
+        argv = wd.build_argv("/maclaw-rdpd", 19100, "ctr-1")
+        self.assertEqual(argv, ["/maclaw-rdpd", "-listen", "0.0.0.0:19100", "-executor-id", "ctr-1"])
+
+    def test_run_supervised_trips_breaker(self):
+        calls = []
+        sleeps = []
+
+        class _Proc:
+            def wait(self):
+                return 1
+
+        def _popen(argv, env=None):
+            calls.append(argv)
+            return _Proc()
+
+        cb = wd.CircuitBreaker(max_crashes=5, window_seconds=30.0, marker_path="")
+        degraded = wd.run_supervised(
+            path="/maclaw-rdpd",
+            port=19100,
+            executor_id="ctr-1",
+            breaker=cb,
+            sleep_fn=sleeps.append,
+            popen_fn=_popen,
+            available_fn=lambda _: True,
+        )
+        self.assertTrue(degraded)
+        self.assertTrue(cb.degraded)
+        self.assertEqual(len(calls), 5)
+        self.assertEqual(len(sleeps), 4)
+
+    def test_xorg_config_path_missing(self):
+        self.assertEqual(wd.xorg_config_path("/nonexistent/xorg-dummy.conf"), "")
 
 
 if __name__ == "__main__":

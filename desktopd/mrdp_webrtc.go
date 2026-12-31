@@ -18,8 +18,9 @@ type MRDPWebRTCGateway struct {
 	api     *webrtc.API
 	port    int
 
-	mu    sync.Mutex
-	peers map[string]*webrtc.PeerConnection
+	mu       sync.Mutex
+	peers    map[string]*webrtc.PeerConnection
+	channels map[*webrtc.PeerConnection]map[string]*webrtc.DataChannel
 }
 
 // NewMRDPWebRTCGateway binds a single UDP socket (port=0 picks an ephemeral port
@@ -40,7 +41,8 @@ func NewMRDPWebRTCGateway(listenIP string, port int) (*MRDPWebRTCGateway, error)
 		udpConn: conn,
 		api:     api,
 		port:    conn.LocalAddr().(*net.UDPAddr).Port,
-		peers:   map[string]*webrtc.PeerConnection{},
+		peers:    map[string]*webrtc.PeerConnection{},
+		channels: map[*webrtc.PeerConnection]map[string]*webrtc.DataChannel{},
 	}, nil
 }
 
@@ -61,6 +63,14 @@ func (g *MRDPWebRTCGateway) HandleOffer(ctx context.Context, offer mrdp.SignalMe
 		return mrdp.SignalMessage{}, err
 	}
 	pc.OnDataChannel(func(dc *webrtc.DataChannel) {
+		g.mu.Lock()
+		chMap := g.channels[pc]
+		if chMap == nil {
+			chMap = map[string]*webrtc.DataChannel{}
+			g.channels[pc] = chMap
+		}
+		chMap[dc.Label()] = dc
+		g.mu.Unlock()
 		if onChannel != nil {
 			onChannel(dc.Label(), dc)
 		}
@@ -91,6 +101,9 @@ func (g *MRDPWebRTCGateway) HandleOffer(ctx context.Context, offer mrdp.SignalMe
 
 	g.mu.Lock()
 	old := g.peers[offer.SessionID]
+	if old != nil {
+		delete(g.channels, old)
+	}
 	g.peers[offer.SessionID] = pc
 	g.mu.Unlock()
 	if old != nil {
@@ -105,11 +118,31 @@ func (g *MRDPWebRTCGateway) HandleOffer(ctx context.Context, offer mrdp.SignalMe
 	}, nil
 }
 
+// SendChannel sends raw bytes over an open DataChannel belonging to sessionID.
+func (g *MRDPWebRTCGateway) SendChannel(sessionID, label string, data []byte) error {
+	g.mu.Lock()
+	pc := g.peers[sessionID]
+	var dc *webrtc.DataChannel
+	if pc != nil {
+		if chMap := g.channels[pc]; chMap != nil {
+			dc = chMap[label]
+		}
+	}
+	g.mu.Unlock()
+	if dc == nil {
+		return fmt.Errorf("mrdp webrtc: channel %q not open for session %q", label, sessionID)
+	}
+	return dc.Send(data)
+}
+
 // CloseSession terminates one active WebRTC PeerConnection (e.g. on HubBus revoke).
 func (g *MRDPWebRTCGateway) CloseSession(sessionID string) {
 	g.mu.Lock()
 	pc := g.peers[sessionID]
 	delete(g.peers, sessionID)
+	if pc != nil {
+		delete(g.channels, pc)
+	}
 	g.mu.Unlock()
 	if pc != nil {
 		_ = pc.Close()
@@ -121,6 +154,7 @@ func (g *MRDPWebRTCGateway) Close() error {
 	g.mu.Lock()
 	peers := g.peers
 	g.peers = map[string]*webrtc.PeerConnection{}
+	g.channels = map[*webrtc.PeerConnection]map[string]*webrtc.DataChannel{}
 	g.mu.Unlock()
 	for _, pc := range peers {
 		_ = pc.Close()

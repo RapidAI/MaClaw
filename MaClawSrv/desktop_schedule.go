@@ -103,6 +103,11 @@ func syncDesktopScheduleCommitments(svc *agentservice.Service, mgr *scheduler.Ma
 				log.Printf("[desktop-schedule] pause timer task=%s failed: %v", task.ID, err)
 			}
 		}
+		if c.Status == agentservice.CommitmentStatusWaiting && c.WaitReason == agentservice.CommitmentWaitUserInput && task.Status == "active" && !mgr.Running(task.ID) {
+			healCtx, healCancel := context.WithTimeout(context.Background(), 2*time.Second)
+			svc.HealStaleScheduleCommitmentWait(healCtx, c.ID)
+			healCancel()
+		}
 	}
 }
 

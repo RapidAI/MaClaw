@@ -533,6 +533,7 @@ type coreAgentCallbacks struct {
 	helpHeldSource             string
 	helpHeldDocs               string
 	auditReader                reviewedHostAuditReader
+	appliedSupplementsFn       func() []string
 	configManager              reviewedHostConfigManager
 	mcpProvider                MCPToolProvider
 	dynamicOperationLedger     DynamicOperationLedger
@@ -1053,6 +1054,9 @@ func (e *CoreAgentExecutor) executeDirectWithRuntimeBinding(ctx context.Context,
 	// metadata from the request, never a routing key: the run id is what
 	// decides whose supplements are delivered.
 	supplementHooks := newSupplementHook(e.getService(), botlog.FromMeta(req.Message.Metadata), req.RunID)
+	if sh, ok := supplementHooks.(*supplementHook); ok {
+		cb.appliedSupplementsFn = sh.appliedSupplements
+	}
 	// A desktop run can iterate a hundred-plus times, and the loop only ever
 	// appends. Without a mid-loop trim the request grows until it blows the
 	// context window and burns the provider's period quota re-sending history.

@@ -99,6 +99,20 @@ func desktopAskedText(c *coreAgentCallbacks, userText string) string {
 
 func desktopOutcomeAsk(c *coreAgentCallbacks, userText string) string {
 	text := desktopAskedText(c, userText)
+	if c != nil && c.appliedSupplementsFn != nil {
+		if sups := c.appliedSupplementsFn(); len(sups) > 0 {
+			var b strings.Builder
+			b.WriteString(text)
+			b.WriteString("\n\n[用户中途补充的新要求]\n")
+			for i, s := range sups {
+				if i > 0 {
+					b.WriteByte('\n')
+				}
+				b.WriteString(s)
+			}
+			text = b.String()
+		}
+	}
 	if c == nil || c.messageMetadata == nil || strings.TrimSpace(c.messageMetadata["bot_origin"]) != "schedule" {
 		return text
 	}

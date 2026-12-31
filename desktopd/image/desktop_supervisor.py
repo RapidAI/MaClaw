@@ -47,6 +47,9 @@ DISPLAY_MAX = 50
 # itself only listens on loopback so the raw screen cannot be reached.
 VNC_GATE_PORT = 6080
 VNC_WEBSOCKIFY_PORT = 6081
+# Dedicated internal bridge port for maclaw-rdpd (MRDP/2). Kept clear of
+# VNC websockify (6081 + display offset) and CDP/file proxy (19000 + display).
+MRDP_PORT = 19100
 # Per-bot displays (desktop_mode=isolated). A bot key is the owner's 16-hex
 # user key followed by 16 hex of the bot id. Each bot gets its own display
 # above DISPLAY_MIN with only Xvfb and xfwm4. Chrome uses a working copy of
@@ -2098,25 +2101,67 @@ def log_event(event, **fields):
         pass
 
 
-def ensure_mrdp_daemon(env=None, log=None):
-    """Best-effort launch of /usr/bin/maclaw-rdpd inside containers.
+_mrdp_watchdog_lock = threading.Lock()
+_mrdp_watchdog_thread = None
 
-    Skips silently when the binary is absent (legacy images) or when the
-    5-crash circuit breaker tripped (/tmp/mrdp_degraded).
+
+def ensure_mrdp_daemon(env=None, log=None, token=""):
+    """Best-effort supervised launch of /maclaw-rdpd inside containers.
+
+    Skips silently when the binary is absent (legacy images), when no bearer
+    token is configured (fail-closed), or when the 5-crash circuit breaker
+    tripped (/tmp/mrdp_degraded). Runs the watchdog loop in a daemon thread so
+    crashes back off exponentially and trip /tmp/mrdp_degraded after 5 exits
+    within 30 seconds.
     """
+    global _mrdp_watchdog_thread
     try:
         if os.path.exists("/tmp/mrdp_degraded"):
             return None
-        if not (os.path.isfile("/usr/bin/maclaw-rdpd") and os.access("/usr/bin/maclaw-rdpd", os.X_OK)):
-            return None
-        import socket
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-            sock.settimeout(0.2)
-            if sock.connect_ex(("127.0.0.1", 6081)) == 0:
+        with _mrdp_watchdog_lock:
+            if _mrdp_watchdog_thread is not None and _mrdp_watchdog_thread.is_alive():
+                return _mrdp_watchdog_thread
+            binary = ""
+            for candidate in ("/maclaw-rdpd", "/usr/bin/maclaw-rdpd"):
+                if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+                    binary = candidate
+                    break
+            if not binary:
                 return None
-        import mrdp_watchdog
-        executor_id = os.environ.get("MACLAW_EXECUTOR_ID") or os.environ.get("HOSTNAME") or ""
-        return mrdp_watchdog.start_once(path="/usr/bin/maclaw-rdpd", port=6081, executor_id=executor_id, env=env)
+            child_env = dict(os.environ if env is None else env)
+            mrdp_token = (child_env.get("MACLAW_MRDP_TOKEN") or token or "").strip()
+            if not mrdp_token:
+                return None
+            child_env["MACLAW_MRDP_TOKEN"] = mrdp_token
+            import socket
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+                sock.settimeout(0.2)
+                if sock.connect_ex(("127.0.0.1", MRDP_PORT)) == 0:
+                    return None
+            import mrdp_watchdog
+            xorg_conf = mrdp_watchdog.xorg_config_path()
+            if xorg_conf and not child_env.get("MACLAW_XORG_CONF"):
+                child_env["MACLAW_XORG_CONF"] = xorg_conf
+            executor_id = child_env.get("MACLAW_EXECUTOR_ID") or child_env.get("HOSTNAME") or ""
+            def _run():
+                try:
+                    mrdp_watchdog.run_supervised(
+                        path=binary,
+                        port=MRDP_PORT,
+                        executor_id=executor_id,
+                        env=child_env,
+                    )
+                except Exception as exc:
+                    if log is not None:
+                        try:
+                            log.write(("mrdp_watchdog loop error: %s\n" % exc).encode("utf-8", "replace"))
+                            log.flush()
+                        except OSError:
+                            pass
+            t = threading.Thread(target=_run, name="mrdp-watchdog", daemon=True)
+            t.start()
+            _mrdp_watchdog_thread = t
+            return t
     except Exception as exc:
         if log is not None:
             try:
@@ -2208,7 +2253,7 @@ def start_desktop(key, display):
     proxy = None
     if token and not (display == DISPLAY_MIN and pid_alive(pids.get("proxy"))):
         proxy = spawn([sys.executable, __file__, "gate", str(proxy_port(display)), str(chrome_port), token], env, log)
-    ensure_mrdp_daemon(env, log)
+    ensure_mrdp_daemon(env, log, token=token)
     pids["chromium"] = browser_pid(profile)
     if proxy is not None:
         pids["proxy"] = proxy.pid
