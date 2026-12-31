@@ -935,6 +935,7 @@ func NewRouterWithReadDB(
 	mux.HandleFunc("DELETE /api/v1/bot-collab/invites/{id}", BotCollabHandler(botSvc, identity, identity))
 	mux.HandleFunc("GET /api/v1/bot-collab/invites/{id}/messages", BotCollabHandler(botSvc, identity, identity))
 	mux.HandleFunc("POST /api/v1/bot-collab/invites/{id}/messages", BotCollabHandler(botSvc, identity, identity))
+	mux.HandleFunc("GET /api/v1/bot-collab/invites/{id}/messages/{noteID}/files/{name}", BotCollabHandler(botSvc, identity, identity))
 	mux.HandleFunc("GET /api/v1/bots/{id}/style", BotStyleHandler(botSvc, identity))
 	mux.HandleFunc("PUT /api/v1/bots/{id}/style", BotStyleHandler(botSvc, identity))
 	mux.HandleFunc("POST /api/v1/bots/{id}/style/rollback", BotStyleHandler(botSvc, identity))
