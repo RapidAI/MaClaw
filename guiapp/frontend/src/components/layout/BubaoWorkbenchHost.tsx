@@ -38,6 +38,10 @@ import { clearBubaoReturnTask } from "./bubaoReturn";
 import { noteBubaoCoverOpen } from "./bubaoCover";
 
 interface Props {
+    /** Whether the host's AI surface is currently visible. Controls whether
+     * the workbench's embedded notification center handles bell events and
+     * urgent toasts while the cover is open. */
+    active?: boolean;
     lang?: string;
     underlyingTabId?: string | null;
     /** Live visible-tab identity key; forwarded so the cover can retire when
@@ -69,6 +73,7 @@ interface Props {
 }
 
 export function BubaoWorkbenchHost({
+    active = true,
     lang,
     underlyingTabId,
     activeTabKey,
@@ -363,6 +368,7 @@ export function BubaoWorkbenchHost({
                 chatFontSize={chatFontSize}
                 chatFontFamily={chatFontFamily}
                 theme={theme}
+                notificationsActive={active}
                 onHideWindow={onHideWindow}
                 onToggleMaximize={onToggleMaximize}
                 maximized={maximized}

@@ -71,21 +71,36 @@ func RunWorkers(ctx context.Context, bus *LocalBus, t *HTTPTransport, cfg Worker
 		}
 	}()
 
-	// 2. PullWorker: long-poll with bounded exponential backoff on transient errors.
+	// 2. PullWorker: initial state sync, then long-poll with bounded exponential backoff on transient errors.
 	go func() {
 		defer wg.Done()
 		backoff := cfg.RetryBackoffMin
+		synced := false
 		for {
 			if ctx.Err() != nil {
 				return
 			}
 			if t.creds.ActiveCenterURL() == "" || t.creds.HubID() == "" || t.creds.HubSecret() == "" {
+				synced = false
 				select {
 				case <-ctx.Done():
 					return
 				case <-time.After(cfg.RetryBackoffMin):
 				}
 				continue
+			}
+			if !synced {
+				if pv, sv, rules, scopes, members, serr := t.SyncState(ctx); serr == nil {
+					if bus.store != nil {
+						_ = bus.store.ReplaceSnapshot(ctx, pv, sv, rules, scopes, members, bus.now())
+					}
+					_ = bus.ReloadSnapshot(ctx)
+					synced = true
+				} else if ctx.Err() != nil {
+					return
+				} else {
+					log.Printf("[hubbus] initial sync-state warning: %v", serr)
+				}
 			}
 			if err := PullAndProcessOnce(ctx, bus, t, cfg.PullWaitSec); err != nil {
 				if ctx.Err() != nil {

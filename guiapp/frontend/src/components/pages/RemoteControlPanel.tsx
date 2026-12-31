@@ -25,8 +25,16 @@ export type RemoteControlState = {
     controlled: RemoteControlGrant[];
 };
 
+export type RemoteControlMachine = {
+    id: string;
+    name: string;
+    online: boolean;
+};
+
 type RemoteControlApp = {
     ListRemoteControlState?: () => Promise<RemoteControlState>;
+    ListRemoteControlMachines?: () => Promise<RemoteControlMachine[]>;
+    GrantRemoteControlSameAccount?: (machineID: string, permission: string) => Promise<RemoteControlGrant>;
     InviteRemoteControl?: (account: string, permission: string) => Promise<RemoteControlGrant>;
     AcceptRemoteControlInvite?: (grantID: string) => Promise<void>;
     AcceptRemoteControlInviteWithPermission?: (grantID: string, permission: string) => Promise<void>;
@@ -34,7 +42,10 @@ type RemoteControlApp = {
     IgnoreRemoteControlInvite?: (grantID: string) => Promise<void>;
     RevokeRemoteControl?: (grantID: string) => Promise<void>;
     GetRemoteControlStreamURL?: (grantID: string) => Promise<string>;
+    RemoteControlOp?: (grantID: string, op: string, body: string) => Promise<string>;
 };
+
+const OWN_MACHINES_PAGE_SIZE = 18;
 
 const EMPTY_STATE: RemoteControlState = {
     machine_id: '',
@@ -87,6 +98,37 @@ function peerSubLabel(grant: RemoteControlGrant): string {
     return '';
 }
 
+function controllerLabel(grant: RemoteControlGrant): string {
+    const from = (grant.from_machine || '').trim();
+    if (from) return from;
+    return peerLabel(grant);
+}
+
+function controllerSubLabel(grant: RemoteControlGrant): string {
+    const from = (grant.from_machine || '').trim();
+    if (from) {
+        return grant.account && grant.account !== from ? grant.account : '';
+    }
+    return peerSubLabel(grant);
+}
+
+function authorizedPeerLabel(grant: RemoteControlGrant): string {
+    const name = (grant.machine_name || '').trim();
+    if (name) return name;
+    return peerLabel(grant);
+}
+
+function authorizedPeerSubLabel(grant: RemoteControlGrant): string {
+    const name = (grant.machine_name || '').trim();
+    const parts: string[] = [];
+    if (name) {
+        if (grant.account && grant.account !== name) parts.push(grant.account);
+        if (grant.machine_id && grant.machine_id !== name && grant.machine_id !== grant.account) parts.push(grant.machine_id);
+        return parts.join(' · ');
+    }
+    return peerSubLabel(grant);
+}
+
 function peerInitial(label: string): string {
     const trimmed = label.trim();
     if (!trimmed) return '?';
@@ -96,6 +138,8 @@ function peerInitial(label: string): string {
 
 export function RemoteControlPanel({ lang, onBack }: { lang: string; onBack: () => void }) {
     const [state, setState] = useState<RemoteControlState>(EMPTY_STATE);
+    const [ownMachines, setOwnMachines] = useState<RemoteControlMachine[]>([]);
+    const [ownMachinesPage, setOwnMachinesPage] = useState(1);
     const [account, setAccount] = useState('');
     const [permission, setPermission] = useState<RemotePermission>('operate');
     const [busy, setBusy] = useState(false);
@@ -125,11 +169,17 @@ export function RemoteControlPanel({ lang, onBack }: { lang: string; onBack: () 
         if (!getURL) return;
         try {
             const url = await getURL(grant.id);
-            if (mountedRef.current && seq === openSeqRef.current && url) {
-                setActiveStreamURL(url);
+            if (!mountedRef.current || seq !== openSeqRef.current || !url) return;
+            // Hub currently signs MRDP/2 handoff tickets that desktop-handoff does
+            // not verify for peer Windows desktops; fall through to live desktop_frame
+            // relay over RemoteControlOp unless a real direct stream URL is returned.
+            const hasOp = typeof remoteApp()?.RemoteControlOp === 'function';
+            if (hasOp && url.includes('/api/v1/desktop-handoff/') && url.includes('proto=mrdp2')) {
+                return;
             }
+            setActiveStreamURL(url);
         } catch {
-            // Keep viewport open with waiting state when direct stream URL is unavailable.
+            // Fall through to RemoteControlOp live frame streaming inside RemoteDesktopViewport.
         }
     };
 
@@ -141,9 +191,15 @@ export function RemoteControlPanel({ lang, onBack }: { lang: string; onBack: () 
             setError('');
         }
         try {
-            const next = normalizeState(await list());
+            const listMachines = remoteApp()?.ListRemoteControlMachines;
+            const [rawState, rawMachines] = await Promise.all([
+                list(),
+                listMachines ? listMachines().catch(() => []) : Promise.resolve([]),
+            ]);
+            const next = normalizeState(rawState);
             if (!mountedRef.current) return;
             setState(next);
+            setOwnMachines(Array.isArray(rawMachines) ? rawMachines : []);
             const current = activeRemoteRef.current;
             if (current) {
                 const updated = next.grants.find((g) => g.id === current.id);
@@ -182,6 +238,39 @@ export function RemoteControlPanel({ lang, onBack }: { lang: string; onBack: () 
             }
         };
     }, [refresh]);
+
+    useEffect(() => {
+        if (state.pending.length === 0) return;
+        const timer = window.setInterval(() => {
+            void refresh(false);
+        }, 3000);
+        return () => window.clearInterval(timer);
+    }, [state.pending.length, refresh]);
+
+    const handleControlOwnMachine = async (machine: RemoteControlMachine) => {
+        const grantFn = remoteApp()?.GrantRemoteControlSameAccount;
+        if (!grantFn) return;
+        setBusy(true);
+        setError('');
+        setNotice('');
+        try {
+            const created = await grantFn(machine.id, permission);
+            await refresh(false);
+            if (created && created.id) {
+                await openRemoteGrant({
+                    ...created,
+                    machine_id: created.machine_id || machine.id,
+                    machine_name: created.machine_name || machine.name,
+                    online: created.online ?? machine.online,
+                    permission: created.permission || permission,
+                });
+            }
+        } catch (err) {
+            setError(errMessage(err, tailText(lang, 'Failed to connect to this device', '无法连接到该设备')));
+        } finally {
+            setBusy(false);
+        }
+    };
 
     const handleCopyMachineId = async () => {
         if (!state.machine_id) return;
@@ -288,6 +377,16 @@ export function RemoteControlPanel({ lang, onBack }: { lang: string; onBack: () 
     };
 
     const onlineGrantCount = state.grants.filter((g) => g.online).length;
+    const sortedOwnMachines = [...ownMachines].sort((a, b) => {
+        if (a.online !== b.online) return a.online ? -1 : 1;
+        return (a.name || a.id).localeCompare(b.name || b.id);
+    });
+    const ownMachinesTotalPages = Math.max(1, Math.ceil(sortedOwnMachines.length / OWN_MACHINES_PAGE_SIZE));
+    const currentOwnMachinesPage = Math.min(Math.max(1, ownMachinesPage), ownMachinesTotalPages);
+    const visibleOwnMachines = sortedOwnMachines.slice(
+        (currentOwnMachinesPage - 1) * OWN_MACHINES_PAGE_SIZE,
+        currentOwnMachinesPage * OWN_MACHINES_PAGE_SIZE,
+    );
 
     return (
         <div className="utilities-page utilities-deploy rc-page" data-testid="remote-control-panel" data-mode="tools">
@@ -444,8 +543,8 @@ export function RemoteControlPanel({ lang, onBack }: { lang: string; onBack: () 
                         </div>
                         <ul className="rc-list">
                             {state.invites.map((g) => {
-                                const label = peerLabel(g);
-                                const sub = peerSubLabel(g);
+                                const label = controllerLabel(g);
+                                const sub = controllerSubLabel(g);
                                 return (
                                     <li key={g.id} className="rc-row rc-row--invite" data-testid={`remote-invite-row-${g.id}`}>
                                         <div className="rc-row__identity">
@@ -596,6 +695,100 @@ export function RemoteControlPanel({ lang, onBack }: { lang: string; onBack: () 
                     </p>
                 </section>
 
+                {/* Same-account other devices */}
+                {ownMachines.length > 0 ? (
+                    <section className="utilities-deploy-card rc-card" data-testid="remote-control-own-machines-section">
+                        <div className="rc-card__head">
+                            <span className="rc-card__icon" aria-hidden="true">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+                                    <rect x="2" y="3" width="20" height="14" rx="2" />
+                                    <path d="M8 21h8M12 17v4" />
+                                </svg>
+                            </span>
+                            <div className="rc-card__head-text">
+                                <h3 className="utilities-deploy-card__title">{tailText(lang, 'My other devices', '我的其他设备')}</h3>
+                                <p className="rc-card__desc">{tailText(lang, 'Other computers signed in with the same account. Click to connect directly.', '同一账号下登录的其他电脑，点击即可直接远控。')}</p>
+                            </div>
+                            <span className="rc-count-pill" data-active={ownMachines.some((m) => m.online) ? 'true' : 'false'}>
+                                {ownMachines.length}
+                            </span>
+                        </div>
+                        <ul className="rc-device-grid" data-testid="remote-control-own-machines-grid">
+                            {visibleOwnMachines.map((m) => {
+                                const label = (m.name || m.id).trim();
+                                const existing = state.grants.find((g) => g.same_account && g.machine_id === m.id);
+                                return (
+                                    <li key={m.id} className="rc-device-card" data-testid={`remote-own-machine-row-${m.id}`}>
+                                        <div className="rc-device-card__head">
+                                            <span className="rc-avatar rc-device-card__avatar" data-online={m.online ? 'true' : 'false'} aria-hidden="true">
+                                                {peerInitial(label)}
+                                                <span className="rc-avatar__presence" />
+                                            </span>
+                                            <div className="rc-device-card__meta">
+                                                <div className="rc-device-card__title-line">
+                                                    <strong className="rc-device-card__name" title={label}>{label}</strong>
+                                                    <span className="rc-pill" data-tone={m.online ? 'success' : 'muted'}>
+                                                        <span className="rc-pill__dot" aria-hidden="true" />
+                                                        {m.online ? tailText(lang, 'Online', '在线') : tailText(lang, 'Offline', '离线')}
+                                                    </span>
+                                                </div>
+                                                {m.name && m.id && m.name !== m.id ? (
+                                                    <span className="rc-device-card__sub" title={m.id}>{m.id}</span>
+                                                ) : null}
+                                            </div>
+                                        </div>
+                                        <div className="rc-device-card__foot">
+                                            {existing ? (
+                                                <span className="rc-pill" data-tone="neutral">
+                                                    {permText(lang, existing.permission)}
+                                                </span>
+                                            ) : <span />}
+                                            <button
+                                                type="button"
+                                                className="utilities-btn utilities-btn--primary rc-btn--compact"
+                                                data-testid={`remote-control-own-machine-${m.id}`}
+                                                disabled={busy}
+                                                onClick={() => void handleControlOwnMachine(m)}
+                                            >
+                                                {tailText(lang, 'Open remote desktop', '打开远控')}
+                                            </button>
+                                        </div>
+                                    </li>
+                                );
+                            })}
+                        </ul>
+                        {ownMachinesTotalPages > 1 ? (
+                            <nav className="rc-pagination" data-testid="remote-control-own-machines-pagination" aria-label={tailText(lang, 'Device pages', '设备分页')}>
+                                <button
+                                    type="button"
+                                    className="utilities-btn utilities-btn--ghost rc-btn--compact"
+                                    data-testid="remote-control-own-machines-prev"
+                                    disabled={currentOwnMachinesPage <= 1}
+                                    onClick={() => setOwnMachinesPage((p) => Math.max(1, p - 1))}
+                                >
+                                    {tailText(lang, 'Prev', '上一页')}
+                                </button>
+                                <span className="rc-pagination__info" data-testid="remote-control-own-machines-page-info">
+                                    {tailText(
+                                        lang,
+                                        `Page ${currentOwnMachinesPage} / ${ownMachinesTotalPages} · ${sortedOwnMachines.length} devices`,
+                                        `第 ${currentOwnMachinesPage} / ${ownMachinesTotalPages} 页 · 共 ${sortedOwnMachines.length} 台`,
+                                    )}
+                                </span>
+                                <button
+                                    type="button"
+                                    className="utilities-btn utilities-btn--ghost rc-btn--compact"
+                                    data-testid="remote-control-own-machines-next"
+                                    disabled={currentOwnMachinesPage >= ownMachinesTotalPages}
+                                    onClick={() => setOwnMachinesPage((p) => Math.min(ownMachinesTotalPages, p + 1))}
+                                >
+                                    {tailText(lang, 'Next', '下一页')}
+                                </button>
+                            </nav>
+                        ) : null}
+                    </section>
+                ) : null}
+
                 {/* Primary two-column peer lists */}
                 <div className="rc-grid">
                     {/* Incoming controllers authorized to control THIS computer */}
@@ -632,8 +825,8 @@ export function RemoteControlPanel({ lang, onBack }: { lang: string; onBack: () 
                         ) : (
                             <ul className="rc-list">
                                 {state.controlled.map((g) => {
-                                    const label = peerLabel(g);
-                                    const sub = peerSubLabel(g);
+                                    const label = controllerLabel(g);
+                                    const sub = controllerSubLabel(g);
                                     return (
                                         <li key={g.id} className="rc-row" data-testid={`remote-controlled-row-${g.id}`}>
                                             <div className="rc-row__identity">
@@ -700,10 +893,10 @@ export function RemoteControlPanel({ lang, onBack }: { lang: string; onBack: () 
                         ) : (
                             <ul className="rc-list">
                                 {state.grants.map((g) => {
-                                    const label = peerLabel(g);
-                                    const sub = peerSubLabel(g);
+                                    const label = authorizedPeerLabel(g);
+                                    const sub = authorizedPeerSubLabel(g);
                                     return (
-                                        <li key={g.id} className="rc-row">
+                                        <li key={g.id} className="rc-row" data-testid={`remote-grant-row-${g.id}`}>
                                             <div className="rc-row__identity">
                                                 <span className="rc-avatar" data-online={g.online ? 'true' : 'false'} aria-hidden="true">
                                                     {peerInitial(label)}

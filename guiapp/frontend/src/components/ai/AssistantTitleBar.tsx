@@ -161,7 +161,7 @@ export const AssistantTitleBar = memo(function AssistantTitleBar({ active = true
             <div style={{ display: "flex", alignItems: "center", flexShrink: 0, paddingRight: inline ? 0 : 2, ...(inline ? { "--wails-draggable": "no-drag", position: "relative", zIndex: 30010 } satisfies WailsDragStyle : {}) }}>
                 <div data-testid="ai-titlebar-tools-group" className="atb-tools-group">
                     <AssistantUpdateNotice variant="floating" inline={inline} lang={lang} onDismissAppUpdate={onDismissAppUpdate} onOpenAppReleaseNotes={onOpenAppReleaseNotes} onOpenAppUpdate={onOpenAppUpdate} theme={t} themeMode={themeMode} updateAvailable={updateAvailable} />
-                    {hideNotifications ? null : <AssistantTitleBarNotifications active={active} inline={inline} bellHidden={bellHidden} lang={lang} theme={t} />}
+                    {hideNotifications ? null : <AssistantTitleBarNotifications active={active && !bubaoCoverOwnsTop} inline={inline} bellHidden={bellHidden} lang={lang} theme={t} />}
                     <AssistantMobileDocsControl lang={lang} theme={t} inline={inline} />
                     <button className="ai-titlebar-tool" {...(inline ? { onMouseDown: stopMouse(() => { void openCurrentTenantCardStore(); }) } : { onClick: () => { void openCurrentTenantCardStore(); } })} style={getTitleBarToolButtonStyle(t)} title={chromeText(lang, "Buy service redemption cards", "\u8d2d\u4e70\u670d\u52a1\u5151\u6362\u5361")}><TitleBarToolIcon name="cart" /></button>
                     <VEAuthorizationRequestCenter theme={t} lang={lang} inline={inline} />

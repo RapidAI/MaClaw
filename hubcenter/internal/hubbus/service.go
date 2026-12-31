@@ -166,6 +166,21 @@ func (s *Service) UpsertPolicy(ctx context.Context, rule cb.PolicyRule) error {
 	return s.ReloadSnapshot(ctx)
 }
 
+// SeedDefaultPolicies idempotently ensures default (*, *, topic) allow rules exist
+// for standard business topics and reloads the RCU snapshot when any rule is added.
+func (s *Service) SeedDefaultPolicies(ctx context.Context) (int, error) {
+	n, err := s.store.SeedDefaultPolicies(ctx, s.now())
+	if err != nil {
+		return 0, err
+	}
+	if n > 0 {
+		if rerr := s.ReloadSnapshot(ctx); rerr != nil {
+			return n, rerr
+		}
+	}
+	return n, nil
+}
+
 // UpsertScope updates a scope and members in SQLite and immediately swaps the RCU snapshot.
 func (s *Service) UpsertScope(ctx context.Context, sc cb.ScopeRecord, members []cb.ScopeMember) error {
 	if _, err := s.store.UpsertScope(ctx, sc, members, s.now()); err != nil {

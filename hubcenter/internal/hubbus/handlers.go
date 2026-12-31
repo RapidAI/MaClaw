@@ -290,15 +290,12 @@ func (s *Service) handleSyncState(w http.ResponseWriter, r *http.Request) {
 	if _, _, ok := s.authenticateHub(w, r); !ok {
 		return
 	}
-	snap, err := s.store.LoadSnapshot(r.Context())
+	snap, rules, scopes, members, err := s.store.LoadSnapshotData(r.Context())
 	if err != nil {
 		writeBusJSON(w, http.StatusInternalServerError, map[string]any{"code": "INTERNAL", "message": err.Error()})
 		return
 	}
 	s.policy.Swap(snap)
-	rules, _ := s.store.ListPolicies(r.Context())
-	scopes, _ := s.store.ListScopes(r.Context())
-	members, _ := s.store.ListScopeMembers(r.Context(), "")
 	writeBusJSON(w, http.StatusOK, map[string]any{
 		"policy_version": snap.PolicyVersion,
 		"scope_version":  snap.ScopeVersion,

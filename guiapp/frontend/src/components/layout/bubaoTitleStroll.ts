@@ -15,8 +15,8 @@ export const BUBAO_STROLL_ACT_EDGE = 36;
 export const BUBAO_STROLL_ACT_CHANCE = 0.58;
 export const BUBAO_STROLL_END_CHANCE = 0.72;
 
-/** First right-side control, then the voice button if the bug control is absent. */
-export const BUBAO_STROLL_STOP_SELECTORS = ['.bubao-chat__bug', '.bubao-chat__voice'] as const;
+/** First right-side control, then bug report and voice if an earlier control is absent. */
+export const BUBAO_STROLL_STOP_SELECTORS = ['.bubao-chat__bell', '.bubao-chat__bug', '.bubao-chat__voice'] as const;
 
 /** Hold of each act frame, in ms. Lengths match the baked reels. */
 export const BUBAO_STROLL_ACT_HOLDS = {

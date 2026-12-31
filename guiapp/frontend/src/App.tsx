@@ -6848,6 +6848,7 @@ ${instruction}`;
                     />
                     </AIAssistantErrorBoundary>
                     <BubaoWorkbenchHost
+                        active={navTab === 'ai'}
                         lang={lang}
                         defaultOpen={bubaoCoverDefaultOpen}
                         savedPet={bubaoSavedPet}

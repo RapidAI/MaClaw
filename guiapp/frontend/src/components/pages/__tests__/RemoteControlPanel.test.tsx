@@ -5,6 +5,9 @@ import { RemoteControlPanel, type RemoteControlState } from '../RemoteControlPan
 
 vi.mock('../../../../wailsjs/runtime', () => ({
     EventsOn: () => () => undefined,
+    WindowFullscreen: () => undefined,
+    WindowUnfullscreen: () => undefined,
+    WindowIsFullscreen: () => Promise.resolve(false),
 }));
 
 describe('RemoteControlPanel', () => {
@@ -172,5 +175,129 @@ describe('RemoteControlPanel', () => {
             expect(iframe).toBeTruthy();
             expect(iframe?.getAttribute('src')).toBe('/remote/stream?token=abc&view_only=1');
         });
+    });
+
+    it('shows from_machine instead of the target machine name/id on controlled and invite rows', async () => {
+        listState.mockResolvedValueOnce({
+            machine_id: 'm_54a1d16cb8a65504',
+            grants: [],
+            pending: [],
+            invites: [{ id: 'rc_inv_1', permission: 'operate', status: 'pending', from_machine: 'znsoftpc-inv' }],
+            controlled: [{
+                id: 'rc_ctrl_1',
+                machine_id: 'm_54a1d16cb8a65504',
+                machine_name: 'DESKTOP-IOJ9BTN',
+                from_machine: 'znsoftpc',
+                permission: 'operate',
+                status: 'active',
+            }],
+        });
+
+        render(<RemoteControlPanel lang="zh-Hans" onBack={() => undefined} />);
+
+        await waitFor(() => {
+            expect(screen.getByTestId('remote-controlled-row-rc_ctrl_1')).toBeTruthy();
+        });
+        const ctrlRow = screen.getByTestId('remote-controlled-row-rc_ctrl_1');
+        expect(ctrlRow.textContent).toContain('znsoftpc');
+        expect(ctrlRow.textContent).not.toContain('DESKTOP-IOJ9BTN');
+        expect(ctrlRow.textContent).not.toContain('m_54a1d16cb8a65504');
+
+        const invRow = screen.getByTestId('remote-invite-row-rc_inv_1');
+        expect(invRow.textContent).toContain('znsoftpc-inv');
+        expect(invRow.textContent).not.toContain('rc_inv_1');
+    });
+
+    it('renders live desktop_frame images via RemoteControlOp and surfaces errors clearly', async () => {
+        const remoteOp = vi.fn().mockResolvedValue(JSON.stringify({ jpeg_b64: 'aGVsbG8=', mime: 'image/jpeg', width: 1280, height: 720 }));
+        const getStreamURL = vi.fn().mockResolvedValue('https://hub.mypapers.top/api/v1/desktop-handoff/tok/h264.html?proto=mrdp2&view_only=0');
+        const app = (window as unknown as { go: { main: { App: Record<string, unknown> } } }).go.main.App;
+        app.RemoteControlOp = remoteOp;
+        app.GetRemoteControlStreamURL = getStreamURL;
+
+        render(<RemoteControlPanel lang="zh-Hans" onBack={() => undefined} />);
+        await waitFor(() => {
+            expect(screen.getByTestId('remote-open-peer-g-out')).toBeTruthy();
+        });
+        fireEvent.click(screen.getByTestId('remote-open-peer-g-out'));
+
+        await waitFor(() => {
+            const img = screen.getByTestId('remote-desktop-frame') as HTMLImageElement;
+            expect(img.getAttribute('src')).toBe('data:image/jpeg;base64,aGVsbG8=');
+        });
+        expect(remoteOp).toHaveBeenCalledWith('g-out', 'desktop_frame', JSON.stringify({ max_width: 1280, quality: 62 }));
+    });
+
+    it('lists same-account other machines and allows direct selection alongside multiple cross-account machines', async () => {
+        const listMachines = vi.fn().mockResolvedValue([
+            { id: 'm-home', name: 'Home-PC', online: true },
+            { id: 'm-lab', name: 'Lab-PC', online: false },
+        ]);
+        const grantSame = vi.fn().mockResolvedValue({
+            id: 'g-home',
+            machine_id: 'm-home',
+            machine_name: 'Home-PC',
+            permission: 'operate',
+            status: 'active',
+            same_account: true,
+            online: true,
+        });
+        const app = (window as unknown as { go: { main: { App: Record<string, unknown> } } }).go.main.App;
+        app.ListRemoteControlMachines = listMachines;
+        app.GrantRemoteControlSameAccount = grantSame;
+        listState.mockResolvedValue({
+            machine_id: 'm-self',
+            grants: [
+                { id: 'g-a', account: 'mayong@rapidai.tech', machine_id: 'm-a', machine_name: 'DESKTOP-A', permission: 'operate', status: 'active', online: true },
+                { id: 'g-b', account: 'mayong@rapidai.tech', machine_id: 'm-b', machine_name: 'DESKTOP-B', permission: 'view', status: 'active', online: true },
+            ],
+            pending: [],
+            invites: [],
+            controlled: [],
+        });
+
+        render(<RemoteControlPanel lang="zh-Hans" onBack={() => undefined} />);
+
+        await waitFor(() => {
+            expect(screen.getByTestId('remote-control-own-machines-section')).toBeTruthy();
+        });
+        expect(screen.getByTestId('remote-own-machine-row-m-home').textContent).toContain('Home-PC');
+        expect(screen.getByTestId('remote-own-machine-row-m-lab').textContent).toContain('Lab-PC');
+        expect(screen.getByTestId('remote-grant-row-g-a').textContent).toContain('DESKTOP-A');
+        expect(screen.getByTestId('remote-grant-row-g-b').textContent).toContain('DESKTOP-B');
+
+        fireEvent.click(screen.getByTestId('remote-control-own-machine-m-home'));
+        await waitFor(() => {
+            expect(grantSame).toHaveBeenCalledWith('m-home', 'operate');
+        });
+        await waitFor(() => {
+            expect(screen.getByTestId('remote-desktop-viewport')).toBeTruthy();
+        });
+    });
+
+    it('paginates own devices at 18 per page and puts online devices first', async () => {
+        const machines = Array.from({ length: 20 }, (_, i) => ({
+            id: `m-${String(i + 1).padStart(2, '0')}`,
+            name: `PC-${String(i + 1).padStart(2, '0')}`,
+            online: i === 19, // last device is online -> should sort first on page 1
+        }));
+        const app = (window as unknown as { go: { main: { App: Record<string, unknown> } } }).go.main.App;
+        app.ListRemoteControlMachines = vi.fn().mockResolvedValue(machines);
+        listState.mockResolvedValue({ machine_id: 'm-self', grants: [], pending: [], invites: [], controlled: [] });
+
+        render(<RemoteControlPanel lang="zh-Hans" onBack={() => undefined} />);
+
+        await waitFor(() => {
+            expect(screen.getByTestId('remote-control-own-machines-pagination')).toBeTruthy();
+        });
+        const grid1 = screen.getByTestId('remote-control-own-machines-grid');
+        expect(grid1.children.length).toBe(18);
+        expect(grid1.children[0].textContent).toContain('PC-20');
+        expect(screen.getByTestId('remote-control-own-machines-page-info').textContent).toContain('第 1 / 2 页 · 共 20 台');
+
+        fireEvent.click(screen.getByTestId('remote-control-own-machines-next'));
+        const grid2 = screen.getByTestId('remote-control-own-machines-grid');
+        expect(grid2.children.length).toBe(2);
+        expect(screen.getByTestId('remote-control-own-machines-page-info').textContent).toContain('第 2 / 2 页 · 共 20 台');
     });
 });

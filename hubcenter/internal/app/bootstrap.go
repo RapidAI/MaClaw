@@ -450,6 +450,11 @@ func Bootstrap(cfg *config.Config) (*App, error) {
 		return nil, fmt.Errorf("hubbus migrate: %w", err)
 	}
 	busSvc := hubbus.NewService(busStore, hubService)
+	if n, err := busSvc.SeedDefaultPolicies(context.Background()); err != nil {
+		log.Printf("[hubcenter] hubbus default policy seed warning: %v", err)
+	} else if n > 0 {
+		log.Printf("[hubcenter] hubbus seeded %d default wildcard policy rule(s)", n)
+	}
 	if err := busSvc.ReloadSnapshot(context.Background()); err != nil {
 		log.Printf("[hubcenter] hubbus snapshot load warning: %v", err)
 	}

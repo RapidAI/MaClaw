@@ -40,6 +40,8 @@ import { resolveAssistantFont } from "../ai/assistantFonts";
 import { AssistantInputIcon, type Theme } from "../ai/aiAssistantPanelTheme";
 import { MessageContentRenderer } from "../ai/MessageContentRenderer";
 import { useAssistantTheme } from "../ai/useAssistantTheme";
+import { AssistantTitleBarNotifications } from "../ai/AssistantTitleBarNotifications";
+import { useSharedUnreadCount } from "../ai/useNotifications";
 import { BubaoFileIcon } from "./bubaoFileIcon";
 import { noteBubaoReturnCloudTask, noteBubaoReturnTask } from "./bubaoReturn";
 import { bindBubaoCoverDismiss } from "./bubaoCover";
@@ -365,6 +367,9 @@ interface Props {
     /** Markdown 渲染用的主题。产品里由 App 按当前明暗方案传下来（切主题
      * 立刻生效）；预览/测试不传时按存储里的外观设置解析。 */
     theme?: Theme;
+    /** Whether this workbench is on the active tab so its embedded
+     * notification center owns bell clicks and urgent toasts. */
+    notificationsActive?: boolean;
     onOpenTask: (projectPath: string) => void;
     onClose: () => void;
     /** ×＝隐藏窗口：与其它 agent 界面同款（实为 WindowHide）。盖子不跟着
@@ -420,6 +425,7 @@ export function BubaoWorkbench({
     chatFontSize = 14,
     chatFontFamily = "system",
     theme: themeProp,
+    notificationsActive = true,
     onOpenTask,
     onClose,
     onHideWindow,
@@ -431,6 +437,18 @@ export function BubaoWorkbench({
     // Theme 传下来（明暗切换即时生效）；预览/测试没传就按存储的设置解析。
     const storedTheme = useAssistantTheme();
     const theme = themeProp ?? storedTheme;
+    const bellUnreadCount = useSharedUnreadCount();
+    const bellLabel = bellUnreadCount > 0
+        ? localizeText(
+            lang,
+            `Notifications, ${bellUnreadCount} unread`,
+            `通知，${bellUnreadCount} 条未读`,
+            `通知，${bellUnreadCount} 條未讀`,
+        )
+        : localizeText(lang, "Notifications", "通知", "通知");
+    const handleBellClick = useCallback(() => {
+        window.dispatchEvent(new CustomEvent("maclaw:open-system-notifications", { detail: { toggle: true } }));
+    }, []);
     const stewardTasks = useSyncExternalStore(subscribeStewardTasks, getStewardTasks, getStewardTasks);
     const stewardReports = useSyncExternalStore(subscribeStewardReports, getStewardReports, getStewardReports);
     // 聊天消息在模块级 store（bubaoChat.ts）：cover 切走任务 tab 时整体卸载，
@@ -1677,6 +1695,8 @@ export function BubaoWorkbench({
             if (permissionMenuOpenRef.current) return;
             // `@` 任务选择器开着时同样让位：这一下 Esc 只关选择浮层。
             if (mentionMenuOpenRef.current) return;
+            // 通知面板开着时同样让位：这一下 Esc 归通知面板（关面板或退回列表），不收盖子。
+            if (document.querySelector('[data-testid="bubao-notification-slot"] [data-testid="notification-panel"]')) return;
             event.preventDefault();
             requestClose();
         };
@@ -4917,6 +4937,15 @@ export function BubaoWorkbench({
                 ["--bubao-chat-font" as string]: chatFace.contentFamily,
             } as React.CSSProperties}
         >
+            <div
+                className="mc-task-notification-slot bubao-notification-slot"
+                data-notification-tree="true"
+                data-testid="bubao-notification-slot"
+                {...windowNoDragRegionProps()}
+                onDoubleClick={stopWindowControlEvent}
+            >
+                <AssistantTitleBarNotifications active={notificationsActive} inline={false} bellHidden lang={lang ?? ""} theme={theme} />
+            </div>
             <section
                 className="bubao-workbench"
                 aria-label={title}
@@ -4944,6 +4973,29 @@ export function BubaoWorkbench({
                         </span>
                     </div>
                     <div className="bubao-chat__actions">
+                        <button
+                            type="button"
+                            className="bubao-chat__bell"
+                            data-testid="bubao-notification-bell"
+                            data-notification-anchor="true"
+                            data-unread={bellUnreadCount > 0 ? "true" : "false"}
+                            {...windowNoDragRegionProps()}
+                            onDoubleClick={stopWindowControlEvent}
+                            aria-label={bellLabel}
+                            aria-haspopup="dialog"
+                            title={bellLabel}
+                            onClick={handleBellClick}
+                        >
+                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+                                <path d="M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9" />
+                                <path d="M10 21h4" />
+                            </svg>
+                            {bellUnreadCount > 0 ? (
+                                <span className="bubao-chat__bell-badge" data-testid="bubao-notification-bell-badge" aria-hidden="true">
+                                    {bellUnreadCount > 9 ? "9+" : bellUnreadCount}
+                                </span>
+                            ) : null}
+                        </button>
                         <span
                             className="bubao-chat__bug"
                             data-testid="bubao-bug-report"

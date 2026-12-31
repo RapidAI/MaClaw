@@ -234,6 +234,10 @@ func (t *HTTPTransport) SyncState(ctx context.Context) (int64, int64, []cb.Polic
 		return 0, 0, nil, nil, nil, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return 0, 0, nil, nil, nil, fmt.Errorf("hub-bus sync-state status %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
+	}
 	var out struct {
 		PolicyVersion int64            `json:"policy_version"`
 		ScopeVersion  int64            `json:"scope_version"`

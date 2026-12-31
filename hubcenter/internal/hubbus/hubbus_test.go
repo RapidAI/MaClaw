@@ -160,6 +160,71 @@ func TestRelayStreamSingleUseUploadToken(t *testing.T) {
 	}()
 	data, err := io.ReadAll(sess.pr)
 	if err != nil || string(data) != "streaming-knowledge-pack" {
-		t.Fatalf("stream relay mismatch: %q err=%v", string(data), err)
+		t.Fatalf("unexpected relay data=%q err=%v", string(data), err)
+	}
+}
+
+func TestSeedDefaultPoliciesIdempotentAndPreservesOperatorDisable(t *testing.T) {
+	ctx := context.Background()
+	svc, _ := newTestCenterService(t)
+
+	// 1. Fresh DB seeds default wildcard rules for standard topics including remote_control.
+	n, err := svc.SeedDefaultPolicies(ctx)
+	if err != nil {
+		t.Fatalf("SeedDefaultPolicies failed: %v", err)
+	}
+	if n != len(DefaultWildcardTopics) {
+		t.Fatalf("expected %d seeded rules, got %d", len(DefaultWildcardTopics), n)
+	}
+	v1 := svc.PolicyEngine().Snapshot().PolicyVersion
+	if v1 == 0 {
+		t.Fatalf("expected policy_version bumped after seed")
+	}
+
+	// Cross-hub rc.invite between arbitrary hubs is now allowed.
+	d := svc.PolicyEngine().Check(cb.BusEnvelope{
+		Topic:     cb.TopicRemoteControl,
+		Kind:      cb.KindRCInvite,
+		ScopeID:   "grant_rc_seed_1",
+		From:      cb.BusAddress{HubID: "hub_1777086271755815602", UserID: "alice"},
+		To:        cb.BusAddress{HubID: "hub_1797405181199056904_e4a09e11504d24ac", UserID: "bob"},
+		CreatedAt: time.Now().UTC(),
+	}, time.Now().UTC())
+	if !d.Allowed {
+		t.Fatalf("expected seeded policy to allow remote_control invite, got %+v", d)
+	}
+
+	// 2. Re-running is a no-op and does not bump policy_version.
+	n2, err := svc.SeedDefaultPolicies(ctx)
+	if err != nil || n2 != 0 {
+		t.Fatalf("expected idempotent 0 inserted, got n=%d err=%v", n2, err)
+	}
+	if v2 := svc.PolicyEngine().Snapshot().PolicyVersion; v2 != v1 {
+		t.Fatalf("expected policy_version unchanged (%d), got %d", v1, v2)
+	}
+
+	// 3. Operator disabling (*, *, remote_control) survives a restart seed.
+	if err := svc.UpsertPolicy(ctx, cb.PolicyRule{
+		SrcHubID:           "*",
+		DstHubID:           "*",
+		Topic:              string(cb.TopicRemoteControl),
+		Enabled:            false,
+		RequireMutualTrust: false,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if n3, err := svc.SeedDefaultPolicies(ctx); err != nil || n3 != 0 {
+		t.Fatalf("expected 0 inserted after operator disable, got n=%d err=%v", n3, err)
+	}
+	d2 := svc.PolicyEngine().Check(cb.BusEnvelope{
+		Topic:     cb.TopicRemoteControl,
+		Kind:      cb.KindRCInvite,
+		ScopeID:   "grant_rc_seed_2",
+		From:      cb.BusAddress{HubID: "hub_a", UserID: "alice"},
+		To:        cb.BusAddress{HubID: "hub_b", UserID: "bob"},
+		CreatedAt: time.Now().UTC(),
+	}, time.Now().UTC())
+	if d2.Allowed || d2.ErrorCode != cb.ErrCodePolicyDenied {
+		t.Fatalf("expected operator-disabled rule preserved, got %+v", d2)
 	}
 }

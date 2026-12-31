@@ -66,6 +66,7 @@ import { legacyFromViewerEvent, parseViewerEvent } from "./reduceViewerEvent";
 import { useRemoteAssistantChatNodes } from "./remoteAssistantChatNodes";
 import { AssistantTitleBar } from "./AssistantTitleBar";
 import { AssistantTitleBarNotifications } from "./AssistantTitleBarNotifications";
+import { getBubaoCoverOpen, subscribeBubaoCoverOpen } from "../layout/bubaoCover";
 import { chatTaskInSession, codingStepsAllPassed, executionSecondaryChromeStyle, formatTaskCreatedAt, handleTaskExecutionHeaderDoubleClick, openChatWorkForSession, resolveTaskExecutionStatus } from "./assistantTaskExecutionChrome";
 import { windowDragHandleProps, windowNoDragRegionProps } from "../../utils/windowDrag";
 import { TaskMoreActions } from "./TaskMoreActions";
@@ -221,6 +222,7 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
     const panelWindow = props.window || props;
     // Nav rail + task pane collapse toggles (from App); optional so embeds/tests render without them.
     const sidebarToggles = (props.sidebarToggles || undefined) as SidebarTogglesState | undefined;
+    const bubaoCoverOpen = useSyncExternalStore(subscribeBubaoCoverOpen, getBubaoCoverOpen, getBubaoCoverOpen);
     const { messages: propMessages, messagesStore, progressStore, progressMessages: propProgressMessages = [], sending, sendingSessionKey: rawSendingSessionKey, busySessionKeys: rawBusySessionKeys, offscreenLiveSessionKeys: rawOffscreenLiveSessionKeys, streaming, streamingSessionKey: rawStreamingSessionKey, streamingSessionKeys: rawStreamingSessionKeys, visualBusy, ready, initStatus, selectedFilePath: selectedFilePathFromState = "", submittedPrompts = [], submittedPromptAttachments = [], draftInputValue = "", draftInputExternal = false, trialReflectEnabled = false, scrollToTopSeq, onboardingIncomplete, showTraceEntry = false, active: panelActive = true, agentView = null, chatTasks = [], startupNewTaskHome = false } = state;
     // The hook's transcript lives in an external store so a stream flush
     // re-renders this panel without waking the App root. Panels fed a plain
@@ -8809,7 +8811,7 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
                                 host stays mounted (hidden bell) so the panel, urgent
                                 toasts and the open-system-notifications listener keep
                                 working from there. */}
-                            <AssistantTitleBarNotifications active={panelActive && !wizardScreen} inline={false} bellHidden lang={lang} theme={t} />
+                            <AssistantTitleBarNotifications active={panelActive && !wizardScreen && !bubaoCoverOpen} inline={false} bellHidden lang={lang} theme={t} />
                         </div>
                         <AgentVoiceToggle lang={lang} enabled={agentVoiceReadback} playing={ttsPlaying && agentVoiceReadback} onToggle={handleAgentVoiceToggle} />
                         {repoWiki.available ? <RepoWikiButton lang={lang} generating={repoWiki.status.generating || repoWiki.loading} onClick={repoWiki.open} /> : null}

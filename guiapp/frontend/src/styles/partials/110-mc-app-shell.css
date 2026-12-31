@@ -955,6 +955,17 @@
     position: fixed;
     z-index: 12001;
 }
+/* 通知中心锚点：压在工作台顶栏（56px）下缘右侧，避免被 .bubao-board 的
+   overflow:hidden 裁掉；本身占 0×0，面板以 position:absolute 向下展开。 */
+.bubao-notification-slot {
+    position: absolute;
+    top: 56px;
+    right: 0;
+    width: 0;
+    height: 0;
+    overflow: visible;
+    z-index: 1000;
+}
 /* 字号基准是 cover 根的内联 font-size（BubaoWorkbench 从聊天字体设置写入
    chatFontSize，缺省 14 与 agent 轨迹一致）；本块所有 em 字号都相对它缩放。
    聊天正文（气泡/历史/确认问句）再取会话字形（--bubao-chat-font，同一份
@@ -1461,6 +1472,49 @@
     color: var(--theme-primary, #2e75cb);
 }
 .bubao-chat__voice svg { display: block; }
+.bubao-chat__bell {
+    position: relative;
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-md, 8px);
+    background: transparent;
+    color: var(--theme-text-secondary, #5b6b80);
+    cursor: pointer;
+    transition: background 120ms ease, color 120ms ease;
+}
+.bubao-chat__bell:hover {
+    background: color-mix(in srgb, var(--theme-text-muted, #94a3b8) 14%, transparent);
+    color: var(--theme-text-primary, #1a1a1a);
+}
+.bubao-chat__bell:focus-visible {
+    outline: 2px solid var(--theme-primary, #2e75cb);
+    outline-offset: 1px;
+}
+.bubao-chat__bell svg { display: block; }
+.bubao-chat__bell-badge {
+    position: absolute;
+    top: 2px;
+    right: 2px;
+    min-width: 14px;
+    height: 14px;
+    padding: 0 3px;
+    border-radius: 7px;
+    background: var(--theme-danger, #dc2626);
+    color: var(--theme-on-primary, #fff);
+    font-size: 9px;
+    font-weight: 700;
+    line-height: 14px;
+    text-align: center;
+    pointer-events: none;
+    box-shadow: 0 0 0 1.5px var(--theme-surface, #fff);
+    white-space: nowrap;
+}
 /* 动作图标组（bug / 语音 / 场次 / 新开一场）：auto 外边距把整组推到条的
    右缘，末枚按钮贴着任务列的分隔线（条右缘 12 = 板面头部行右缘 12，与
    .bubao-board__tools 的 margin-left:auto 同一手势）。对齐挂在组上而不

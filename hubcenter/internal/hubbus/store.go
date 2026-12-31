@@ -51,25 +51,82 @@ func (s *Store) Migrate(ctx context.Context) error {
 	return cb.RunMigrations(ctx, s.writeDB, cb.CommonSchemaStatements("hub_bus_queue"))
 }
 
-// LoadSnapshot loads all policies, scopes, members, and versions into an immutable RCU snapshot.
-func (s *Store) LoadSnapshot(ctx context.Context) (*cb.PolicySnapshot, error) {
+// LoadSnapshotData loads all policies, scopes, members, and versions in one pass
+// and returns both the immutable RCU snapshot and the raw row slices.
+func (s *Store) LoadSnapshotData(ctx context.Context) (*cb.PolicySnapshot, []cb.PolicyRule, []cb.ScopeRecord, []cb.ScopeMember, error) {
 	var pVer, sVer int64
 	_ = s.readDB.QueryRowContext(ctx, `SELECT version FROM hub_bus_meta WHERE key=?`, metaPolicyVersion).Scan(&pVer)
 	_ = s.readDB.QueryRowContext(ctx, `SELECT version FROM hub_bus_meta WHERE key=?`, metaScopeVersion).Scan(&sVer)
 
 	rules, err := s.ListPolicies(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, nil, err
 	}
 	scopes, err := s.ListScopes(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, nil, err
 	}
 	members, err := s.ListScopeMembers(ctx, "")
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, nil, err
 	}
-	return cb.BuildPolicySnapshot(pVer, sVer, rules, scopes, members), nil
+	return cb.BuildPolicySnapshot(pVer, sVer, rules, scopes, members), rules, scopes, members, nil
+}
+
+// LoadSnapshot loads all policies, scopes, members, and versions into an immutable RCU snapshot.
+func (s *Store) LoadSnapshot(ctx context.Context) (*cb.PolicySnapshot, error) {
+	snap, _, _, _, err := s.LoadSnapshotData(ctx)
+	return snap, err
+}
+
+// DefaultWildcardTopics lists the standard business topics enabled by default
+// via wildcard (* -> *) hub_bus_policies when no explicit rule exists.
+// Unknown or future topics remain fail-closed.
+var DefaultWildcardTopics = []cb.Topic{
+	cb.TopicCollab,
+	cb.TopicDocGroup,
+	cb.TopicRemoteControl,
+	cb.TopicAgentShare,
+	cb.TopicAssetShare,
+	cb.TopicAuthz,
+	cb.TopicNotify,
+	cb.TopicFile,
+}
+
+// SeedDefaultPolicies idempotently inserts missing (*, *, topic) allow rules
+// for standard business topics without overwriting existing operator rules.
+// It bumps policy_version only if at least one rule was inserted.
+func (s *Store) SeedDefaultPolicies(ctx context.Context, now time.Time) (int, error) {
+	stamp := now.UTC().Format(time.RFC3339Nano)
+	tx, err := s.writeDB.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	inserted := 0
+	for _, topic := range DefaultWildcardTopics {
+		id := "pol_default_" + string(topic)
+		res, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO hub_bus_policies
+			(id, src_hub_id, dst_hub_id, topic, enabled, require_mutual_trust, rate_limit_per_min, max_ttl_sec, updated_at)
+			VALUES (?, '*', '*', ?, 1, 0, 120, 86400, ?)`,
+			id, string(topic), stamp)
+		if err != nil {
+			return 0, err
+		}
+		if n, err := res.RowsAffected(); err == nil && n > 0 {
+			inserted++
+		}
+	}
+	if inserted > 0 {
+		if _, err := cb.BumpMetaVersionTx(ctx, tx, metaPolicyVersion, now); err != nil {
+			return 0, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return inserted, nil
 }
 
 // UpsertPolicy inserts or updates a policy rule and bumps policy_version.

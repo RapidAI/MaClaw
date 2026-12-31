@@ -467,6 +467,10 @@ func (a *App) executeRemoteControl(op string, body json.RawMessage, grantIDs ...
 		return map[string]any{"task_dir": target.TaskDir, "bot_id": target.BotID, "node_id": target.NodeID}, nil
 	case "attach_write":
 		return a.remoteControlWriteAttachment(body)
+	case "desktop_frame":
+		return a.remoteControlDesktopFrame(body)
+	case "desktop_input":
+		return a.remoteControlDesktopInput(body)
 	case "fetch_file":
 		return a.remoteControlTaskFile(body)
 	case "watch_task":

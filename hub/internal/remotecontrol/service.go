@@ -42,6 +42,10 @@ const (
 	// controlled desktop. It is the plain-task sibling of attach_begin, which
 	// only serves tasks owned by a bot.
 	OpWriteFile = "attach_write"
+	// OpDesktopFrame captures a downscaled JPEG frame of the controlled desktop.
+	OpDesktopFrame = "desktop_frame"
+	// OpDesktopInput injects a mouse or keyboard input event on the controlled desktop.
+	OpDesktopInput = "desktop_input"
 
 	OpCloudListTasks   = "cloud_list_tasks"
 	OpCloudGetTask     = "cloud_get_task"
@@ -1332,12 +1336,12 @@ func normalizePermission(permission string) (string, error) {
 
 func permissionAllows(permission, op string) bool {
 	switch op {
-	case OpListTasks, OpGetTask, OpFetchFile, OpWatchTask, OpUnwatchTask,
+	case OpListTasks, OpGetTask, OpFetchFile, OpWatchTask, OpUnwatchTask, OpDesktopFrame,
 		OpCloudListTasks, OpCloudGetTask, OpCloudWatchTask, OpCloudUnwatchTask, OpCloudFetchFile,
 		OpCloudListDir, OpCloudReadFile, OpCloudStat, OpCloudPackDir, OpCloudReadArchive, OpCloudDeleteArchive, OpCloudRepoWikiSnapshot, OpCloudVisualPreview:
 		return permission == PermView || permission == PermOperate
 	case OpCreateTask, OpSendMessage, OpStopTask, OpRenameTask, OpPinTask, OpListDirs, OpAttachBegin,
-		OpWriteFile,
+		OpWriteFile, OpDesktopInput,
 		OpCloudCreateTask, OpCloudSendMessage, OpCloudStopTask, OpCloudRenameTask, OpCloudDeleteTask, OpCloudDeleteFile,
 		OpCloudWriteFile, OpCloudRepoWikiWrite, OpCloudMkdir, OpCloudSubmitWorkflowForm:
 		return permission == PermOperate
@@ -1349,7 +1353,7 @@ func permissionAllows(permission, op string) bool {
 func allowedOp(op string) bool {
 	switch op {
 	case OpListTasks, OpGetTask, OpCreateTask, OpSendMessage, OpStopTask, OpRenameTask, OpPinTask, OpFetchFile, OpWatchTask, OpUnwatchTask, OpListDirs, OpAttachBegin,
-		OpWriteFile,
+		OpWriteFile, OpDesktopFrame, OpDesktopInput,
 		OpCloudListTasks, OpCloudGetTask, OpCloudCreateTask, OpCloudSendMessage, OpCloudStopTask, OpCloudRenameTask, OpCloudDeleteTask, OpCloudWatchTask, OpCloudUnwatchTask, OpCloudFetchFile,
 		OpCloudListDir, OpCloudReadFile, OpCloudStat, OpCloudDeleteFile, OpCloudPackDir, OpCloudReadArchive, OpCloudDeleteArchive, OpCloudRepoWikiSnapshot, OpCloudVisualPreview,
 		OpCloudWriteFile, OpCloudRepoWikiWrite, OpCloudMkdir, OpCloudSubmitWorkflowForm:
