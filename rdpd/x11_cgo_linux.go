@@ -251,6 +251,7 @@ import "C"
 import (
 	"context"
 	"fmt"
+	"os/exec"
 	"sync"
 	"unsafe"
 
@@ -272,17 +273,22 @@ func X11Probe(displayID string) (width, height int, hasXRandR bool, err error) {
 // X11ShmX264Capture holds a dedicated xconn_capture Display* connection with
 // XDamage + XShm zero-copy capture and an in-process libx264 encoder.
 type X11ShmX264Capture struct {
-	mu      sync.Mutex
-	cap     *C.mrdp_x11_cap
-	enc     *C.mrdp_x264_enc
-	Width   int
-	Height  int
-	HasShm  bool
-	HasDmg  bool
+	mu        sync.Mutex
+	displayID string
+	cap       *C.mrdp_x11_cap
+	enc       *C.mrdp_x264_enc
+	Width     int
+	Height    int
+	HasShm    bool
+	HasDmg    bool
+	HasXRandR bool
+	dirtyCh   chan DirtyEvent
+	buf       FrameBuffer
 }
 
 // OpenX11ShmX264Capture opens capture + in-process x264 encoder for displayID.
 func OpenX11ShmX264Capture(displayID string, fps int) (*X11ShmX264Capture, error) {
+	_, _, hasRR, _ := X11Probe(displayID)
 	cs := C.CString(displayID)
 	defer C.free(unsafe.Pointer(cs))
 	c := C.mrdp_cap_open(cs)
@@ -297,14 +303,81 @@ func OpenX11ShmX264Capture(displayID string, fps int) (*X11ShmX264Capture, error
 		return nil, fmt.Errorf("rdpd: mrdp_x264_open(%dx%d@%d) failed", w, h, fps)
 	}
 	return &X11ShmX264Capture{
-		cap:    c,
-		enc:    enc,
-		Width:  w,
-		Height: h,
-		HasShm: c.has_shm != 0,
-		HasDmg: c.has_damage != 0,
+		displayID: displayID,
+		cap:       c,
+		enc:       enc,
+		Width:     w,
+		Height:    h,
+		HasShm:    c.has_shm != 0,
+		HasDmg:    c.has_damage != 0,
+		HasXRandR: hasRR,
+		dirtyCh:   make(chan DirtyEvent, 32),
 	}, nil
 }
+
+// LatestFrame satisfies CaptureBackend (lock-free atomic snapshot).
+func (c *X11ShmX264Capture) LatestFrame() *FrameSnapshot { return c.buf.Load() }
+
+// DirtyEvents satisfies CaptureBackend.
+func (c *X11ShmX264Capture) DirtyEvents() <-chan DirtyEvent { return c.dirtyCh }
+
+// SupportsResize satisfies CaptureBackend.
+func (c *X11ShmX264Capture) SupportsResize() bool { return c.HasXRandR }
+
+// Monitors satisfies CaptureBackend.
+func (c *X11ShmX264Capture) Monitors() []mrdp.Monitor {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return []mrdp.Monitor{{
+		ID:          "primary",
+		Name:        "DUMMY0",
+		Width:       c.Width,
+		Height:      c.Height,
+		ScaleFactor: 1.0,
+		Primary:     true,
+	}}
+}
+
+// Resize switches the Xorg dummy display resolution via xrandr and reopens
+// XShm + libx264 at the new even-aligned geometry without restarting Xorg.
+func (c *X11ShmX264Capture) Resize(width, height, _ int) error {
+	nw, nh, ok := mrdp.ClampResize(width, height)
+	if !ok || !c.HasXRandR {
+		return fmt.Errorf("rdpd: resize %dx%d rejected (xrandr=%v)", width, height, c.HasXRandR)
+	}
+	cmd := exec.Command("xrandr", "--display", c.displayID, "--size", fmt.Sprintf("%dx%d", nw, nh))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("rdpd: xrandr resize failed: %v (%s)", err, string(out))
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.enc != nil {
+		C.mrdp_x264_close(c.enc)
+		c.enc = nil
+	}
+	if c.cap != nil {
+		C.mrdp_cap_close(c.cap)
+		c.cap = nil
+	}
+	cs := C.CString(c.displayID)
+	defer C.free(unsafe.Pointer(cs))
+	nc := C.mrdp_cap_open(cs)
+	if nc == nil {
+		return fmt.Errorf("rdpd: reopen capture after resize failed")
+	}
+	ne := C.mrdp_x264_open(C.int(nw), C.int(nh), 30)
+	if ne == nil {
+		C.mrdp_cap_close(nc)
+		return fmt.Errorf("rdpd: reopen x264 after resize failed")
+	}
+	c.cap, c.enc = nc, ne
+	c.Width, c.Height = nw, nh
+	c.HasShm, c.HasDmg = nc.has_shm != 0, nc.has_damage != 0
+	return nil
+}
+
+// Compile-time check that X11ShmX264Capture implements CaptureBackend.
+var _ CaptureBackend = (*X11ShmX264Capture)(nil)
 
 // GrabAndEncode captures one frame via XShmGetImage and encodes an Annex B H.264 access unit.
 func (c *X11ShmX264Capture) GrabAndEncode(forceKey bool) (nal []byte, isKey bool, err error) {

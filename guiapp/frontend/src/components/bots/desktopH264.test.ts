@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { h264AudioURL, h264DropName, h264MapCode, h264PageParams, h264SocketURL, h264SurfacePoint, h264VideoMessage, h264WheelAccumulate, h264WheelFold, mrdpCanResizeDisplay, mrdpClipboardShouldSkip, mrdpIsHelloAck, mrdpSocketURL } from './desktopH264';
+import { h264AudioURL, h264DropName, h264MapCode, h264PageParams, h264SocketURL, h264SurfacePoint, h264VideoMessage, h264WheelAccumulate, h264WheelFold, mrdpCanResizeDisplay, mrdpClipboardShouldSkip, mrdpCursorCSS, mrdpIsHelloAck, mrdpSocketURL, mrdpTextCommitPayload } from './desktopH264';
 
 describe('h264PageParams', () => {
     it('reads the player query off the page URL', () => {
@@ -51,6 +51,10 @@ describe('h264SocketURL', () => {
         expect(mrdpCanResizeDisplay('human_takeover', false)).toBe(true);
         expect(mrdpCanResizeDisplay('human_takeover', true)).toBe(false);
         expect(mrdpCanResizeDisplay('observer', false)).toBe(false);
+        expect(mrdpCursorCSS('data:image/png;base64,AA==', 4.6, 2.1)).toBe('url("data:image/png;base64,AA==") 5 2, auto');
+        expect(mrdpCursorCSS('', 0, 0)).toBe('auto');
+        expect(mrdpTextCommitPayload('你好')).toEqual({ text_utf8: '你好' });
+        expect(mrdpTextCommitPayload('')).toBeNull();
     });
 });
 

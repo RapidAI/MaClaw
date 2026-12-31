@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -116,6 +117,29 @@ func main() {
 	if !adminDisabled {
 		svc.FDroidCacheDir = stateDir
 		svc.ADBKeyboardCacheDir = stateDir
+		if err := os.MkdirAll(stateDir, 0o700); err == nil {
+			mrdpDB := filepath.Join(stateDir, "mrdp.db")
+			if store, err := desktopd.OpenMRDPStore(mrdpDB); err != nil {
+				log.Printf("[desktopd] mrdp sqlite unavailable (%s): %v", mrdpDB, err)
+			} else {
+				defer store.Close()
+				svc.MRDPLeases = desktopd.NewMRDPLeaseCoordinator(store)
+				log.Printf("[desktopd] mrdp lease store initialized at %s", mrdpDB)
+			}
+		}
+	}
+	if rawPort := strings.TrimSpace(os.Getenv("DESKTOPD_MRDP_WEBRTC_PORT")); rawPort != "" {
+		port, err := strconv.Atoi(rawPort)
+		if err != nil || port <= 0 || port > 65535 {
+			log.Fatalf("DESKTOPD_MRDP_WEBRTC_PORT=%q is invalid (expected 1..65535)", rawPort)
+		}
+		gw, err := desktopd.NewMRDPWebRTCGateway(os.Getenv("DESKTOPD_MRDP_WEBRTC_IP"), port)
+		if err != nil {
+			log.Fatalf("[desktopd] mrdp webrtc gateway: %v", err)
+		}
+		defer gw.Close()
+		svc.MRDPWebRTC = gw
+		log.Printf("[desktopd] mrdp webrtc single-port gateway listening on udp/%d", gw.Port())
 	}
 	// Restart always would undo an explicit docker stop. Refuse it at start.
 	if err := desktopd.RejectRestartAlways(desktopd.RestartPolicy()); err != nil {

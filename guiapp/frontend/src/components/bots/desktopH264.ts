@@ -87,6 +87,20 @@ export function mrdpCanResizeDisplay(role: string, isMobile: boolean): boolean {
     return role === 'human_takeover' && !isMobile;
 }
 
+// mrdpCursorCSS builds a CSS cursor value from a cached hardware cursor PNG/data URL.
+export function mrdpCursorCSS(dataURL: string, hotspotX: number, hotspotY: number): string {
+    if (!dataURL) return 'auto';
+    const hx = Math.max(0, Math.round(hotspotX || 0));
+    const hy = Math.max(0, Math.round(hotspotY || 0));
+    return `url("${dataURL}") ${hx} ${hy}, auto`;
+}
+
+// mrdpTextCommitPayload formats a host IME compositionend commit for MRDP/2.
+export function mrdpTextCommitPayload(text: string): { text_utf8: string } | null {
+    if (!text) return null;
+    return { text_utf8: text };
+}
+
 // h264AudioURL derives the sound-card stream from the player page URL: same
 // directory and the same query (the handoff token rides the path), http(s)
 // kept so a plain <audio> element can play the WebM/Opus stream the gate's

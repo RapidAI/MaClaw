@@ -12,8 +12,10 @@ import {
     h264VideoMessage,
     h264WheelAccumulate,
     h264WheelFold,
+    mrdpCursorCSS,
     mrdpIsHelloAck,
     mrdpSocketURL,
+    mrdpTextCommitPayload,
 } from './desktopH264';
 
 // DesktopBotH264Player renders the desktop H.264 stream inside the app
@@ -441,7 +443,8 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
             socketLive = false;
             try { ws?.close(); } catch { /* already closing */ }
         };
-        const control = (m: { type?: string; proto?: string; input?: boolean; display_state?: string; state?: string; holder?: string; text?: string; image_base64?: string; name?: string; path?: string; code?: string; expected?: number; width?: number; height?: number; device_width?: number; device_height?: number; device_name?: string }) => {
+        const cursorCache = new Map<string, string>();
+        const control = (m: { type?: string; proto?: string; input?: boolean; display_state?: string; state?: string; holder?: string; text?: string; image_base64?: string; name?: string; path?: string; code?: string; expected?: number; width?: number; height?: number; device_width?: number; device_height?: number; device_name?: string; cursor_id?: string; hotspot_x?: number; hotspot_y?: number; data_url?: string; visible?: boolean }) => {
             if (m.type === 'hello') {
                 diag('hello', { proto: mrdpIsHelloAck(m) ? 'mrdp/2' : 'maclaw-h264/1' });
                 helloRef.current?.({
@@ -478,6 +481,15 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
             } else if (m.type === 'file_saved') {
                 const saved = typeof m.name === 'string' && m.name ? m.name : (typeof m.path === 'string' ? m.path : '');
                 if (saved) status('已放入桌面：' + saved);
+            } else if (m.type === 'cursor_shape' && typeof m.cursor_id === 'string' && typeof m.data_url === 'string') {
+                cursorCache.set(m.cursor_id, mrdpCursorCSS(m.data_url, m.hotspot_x || 0, m.hotspot_y || 0));
+                if (cursorCache.size > 64) {
+                    const oldest = cursorCache.keys().next().value;
+                    if (oldest !== undefined) cursorCache.delete(oldest);
+                }
+            } else if (m.type === 'cursor_set') {
+                if (m.visible === false) surface.style.cursor = 'none';
+                else if (typeof m.cursor_id === 'string') surface.style.cursor = cursorCache.get(m.cursor_id) || 'auto';
             } else if (m.type === 'input_error' && m.code === 'sequence_gap' && typeof m.expected === 'number') {
                 seq = m.expected;
             }
@@ -601,6 +613,11 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
                 readFileB64(file, (b) => { if (b) send('file_drop', { name, data_base64: b }); }, 8 * 1024 * 1024);
             }
         };
+        const onCompositionEnd = (e: CompositionEvent) => {
+            if (!inputOn) return;
+            const payload = mrdpTextCommitPayload(e.data || '');
+            if (payload) send('text_commit', payload);
+        };
         const onBlur = () => { if (held.size || pasteHold) { releaseLocal(); queue({ t: 'release' }); } };
 
         surface.addEventListener('pointerdown', onPointerDown);
@@ -614,6 +631,7 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
         // document a window-level handler would eat the app's own shortcuts.
         surface.addEventListener('keydown', onKeyDown);
         surface.addEventListener('keyup', onKeyUp);
+        surface.addEventListener('compositionend', onCompositionEnd);
         surface.addEventListener('paste', onPaste);
         surface.addEventListener('dragover', onDragOver);
         surface.addEventListener('drop', onDrop);
@@ -684,6 +702,7 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
             if (wheelEnabled) surface.removeEventListener('wheel', onWheel);
             surface.removeEventListener('keydown', onKeyDown);
             surface.removeEventListener('keyup', onKeyUp);
+            surface.removeEventListener('compositionend', onCompositionEnd);
             surface.removeEventListener('paste', onPaste);
             surface.removeEventListener('dragover', onDragOver);
             surface.removeEventListener('drop', onDrop);
