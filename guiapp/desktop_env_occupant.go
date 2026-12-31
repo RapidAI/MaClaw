@@ -2,6 +2,7 @@ package guiapp
 
 import (
 	"fmt"
+	"log"
 	"net/http"
 	"strings"
 	"sync"
@@ -149,9 +150,29 @@ func (g *screenInputGate) endChat() {
 	}
 }
 
+func (g *screenInputGate) snapshotOccupant() string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.occupant
+}
+
 func (s *desktopEnvService) desktopEnvInputOccupantBlocksBot(in desktopEnvCtlRequest, r *http.Request) string {
-	_, botID := s.sessionIdentity(in.UserID, in.BotID, r.Header.Get("X-Bot-Id"))
-	return desktopScreenInputGate.blocksMbot(botID)
+	account, rawBotID := s.sessionIdentity(in.UserID, in.BotID, r.Header.Get("X-Bot-Id"))
+	botID := scopedBotID(s.deviceOf(r), account, rawBotID)
+	msg := desktopScreenInputGate.blocksMbot(botID)
+	if msg != "" && botID != rawBotID && rawBotID != "" {
+		// Safe fallback for legacy/unenrolled claims: rawBotID can only match
+		// an exact unscoped "mbot:<rawBotID>" occupant, never another hub's
+		// "mbot:hub:<otherNode>::..." occupant.
+		if desktopScreenInputGate.blocksMbot(rawBotID) == "" {
+			return ""
+		}
+	}
+	if msg != "" {
+		log.Printf("[desktop-env] ctl blocked by screen gate: raw_bot=%q scoped_bot=%q occupant=%q reason=%q",
+			rawBotID, botID, desktopScreenInputGate.snapshotOccupant(), msg)
+	}
+	return msg
 }
 
 func cuLeaseScreenForInput(tool string) (func(), string) {

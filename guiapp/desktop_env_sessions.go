@@ -3,6 +3,7 @@ package guiapp
 import (
 	"context"
 	"errors"
+	"log"
 	"strings"
 	"sync"
 	"time"
@@ -129,12 +130,15 @@ func (s *desktopEnvService) prepare(ctx context.Context, account, user, botID st
 				attach.Queued = true
 				attach.Reason = screenOccupantChatBusy
 				s.sessions.note(attach)
+				log.Printf("[desktop-env] prepare promoted-waiter refused by screen gate: bot=%q account=%q holder=%q", botID, account, busy.BotID)
 				return attach, busy, false, nil
 			}
+			log.Printf("[desktop-env] prepare promoted-waiter granted: bot=%q account=%q session=%s/%s", botID, account, attach.Session.User, attach.Session.ID)
 			return attach, hold, true, nil
 		}
 		attach.Mode = attachModeQueued
 		s.sessions.note(attach)
+		log.Printf("[desktop-env] prepare queued (attach queued): bot=%q account=%q session=%s/%s holder=%q reason=%q", botID, account, seat.User, seat.ID, hold.BotID, attach.Reason)
 		return attach, hold, false, nil
 	}
 	if desktopScreenInputGate.blocksSessionAcquire() {
@@ -142,10 +146,12 @@ func (s *desktopEnvService) prepare(ctx context.Context, account, user, botID st
 		attach.Queued = true
 		attach.Reason = screenOccupantChatBusy
 		s.sessions.note(attach)
+		log.Printf("[desktop-env] prepare blocked by chat turn: bot=%q account=%q", botID, account)
 		return attach, desktopenv.Hold{BotID: screenOccupantChat}, false, nil
 	}
 	hold, granted, acqErr := s.lock.Acquire(account, attach.Session.User, attach.Session.ID, botID)
 	if acqErr != nil {
+		log.Printf("[desktop-env] prepare acquire error: bot=%q account=%q err=%v", botID, account, acqErr)
 		return attach, desktopenv.Hold{}, false, acqErr
 	}
 	if !granted {
@@ -156,6 +162,8 @@ func (s *desktopEnvService) prepare(ctx context.Context, account, user, botID st
 		attach.Queued = true
 		attach.Reason = "interactive session is already held"
 		s.sessions.note(attach)
+		log.Printf("[desktop-env] prepare queued (session held): bot=%q account=%q session=%s/%s holder=%q",
+			botID, account, attach.Session.User, attach.Session.ID, hold.BotID)
 		return attach, hold, false, nil
 	}
 	s.sessions.note(attach)
@@ -165,8 +173,10 @@ func (s *desktopEnvService) prepare(ctx context.Context, account, user, botID st
 		attach.Queued = true
 		attach.Reason = screenOccupantChatBusy
 		s.sessions.note(attach)
+		log.Printf("[desktop-env] prepare refused by screen gate: bot=%q account=%q holder=%q", botID, account, busy.BotID)
 		return attach, busy, false, nil
 	}
+	log.Printf("[desktop-env] prepare granted: bot=%q account=%q session=%s/%s mode=%q", botID, account, attach.Session.User, attach.Session.ID, attach.Mode)
 	return attach, hold, true, nil
 }
 

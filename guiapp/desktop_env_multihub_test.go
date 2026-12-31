@@ -304,3 +304,86 @@ func TestDesktopEnvEnrollDeviceOmitsForeignTenantIDCrossHub(t *testing.T) {
 		t.Fatalf("cross-hub enroll code=%q, want trimmed", gotCode)
 	}
 }
+
+func TestDesktopEnvScopedBotDoesNotBlockItselfAndTakeoverClearsBotActivity(t *testing.T) {
+	resetScreenInputGateForTest()
+	t.Cleanup(resetScreenInputGateForTest)
+
+	app := &App{
+		testHomeDir:      t.TempDir(),
+		configCacheValid: true,
+		configCache: corelib.AppConfig{
+			RemoteHubURL: "https://hub-a.example",
+			RemoteUserID: "u_owner_1",
+		},
+	}
+	svc := app.desktopEnv()
+	svc.sessions.setHost(&fakeSessionHost{
+		can:   true,
+		seats: []osSession{{ID: "1", User: "alice", State: "active", Graphical: true, Current: true}},
+	})
+	dev := desktopEnvTestDevice(t, svc, desktopEnvDeviceMacOS, "tok-self", edgelink.Credentials{
+		NodeID: "node-hub1-abc", NodeSecret: "sec-1", HubURL: "https://hub-a.example",
+	})
+	if err := svc.listenDevice(dev); err != nil {
+		t.Fatalf("listenDevice: %v", err)
+	}
+	t.Cleanup(func() {
+		svc.releaseAll()
+		svc.stopDeviceListen(dev)
+	})
+
+	// 1. Session acquires the seat and claims desktopScreenInputGate with scopedBotID.
+	ens := postDesktopJSONToken(t, dev.addr(), "tok-self", "/v1/desktops/session", map[string]any{
+		"user_id": "u_hub_user::desk::bot_1",
+	})
+	if ens["occupied"] != false {
+		t.Fatalf("session failed: %#v", ens)
+	}
+	scoped1 := scopedBotID(dev, "u_owner_1", "bot_1")
+	if !strings.HasPrefix(scoped1, desktopEnvScopedPrefix) {
+		t.Fatalf("expected scoped bot id, got %q", scoped1)
+	}
+
+	// 2. Same bot calling desktopEnvInputOccupantBlocksBot via device context must NOT block itself.
+	reqSame := httptest.NewRequest(http.MethodPost, "/v1/desktops/ctl", nil)
+	reqSame = reqSame.WithContext(context.WithValue(reqSame.Context(), desktopEnvDeviceKey{}, dev))
+	if msg := svc.desktopEnvInputOccupantBlocksBot(desktopEnvCtlRequest{UserID: "u_hub_user::desk::bot_1"}, reqSame); msg != "" {
+		t.Fatalf("owning scoped bot was blocked by itself: %q", msg)
+	}
+	// A different bot MUST still be blocked.
+	if msg := svc.desktopEnvInputOccupantBlocksBot(desktopEnvCtlRequest{UserID: "u_hub_user::desk::bot_2"}, reqSame); !strings.Contains(msg, scoped1) {
+		t.Fatalf("different bot was not blocked by %q: got %q", scoped1, msg)
+	}
+
+	// 3. Human takeover_begin over HTTP /v1/desktops/ctl must clear botActivelyDriving immediately.
+	svc.noteBotActivity(scoped1)
+	if !svc.botActivelyDriving(scoped1) {
+		t.Fatal("expected botActivelyDriving to be true right after noteBotActivity")
+	}
+	res := postDesktopJSONToken(t, dev.addr(), "tok-self", "/v1/desktops/ctl", map[string]any{
+		"user_id": "u_hub_user::desk::bot_1",
+		"request": map[string]any{"op": desktop.CtlTakeoverBegin},
+	})
+	if res["ok"] != true || res["input_granted"] != true {
+		t.Fatalf("takeover_begin unexpected response: %#v", res)
+	}
+	if svc.botActivelyDriving(scoped1) {
+		t.Fatal("expected takeover_begin to clear botActivelyDriving immediately")
+	}
+
+	// 4. Unnamed takeover_begin (no user_id/bot_id) on the same device must also clear holder's botActivelyDriving.
+	svc.noteBotActivity(scoped1)
+	if !svc.botActivelyDriving(scoped1) {
+		t.Fatal("expected botActivelyDriving to be true before unnamed takeover_begin")
+	}
+	resUnnamed := postDesktopJSONToken(t, dev.addr(), "tok-self", "/v1/desktops/ctl", map[string]any{
+		"request": map[string]any{"op": desktop.CtlTakeoverBegin},
+	})
+	if resUnnamed["ok"] != true || resUnnamed["input_granted"] != true {
+		t.Fatalf("unnamed takeover_begin unexpected response: %#v", resUnnamed)
+	}
+	if svc.botActivelyDriving(scoped1) {
+		t.Fatal("expected unnamed takeover_begin to clear holder botActivelyDriving immediately")
+	}
+}

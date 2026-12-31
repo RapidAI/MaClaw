@@ -295,8 +295,8 @@ func (s *desktopEnvService) desktopEnvA11yGate(w http.ResponseWriter, r *http.Re
 		desktopEnvCtlFail(w, msg)
 		return "", false
 	}
-	_, botID := s.sessionIdentity(in.UserID, in.BotID, r.Header.Get("X-Bot-Id"))
-	return botID, true
+	account, rawBotID := s.sessionIdentity(in.UserID, in.BotID, r.Header.Get("X-Bot-Id"))
+	return scopedBotID(s.deviceOf(r), account, rawBotID), true
 }
 
 func desktopEnvProbeWindowID(request map[string]any) (uint64, error) {

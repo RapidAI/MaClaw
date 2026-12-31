@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"os/exec"
@@ -838,11 +839,13 @@ func (s *desktopEnvService) handleScreenshot(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	if !s.screenshotAllowedFor(r, userID, botID) {
+		log.Printf("[desktop-env] screenshot denied (not holder): user=%q bot=%q remote=%s", userID, botID, r.RemoteAddr)
 		http.Error(w, "interactive session is not held by this bot", http.StatusConflict)
 		return
 	}
 	shot, err := desktopEnvCaptureShot(s)
 	if err != nil {
+		log.Printf("[desktop-env] screenshot capture failed: user=%q bot=%q err=%v", userID, botID, err)
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
@@ -946,15 +949,18 @@ func (s *desktopEnvService) handleOpen(w http.ResponseWriter, r *http.Request) {
 		holder, held = s.lock.Holder(account, session.User, session.ID)
 	}
 	if !held || (holder.BotID != botID && holder.BotID != rawBotID) || rawBotID == "" {
+		log.Printf("[desktop-env] open denied (not holder): program=%q raw_bot=%q scoped_bot=%q held=%t holder=%q", in.Program, rawBotID, botID, held, holder.BotID)
 		http.Error(w, "interactive session is not held by this bot", http.StatusConflict)
 		return
 	}
 	if msg := desktopScreenInputGate.blocksMbot(holder.BotID); msg != "" {
+		log.Printf("[desktop-env] open blocked by screen gate: program=%q holder=%q reason=%q", in.Program, holder.BotID, msg)
 		writeDesktopJSONStatus(w, http.StatusConflict, map[string]any{"ok": false, "error": msg})
 		return
 	}
 	s.noteBotActivity(holder.BotID)
 	if err := desktopEnvStartProgram(argv[0], argv[1:]); err != nil {
+		log.Printf("[desktop-env] open start failed: program=%q holder=%q err=%v", argv[0], holder.BotID, err)
 		writeDesktopJSONStatus(w, http.StatusBadGateway, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
@@ -1427,10 +1433,12 @@ func (s *desktopEnvService) writeHostTicketInput(w http.ResponseWriter, r *http.
 		hold, held = s.lock.BotHold(item.BotID)
 	}
 	if !held || hold.User == iosSimSessionUser {
+		log.Printf("[desktop-env] http input denied (session not held): ticket_bot=%q held=%t hold_user=%q", item.BotID, held, hold.User)
 		http.Error(w, "interactive session is not held by this bot", http.StatusConflict)
 		return
 	}
 	if s.botActivelyDriving(item.BotID) {
+		log.Printf("[desktop-env] http input denied (bot_active): ticket_bot=%q", item.BotID)
 		http.Error(w, "bot is actively using this desktop", http.StatusConflict)
 		return
 	}
@@ -1458,6 +1466,8 @@ func (s *desktopEnvService) writeHostTicketInput(w http.ResponseWriter, r *http.
 		return
 	}
 	if err := applyDesktopInput(s.input, args); err != nil {
+		log.Printf("[desktop-env] http input failed: ticket_bot=%q action=%q pt=(%d,%d) scale=%.3f origin=(%d,%d) err=%v",
+			item.BotID, in.Action, in.X, in.Y, in.Scale, in.OriginX, in.OriginY, err)
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}

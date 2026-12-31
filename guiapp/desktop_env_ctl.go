@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"os/exec"
@@ -81,6 +82,24 @@ func (s *desktopEnvService) handleCtl(w http.ResponseWriter, r *http.Request) {
 	case op == desktop.CtlAuthRequired:
 		s.handleAuthRequired(w, r, request)
 	case desktopEnvCtlHubOp(op):
+		if op == desktop.CtlTakeoverBegin || op == "input_grant" {
+			account, rawBotID := s.sessionIdentity(in.UserID, in.BotID, r.Header.Get("X-Bot-Id"))
+			dev := s.deviceOf(r)
+			scoped := scopedBotID(dev, account, rawBotID)
+			s.clearBotActivity(scoped)
+			s.clearBotActivity(rawBotID)
+			clearedHolder := ""
+			if rawBotID == "" {
+				if holder, held := s.hostConsoleHolder(); held && s.holdBelongsToDevice(holder, dev) {
+					s.clearBotActivity(holder.BotID)
+					clearedHolder = holder.BotID
+				}
+			}
+			log.Printf("[desktop-env] takeover begin: op=%q raw_bot=%q scoped_bot=%q fallback_holder=%q (cleared bot activity window)", op, rawBotID, scoped, clearedHolder)
+		} else if op == desktop.CtlTakeoverEnd {
+			account, rawBotID := s.sessionIdentity(in.UserID, in.BotID, r.Header.Get("X-Bot-Id"))
+			log.Printf("[desktop-env] takeover end: op=%q raw_bot=%q scoped_bot=%q", op, rawBotID, scopedBotID(s.deviceOf(r), account, rawBotID))
+		}
 		desktopEnvCtlHubAnswer(w, op)
 	case op == desktop.CtlClipboardGet:
 		s.ctlClipboardGet(w, r, in, request)
@@ -128,6 +147,7 @@ func desktopEnvCtlHubAnswer(w http.ResponseWriter, op string) {
 
 // desktopEnvCtlFail answers that the operation did not happen.
 func desktopEnvCtlFail(w http.ResponseWriter, reason string) {
+	log.Printf("[desktop-env] ctl fail: reason=%q", reason)
 	writeDesktopJSON(w, map[string]any{"ok": false, "error": reason})
 }
 
@@ -192,6 +212,8 @@ func (s *desktopEnvService) desktopEnvCtlHolder(in desktopEnvCtlRequest, r *http
 		s.noteBotActivity(holder.BotID)
 		return true
 	}
+	log.Printf("[desktop-env] ctl denied (not holder): raw_bot=%q scoped_bot=%q account=%q session=%s/%s held=%t holder=%q",
+		rawBotID, botID, account, session.User, session.ID, held, holder.BotID)
 	return false
 }
 

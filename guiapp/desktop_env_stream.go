@@ -8,6 +8,7 @@ import (
 	"image"
 	"image/jpeg"
 	"image/png"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -379,11 +380,13 @@ func clampHostStreamWidth(w int) int {
 // bidirectional mouse/keyboard input.
 func (s *desktopEnvService) serveHostTicketStream(w http.ResponseWriter, r *http.Request, item frameTicket) {
 	if !s.frameTicketHolds(r) {
+		log.Printf("[desktop-env] stream rejected (session not held): ticket_bot=%q remote=%s", item.BotID, r.RemoteAddr)
 		http.Error(w, "interactive session is not held by this bot", http.StatusConflict)
 		return
 	}
 	q := r.URL.Query()
 	wantInput := q.Get("view_only") != "1"
+	log.Printf("[desktop-env] stream open: ticket_bot=%q want_input=%t view_only=%q remote=%s", item.BotID, wantInput, q.Get("view_only"), r.RemoteAddr)
 	reqW, _ := strconv.Atoi(strings.TrimSpace(q.Get("w")))
 	var targetW atomic.Int32
 	targetW.Store(int32(clampHostStreamWidth(reqW)))
@@ -426,6 +429,7 @@ func (s *desktopEnvService) serveHostTicketStream(w http.ResponseWriter, r *http
 		paused             atomic.Bool
 		humanControlActive atomic.Bool
 		lastInputNano      atomic.Int64
+		lastMoveErrLogNano atomic.Int64
 		done               = make(chan struct{})
 		wakeCh             = make(chan struct{}, 1)
 	)
@@ -479,10 +483,12 @@ func (s *desktopEnvService) serveHostTicketStream(w http.ResponseWriter, r *http
 				}
 			case "input":
 				if !humanControlActive.Load() {
+					log.Printf("[desktop-env] stream input denied (view_only): ticket_bot=%q action=%q", item.BotID, msg.Action)
 					_ = writeText(map[string]any{"type": "control_revoked", "reason": "view_only"})
 					continue
 				}
 				if s.botActivelyDriving(item.BotID) {
+					log.Printf("[desktop-env] stream input denied (bot_active): ticket_bot=%q action=%q", item.BotID, msg.Action)
 					_ = writeText(map[string]any{"type": "input_denied", "reason": "bot_active"})
 					continue
 				}
@@ -492,8 +498,19 @@ func (s *desktopEnvService) serveHostTicketStream(w http.ResponseWriter, r *http
 					// Wake the capture loop immediately so the user sees the
 					// effect of their click/keystroke on the very next tick.
 					wake()
-				} else if msg.Action != "move" {
-					_ = writeText(map[string]any{"type": "input_denied", "reason": err.Error()})
+				} else {
+					if msg.Action != "move" {
+						log.Printf("[desktop-env] stream input failed: ticket_bot=%q action=%q pt=(%d,%d) scale=%.3f origin=(%d,%d) err=%v",
+							item.BotID, msg.Action, msg.X, msg.Y, msg.Scale, msg.OriginX, msg.OriginY, err)
+						_ = writeText(map[string]any{"type": "input_denied", "reason": err.Error()})
+					} else {
+						nowNano := time.Now().UnixNano()
+						if nowNano-lastMoveErrLogNano.Load() >= int64(5*time.Second) {
+							lastMoveErrLogNano.Store(nowNano)
+							log.Printf("[desktop-env] stream move failed: ticket_bot=%q pt=(%d,%d) scale=%.3f origin=(%d,%d) err=%v",
+								item.BotID, msg.X, msg.Y, msg.Scale, msg.OriginX, msg.OriginY, err)
+						}
+					}
 				}
 			}
 		}
@@ -518,6 +535,7 @@ func (s *desktopEnvService) serveHostTicketStream(w http.ResponseWriter, r *http
 		if msg != lastStreamErr || time.Since(lastErrSentAt) >= 5*time.Second {
 			lastStreamErr = msg
 			lastErrSentAt = time.Now()
+			log.Printf("[desktop-env] stream capture error: ticket_bot=%q err=%q", item.BotID, msg)
 			_ = writeText(map[string]any{"type": "stream_error", "reason": msg})
 		}
 	}
@@ -538,6 +556,7 @@ func (s *desktopEnvService) serveHostTicketStream(w http.ResponseWriter, r *http
 			idle := time.Since(time.Unix(0, lastInputNano.Load()))
 			if idle >= hostStreamHumanIdleTimeout {
 				humanControlActive.Store(false)
+				log.Printf("[desktop-env] stream control revoked (idle_timeout): ticket_bot=%q idle=%s", item.BotID, idle.Round(time.Second))
 				_ = writeText(map[string]any{"type": "control_revoked", "reason": "idle_timeout"})
 			} else if !idleWarned && hostStreamHumanIdleWarnBefore > 0 && idle >= hostStreamHumanIdleTimeout-hostStreamHumanIdleWarnBefore {
 				idleWarned = true
@@ -555,6 +574,7 @@ func (s *desktopEnvService) serveHostTicketStream(w http.ResponseWriter, r *http
 		// a lightweight keepalive so proxies/tunnels never drop idle streams.
 		if time.Since(lastTicketTick) >= hostStreamTicketRefresh {
 			if !s.frameTicketHolds(r) {
+				log.Printf("[desktop-env] stream closed (session_released): ticket_bot=%q", item.BotID)
 				_ = writeText(map[string]any{"type": "closed", "reason": "session_released"})
 				return
 			}
