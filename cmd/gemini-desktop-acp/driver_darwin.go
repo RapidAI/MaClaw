@@ -86,6 +86,20 @@ func truncateForLog(s string, max int) string {
 type darwinDriver struct {
 	cfg Config
 	mu  sync.Mutex
+
+	pidCache   []int
+	pidCacheAt time.Time
+}
+
+// geminiPIDs caches the ps scan briefly so polling status does not spawn a
+// process several times per second.
+func (d *darwinDriver) geminiPIDs() []int {
+	if !d.pidCacheAt.IsZero() && time.Since(d.pidCacheAt) < 1500*time.Millisecond {
+		return d.pidCache
+	}
+	pids := d.geminiPIDs()
+	d.pidCache, d.pidCacheAt = pids, time.Now()
+	return pids
 }
 
 func newUIDriver(cfg Config) (UIDriver, error) {
@@ -98,7 +112,6 @@ func newUIDriver(cfg Config) (UIDriver, error) {
 
 type darwinSnapshot struct {
 	pid    int
-	appRef uintptr
 	tree   *axNode // owns the retained window element and its children
 	stats  axWalkStats
 	doc    string
@@ -116,10 +129,6 @@ func (s *darwinSnapshot) release() {
 	if s.tree != nil {
 		s.tree.release()
 		s.tree = nil
-	}
-	if s.appRef != 0 {
-		cfRelease(s.appRef)
-		s.appRef = 0
 	}
 }
 
@@ -167,6 +176,7 @@ func candidateGeminiPIDs(cfg Config) []int {
 		match := base == "gemini" ||
 			base == "google gemini" ||
 			strings.Contains(lower, "/gemini.app/contents/macos/") ||
+			strings.Contains(lower, "gemini.app") ||
 			(expected != "" && base == expected)
 		if match {
 			seen[pid] = true
@@ -234,7 +244,17 @@ func (d *darwinDriver) loadSnapshot(ctx context.Context) (*darwinSnapshot, error
 				if !minimized {
 					score += 1
 				}
-				debugf("gemini pid=%d window role=%s subrole=%q title=%q minimized=%v score=%d", pid, role, subrole, title, minimized, score)
+				// Prefer the main chat window over smaller utility/settings
+				// windows when both titles look like Gemini.
+				sizeBonus := 0
+				if sz, ok := axSizeAttr(w, "AXSize"); ok && sz.Width > 0 && sz.Height > 0 {
+					sizeBonus = int(sz.Width*sz.Height) / 200000
+					if sizeBonus > 8 {
+						sizeBonus = 8
+					}
+				}
+				score += sizeBonus
+				debugf("gemini pid=%d window role=%s subrole=%q title=%q minimized=%v sizeBonus=%d score=%d", pid, role, subrole, title, minimized, sizeBonus, score)
 				if bestWin == 0 || score > bestScore {
 					if bestWin != 0 {
 						cfRelease(bestWin)
@@ -252,25 +272,22 @@ func (d *darwinDriver) loadSnapshot(ctx context.Context) (*darwinSnapshot, error
 		debugf("Gemini 进程存在（pids=%v）但没有可访问窗口", pids)
 		return nil, nil
 	}
-	appRef := axUIElementCreateApplication(int32(bestPid))
-	tree, stats := axReadTree(bestWin, 32, 4000)
+	tree, stats := axReadTree(bestWin, 40, 4000)
 	if tree == nil {
-		if appRef != 0 {
-			cfRelease(appRef)
-		}
 		cfRelease(bestWin)
 		return nil, nil
 	}
 	snap := &darwinSnapshot{
 		pid:    bestPid,
-		appRef: appRef,
 		tree:   tree,
 		stats:  stats,
 		doc:    tree.title,
 		iconic: tree.minimized,
 	}
-	if tree.hasBounds {
-		snap.winPos, snap.winSize, snap.hasWinBounds = tree.pos, tree.size, true
+	if x, y, w, h, ok := tree.bounds(); ok {
+		snap.winPos = axCGPoint{X: x, Y: y}
+		snap.winSize = axCGSize{Width: w, Height: h}
+		snap.hasWinBounds = true
 	}
 	debugf("snapshot pid=%d title=%q iconic=%v bounds=%.0f,%.0f %.0fx%.0f nodes=%d truncated=%v errors=%d",
 		snap.pid, snap.doc, snap.iconic, snap.winPos.X, snap.winPos.Y, snap.winSize.Width, snap.winSize.Height, stats.nodes, stats.truncated, stats.errs)
@@ -285,8 +302,8 @@ func dumpAXTree(s *darwinSnapshot) {
 	s.tree.forEach(func(n *axNode) bool {
 		indent := strings.Repeat("  ", n.depth)
 		bounds := ""
-		if n.hasBounds {
-			bounds = fmt.Sprintf(" (%.0f,%.0f %.0fx%.0f)", n.pos.X, n.pos.Y, n.size.Width, n.size.Height)
+		if x, y, w, h, ok := n.bounds(); ok {
+			bounds = fmt.Sprintf(" (%.0f,%.0f %.0fx%.0f)", x, y, w, h)
 		}
 		state := ""
 		if n.enabledSet {
@@ -298,10 +315,16 @@ func dumpAXTree(s *darwinSnapshot) {
 		if n.expandedSet {
 			state += fmt.Sprintf(" expanded=%v", n.expanded)
 		}
+		val := truncateForLog(n.value, 80)
+		if n.role == "AXStaticText" || roleIsEdit(n.role) || n.role == "AXHeading" {
+			// Never dump prompt/reply text into logs; length is enough to
+			// tell whether the control is populated.
+			val = fmt.Sprintf("<text:%d>", utf8.RuneCountInString(n.value))
+		}
 		dlogf("AX %s%s sub=%q title=%q desc=%q help=%q val=%q id=%q%s%s",
 			indent, n.role, n.subrole,
 			truncateForLog(n.title, 80), truncateForLog(n.desc, 80), truncateForLog(n.help, 40),
-			truncateForLog(n.value, 80), truncateForLog(n.identifier, 40), bounds, state)
+			val, truncateForLog(n.identifier, 40), bounds, state)
 		return true
 	})
 	dlogf("---- AX tree end ----")
@@ -355,8 +378,8 @@ func (s *darwinSnapshot) findComposer() *axNode {
 		if n.role == "AXTextArea" {
 			score += 1000
 		}
-		if n.hasBounds {
-			score += float64(n.size.Width) * float64(n.size.Height)
+		if _, _, w, h, ok := n.bounds(); ok {
+			score += w * h
 			if s.hasWinBounds {
 				cx := s.winPos.X + s.winSize.Width/2
 				cy := s.winPos.Y + s.winSize.Height*0.75
@@ -367,7 +390,7 @@ func (s *darwinSnapshot) findComposer() *axNode {
 		if strings.TrimSpace(n.value) != "" {
 			score += 200
 		}
-		debugf("composer candidate role=%s label=%q bounds=%v score=%.0f", n.role, trim150(n.label()), n.hasBounds, score)
+		debugf("composer candidate role=%s label=%q score=%.0f", n.role, truncateForLog(n.label(), 60), score)
 		if best == nil || score > bestScore {
 			best = n
 			bestScore = score
@@ -376,8 +399,6 @@ func (s *darwinSnapshot) findComposer() *axNode {
 	})
 	return best
 }
-
-func trim150(v string) string { return truncateForLog(v, 60) }
 
 func (s *darwinSnapshot) findClickableNamed(names []string) *axNode {
 	var found *axNode
@@ -394,10 +415,10 @@ func (s *darwinSnapshot) findClickableNamed(names []string) *axNode {
 	return found
 }
 
-func (s *darwinSnapshot) collectEnabledButtonsNamed(names []string) []*axNode {
+func (s *darwinSnapshot) collectEnabledButtons() []*axNode {
 	var out []*axNode
 	s.tree.forEach(func(n *axNode) bool {
-		if n.role == "AXButton" && n.enabledOrUnset() && n.nameIn(names) {
+		if n.role == "AXButton" && n.enabledOrUnset() && nodeMatchesCopy(n) {
 			out = append(out, n)
 		}
 		return true
@@ -457,12 +478,32 @@ func (s *darwinSnapshot) findModelButton() *axNode {
 func (s *darwinSnapshot) modelMenuTargets() []*axNode {
 	var out []*axNode
 	s.tree.forEach(func(n *axNode) bool {
-		if modelMenuRoles[n.role] && n.enabledOrUnset() {
-			out = append(out, n)
+		if !modelMenuRoles[n.role] || !n.enabledOrUnset() {
+			return true
 		}
+		if n.nameContains(modeSelectorHints) || isKnownActionLabel(n) {
+			return true
+		}
+		out = append(out, n)
 		return true
 	})
 	return out
+}
+
+// nodeMatchesCopy recognises the assistant message copy control. The label
+// list is exact on the Windows app; macOS may append a shortcut or "response"
+// qualifier, so a prefix on the localized copy labels is accepted too.
+func nodeMatchesCopy(n *axNode) bool {
+	if n.nameIn(copyNames) {
+		return true
+	}
+	for _, candidate := range n.candidateNames() {
+		lower := strings.ToLower(strings.TrimSpace(candidate))
+		if strings.HasPrefix(lower, "copy") || strings.HasPrefix(lower, "复制") {
+			return true
+		}
+	}
+	return false
 }
 
 func isKnownActionLabel(n *axNode) bool {
@@ -476,8 +517,10 @@ func isKnownActionLabel(n *axNode) bool {
 }
 
 // scanFolderMenu returns the open folder-menu entries and whether the "add
-// folder" action is visible.
-func (s *darwinSnapshot) scanFolderMenu() ([]*axNode, bool) {
+// folder" action is visible. AXMenuItem entries are safe to collect any time;
+// AXRow/AXCell entries are only collected when the menu is known to be open
+// (includeRows) and never from an outline/table (sidebar history).
+func (s *darwinSnapshot) scanFolderMenu(includeRows bool) ([]*axNode, bool) {
 	var items []*axNode
 	hasAdd := false
 	seen := map[string]bool{}
@@ -486,8 +529,16 @@ func (s *darwinSnapshot) scanFolderMenu() ([]*axNode, bool) {
 			hasAdd = true
 			return true
 		}
-		if !folderItemRoles[n.role] || !n.enabledOrUnset() {
+		if !n.enabledOrUnset() {
 			return true
+		}
+		if n.role != "AXMenuItem" {
+			if !includeRows || !folderItemRoles[n.role] {
+				return true
+			}
+			if n.hasAncestorRole("AXOutline", "AXTable") {
+				return true
+			}
 		}
 		name := n.label()
 		if name == "" || isKnownActionLabel(n) {
@@ -506,6 +557,57 @@ func (s *darwinSnapshot) scanFolderMenu() ([]*axNode, bool) {
 
 // ---------------- status ----------------
 
+// folderChipFor resolves the attached-folder name next to the remove-folder
+// control. It prefers a sibling element (the chip label can be static text on
+// macOS) and falls back to the preceding button name.
+func folderChipFor(remove *axNode, buttonNames []string) string {
+	if remove != nil && remove.parent != nil {
+		sibs := remove.parent.children
+		idx := -1
+		for i, c := range sibs {
+			if c == remove {
+				idx = i
+				break
+			}
+		}
+		if idx >= 0 {
+			pick := func(c *axNode) string {
+				name := c.label()
+				if strings.TrimSpace(name) == "" {
+					name = c.textValue()
+				}
+				name = strings.TrimSpace(name)
+				if name == "" || c.nameIn(removeFolderNames) || c.nameIn(folderButtonNames) {
+					return ""
+				}
+				return name
+			}
+			for i := idx - 1; i >= 0; i-- {
+				if name := pick(sibs[i]); name != "" {
+					return name
+				}
+			}
+			for i := idx + 1; i < len(sibs); i++ {
+				if name := pick(sibs[i]); name != "" {
+					return name
+				}
+			}
+		}
+	}
+	for i, nm := range buttonNames {
+		if i == 0 {
+			continue
+		}
+		prev := buttonNames[i-1]
+		for _, want := range removeFolderNames {
+			if strings.EqualFold(strings.TrimSpace(nm), strings.TrimSpace(want)) && strings.TrimSpace(prev) != "" {
+				return prev
+			}
+		}
+	}
+	return ""
+}
+
 func (d *darwinDriver) buildStatus(s *darwinSnapshot) UIStatus {
 	st := UIStatus{Found: true, PID: s.pid, Doc: s.doc, Iconic: s.iconic}
 	if composer := s.findComposer(); composer != nil {
@@ -513,7 +615,7 @@ func (d *darwinDriver) buildStatus(s *darwinSnapshot) UIStatus {
 		st.ComposerName = composer.label()
 		st.ComposerValue = composer.value
 	}
-	var chatBtn, taskBtn *axNode
+	var chatBtn, taskBtn, removeNode *axNode
 	var buttonNames []string
 	removeFolder := false
 	modelLabel := ""
@@ -543,12 +645,15 @@ func (d *darwinDriver) buildStatus(s *darwinSnapshot) UIStatus {
 			if n.enabledOrUnset() {
 				send = true
 			}
-		case n.nameIn(copyNames):
+		case nodeMatchesCopy(n):
 			if n.role == "AXButton" && n.enabledOrUnset() {
 				copyCount++
 			}
 		case n.nameIn(removeFolderNames):
 			removeFolder = true
+			if removeNode == nil {
+				removeNode = n
+			}
 		case n.nameIn(chatModeNames) && roleIsToggle(n.role):
 			if chatBtn == nil {
 				chatBtn = n
@@ -573,19 +678,7 @@ func (d *darwinDriver) buildStatus(s *darwinSnapshot) UIStatus {
 	st.CopyCount = copyCount
 	st.FolderAttached = removeFolder
 	if removeFolder {
-		for i, nm := range buttonNames {
-			hit := false
-			for _, want := range removeFolderNames {
-				if strings.EqualFold(strings.TrimSpace(nm), strings.TrimSpace(want)) {
-					hit = true
-					break
-				}
-			}
-			if hit && i > 0 {
-				st.FolderChip = buttonNames[i-1]
-				break
-			}
-		}
+		st.FolderChip = folderChipFor(removeNode, buttonNames)
 	}
 	st.NewChatPage = chatBtn != nil && taskBtn != nil
 	st.ModeChatOn = chatBtn != nil && chatBtn.toggleOn()
@@ -602,14 +695,22 @@ func (d *darwinDriver) buildStatus(s *darwinSnapshot) UIStatus {
 
 func activateAppRef(pid int) error {
 	app := axUIElementCreateApplication(int32(pid))
-	if app == 0 {
-		return errors.New("无法创建 AX 应用对象")
+	if app != 0 {
+		defer cfRelease(app)
+		if code := axSetBoolAttr(app, "AXFrontmost", true); code == 0 {
+			return nil
+		} else if activateAppNative(pid) {
+			debugf("activate app pid=%d via NSRunningApplication (AXFrontmost AXError=%d)", pid, code)
+			return nil
+		} else {
+			return fmt.Errorf("激活 Gemini 窗口失败: AXFrontmost AXError=%d", code)
+		}
 	}
-	defer cfRelease(app)
-	if code := axSetBoolAttr(app, "AXFrontmost", true); code != 0 {
-		return fmt.Errorf("设置 AXFrontmost 失败: AXError=%d", code)
+	if activateAppNative(pid) {
+		debugf("activate app pid=%d via NSRunningApplication", pid)
+		return nil
 	}
-	return nil
+	return errors.New("无法创建 AX 应用对象")
 }
 
 func activateNode(n *axNode, pid int) (string, error) {
@@ -624,9 +725,9 @@ func activateNode(n *axNode, pid int) (string, error) {
 			debugf("activate %q via %s failed: AXError=%d", truncateForLog(n.label(), 60), action, code)
 		}
 	}
-	if n.hasBounds && n.size.Width > 0 && n.size.Height > 0 {
-		x := n.pos.X + n.size.Width/2
-		y := n.pos.Y + n.size.Height/2
+	if x0, y0, w, h, ok := n.bounds(); ok && w > 0 && h > 0 {
+		x := x0 + w/2
+		y := y0 + h/2
 		if err := cgClick(x, y); err == nil {
 			debugf("activate %q via CGEvent click at (%.0f,%.0f)", truncateForLog(n.label(), 60), x, y)
 			return "mouse_click", nil
@@ -646,8 +747,8 @@ func focusNode(n *axNode) error {
 	} else {
 		debugf("AXFocused failed: AXError=%d", code)
 	}
-	if n.hasBounds && n.size.Width > 0 && n.size.Height > 0 {
-		return cgClick(n.pos.X+n.size.Width/2, n.pos.Y+n.size.Height/2)
+	if x, y, w, h, ok := n.bounds(); ok && w > 0 && h > 0 {
+		return cgClick(x+w/2, y+h/2)
 	}
 	return errors.New("无法聚焦控件")
 }
@@ -687,6 +788,9 @@ func valueMatches(got, want string) bool {
 		return true
 	}
 	if strings.ReplaceAll(a, "\u00a0", " ") == strings.ReplaceAll(b, "\u00a0", " ") {
+		return true
+	}
+	if strings.TrimSpace(a) == strings.TrimSpace(b) {
 		return true
 	}
 	return false
@@ -774,6 +878,16 @@ func (d *darwinDriver) RestoreNoActivate(ctx context.Context) (bool, error) {
 		return false, errors.New("Gemini 窗口未找到")
 	}
 	defer snap.release()
+	if app := axUIElementCreateApplication(int32(snap.pid)); app != 0 {
+		if hidden, ok := axBoolAttr(app, "AXHidden"); ok && hidden {
+			if code := axSetBoolAttr(app, "AXHidden", false); code == 0 {
+				debugf("RestoreNoActivate unhid the Gemini app")
+			} else {
+				debugf("RestoreNoActivate unhide failed: AXError=%d", code)
+			}
+		}
+		cfRelease(app)
+	}
 	wasMinimized := snap.iconic
 	if wasMinimized {
 		if code := axSetBoolAttr(snap.tree.ref, "AXMinimized", false); code != 0 {
@@ -915,10 +1029,13 @@ func (d *darwinDriver) waitModelSelected(ctx context.Context, model string, poll
 		}
 		btn := snap.findModelButton()
 		label := ""
+		menuOpen := false
 		if btn != nil {
 			label = btn.label()
+			if btn.expandedSet {
+				menuOpen = btn.expanded
+			}
 		}
-		menuOpen := len(snap.modelMenuTargets()) > 0
 		snap.release()
 		debugf("waitModelSelected poll=%d label=%q menuOpen=%v want=%s", i, truncateForLog(label, 60), menuOpen, model)
 		if labelMatchesModel(label, model) && !menuOpen {
@@ -1040,7 +1157,9 @@ func (d *darwinDriver) folderMenuLocked(ctx context.Context) (FolderMenu, error)
 			debugf("folderMenu attached=true")
 			return FolderMenu{Attached: true, Items: []string{}, HasAdd: false}, nil
 		}
-		items, hasAdd := snap.scanFolderMenu()
+		fbtn := snap.findFolderButton()
+		includeRows := fbtn != nil && fbtn.expandedSet && fbtn.expanded
+		items, hasAdd := snap.scanFolderMenu(includeRows)
 		if len(items) > 0 || hasAdd {
 			names := make([]string, 0, len(items))
 			for _, it := range items {
@@ -1050,7 +1169,6 @@ func (d *darwinDriver) folderMenuLocked(ctx context.Context) (FolderMenu, error)
 			debugf("folderMenu already open items=%v hasAdd=%v", names, hasAdd)
 			return FolderMenu{Attached: false, Items: names, HasAdd: hasAdd}, nil
 		}
-		fbtn := snap.findFolderButton()
 		if fbtn == nil {
 			if round < 2 {
 				snap.release()
@@ -1082,7 +1200,7 @@ func (d *darwinDriver) folderMenuLocked(ctx context.Context) (FolderMenu, error)
 			if s2 == nil {
 				continue
 			}
-			items2, hasAdd2 := s2.scanFolderMenu()
+			items2, hasAdd2 := s2.scanFolderMenu(true)
 			if len(items2) > 0 || hasAdd2 {
 				names := make([]string, 0, len(items2))
 				for _, it := range items2 {
@@ -1133,7 +1251,9 @@ func (d *darwinDriver) ChooseFolder(ctx context.Context, path string) (bool, err
 			debugf("ChooseFolder already attached")
 			return true, nil
 		}
-		items, _ := snap.scanFolderMenu()
+		fbtn := snap.findFolderButton()
+		includeRows := fbtn != nil && fbtn.expandedSet && fbtn.expanded
+		items, _ := snap.scanFolderMenu(includeRows)
 		if len(items) == 0 {
 			snap.release()
 			if _, merr := d.folderMenuLocked(ctx); merr != nil {
@@ -1142,7 +1262,23 @@ func (d *darwinDriver) ChooseFolder(ctx context.Context, path string) (bool, err
 			if err := sleepCtx(ctx, 100*time.Millisecond); err != nil {
 				return false, err
 			}
-			continue
+			snap, err = d.loadSnapshot(ctx)
+			if err != nil {
+				return false, err
+			}
+			if snap == nil {
+				return false, errors.New("Gemini 窗口未找到")
+			}
+			if snap.hasRemoveFolderNode() != nil {
+				snap.release()
+				return true, nil
+			}
+			items, _ = snap.scanFolderMenu(true)
+			if len(items) == 0 {
+				logAXSummary(snap, "folder menu items missing")
+				snap.release()
+				return false, nil
+			}
 		}
 		found := false
 		for _, it := range items {
@@ -1193,6 +1329,128 @@ func (d *darwinDriver) ChooseFolder(ctx context.Context, path string) (bool, err
 	return false, nil
 }
 
+type axWindowInfo struct {
+	role    string
+	subrole string
+	title   string
+}
+
+func appWindowsInfo(pid int) []axWindowInfo {
+	app := axUIElementCreateApplication(int32(pid))
+	if app == 0 {
+		return nil
+	}
+	defer cfRelease(app)
+	winsRef, errCode := axCopy(app, "AXWindows")
+	if errCode != 0 || winsRef == 0 {
+		return nil
+	}
+	defer cfRelease(winsRef)
+	if cfGetTypeID(winsRef) != cfArrayGetTypeID() {
+		return nil
+	}
+	count := cfArrayGetCount(winsRef)
+	out := make([]axWindowInfo, 0, count)
+	for i := int64(0); i < count; i++ {
+		w := cfArrayGetValueAtIndex(winsRef, i)
+		if w == 0 {
+			continue
+		}
+		out = append(out, axWindowInfo{
+			role:    axStringAttr(w, "AXRole"),
+			subrole: axStringAttr(w, "AXSubrole"),
+			title:   axStringAttr(w, "AXTitle"),
+		})
+	}
+	return out
+}
+
+// axElementLooksModal reports whether the element or one of its near
+// descendants is a sheet/dialog. macOS NSOpenPanel may be an AXSheet attached
+// to the main window rather than a separate AXWindow.
+func axElementLooksModal(el uintptr, depth int) bool {
+	if el == 0 {
+		return false
+	}
+	role := axStringAttr(el, "AXRole")
+	sub := axStringAttr(el, "AXSubrole")
+	if role == "AXSheet" || role == "AXDialog" || sub == "AXDialog" || sub == "AXSheet" || sub == "AXSystemDialog" {
+		return true
+	}
+	if depth >= 3 {
+		return false
+	}
+	childrenRef, errCode := axCopy(el, "AXChildren")
+	if errCode != 0 || childrenRef == 0 {
+		return false
+	}
+	defer cfRelease(childrenRef)
+	if cfGetTypeID(childrenRef) != cfArrayGetTypeID() {
+		return false
+	}
+	count := cfArrayGetCount(childrenRef)
+	for i := int64(0); i < count; i++ {
+		c := cfArrayGetValueAtIndex(childrenRef, i)
+		if c != 0 && axElementLooksModal(c, depth+1) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasModalInFocusedWindow(pid int) bool {
+	app := axUIElementCreateApplication(int32(pid))
+	if app == 0 {
+		return false
+	}
+	defer cfRelease(app)
+	win, errCode := axCopy(app, "AXFocusedWindow")
+	if errCode != 0 || win == 0 {
+		return false
+	}
+	defer cfRelease(win)
+	return axElementLooksModal(win, 0)
+}
+
+func isModalWindowInfo(w axWindowInfo) bool {
+	switch w.subrole {
+	case "AXDialog", "AXSheet", "AXSystemDialog":
+		return true
+	}
+	switch w.role {
+	case "AXDialog", "AXSheet":
+		return true
+	}
+	return false
+}
+
+// openPanelDetected reports whether the macOS open panel appears to be up: a
+// new window, a dialog/sheet window in Gemini, or another process (the remote
+// open-panel service) taking focus.
+func openPanelDetected(pid, beforeWindowCount, beforeFrontPID int) (bool, string) {
+	wins := appWindowsInfo(pid)
+	if len(wins) > beforeWindowCount {
+		return true, fmt.Sprintf("window count %d -> %d", beforeWindowCount, len(wins))
+	}
+	for _, w := range wins {
+		if isModalWindowInfo(w) {
+			return true, fmt.Sprintf("modal window role=%s subrole=%s title=%q", w.role, w.subrole, truncateForLog(w.title, 60))
+		}
+	}
+	if hasModalInFocusedWindow(pid) {
+		return true, "focused window contains AXSheet/AXDialog"
+	}
+	if front := frontmostAppPID(); front != 0 && front != pid && front != beforeFrontPID {
+		for _, w := range appWindowsInfo(front) {
+			if isModalWindowInfo(w) {
+				return true, fmt.Sprintf("frontmost app %d modal window", front)
+			}
+		}
+		return true, fmt.Sprintf("frontmost app changed to pid %d (not Gemini %d)", front, pid)
+	}
+	return false, ""
+}
+
 func (d *darwinDriver) AddFolder(ctx context.Context, path string) (bool, error) {
 	path = normalizeFolderPath(path)
 	if path == "" {
@@ -1232,17 +1490,64 @@ func (d *darwinDriver) AddFolder(ctx context.Context, path string) (bool, error)
 		return false, errors.New("未找到“添加新文件夹”按钮")
 	}
 	pid := snap.pid
+	// Bring Gemini front first so the open panel (in-process sheet or the
+	// remote open-panel service) has a clean focus baseline: an unrelated
+	// frontmost app must not be mistaken for the panel.
+	if aerr := activateAppRef(pid); aerr != nil {
+		debugf("AddFolder activate app before click: %v", aerr)
+	}
+	if err := sleepCtx(ctx, 200*time.Millisecond); err != nil {
+		snap.release()
+		return false, err
+	}
+	// Activation can re-render the page; re-fetch the menu action from a fresh
+	// AX snapshot instead of clicking a possibly stale element reference.
+	snap.release()
+	snap, err = d.loadSnapshot(ctx)
+	if err != nil {
+		return false, err
+	}
+	if snap == nil {
+		return false, errors.New("Gemini 窗口未找到")
+	}
+	addBtn = snap.findAddFolderButton()
+	if addBtn == nil {
+		logAXSummary(snap, "add folder button disappeared after activation")
+		snap.release()
+		return false, errors.New("未找到“添加新文件夹”按钮")
+	}
+	beforeWindows := len(appWindowsInfo(pid))
+	beforeFront := frontmostAppPID()
 	if _, aerr := activateNode(addBtn, pid); aerr != nil {
 		snap.release()
 		return false, errors.New("无法点击“添加新文件夹”")
 	}
 	snap.release()
-	debugf("AddFolder clicked add-folder button; automating the macOS open panel")
-	if err := sleepCtx(ctx, 900*time.Millisecond); err != nil {
-		return false, err
+	debugf("AddFolder clicked add-folder button; waiting for the macOS open panel")
+
+	panelUp := false
+	for i := 0; i < 30; i++ {
+		if err := sleepCtx(ctx, 200*time.Millisecond); err != nil {
+			return false, err
+		}
+		if ok, why := openPanelDetected(pid, beforeWindows, beforeFront); ok {
+			debugf("AddFolder open panel detected after %d polls: %s", i+1, why)
+			panelUp = true
+			break
+		}
 	}
-	if aerr := activateAppRef(pid); aerr != nil {
-		debugf("AddFolder activate app: %v", aerr)
+	if !panelUp {
+		for _, w := range appWindowsInfo(pid) {
+			debugf("AddFolder window role=%s subrole=%s title=%q", w.role, w.subrole, truncateForLog(w.title, 60))
+		}
+		debugf("AddFolder: no open panel detected; aborting without sending keystrokes")
+		return false, errors.New("未出现系统文件夹选择对话框")
+	}
+	// Only pull Gemini to the front when the panel did not take focus itself.
+	if cur := frontmostAppPID(); cur == 0 || cur == pid {
+		if aerr := activateAppRef(pid); aerr != nil {
+			debugf("AddFolder activate app: %v", aerr)
+		}
 	}
 	if err := sleepCtx(ctx, 250*time.Millisecond); err != nil {
 		return false, err
@@ -1317,9 +1622,91 @@ func (d *darwinDriver) AddFolder(ctx context.Context, path string) (bool, error)
 	return false, nil
 }
 
+func (d *darwinDriver) currentSendFlag(ctx context.Context) bool {
+	snap, err := d.loadSnapshot(ctx)
+	if err != nil || snap == nil {
+		return false
+	}
+	defer snap.release()
+	return d.buildStatus(snap).Send
+}
+
+func (d *darwinDriver) pasteIntoComposer(ctx context.Context, text string) (bool, string, error) {
+	snap, err := d.loadSnapshot(ctx)
+	if err != nil {
+		return false, "", err
+	}
+	if snap == nil {
+		return false, "", errors.New("Gemini 窗口未找到")
+	}
+	defer snap.release()
+	composer := snap.findComposer()
+	if composer == nil {
+		logAXSummary(snap, "composer not found")
+		return false, "", errors.New("未找到 Gemini 输入框")
+	}
+	if cur := frontmostAppPID(); cur == 0 || cur != snap.pid {
+		if aerr := activateAppRef(snap.pid); aerr != nil {
+			debugf("SetComposer activate app: %v", aerr)
+		}
+	}
+	if ferr := focusNode(composer); ferr != nil {
+		debugf("SetComposer focus composer: %v", ferr)
+	}
+	if err := sleepCtx(ctx, 150*time.Millisecond); err != nil {
+		return false, "", err
+	}
+	prevText, prevErr := clipboardRead(ctx)
+	hadPrev := prevErr == nil && prevText != ""
+	if werr := clipboardWrite(ctx, text); werr != nil {
+		debugf("SetComposer clipboard write: %v", werr)
+	}
+	defer func() {
+		rctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if hadPrev {
+			_ = clipboardWrite(rctx, prevText)
+		} else {
+			_ = clipboardWrite(rctx, "")
+		}
+	}()
+	cgKey(keyCodeA, cgFlagMaskCommand)
+	if err := sleepCtx(ctx, 80*time.Millisecond); err != nil {
+		return false, "", err
+	}
+	cgKey(keyCodeV, cgFlagMaskCommand)
+	debugf("SetComposer pasted prompt (chars=%d)", utf8.RuneCountInString(text))
+	actual := ""
+	matched := false
+	for i := 0; i < 25 && !matched; i++ {
+		if i > 0 {
+			if err := sleepCtx(ctx, 80*time.Millisecond); err != nil {
+				return false, actual, err
+			}
+		}
+		actual = axStringAttr(composer.ref, "AXValue")
+		if valueMatches(actual, text) {
+			matched = true
+		}
+	}
+	if !matched {
+		// Focus/paste can re-render the composer node; confirm once on a fresh
+		// snapshot before declaring the write failed.
+		if fresh, ferr := d.loadSnapshot(ctx); ferr == nil && fresh != nil {
+			if comp := fresh.findComposer(); comp != nil {
+				actual = comp.value
+				matched = valueMatches(actual, text)
+			}
+			fresh.release()
+		}
+	}
+	return matched, actual, nil
+}
+
 func (d *darwinDriver) SetComposer(ctx context.Context, text string) (ComposerResult, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+
 	snap, err := d.loadSnapshot(ctx)
 	if err != nil {
 		return ComposerResult{}, err
@@ -1335,7 +1722,6 @@ func (d *darwinDriver) SetComposer(ctx context.Context, text string) (ComposerRe
 	}
 	code := axSetStringAttr(composer.ref, "AXValue", text)
 	debugf("SetComposer AXValue set AXError=%d (chars=%d)", code, utf8.RuneCountInString(text))
-
 	matched := false
 	actual := ""
 	for i := 0; i < 20; i++ {
@@ -1353,78 +1739,20 @@ func (d *darwinDriver) SetComposer(ctx context.Context, text string) (ComposerRe
 	}
 	snap.release()
 
-	if !matched {
-		debugf("SetComposer AXValue did not stick (want=%d chars got=%d chars); trying clipboard paste fallback",
-			utf8.RuneCountInString(text), utf8.RuneCountInString(actual))
-		snap2, err := d.loadSnapshot(ctx)
-		if err != nil {
-			return ComposerResult{}, err
-		}
-		if snap2 == nil {
-			return ComposerResult{}, errors.New("Gemini 窗口未找到")
-		}
-		comp2 := snap2.findComposer()
-		if comp2 == nil {
-			snap2.release()
-			return ComposerResult{}, errors.New("未找到 Gemini 输入框")
-		}
-		if aerr := activateAppRef(snap2.pid); aerr != nil {
-			debugf("SetComposer activate app: %v", aerr)
-		}
-		if ferr := focusNode(comp2); ferr != nil {
-			debugf("SetComposer focus composer: %v", ferr)
-		}
-		if err := sleepCtx(ctx, 150*time.Millisecond); err != nil {
-			snap2.release()
-			return ComposerResult{}, err
-		}
-		prevText, prevErr := clipboardRead(ctx)
-		hadPrev := prevErr == nil && prevText != ""
-		if werr := clipboardWrite(ctx, text); werr != nil {
-			debugf("SetComposer clipboard write: %v", werr)
-		}
-		cgKey(keyCodeA, cgFlagMaskCommand)
-		if err := sleepCtx(ctx, 80*time.Millisecond); err != nil {
-			snap2.release()
-			return ComposerResult{}, err
-		}
-		cgKey(keyCodeV, cgFlagMaskCommand)
-		debugf("SetComposer pasted prompt (chars=%d)", utf8.RuneCountInString(text))
-		for i := 0; i < 25 && !matched; i++ {
-			if i > 0 {
-				if err := sleepCtx(ctx, 80*time.Millisecond); err != nil {
-					snap2.release()
-					return ComposerResult{}, err
-				}
-			}
-			actual = axStringAttr(comp2.ref, "AXValue")
-			if valueMatches(actual, text) {
-				matched = true
-			}
-		}
-		// Restore the user's clipboard through a background context so a
-		// cancelled/timed-out op does not leave the prompt on it.
-		rctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		if hadPrev {
-			_ = clipboardWrite(rctx, prevText)
+	send := d.currentSendFlag(ctx)
+	if !matched || !send {
+		debugf("SetComposer AXValue matched=%v send=%v (want=%d chars got=%d chars); trying clipboard paste fallback",
+			matched, send, utf8.RuneCountInString(text), utf8.RuneCountInString(actual))
+		pm, pa, perr := d.pasteIntoComposer(ctx, text)
+		if perr != nil {
+			debugf("SetComposer paste fallback: %v", perr)
 		} else {
-			_ = clipboardWrite(rctx, "")
+			matched, actual = pm, pa
 		}
-		cancel()
-		snap2.release()
-	}
-
-	// Fresh snapshot for the send-button flag.
-	send := false
-	snap3, err := d.loadSnapshot(ctx)
-	if err == nil && snap3 != nil {
-		st := d.buildStatus(snap3)
-		send = st.Send
-		snap3.release()
+		send = d.currentSendFlag(ctx)
 	}
 	if !matched {
-		debugf("SetComposer mismatch after paste fallback (want=%d chars got=%d chars)",
-			utf8.RuneCountInString(text), utf8.RuneCountInString(actual))
+		debugf("SetComposer mismatch (want=%d chars got=%d chars)", utf8.RuneCountInString(text), utf8.RuneCountInString(actual))
 	}
 	return ComposerResult{Matched: matched, Send: send}, nil
 }
@@ -1485,9 +1813,10 @@ func (d *darwinDriver) CopyLatest(ctx context.Context) (int, error) {
 		return 0, errors.New("Gemini 窗口未找到")
 	}
 	defer snap.release()
-	copies := snap.collectEnabledButtonsNamed(copyNames)
+	copies := snap.collectEnabledButtons()
 	if len(copies) == 0 {
 		debugf("CopyLatest: no enabled copy buttons")
+		logAXSummary(snap, "copy button missing")
 		return 0, nil
 	}
 	last := copies[len(copies)-1]
@@ -1531,16 +1860,20 @@ func (d *darwinDriver) FallbackReplyText(ctx context.Context) (string, error) {
 	promptBottom := winTop
 
 	snap.tree.forEach(func(n *axNode) bool {
-		if roleIsEdit(n.role) && n.hasBounds {
-			if n.pos.Y > winTop && n.pos.Y < composerTop {
-				composerTop = n.pos.Y
+		if roleIsEdit(n.role) {
+			if _, y, w, h, ok := n.bounds(); ok && w > 0 && h > 0 && y > winTop && y < composerTop {
+				composerTop = y
 			}
 		}
-		if n.role == "AXStaticText" && n.hasBounds && n.size.Width > 0 {
+		if n.role == "AXStaticText" || n.role == "AXHeading" {
+			_, y, w, h, ok := n.bounds()
+			if !ok || w <= 0 {
+				return true
+			}
 			nm := n.textValue()
 			for _, prefix := range userPromptPrefixes {
 				if strings.HasPrefix(nm, prefix) {
-					if bottom := n.pos.Y + n.size.Height; bottom > promptBottom {
+					if bottom := y + h; bottom > promptBottom {
 						promptBottom = bottom
 					}
 				}
@@ -1551,10 +1884,10 @@ func (d *darwinDriver) FallbackReplyText(ctx context.Context) (string, error) {
 
 	var lines []string
 	snap.tree.forEach(func(n *axNode) bool {
-		if n.role != "AXStaticText" || !n.hasBounds {
+		if n.role != "AXStaticText" && n.role != "AXHeading" {
 			return true
 		}
-		x, y, w, h, ok := n.lineBounds()
+		x, y, w, h, ok := n.bounds()
 		if !ok || w <= 0 || h <= 0 {
 			return true
 		}

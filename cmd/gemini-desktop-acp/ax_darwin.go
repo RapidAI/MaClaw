@@ -67,6 +67,8 @@ var (
 	cfBooleanFalse uintptr
 
 	axUIElementCreateApplication  func(int32) uintptr
+	axUIElementCreateSystemWide   func() uintptr
+	axUIElementGetPid             func(uintptr, *int32) int32
 	axUIElementCopyAttributeValue func(uintptr, uintptr, *uintptr) int32
 	axUIElementSetAttributeValue  func(uintptr, uintptr, uintptr) int32
 	axUIElementPerformAction      func(uintptr, uintptr) int32
@@ -156,6 +158,8 @@ func loadAXFramework() error {
 			{cf, "CFBooleanGetValue", &cfBooleanGetValue},
 			{cf, "CFNumberGetValue", &cfNumberGetValue},
 			{ax, "AXUIElementCreateApplication", &axUIElementCreateApplication},
+			{ax, "AXUIElementCreateSystemWide", &axUIElementCreateSystemWide},
+			{ax, "AXUIElementGetPid", &axUIElementGetPid},
 			{ax, "AXUIElementCopyAttributeValue", &axUIElementCopyAttributeValue},
 			{ax, "AXUIElementSetAttributeValue", &axUIElementSetAttributeValue},
 			{ax, "AXUIElementPerformAction", &axUIElementPerformAction},
@@ -237,6 +241,29 @@ func readExportedRef(sym uintptr) uintptr {
 		return 0
 	}
 	return *(*uintptr)(p)
+}
+
+// frontmostAppPID returns the PID of the frontmost application, or 0 when the
+// system-wide accessibility query is unavailable.
+func frontmostAppPID() int {
+	if axUIElementCreateSystemWide == nil || axUIElementGetPid == nil {
+		return 0
+	}
+	sys := axUIElementCreateSystemWide()
+	if sys == 0 {
+		return 0
+	}
+	defer cfRelease(sys)
+	ref, errCode := axCopy(sys, "AXFocusedApplication")
+	if errCode != 0 || ref == 0 {
+		return 0
+	}
+	defer cfRelease(ref)
+	var pid int32
+	if axUIElementGetPid(ref, &pid) != 0 || pid <= 0 {
+		return 0
+	}
+	return int(pid)
 }
 
 func axCFBoolean(v bool) uintptr {
@@ -354,7 +381,7 @@ func axBoolAttr(el uintptr, attr string) (bool, bool) {
 	}
 	defer cfRelease(ref)
 	if cfGetTypeID(ref) == cfBooleanGetTypeID() {
-		return cfBooleanGetValue(ref) != 0, true
+		return cfBoolGo(ref), true
 	}
 	return false, false
 }
@@ -454,9 +481,23 @@ type axNode struct {
 	size         axCGSize
 	hasBounds    bool
 	boundsLoaded bool
+	parent       *axNode
 
 	depth    int
 	children []*axNode
+}
+
+// hasAncestorRole reports whether any proper ancestor of n has one of the
+// given AX roles.
+func (n *axNode) hasAncestorRole(roles ...string) bool {
+	for p := n.parent; p != nil; p = p.parent {
+		for _, r := range roles {
+			if p.role == r {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // bounds reads AXPosition/AXSize lazily: status polling almost never needs
@@ -482,6 +523,13 @@ func (n *axNode) label() string {
 	for _, s := range []string{n.title, n.desc, n.help, n.identifier} {
 		if s = strings.TrimSpace(s); s != "" {
 			return s
+		}
+	}
+	// Some controls (AXRow menu entries, value-labelled buttons) carry their
+	// accessible name in AXValue. Numeric values are toggle state, not names.
+	if v := strings.TrimSpace(n.value); v != "" {
+		if _, err := strconv.ParseFloat(v, 64); err != nil {
+			return v
 		}
 	}
 	return ""
@@ -649,6 +697,12 @@ func axReadTree(root uintptr, maxDepth, maxNodes int) (*axNode, axWalkStats) {
 				n.desc = axStringAttr(el, "AXDescription")
 			}
 			leaf = true
+		case "AXHeading":
+			n.value, _ = axValueAttr(el, "AXValue")
+			if strings.TrimSpace(n.value) == "" {
+				n.title = axStringAttr(el, "AXTitle")
+				n.desc = axStringAttr(el, "AXDescription")
+			}
 		case "AXTextArea", "AXTextField", "AXSearchField":
 			n.value, _ = axValueAttr(el, "AXValue")
 			n.title = axStringAttr(el, "AXTitle")
@@ -727,6 +781,7 @@ func axReadTree(root uintptr, maxDepth, maxNodes int) (*axNode, axWalkStats) {
 							continue
 						}
 						if cn := walk(child, depth+1, true); cn != nil {
+							cn.parent = n
 							n.children = append(n.children, cn)
 						}
 					}

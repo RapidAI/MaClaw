@@ -638,8 +638,9 @@ const extractedFileLineLimits = [
   ['guiapp/frontend/src/components/settings/systemSettingsDiagnostics.ts', 30],
   ['guiapp/frontend/src/components/settings/SystemDiagnosticsTable.tsx', 80],
   // Refreshed (2026-12-30): proxy settings expansion (system proxy +
-  // scope coverage) measured 412/268/110/110 lines.
-  ['guiapp/frontend/src/components/settings/ProxySettingsPanel.tsx', 430],
+  // scope coverage) measured 412/268/110/110 lines. Refreshed 430 -> 560
+  // (2026-12-31): dedicated panel CSS + layout polish measured 538 lines.
+  ['guiapp/frontend/src/components/settings/ProxySettingsPanel.tsx', 560],
   ['guiapp/frontend/src/components/settings/ProxySettingsFields.tsx', 285],
   ['guiapp/frontend/src/components/settings/proxySettingsHelpers.ts', 125],
   ['guiapp/frontend/src/components/settings/ProxyScopeSettings.tsx', 125],
