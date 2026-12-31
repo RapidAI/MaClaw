@@ -51,7 +51,7 @@ export interface NotificationPanelProps {
     onHostTransfer?: (token: string, decision: "accept" | "decline") => void;
     hostTransferBusy?: boolean;
     hostTransferError?: string;
-    onRemoteControl?: (grantId: string, action: "accept" | "decline" | "ignore" | "end") => void;
+    onRemoteControl?: (grantId: string, action: "accept" | "decline" | "ignore" | "end", permission?: "view" | "operate") => void;
     remoteControlBusy?: boolean;
     remoteControlError?: string;
     /** Grant id -> invite action that already succeeded this session. */
@@ -79,7 +79,7 @@ interface NotificationItemProps {
     shareOpenBusy?: boolean;
     onHostTransfer?: (token: string, decision: "accept" | "decline") => void;
     hostTransferBusy?: boolean;
-    onRemoteControl?: (grantId: string, action: "accept" | "decline" | "ignore" | "end") => void;
+    onRemoteControl?: (grantId: string, action: "accept" | "decline" | "ignore" | "end", permission?: "view" | "operate") => void;
     remoteControlBusy?: boolean;
     remoteControlDecided?: string;
 }
@@ -342,12 +342,21 @@ const NotificationItem: React.FC<NotificationItemProps> = React.memo(({
                 <div className="np-quick-actions" onClick={(e) => e.stopPropagation()}>
                     <button
                         type="button"
+                        className="nact-btn nact-btn--secondary nact-btn--compact"
+                        data-testid={`notification-quick-remote-accept-view-${grantId}`}
+                        disabled={remoteControlBusy}
+                        onClick={stopAndRun(() => onRemoteControl(grantId, "accept", "view"))}
+                    >
+                        {localizeText(lang, "View only", "仅查看", "僅查看")}
+                    </button>
+                    <button
+                        type="button"
                         className="nact-btn nact-btn--primary nact-btn--compact"
                         data-testid={`notification-quick-remote-accept-${grantId}`}
                         disabled={remoteControlBusy}
-                        onClick={stopAndRun(() => onRemoteControl(grantId, "accept"))}
+                        onClick={stopAndRun(() => onRemoteControl(grantId, "accept", "operate"))}
                     >
-                        {localizeText(lang, "Accept", "接受", "接受")}
+                        {localizeText(lang, "Full control", "全功能控制", "全功能控制")}
                     </button>
                     <button
                         type="button"

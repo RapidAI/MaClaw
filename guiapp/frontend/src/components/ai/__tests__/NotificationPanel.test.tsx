@@ -68,12 +68,14 @@ describe("NotificationPanel", () => {
             selectedNotification: invite,
             onRemoteControl,
         });
+        fireEvent.click(screen.getByTestId("notification-remote-accept-view"));
         fireEvent.click(screen.getByTestId("notification-remote-accept"));
         fireEvent.click(screen.getByTestId("notification-remote-decline"));
         fireEvent.click(screen.getByTestId("notification-remote-ignore"));
-        expect(onRemoteControl).toHaveBeenNthCalledWith(1, "grant-1", "accept");
-        expect(onRemoteControl).toHaveBeenNthCalledWith(2, "grant-1", "decline");
-        expect(onRemoteControl).toHaveBeenNthCalledWith(3, "grant-1", "ignore");
+        expect(onRemoteControl).toHaveBeenNthCalledWith(1, "grant-1", "accept", "view");
+        expect(onRemoteControl).toHaveBeenNthCalledWith(2, "grant-1", "accept", "operate");
+        expect(onRemoteControl).toHaveBeenNthCalledWith(3, "grant-1", "decline");
+        expect(onRemoteControl).toHaveBeenNthCalledWith(4, "grant-1", "ignore");
         expect(screen.queryByText("已忽略")).toBeNull();
     });
 

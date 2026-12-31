@@ -49,7 +49,9 @@ export const AssistantTitleBarNotifications = memo(function AssistantTitleBarNot
     // A successful invite decision is sticky: the buttons stay settled so a
     // re-opened notice cannot look unanswered or be clicked twice.
     const [remoteDecided, setRemoteDecided] = useState<Record<string, string>>({});
-    const decideRemoteControl = useCallback(async (grantId: string, action: "accept" | "decline" | "ignore" | "end") => {
+    const decideRemoteControl = useCallback(async (grantId: string, action: "accept" | "decline" | "ignore" | "end", permission?: "view" | "operate") => {
+        const app = (window as unknown as { go?: { main?: { App?: Record<string, (...args: unknown[]) => Promise<unknown>> } } }).go?.main?.App;
+        const withPerm = action === "accept" && permission ? app?.["AcceptRemoteControlInviteWithPermission"] : undefined;
         const bindingName = action === "accept"
             ? "AcceptRemoteControlInvite"
             : action === "decline"
@@ -57,7 +59,7 @@ export const AssistantTitleBarNotifications = memo(function AssistantTitleBarNot
                 : action === "ignore"
                     ? "IgnoreRemoteControlInvite"
                     : "RevokeRemoteControl";
-        const fn = (window as unknown as { go?: { main?: { App?: Record<string, (id: string) => Promise<unknown>> } } }).go?.main?.App?.[bindingName];
+        const fn = typeof withPerm === "function" ? withPerm : app?.[bindingName];
         if (typeof fn !== "function") {
             setRemoteError(localizeText(lang, "Remote control is not ready", "远控尚未就绪", "遠控尚未就緒"));
             return;
@@ -65,7 +67,8 @@ export const AssistantTitleBarNotifications = memo(function AssistantTitleBarNot
         setRemoteBusy(true);
         setRemoteError("");
         try {
-            await fn(grantId);
+            if (typeof withPerm === "function") await fn(grantId, permission);
+            else await fn(grantId);
             setRemoteDecided(prev => ({ ...prev, [grantId]: action }));
         } catch (err) {
             const raw = err instanceof Error
@@ -282,7 +285,7 @@ export const AssistantTitleBarNotifications = memo(function AssistantTitleBarNot
                     onHostTransfer={share.handleHostTransfer}
                     hostTransferBusy={share.hostTransferBusy}
                     hostTransferError={share.hostTransferError}
-                    onRemoteControl={(grantId, action) => { void decideRemoteControl(grantId, action); }}
+                    onRemoteControl={(grantId, action, permission) => { void decideRemoteControl(grantId, action, permission); }}
                     remoteControlBusy={remoteBusy}
                     remoteControlError={remoteError}
                     remoteControlDecided={remoteDecided}

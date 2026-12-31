@@ -50,7 +50,7 @@ export interface NotificationDetailProps {
   onHostTransfer?: (token: string, decision: "accept" | "decline") => void;
   hostTransferBusy?: boolean;
   hostTransferError?: string;
-  onRemoteControl?: (grantId: string, action: "accept" | "decline" | "ignore" | "end") => void;
+  onRemoteControl?: (grantId: string, action: "accept" | "decline" | "ignore" | "end", permission?: "view" | "operate") => void;
   remoteControlBusy?: boolean;
   remoteControlError?: string;
   /** The invite action that already succeeded for this notice's grant. */
@@ -577,7 +577,8 @@ export const NotificationDetail: React.FC<NotificationDetailProps> = React.memo(
               </p>
             ) : (
               <div className="ndet-invite-actions">
-                <button type="button" className="ndet-invite-accept" data-testid="notification-remote-accept" disabled={remoteControlBusy} onClick={() => onRemoteControl(notification.source_id || "", "accept")}>{localizeText(lang, "Accept", "接受", "接受")}</button>
+                <button type="button" className="ndet-invite-accept" data-testid="notification-remote-accept-view" disabled={remoteControlBusy} onClick={() => onRemoteControl(notification.source_id || "", "accept", "view")}>{localizeText(lang, "Approve (View)", "通过（仅查看）", "通過（僅查看）")}</button>
+                <button type="button" className="ndet-invite-accept" data-testid="notification-remote-accept" disabled={remoteControlBusy} onClick={() => onRemoteControl(notification.source_id || "", "accept", "operate")}>{localizeText(lang, "Approve (Control)", "通过（全功能控制）", "通過（全功能控制）")}</button>
                 <button type="button" className="ndet-invite-decline" data-testid="notification-remote-decline" disabled={remoteControlBusy} onClick={() => onRemoteControl(notification.source_id || "", "decline")}>{localizeText(lang, "Decline", "拒绝", "拒絕")}</button>
                 <button type="button" className="ndet-invite-ignore" data-testid="notification-remote-ignore" disabled={remoteControlBusy} onClick={() => onRemoteControl(notification.source_id || "", "ignore")}>{localizeText(lang, "Ignore", "忽略", "忽略")}</button>
               </div>
