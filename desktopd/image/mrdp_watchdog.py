@@ -15,12 +15,14 @@ BACKOFF_SECONDS = (0.2, 1.0, 5.0)
 CRASH_WINDOW_SECONDS = 30.0
 MAX_CRASHES_IN_WINDOW = 5
 DEFAULT_BINARY = "/usr/bin/maclaw-rdpd"
+DEGRADED_MARKER = "/tmp/mrdp_degraded"
 
 
 class CircuitBreaker:
-    def __init__(self, max_crashes=MAX_CRASHES_IN_WINDOW, window_seconds=CRASH_WINDOW_SECONDS):
+    def __init__(self, max_crashes=MAX_CRASHES_IN_WINDOW, window_seconds=CRASH_WINDOW_SECONDS, marker_path=DEGRADED_MARKER):
         self.max_crashes = max_crashes
         self.window_seconds = window_seconds
+        self.marker_path = marker_path
         self._crashes = deque()
         self.degraded = False
 
@@ -33,6 +35,12 @@ class CircuitBreaker:
             self._crashes.popleft()
         if len(self._crashes) >= self.max_crashes:
             self.degraded = True
+            if self.marker_path:
+                try:
+                    with open(self.marker_path, "w", encoding="ascii") as f:
+                        f.write("mrdp_degraded\n")
+                except OSError:
+                    pass
         return self.degraded
 
     def backoff_delay(self):

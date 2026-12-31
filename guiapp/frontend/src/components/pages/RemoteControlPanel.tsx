@@ -33,6 +33,7 @@ type RemoteControlApp = {
     RejectRemoteControlInvite?: (grantID: string) => Promise<void>;
     IgnoreRemoteControlInvite?: (grantID: string) => Promise<void>;
     RevokeRemoteControl?: (grantID: string) => Promise<void>;
+    GetRemoteControlStreamURL?: (grantID: string) => Promise<string>;
 };
 
 const EMPTY_STATE: RemoteControlState = {
@@ -81,6 +82,20 @@ export function RemoteControlPanel({ lang, onBack }: { lang: string; onBack: () 
     const [error, setError] = useState('');
     const [notice, setNotice] = useState('');
     const [activeRemote, setActiveRemote] = useState<RemoteControlGrant | null>(null);
+    const [activeStreamURL, setActiveStreamURL] = useState('');
+
+    const openRemoteGrant = async (grant: RemoteControlGrant) => {
+        setActiveStreamURL('');
+        setActiveRemote(grant);
+        const getURL = remoteApp()?.GetRemoteControlStreamURL;
+        if (!getURL) return;
+        try {
+            const url = await getURL(grant.id);
+            if (url) setActiveStreamURL(url);
+        } catch {
+            // Keep viewport open with waiting state when direct stream URL is unavailable.
+        }
+    };
 
     const refresh = useCallback(async () => {
         const list = remoteApp()?.ListRemoteControlState;
@@ -307,7 +322,7 @@ export function RemoteControlPanel({ lang, onBack }: { lang: string; onBack: () 
                                     <span style={{ opacity: 0.7, marginLeft: 8 }}>· {g.online ? tailText(lang, 'Online', '在线') : tailText(lang, 'Offline', '离线')}</span>
                                 </div>
                                 <div style={{ display: 'flex', gap: 8 }}>
-                                    <button type="button" data-testid={`remote-open-peer-${g.id}`} disabled={busy} onClick={() => setActiveRemote(g)}>
+                                    <button type="button" data-testid={`remote-open-peer-${g.id}`} disabled={busy} onClick={() => void openRemoteGrant(g)}>
                                         {tailText(lang, 'Open remote desktop', '打开远控')}
                                     </button>
                                     <button type="button" disabled={busy} onClick={() => void handleRevoke(g.id)}>
@@ -344,7 +359,8 @@ export function RemoteControlPanel({ lang, onBack }: { lang: string; onBack: () 
                 <RemoteDesktopViewport
                     lang={lang}
                     grant={activeRemote}
-                    onClose={() => setActiveRemote(null)}
+                    streamURL={activeStreamURL}
+                    onClose={() => { setActiveRemote(null); setActiveStreamURL(''); }}
                 />
             ) : null}
         </div>

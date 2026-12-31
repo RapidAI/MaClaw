@@ -110,6 +110,35 @@ func registerMRDPLeaseRoutes(mux *http.ServeMux, svc *Service, authOK func(*http
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	})
+
+	// HubBus real-time revocation endpoint: atomically releases the SQLite lease
+	// and closes any live WebRTC PeerConnection.
+	mux.HandleFunc("POST /v1/mrdp/revoke", func(w http.ResponseWriter, r *http.Request) {
+		if !authOK(r) {
+			writeErr(w, http.StatusUnauthorized, "unauthorized")
+			return
+		}
+		var in struct {
+			TenantID  string `json:"tenant_id"`
+			UserID    string `json:"user_id"`
+			BotKey    string `json:"bot_key"`
+			SessionID string `json:"session_id"`
+			ActorID   string `json:"actor_id"`
+		}
+		if !decodeBody(w, r, &in) {
+			return
+		}
+		if strings.TrimSpace(in.TenantID) == "" || strings.TrimSpace(in.UserID) == "" {
+			writeErr(w, http.StatusBadRequest, "tenant_id and user_id are required")
+			return
+		}
+		rec, err := svc.RevokeMRDPSession(r.Context(), in.TenantID, in.UserID, in.BotKey, in.SessionID, in.ActorID)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, rec)
+	})
 }
 
 var defaultMRDPLeases = NewMRDPLeaseCoordinator(nil)

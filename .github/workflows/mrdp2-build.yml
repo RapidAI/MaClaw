@@ -1,0 +1,47 @@
+name: MRDP/2 Build & Test
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "corelib/mrdp/**"
+      - "rdpd/**"
+      - "cmd/maclaw-rdpd/**"
+      - "desktopd/mrdp_*.go"
+      - "desktopd/image/Dockerfile.rdpd-cgo"
+      - "desktopd/image/mrdp_watchdog.py"
+      - "desktopd/image/fcitx5-maclaw-ime/**"
+  pull_request:
+    paths:
+      - "corelib/mrdp/**"
+      - "rdpd/**"
+      - "cmd/maclaw-rdpd/**"
+      - "desktopd/mrdp_*.go"
+      - "desktopd/image/Dockerfile.rdpd-cgo"
+
+jobs:
+  unit-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27"
+      - name: Pure Go MRDP/2 unit tests
+        run: go test -v ./corelib/mrdp/... ./rdpd/... ./desktopd -run "TestMRDP|TestRevokeMRDP|TestCDPBrowser|TestSelectTextCommit|TestFrame|TestDecode|TestLease|TestTicket|TestSafety|TestDefaultPlan|TestInstallBinary|TestRenderUnits|TestEnsureInstalled|TestWorker|TestServerAuth|TestTransport"
+      - name: Container watchdog unit tests
+        run: python3 -m unittest discover -s desktopd/image -p "test_mrdp_watchdog.py" -v
+      - name: Cross-platform CGO_ENABLED=0 builds
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          GOOS=linux GOARCH=amd64 go build -o /tmp/maclaw-rdpd-linux ./cmd/maclaw-rdpd
+          GOOS=darwin GOARCH=amd64 go build -o /tmp/maclaw-rdpd-darwin ./cmd/maclaw-rdpd
+          GOOS=windows GOARCH=amd64 go build -o /tmp/maclaw-rdpd.exe ./cmd/maclaw-rdpd
+
+  linux-cgo-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build maclaw-rdpd CGO image (Go 1.27 + X11/XDamage/XShm/XFixes/XRandR/libx264)
+        run: docker build -f desktopd/image/Dockerfile.rdpd-cgo -t maclaw-rdpd-cgo:ci .
