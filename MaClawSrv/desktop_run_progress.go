@@ -40,7 +40,29 @@ var (
 	desktopRunProgressEvery = desktopEnvMinutes("MACLAW_RUN_STATUS_MINUTES", 0)
 	desktopRunProgressMu    sync.Mutex
 	desktopRunProgressSeen  = map[string]*desktopRunProgressState{}
+	desktopScheduleRuns     sync.Map // runID -> struct{}
 )
+
+func desktopMarkScheduleRun(runID string) {
+	if id := strings.TrimSpace(runID); id != "" {
+		desktopScheduleRuns.Store(id, struct{}{})
+	}
+}
+
+func desktopClearScheduleRun(runID string) {
+	if id := strings.TrimSpace(runID); id != "" {
+		desktopScheduleRuns.Delete(id)
+	}
+}
+
+func desktopIsScheduleRun(runID string) bool {
+	id := strings.TrimSpace(runID)
+	if id == "" {
+		return false
+	}
+	_, ok := desktopScheduleRuns.Load(id)
+	return ok
+}
 
 type desktopRunProgressState struct {
 	first, lastSay time.Time
@@ -94,6 +116,12 @@ func desktopRunStatusTick(scope agentruntime.Scope, now time.Time) {
 	if strings.TrimSpace(scope.RunID) == "" || strings.TrimSpace(scope.InstanceID) == "" {
 		return
 	}
+	// Background scheduled runs must not spam interim "可能卡住了…" internal
+	// telemetry bubbles into the user's chat; they report only concrete
+	// outcomes, explicit ask_user prompts, or actionable errors at completion.
+	if desktopIsScheduleRun(scope.RunID) {
+		return
+	}
 	snap, tracked := desktopWatchdogSnapshot(scope.RunID)
 	if tracked && snap.stop != "" {
 		return
@@ -110,9 +138,9 @@ func desktopRunStatusTick(scope agentruntime.Scope, now time.Time) {
 	}
 	age := now.Sub(st.first)
 	since := now.Sub(st.lastSay)
-	if tracked && !snap.stallWarned {
-		st.stallSaid = false
-	}
+	// Cap stall warnings at most once per run: transient non-deliverable steps
+	// must not reset stallSaid and make the bot cry wolf ("再过 N 分钟停下")
+	// repeatedly in the same run.
 	stall := tracked && snap.stallWarned && !st.stallSaid
 	changed := fp != st.lastFP && (metrics != "" || (tracked && snap.stageN > 0))
 	due := !st.saying && (stall || (desktopRunProgressEvery > 0 && age >= desktopRunProgressEvery && (st.lastSay.IsZero() || since >= desktopRunProgressEvery) && changed))

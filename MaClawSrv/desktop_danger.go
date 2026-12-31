@@ -177,8 +177,26 @@ func desktopDangerAskKeys(scope agentruntime.Scope) []string {
 }
 
 func desktopDangerPrincipal(scope agentruntime.Scope) agentservice.Principal {
-	if value, ok := desktopPrincipalByInstance.Load(strings.TrimSpace(scope.InstanceID)); ok {
+	instID := strings.TrimSpace(scope.InstanceID)
+	if value, ok := desktopPrincipalByInstance.Load(instID); ok {
 		if acct, _ := value.(desktopAccount); acct.UserID != "" {
+			return agentservice.Principal{TenantID: acct.TenantID, UserID: acct.UserID}
+		}
+	}
+	// After a service restart, a scheduled or recovered run can reach a
+	// protected repo/desktop action before any HTTP request has hydrated the
+	// in-memory desktopPrincipalByInstance cache. Resolve the real MaClawSrv
+	// owner principal from the durable commitment store so pass=decision never
+	// falls back to the Hub desktop user ID ("user not found").
+	if svc := desktopLongJobService; svc != nil && strings.TrimSpace(scope.RunID) != "" {
+		lookupCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		c, err := svc.GetCommitmentForRun(lookupCtx, scope.RunID)
+		cancel()
+		if err == nil && strings.TrimSpace(c.UserID) != "" {
+			acct := desktopAccount{TenantID: strings.TrimSpace(c.TenantID), UserID: strings.TrimSpace(c.UserID)}
+			if instID != "" {
+				desktopPrincipalByInstance.Store(instID, acct)
+			}
 			return agentservice.Principal{TenantID: acct.TenantID, UserID: acct.UserID}
 		}
 	}

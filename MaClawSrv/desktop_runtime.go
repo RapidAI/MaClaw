@@ -519,6 +519,7 @@ func (desktopRuntimeModule) invokeDesktopTool(ctx context.Context, request agent
 	noteDesktopRunStart(scope.RunID)
 	if strings.TrimSpace(desktopMessageMeta(request)["bot_origin"]) == "schedule" {
 		ctx = context.WithValue(ctx, desktopScheduleTurnKey{}, true)
+		desktopMarkScheduleRun(scope.RunID)
 	}
 	if dir := desktopTurnDataDir(request); dir != "" {
 		ctx = context.WithValue(ctx, desktopDataDirKey{}, dir)
@@ -3782,6 +3783,7 @@ func ensureDesktopRound(ctx context.Context, scope agentruntime.Scope, userKey s
 func finishDesktopRound(tenantID, userID, runID string) {
 	desktopLongJobReleaseOutcomes(runID)
 	desktopClearFinish(runID)
+	desktopClearScheduleRun(runID)
 	runID = strings.TrimSpace(runID)
 	if runID == "" {
 		// No round to scope by: keep the old per-user behavior.

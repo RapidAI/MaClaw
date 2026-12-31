@@ -1222,6 +1222,7 @@ func scheduleTurnHasNoDesktop(ctx context.Context, svc *agentservice.Service, pr
 	if err != nil || inst == nil {
 		return false
 	}
+	rememberDesktopOwner(instanceID, inst.Metadata, principal.UserID, principal.TenantID)
 	return strings.TrimSpace(inst.Metadata["hub_bot_desktop"]) == desktop.BotDesktopModeNone
 }
 

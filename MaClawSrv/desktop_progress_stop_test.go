@@ -415,3 +415,78 @@ func TestD103StatusLineCarriesRunJobAndNextCheck(t *testing.T) {
 		}
 	}
 }
+
+func TestDesktopRunProgressSkipsScheduleAndCapsStallWarningOnce(t *testing.T) {
+	d100Env(t)
+	now := watchdogTestClock(t, time.Date(2026, 12, 31, 9, 0, 0, 0, time.Local))
+	prevNow := desktopLongJobNow
+	desktopLongJobNow = func() time.Time { return *now }
+	t.Cleanup(func() { desktopLongJobNow = prevNow })
+
+	said := make(chan string, 4)
+	prevSay := desktopLongJobSayFunc
+	desktopLongJobSayFunc = func(_ context.Context, body map[string]any) error {
+		if txt, _ := body["text"].(string); txt != "" {
+			said <- txt
+		}
+		return nil
+	}
+	t.Cleanup(func() { desktopLongJobSayFunc = prevSay })
+
+	// 1. Scheduled run must never emit interim "可能卡住了" bubbles into chat.
+	schedScope := agentruntime.Scope{TenantID: "t", UserID: "u::desk::bot_paper", InstanceID: "inst_paper", RunID: "run_sched_no_stall_bubble"}
+	desktopMarkScheduleRun(schedScope.RunID)
+	t.Cleanup(func() {
+		desktopClearScheduleRun(schedScope.RunID)
+		desktopWatchdogEnd(schedScope.RunID)
+	})
+	for m := 0; m < 15; m++ {
+		*now = time.Date(2026, 12, 31, 9, m, 0, 0, time.Local)
+		args := map[string]any{"action": "wait", "n": m}
+		desktopWatchdogBefore(schedScope, "wait", args)
+		desktopWatchdogResult(schedScope, "wait", args, "", nil)
+		desktopRunStatusTick(schedScope, *now)
+	}
+	select {
+	case msg := <-said:
+		t.Fatalf("scheduled run emitted interim stall bubble: %q", msg)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	// 2. Interactive run emits at most ONE stall warning even if stallWarned
+	// resets transiently after a minor step and stalls again.
+	intScope := agentruntime.Scope{TenantID: "t", UserID: "u::desk::bot_int", InstanceID: "inst_int", RunID: "run_interactive_once"}
+	t.Cleanup(func() { desktopWatchdogEnd(intScope.RunID) })
+	for m := 0; m < 15; m++ {
+		*now = time.Date(2026, 12, 31, 10, m, 0, 0, time.Local)
+		args := map[string]any{"action": "wait", "n": m}
+		desktopWatchdogBefore(intScope, "wait", args)
+		desktopWatchdogResult(intScope, "wait", args, "", nil)
+		desktopRunStatusTick(intScope, *now)
+	}
+	select {
+	case msg := <-said:
+		if !strings.Contains(msg, "可能卡住了") {
+			t.Fatalf("expected stall warning, got %q", msg)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("expected first stall warning for interactive run")
+	}
+	// Simulate a transient step resetting stallWarned, then stalling again.
+	*now = time.Date(2026, 12, 31, 10, 16, 0, 0, time.Local)
+	desktopWatchdogBefore(intScope, "bash", map[string]any{"command": "ls"})
+	desktopWatchdogResult(intScope, "bash", map[string]any{"command": "ls"}, "file_a.txt", nil)
+	desktopRunStatusTick(intScope, *now)
+	for m := 17; m < 35; m++ {
+		*now = time.Date(2026, 12, 31, 10, m, 0, 0, time.Local)
+		args := map[string]any{"action": "wait", "n": m}
+		desktopWatchdogBefore(intScope, "wait", args)
+		desktopWatchdogResult(intScope, "wait", args, "", nil)
+		desktopRunStatusTick(intScope, *now)
+	}
+	select {
+	case msg := <-said:
+		t.Fatalf("interactive run emitted a second stall warning: %q", msg)
+	case <-time.After(50 * time.Millisecond):
+	}
+}

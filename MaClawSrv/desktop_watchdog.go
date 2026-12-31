@@ -711,6 +711,7 @@ func desktopWatchdogEnd(runID string) {
 	desktopRunProgressMu.Lock()
 	delete(desktopRunProgressSeen, runID)
 	desktopRunProgressMu.Unlock()
+	desktopClearScheduleRun(runID)
 }
 
 // desktopWatchdogLoop flags runs that took no step for a long time (a hung
@@ -731,6 +732,7 @@ func desktopWatchdogSweepOnce(now time.Time) {
 	for id, w := range watchdogRuns {
 		if now.Sub(w.lastStep) > watchdogMaxWall+time.Hour {
 			delete(watchdogRuns, id)
+			desktopClearScheduleRun(id)
 			continue
 		}
 		idle := now.Sub(w.lastProgress)

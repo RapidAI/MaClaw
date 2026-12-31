@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
 	"github.com/RapidAI/CodeClaw/corelib/agentservice"
@@ -182,5 +183,51 @@ func TestRefundDesktopDangerApprovalPreservesRetryWithoutReAsking(t *testing.T) 
 	// require confirmation again (strictly one-shot after success).
 	if err := refuseDesktopDanger(retryCtx, retryScope, "release", args); err == nil {
 		t.Fatal("expected approval to be consumed after successful retry")
+	}
+}
+
+func TestDesktopDangerPrincipalRecoversOwnerAfterRestart(t *testing.T) {
+	svc, store, p, inst, sess := longJobSQLiteService(t)
+	prevSvc := desktopLongJobService
+	desktopLongJobService = svc
+	t.Cleanup(func() {
+		desktopLongJobService = prevSvc
+		desktopPrincipalByInstance.Delete(inst.ID)
+	})
+	// Simulate cold restart: in-memory desktopPrincipalByInstance is empty.
+	desktopPrincipalByInstance.Delete(inst.ID)
+
+	ctx := context.Background()
+	c, _, err := store.CreateCommitmentIdempotent(ctx, agentservice.CreateCommitmentInput{
+		MessageID: "msg-danger-owner",
+		TenantID:  p.TenantID,
+		UserID:    p.UserID,
+		BotID:     "bot_angry",
+		SessionID: sess.ID,
+		Title:     "发布 v1.0.4",
+		Request:   "发布 v1.0.4",
+	})
+	if err != nil {
+		t.Fatalf("CreateCommitmentIdempotent: %v", err)
+	}
+	if _, err := store.BeginExecution(ctx, c.ID, "run-after-restart", "maclawsrv", "w1", time.Minute); err != nil {
+		t.Fatalf("BeginExecution: %v", err)
+	}
+
+	// Scope carries the Hub desktop user ID ("u_hub_123::desk::bot_angry"),
+	// NOT the MaClawSrv owner principal p.UserID.
+	got := desktopDangerPrincipal(agentruntime.Scope{
+		TenantID:   "hub-tenant",
+		UserID:     "u_hub_123::desk::bot_angry",
+		InstanceID: inst.ID,
+		RunID:      "run-after-restart",
+	})
+	if got.TenantID != p.TenantID || got.UserID != p.UserID {
+		t.Fatalf("desktopDangerPrincipal=%+v, want owner principal %+v", got, p)
+	}
+	// Verify it also hydrated the in-memory cache for subsequent calls.
+	cached, ok := desktopInstancePrincipal(inst.ID)
+	if !ok || cached.UserID != p.UserID || cached.TenantID != p.TenantID {
+		t.Fatalf("desktopInstancePrincipal=%+v ok=%v, want cached owner %+v", cached, ok, p)
 	}
 }
