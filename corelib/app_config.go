@@ -1455,6 +1455,12 @@ type MaclawLLMProfiles struct {
 	// the cloud rows there is no official pin, so any unassigned or
 	// inherit row normalizes back to nil on save.
 	Skydive *MaclawLLMProfile `json:"skydive,omitempty"`
+	// MBot is the default model prefill for MBot settings when MBot has no
+	// separate override. Nil keeps the local 会话 assistant selection live;
+	// a pinned pair replaces that default without overriding an explicit
+	// choice saved inside MBot settings. Unassigned or inherit rows
+	// normalize back to nil on save.
+	MBot *MaclawLLMProfile `json:"mbot,omitempty"`
 	// Cloud is the pre-split single cloud default. The read path migrates it
 	// into CloudChat; the next save clears it so the per-kind rows are the
 	// only persisted form.

@@ -71,6 +71,10 @@ async function settle() {
     });
 }
 
+function openTab(name: "Core" | "Extensions" | "Bubao" | "Cloud") {
+    fireEvent.click(screen.getByRole("tab", { name }));
+}
+
 // A panel state that mirrors what the auto-save writes: post-save reloads
 // keep the user's pick instead of reverting to the initial snapshot. Use it
 // in tests whose draft edit must survive its own auto-save (probe tests that
@@ -805,7 +809,9 @@ describe("LLMProfileAssignments", () => {
         });
         render(<LLMProfileAssignments lang="en" />);
 
-        fireEvent.change(await screen.findByLabelText("Caption provider"), { target: { value: "assistant" } });
+        await screen.findByRole("tab", { name: "Extensions" });
+        openTab("Extensions");
+        fireEvent.change(screen.getByLabelText("Caption provider"), { target: { value: "assistant" } });
         fireEvent.change(screen.getByLabelText("Caption model"), { target: { value: "gpt-5-mini" } });
         expect(screen.getByText("This model's image support has not been tested. Captioning unlabeled boxes needs a vision model.")).toBeTruthy();
         expect(screen.getAllByRole("button", { name: "Test connection and image support" }).length).toBeGreaterThan(0);
@@ -1083,19 +1089,17 @@ describe("LLMProfileAssignments", () => {
                 render(<LLMProfileAssignments lang="en" showCloudAgent />);
                 await settle();
 
+                openTab("Cloud");
                 expect(screen.getByText("Cloud chat", { selector: "strong" })).toBeTruthy();
                 expect(screen.getByText("Cloud coding", { selector: "strong" })).toBeTruthy();
                 // Absent from the snapshot = the follow state: every follow control
                 // renders checked and the previews are already effective.
-                const chatChecks = screen.getAllByRole("checkbox", { name: "Follow Chat Agent" });
-                expect((chatChecks[1] as HTMLInputElement).checked).toBe(true);
+                expect((screen.getByRole("checkbox", { name: "Follow Chat Agent" }) as HTMLInputElement).checked).toBe(true);
                 const codingBand = cloudBand("Cloud coding");
                 expect((codingBand.getByRole("checkbox", { name: "Same as cloud chat" }) as HTMLInputElement).checked).toBe(true);
                 expect((codingBand.getByRole("checkbox", { name: "Same as coding" }) as HTMLInputElement).checked).toBe(true);
-                // 编码 follows the chat agent, 审查 follows 编码: the local coding
-                // row and all three cloud rows show the assistant pair.
                 // 4 follow rows (local coding + three cloud kinds) plus the
-                // Skydive follow row.
+                // Skydive follow row remain mounted across tabs.
                 expect(screen.getAllByText("Effective now: OpenAI · gpt-5").length).toBe(5);
                 expect(screen.queryByLabelText("Cloud chat provider")).toBeNull();
                 expect(screen.queryByLabelText("Cloud coding provider")).toBeNull();
@@ -1103,6 +1107,7 @@ describe("LLMProfileAssignments", () => {
 
                 // An unrelated save must not materialize any cloud row as an
                 // explicit pin.
+                openTab("Core");
                 fireEvent.change(screen.getByLabelText("Review provider"), { target: { value: "assistant" } });
                 await advanceAutoSaveWindow();
                 expect(saveProfiles).toHaveBeenCalled();
@@ -1119,8 +1124,9 @@ describe("LLMProfileAssignments", () => {
             getState.mockResolvedValue(cloudState);
             render(<LLMProfileAssignments lang="en" showCloudAgent />);
 
-            const chatChecks = await screen.findAllByRole("checkbox", { name: "Follow Chat Agent" });
-            fireEvent.click(chatChecks[1]);
+            await screen.findByRole("tab", { name: "Cloud" });
+            openTab("Cloud");
+            fireEvent.click(screen.getByRole("checkbox", { name: "Follow Chat Agent" }));
             const providerSelect = screen.getByLabelText("Cloud chat provider") as HTMLSelectElement;
             // Unchecked follow seeds from the assistant draft, like the coding row.
             expect(providerSelect.value).toBe("assistant");
@@ -1128,7 +1134,7 @@ describe("LLMProfileAssignments", () => {
             expect(optionTexts).toEqual(["MaClaw official", "OpenAI", "DeepSeek"]);
             expect((screen.getByLabelText("Cloud chat model") as HTMLInputElement).value).toBe("gpt-5");
 
-            fireEvent.click(screen.getAllByRole("checkbox", { name: "Follow Chat Agent" })[1]);
+            fireEvent.click(screen.getByRole("checkbox", { name: "Follow Chat Agent" }));
             expect(screen.queryByLabelText("Cloud chat provider")).toBeNull();
             // Re-checking returns to follow; against a never-saved row that is
             // already the effective default, so the preview is not pending.
@@ -1139,7 +1145,9 @@ describe("LLMProfileAssignments", () => {
             getState.mockResolvedValue(cloudState);
             render(<LLMProfileAssignments lang="en" showCloudAgent />);
 
-            await screen.findByText("Cloud coding", { selector: "strong" });
+            await screen.findByRole("tab", { name: "Cloud" });
+            openTab("Cloud");
+            expect(screen.getByText("Cloud coding", { selector: "strong" })).toBeTruthy();
             fireEvent.click(cloudBand("Cloud coding").getByRole("checkbox", { name: "Same as coding" }));
             const providerSelect = screen.getByLabelText("Cloud coding review provider") as HTMLSelectElement;
             // 编码 follows the chat agent here, so the review seed is the coding
@@ -1155,7 +1163,9 @@ describe("LLMProfileAssignments", () => {
             getState.mockResolvedValue(cloudState);
             render(<LLMProfileAssignments lang="en" showCloudAgent />);
 
-            fireEvent.click(await screen.findByRole("checkbox", { name: "Same as cloud chat" }));
+            await screen.findByRole("tab", { name: "Cloud" });
+            openTab("Cloud");
+            fireEvent.click(screen.getByRole("checkbox", { name: "Same as cloud chat" }));
             expect((screen.getByLabelText("Cloud coding provider") as HTMLSelectElement).value).toBe("assistant");
             expect((screen.getByLabelText("Cloud coding model") as HTMLInputElement).value).toBe("gpt-5");
         });
@@ -1171,8 +1181,9 @@ describe("LLMProfileAssignments", () => {
             getState.mockResolvedValue(hubAssistant);
             render(<LLMProfileAssignments lang="en" showCloudAgent />);
 
-            const chatChecks = await screen.findAllByRole("checkbox", { name: "Follow Chat Agent" });
-            fireEvent.click(chatChecks[1]);
+            await screen.findByRole("tab", { name: "Cloud" });
+            openTab("Cloud");
+            fireEvent.click(screen.getByRole("checkbox", { name: "Follow Chat Agent" }));
             const providerSelect = screen.getByLabelText("Cloud chat provider") as HTMLSelectElement;
             // The assistant pick is filtered out of the cloud select, so the
             // uncheck falls back to the official pin instead of seeding it.
@@ -1185,10 +1196,12 @@ describe("LLMProfileAssignments", () => {
             getState.mockResolvedValue(cloudCustom);
             render(<LLMProfileAssignments lang="en" showCloudAgent />);
 
-            expect((await screen.findByLabelText("Cloud chat provider") as HTMLSelectElement).value).toBe("coding");
+            await screen.findByRole("tab", { name: "Cloud" });
+            openTab("Cloud");
+            expect((screen.getByLabelText("Cloud chat provider") as HTMLSelectElement).value).toBe("coding");
             expect((screen.getByLabelText("Cloud chat model") as HTMLInputElement).value).toBe("deepseek-coder");
             // The follow checkbox stays unchecked for an explicit pick.
-            expect((screen.getAllByRole("checkbox", { name: "Follow Chat Agent" })[1] as HTMLInputElement).checked).toBe(false);
+            expect((screen.getByRole("checkbox", { name: "Follow Chat Agent" }) as HTMLInputElement).checked).toBe(false);
         });
 
         it("saves an explicit cloud chat pick with the profile revision", async () => {
@@ -1199,8 +1212,8 @@ describe("LLMProfileAssignments", () => {
                 render(<LLMProfileAssignments lang="en" showCloudAgent />);
                 await settle();
 
-                const chatChecks = screen.getAllByRole("checkbox", { name: "Follow Chat Agent" });
-                fireEvent.click(chatChecks[1]);
+                openTab("Cloud");
+                fireEvent.click(screen.getByRole("checkbox", { name: "Follow Chat Agent" }));
                 fireEvent.change(screen.getByLabelText("Cloud chat provider"), { target: { value: "coding" } });
                 await advanceAutoSaveWindow();
                 expect(saveProfiles).toHaveBeenCalledWith(expect.objectContaining({
@@ -1226,7 +1239,9 @@ describe("LLMProfileAssignments", () => {
             getState.mockResolvedValue(cloudState);
             render(<LLMProfileAssignments lang="en" showCloudAgent />);
 
-            await screen.findByText("Cloud coding", { selector: "strong" });
+            await screen.findByRole("tab", { name: "Cloud" });
+            openTab("Cloud");
+            expect(screen.getByText("Cloud coding", { selector: "strong" })).toBeTruthy();
             const band = cloudBand("Cloud coding");
             const hint = "Cloud review and coding use the same model: review cannot add an independent view.";
             expect(band.getByText(hint)).toBeTruthy();
@@ -1473,12 +1488,14 @@ describe("LLMProfileAssignments", () => {
                 render(<LLMProfileAssignments lang="en" />);
                 await settle();
 
+                openTab("Extensions");
                 const band = screen.getByTestId("skydive-model-assignment");
                 expect((within(band).getByRole("checkbox") as HTMLInputElement).checked).toBe(true);
                 expect(within(band).getByText("Effective now: OpenAI · gpt-5")).toBeTruthy();
 
                 // Editing another row auto-saves without materializing the
                 // untouched follow row.
+                openTab("Core");
                 fireEvent.change(screen.getByLabelText("Review provider"), { target: { value: "assistant" } });
                 await advanceAutoSaveWindow();
 
@@ -1495,6 +1512,7 @@ describe("LLMProfileAssignments", () => {
                 render(<LLMProfileAssignments lang="en" />);
                 await settle();
 
+                openTab("Extensions");
                 const band = screen.getByTestId("skydive-model-assignment");
                 fireEvent.click(within(band).getByRole("checkbox"));
                 await advanceAutoSaveWindow();
@@ -1516,6 +1534,7 @@ describe("LLMProfileAssignments", () => {
                 render(<LLMProfileAssignments lang="en" />);
                 await settle();
 
+                openTab("Extensions");
                 const band = screen.getByTestId("skydive-model-assignment");
                 expect((within(band).getByRole("checkbox") as HTMLInputElement).checked).toBe(false);
                 expect(within(band).getByLabelText("Skydive provider")).toBeTruthy();
@@ -1527,6 +1546,126 @@ describe("LLMProfileAssignments", () => {
                     skydive: { inherit_assistant: true },
                 }), "rev-1");
             } finally { vi.useRealTimers(); }
+        });
+    });
+
+    describe("MBot model row", () => {
+        const state = {
+            providers: [
+                { id: "assistant", name: "OpenAI", model: "gpt-5", models: ["gpt-5"], connection_test_passed: true },
+                { id: "coding", name: "DeepSeek", model: "deepseek-coder", models: ["deepseek-coder"], connection_test_passed: true },
+            ],
+            profiles: {
+                version: 2,
+                assistant: { provider_id: "assistant", model: "gpt-5" },
+                coding: { provider_id: "coding", model: "deepseek-coder", inherit_assistant: false },
+                caption: {},
+            },
+            assistant: { provider_id: "assistant", provider_name: "OpenAI", model: "gpt-5" },
+            coding: { provider_id: "assistant", provider_name: "OpenAI", model: "gpt-5", inherit_assistant: true },
+            revision: "rev-1",
+        };
+
+        it("is hidden when showMBot is false", async () => {
+            getState.mockResolvedValue(state);
+            render(<LLMProfileAssignments lang="en" />);
+            await settle();
+            expect(screen.queryByTestId("mbot-model-assignment")).toBeNull();
+        });
+
+        it("follows the local chat agent by default without materializing a row on save", async () => {
+            vi.useFakeTimers({ shouldAdvanceTime: true });
+            try {
+                getState.mockResolvedValue(state);
+                saveProfiles.mockResolvedValue(undefined);
+                render(<LLMProfileAssignments lang="en" showMBot />);
+                await settle();
+
+                openTab("Extensions");
+                const band = screen.getByTestId("mbot-model-assignment");
+                expect((within(band).getByRole("checkbox") as HTMLInputElement).checked).toBe(true);
+                expect(within(band).getByText("Effective now: OpenAI · gpt-5")).toBeTruthy();
+
+                openTab("Core");
+                fireEvent.change(screen.getByLabelText("Review provider"), { target: { value: "assistant" } });
+                await advanceAutoSaveWindow();
+
+                const payload = saveProfiles.mock.calls[0][0] as { mbot?: unknown };
+                expect(payload.mbot).toBeUndefined();
+            } finally { vi.useRealTimers(); }
+        });
+
+        it("pins the row when follow is unchecked and collapses it back on re-check", async () => {
+            vi.useFakeTimers({ shouldAdvanceTime: true });
+            try {
+                getState.mockResolvedValue({
+                    ...state,
+                    profiles: { ...state.profiles, mbot: { provider_id: "coding", model: "deepseek-coder", inherit_assistant: false } },
+                });
+                saveProfiles.mockResolvedValue(undefined);
+                render(<LLMProfileAssignments lang="en" showMBot />);
+                await settle();
+
+                openTab("Extensions");
+                const band = screen.getByTestId("mbot-model-assignment");
+                expect((within(band).getByRole("checkbox") as HTMLInputElement).checked).toBe(false);
+                expect(within(band).getByLabelText("MBot provider")).toBeTruthy();
+                expect(within(band).getByLabelText("MBot model")).toBeTruthy();
+
+                fireEvent.click(within(band).getByRole("checkbox"));
+                await advanceAutoSaveWindow();
+                expect(saveProfiles).toHaveBeenCalledWith(expect.objectContaining({
+                    mbot: { inherit_assistant: true },
+                }), "rev-1");
+            } finally { vi.useRealTimers(); }
+        });
+    });
+
+    it("groups assignment modules into horizontal tabs with keyboard navigation", async () => {
+        getState.mockResolvedValue(state);
+        render(<LLMProfileAssignments lang="en" showCloudAgent />);
+
+        const coreTab = await screen.findByRole("tab", { name: "Core" });
+        const extTab = screen.getByRole("tab", { name: "Extensions" });
+        const bubaoTab = screen.getByRole("tab", { name: "Bubao" });
+        const cloudTab = screen.getByRole("tab", { name: "Cloud" });
+        expect(coreTab.getAttribute("aria-selected")).toBe("true");
+        expect(extTab.getAttribute("aria-selected")).toBe("false");
+        expect(bubaoTab.getAttribute("aria-selected")).toBe("false");
+        expect(cloudTab.getAttribute("aria-selected")).toBe("false");
+
+        fireEvent.keyDown(coreTab, { key: "ArrowRight" });
+        expect(extTab.getAttribute("aria-selected")).toBe("true");
+        expect(screen.getByTestId("skydive-model-assignment").closest("[role='tabpanel']")?.hasAttribute("hidden")).toBe(false);
+
+        fireEvent.keyDown(extTab, { key: "ArrowLeft" });
+        expect(coreTab.getAttribute("aria-selected")).toBe("true");
+
+        fireEvent.keyDown(coreTab, { key: "End" });
+        expect(cloudTab.getAttribute("aria-selected")).toBe("true");
+
+        fireEvent.keyDown(cloudTab, { key: "Home" });
+        expect(coreTab.getAttribute("aria-selected")).toBe("true");
+    });
+
+    it("switches back to the Core tab when applying an agentProviderSwitch from another tab", async () => {
+        getState.mockResolvedValue(state);
+        const { rerender } = render(<LLMProfileAssignments lang="en" showCloudAgent />);
+
+        await screen.findByRole("tab", { name: "Extensions" });
+        openTab("Extensions");
+        expect(screen.getByRole("tab", { name: "Extensions" }).getAttribute("aria-selected")).toBe("true");
+
+        rerender(
+            <LLMProfileAssignments
+                lang="en"
+                showCloudAgent
+                agentProviderSwitch={{ token: 1, providerName: "DeepSeek", model: "deepseek-coder" }}
+            />,
+        );
+
+        await waitFor(() => {
+            expect(screen.getByRole("tab", { name: "Core" }).getAttribute("aria-selected")).toBe("true");
         });
     });
 });

@@ -75,6 +75,11 @@ const (
 	// inherit row follows the assistant live at use time; a pinned pair is
 	// the primary pick.
 	maclawLLMProfileSkydive = "skydive"
+	// maclawLLMProfileMBot names the MBot default-prefill row. Nil or an
+	// inherit row follows the local assistant live; a pinned pair becomes
+	// the default prefill in MBot settings without overriding an explicit
+	// choice saved there.
+	maclawLLMProfileMBot = "mbot"
 	// maclawLLMProfileCloud names the 云端 Agent default-model row. Unlike the
 	// three execution profiles above it never materializes a request config —
 	// it only feeds the assignment surface and the cloud default resolver.
@@ -148,6 +153,10 @@ type MaclawLLMProfilePanelState struct {
 	// assistant's live selection (and borrows its health outcome, the same
 	// way the coding-follow row does); a pinned row shows its own pair.
 	Skydive MaclawLLMProfileEffectiveSummary `json:"skydive"`
+	// MBot is the default-prefill summary for MBot settings: a follow row
+	// shows the local assistant's live selection; a pinned row shows its
+	// own pair.
+	MBot MaclawLLMProfileEffectiveSummary `json:"mbot"`
 	// Cloud is the resolved 云端 Agent default (follow-assistant shows the
 	// assistant's live selection; an unusable row degrades to the official
 	// display). Read-only informational line for the 云端 Agent settings card.
@@ -2438,7 +2447,7 @@ func resolveMaclawLLMProviderByID(providers []corelib.MaclawLLMProvider, provide
 // single entry point for new dual-profile callers; it never writes config.
 func (a *App) ResolveMaclawLLMProfile(profile string) (corelib.MaclawLLMConfig, error) {
 	profile = strings.ToLower(strings.TrimSpace(profile))
-	if profile != maclawLLMProfileAssistant && profile != maclawLLMProfileCoding && profile != maclawLLMProfileCaption && profile != maclawLLMProfileSkydive {
+	if profile != maclawLLMProfileAssistant && profile != maclawLLMProfileCoding && profile != maclawLLMProfileCaption && profile != maclawLLMProfileSkydive && profile != maclawLLMProfileMBot {
 		return corelib.MaclawLLMConfig{}, fmt.Errorf("unknown LLM profile %q", profile)
 	}
 	cfg, err := a.LoadConfig()
@@ -2486,6 +2495,12 @@ func effectiveMaclawLLMProfileSelection(profile string, cfg corelib.AppConfig, p
 		// inherit row or an unassigned pin keeps the assistant selection.
 		if profiles.Skydive != nil && !profiles.Skydive.InheritAssistant && maclawLLMProfileAssigned(*profiles.Skydive) {
 			selected = *profiles.Skydive
+		}
+	case maclawLLMProfileMBot:
+		// MBot follows the local assistant live until a pair is pinned; an
+		// inherit row or an unassigned pin keeps the assistant selection.
+		if profiles.MBot != nil && !profiles.MBot.InheritAssistant && maclawLLMProfileAssigned(*profiles.MBot) {
+			selected = *profiles.MBot
 		}
 	}
 	provider, ok := resolveMaclawLLMProviderByID(providers, selected.ProviderID)
@@ -2700,6 +2715,14 @@ func validateMaclawLLMProfiles(profiles corelib.MaclawLLMProfiles, providers []c
 			return fmt.Errorf("skydive references an unavailable provider")
 		}
 	}
+	if profiles.MBot != nil && !profiles.MBot.InheritAssistant && maclawLLMProfileAssigned(*profiles.MBot) {
+		if strings.TrimSpace(profiles.MBot.ProviderID) == "" || strings.TrimSpace(profiles.MBot.Model) == "" {
+			return fmt.Errorf("mbot provider and model are required when an mbot model is selected")
+		}
+		if _, ok := resolveMaclawLLMProviderByID(providers, profiles.MBot.ProviderID); !ok {
+			return fmt.Errorf("mbot references an unavailable provider")
+		}
+	}
 	// Cloud rows keep the pointer tri-state per kind: nil follows the parent
 	// chain, InheritAssistant follows explicitly, an assigned row needs a
 	// resolvable provider + model, and an unassigned non-inherit row is the
@@ -2822,6 +2845,15 @@ func validateMaclawLLMProfileAssignments(profiles, previous corelib.MaclawLLMPro
 			previousID = previous.Skydive.ProviderID
 		}
 		if err := requireTested("skydive", profiles.Skydive.ProviderID, previousID); err != nil {
+			return err
+		}
+	}
+	if profiles.MBot != nil && !profiles.MBot.InheritAssistant && maclawLLMProfileAssigned(*profiles.MBot) {
+		previousID := ""
+		if previous.MBot != nil {
+			previousID = previous.MBot.ProviderID
+		}
+		if err := requireTested("mbot", profiles.MBot.ProviderID, previousID); err != nil {
 			return err
 		}
 	}
@@ -3281,6 +3313,20 @@ func (a *App) GetMaclawLLMProfilePanelState() (MaclawLLMProfilePanelState, error
 	} else if state.Skydive.ProviderID == "" {
 		state.Skydive.ProviderID = profiles.Skydive.ProviderID
 	}
+	mbotFollows := profiles.MBot == nil || profiles.MBot.InheritAssistant || !maclawLLMProfileAssigned(*profiles.MBot)
+	mbot, mbotErr := a.resolveMaclawLLMProfileFromConfig(maclawLLMProfileMBot, cfg, loaded.Providers, loaded.Current)
+	state.MBot = profileSummaryFromResolved(a, maclawLLMProfileMBot, mbotFollows, mbot, mbotErr)
+	state.MBot.SupportsVision = profileSupportsVisionForModel(providers, state.MBot.ProviderID, state.MBot.Model)
+	if mbotFollows {
+		state.MBot.ProviderID = profiles.Assistant.ProviderID
+		state.MBot.Configured = state.Assistant.Configured
+		state.MBot.SupportsVision = state.Assistant.SupportsVision
+		state.MBot.Health = state.Assistant.Health
+		state.MBot.CheckedAt = state.Assistant.CheckedAt
+		state.MBot.ReasonCode = state.Assistant.ReasonCode
+	} else if state.MBot.ProviderID == "" {
+		state.MBot.ProviderID = profiles.MBot.ProviderID
+	}
 	state.Cloud = maclawLLMCloudProfileSummary(cfg, *profiles, providers, cfg.MaclawLLMCurrentProvider)
 	state.CloudChat = maclawLLMCloudKindSummary(cfg, *profiles, providers, cfg.MaclawLLMCurrentProvider, cloudAgentLLMKindChat, maclawLLMProfileCloudChat)
 	state.CloudCoding = maclawLLMCloudKindSummary(cfg, *profiles, providers, cfg.MaclawLLMCurrentProvider, cloudAgentLLMKindCodingReview, maclawLLMProfileCloudCodingReview)
@@ -3721,6 +3767,13 @@ func (a *App) SaveMaclawLLMProfiles(profiles corelib.MaclawLLMProfiles, revision
 		profiles.Skydive.Model = strings.TrimSpace(profiles.Skydive.Model)
 		if profiles.Skydive.InheritAssistant || profiles.Skydive.ProviderID == "" || profiles.Skydive.Model == "" {
 			profiles.Skydive = nil
+		}
+	}
+	if profiles.MBot != nil {
+		profiles.MBot.ProviderID = strings.TrimSpace(profiles.MBot.ProviderID)
+		profiles.MBot.Model = strings.TrimSpace(profiles.MBot.Model)
+		if profiles.MBot.InheritAssistant || profiles.MBot.ProviderID == "" || profiles.MBot.Model == "" {
+			profiles.MBot = nil
 		}
 	}
 	normalizeMaclawLLMRoleAssignment(&profiles.Foreground)

@@ -964,6 +964,18 @@ func (b *sqliteBackend) MaxVersion() (int64, error) {
 	return v, nil
 }
 
+// DeletedMaxVersionAfter returns the highest version among tombstoned rows
+// with version greater than the given watermark. syncOnce uses it to advance
+// its watermark past deletions without jumping over commits that arrived after
+// its Since() snapshot.
+func (b *sqliteBackend) DeletedMaxVersionAfter(version int64) (int64, error) {
+	var v int64
+	if err := b.db.QueryRow(`SELECT COALESCE(MAX(version), 0) FROM memories WHERE version > ? AND deleted_at IS NOT NULL`, version).Scan(&v); err != nil {
+		return 0, err
+	}
+	return v, nil
+}
+
 func (b *sqliteBackend) SupportsSync() bool {
 	return true
 }

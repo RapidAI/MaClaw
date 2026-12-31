@@ -250,6 +250,7 @@ export const mnTailPackE: Record<string, string> = {
   'AI experts': 'AI эксперт',
   'Task monitor': 'Даалгаврын хяналт',
   'Essentials': 'Үндсэн',
+  'Network': 'Сүлжээ',
   'AI & Models': 'AI ба загвар',
   'Data & Memory': 'Өгөгдөл ба санах ой',
   'Integrations': 'Холболт',

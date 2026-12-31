@@ -107,10 +107,10 @@ describe('getSettingsTabOptions', () => {
         expect(all).toContain('cloudAgent');
     });
 
-    it('keeps memory, knowledge, MIS data, and migration in Data & Memory', () => {
+    it('keeps memory, knowledge, MIS data, migration, and document styles in Data & Memory', () => {
         const zh = getSettingsTabOptions('zh-Hans');
         const data = zh.filter((tab) => tab.group === 'data').map((tab) => tab.id);
-        expect(data).toEqual(['memory', 'userData', 'knowledge', 'misData', 'migration']);
+        expect(data).toEqual(['memory', 'userData', 'knowledge', 'misData', 'migration', 'latex', 'pptStyles', 'pdfStyles']);
 
         const migration = zh.find((tab) => tab.id === 'migration');
         expect(migration?.label).toBe('迁出与迁入');
@@ -135,12 +135,23 @@ describe('getSettingsTabOptions', () => {
         expect(hidden.find((tab) => tab.id === 'assetManagement')?.group).toBe('system');
     });
 
+    it('groups search engine and proxy under Network', () => {
+        const zh = getSettingsTabOptions('zh-Hans');
+        const network = zh.filter((tab) => tab.group === 'network').map((tab) => tab.id);
+        expect(network).toEqual(['searchEngine', 'proxy']);
+        expect(zh.find((tab) => tab.id === 'searchEngine')?.groupLabel).toBe('网络');
+        expect(zh.find((tab) => tab.id === 'proxy')?.groupLabel).toBe('网络');
+        expect(getSettingsTabOptions('zh-Hant').find((tab) => tab.id === 'proxy')?.groupLabel).toBe('網路');
+        expect(getSettingsTabOptions('en').find((tab) => tab.id === 'proxy')?.groupLabel).toBe('Network');
+        expect(getSettingsTabOptions('mn').find((tab) => tab.id === 'proxy')?.groupLabel).toBe('Сүлжээ');
+    });
+
     it('keeps group order stable by first appearance', () => {
         const groups = getSettingsTabOptions('en')
             .map((tab) => tab.group)
             .filter((group, index, all): group is NonNullable<typeof group> => Boolean(group) && all.indexOf(group) === index);
 
-        expect(groups).toEqual(['essentials', 'ai', 'data', 'integration', 'system']);
+        expect(groups).toEqual(['essentials', 'network', 'ai', 'data', 'integration', 'system']);
     });
 });
 

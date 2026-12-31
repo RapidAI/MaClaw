@@ -1287,6 +1287,7 @@ func cleanupDeletedProviderRefs(cfg *corelib.AppConfig, removedIDs, removedNames
 		clearIfRemoved(&cfg.MaclawLLMProfiles.Caption)
 		clearIfRemoved(cfg.MaclawLLMProfiles.Bubao)
 		clearIfRemoved(cfg.MaclawLLMProfiles.Skydive)
+		clearIfRemoved(cfg.MaclawLLMProfiles.MBot)
 		clearIfRemoved(cfg.MaclawLLMProfiles.Cloud)
 		clearIfRemoved(cfg.MaclawLLMProfiles.CloudChat)
 		clearIfRemoved(cfg.MaclawLLMProfiles.CloudCodingReview)

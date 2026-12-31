@@ -9279,3 +9279,130 @@ func TestSaveMaclawLLMProfilesRejectsUntestedSkydiveProvider(t *testing.T) {
 		t.Fatalf("rejected save must not persist a skydive row, got %#v", saved.MaclawLLMProfiles.Skydive)
 	}
 }
+
+func TestMBotProfileFollowsAssistantUntilPinned(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("USERPROFILE", tmpHome)
+	t.Setenv("HOME", tmpHome)
+	app := &App{testHomeDir: tmpHome}
+	if err := app.SaveConfig(corelib.AppConfig{
+		MaclawLLMProviders: []corelib.MaclawLLMProvider{
+			{ID: "assistant", Name: "Assistant provider", URL: "https://assistant.example/v1", Key: "key", Model: "text-model", ConnectionTestPassed: true},
+			{ID: "mbot", Name: "MBot provider", URL: "https://mbot.example/v1", Key: "key", Model: "mbot-model", ConnectionTestPassed: true},
+		},
+		MaclawLLMCurrentProvider: "Assistant provider",
+		MaclawLLMProfiles: &corelib.MaclawLLMProfiles{
+			Version:   maclawLLMProfilesVersion,
+			Assistant: corelib.MaclawLLMProfile{ProviderID: "assistant", Model: "text-model"},
+			Coding:    corelib.MaclawLLMProfile{InheritAssistant: true},
+		},
+	}); err != nil {
+		t.Fatalf("SaveConfig: %v", err)
+	}
+
+	got, err := app.ResolveMaclawLLMProfile(maclawLLMProfileMBot)
+	if err != nil {
+		t.Fatalf("resolve unset mbot: %v", err)
+	}
+	if got.ProviderID != "assistant" || got.Model != "text-model" {
+		t.Fatalf("unset mbot = %#v, want assistant pair", got)
+	}
+	state, err := app.GetMaclawLLMProfilePanelState()
+	if err != nil {
+		t.Fatalf("panel state: %v", err)
+	}
+	if !state.MBot.InheritAssistant || state.MBot.ProviderID != "assistant" || state.MBot.Model != "text-model" {
+		t.Fatalf("following mbot summary = %#v", state.MBot)
+	}
+
+	// Explicit follow collapses back to nil on save.
+	updated := state.Profiles
+	updated.MBot = &corelib.MaclawLLMProfile{InheritAssistant: true}
+	if err := app.SaveMaclawLLMProfiles(updated, state.Revision); err != nil {
+		t.Fatalf("SaveMaclawLLMProfiles follow: %v", err)
+	}
+	saved, err := app.LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig after follow: %v", err)
+	}
+	if saved.MaclawLLMProfiles.MBot != nil {
+		t.Fatalf("explicit follow row should normalize to nil, got %#v", saved.MaclawLLMProfiles.MBot)
+	}
+
+	// Pinning persists and resolves independently of assistant.
+	state, err = app.GetMaclawLLMProfilePanelState()
+	if err != nil {
+		t.Fatalf("panel before pin: %v", err)
+	}
+	updated = state.Profiles
+	updated.MBot = &corelib.MaclawLLMProfile{ProviderID: "mbot", Model: "mbot-model"}
+	if err := app.SaveMaclawLLMProfiles(updated, state.Revision); err != nil {
+		t.Fatalf("SaveMaclawLLMProfiles pin: %v", err)
+	}
+	got, err = app.ResolveMaclawLLMProfile(maclawLLMProfileMBot)
+	if err != nil {
+		t.Fatalf("resolve pinned mbot: %v", err)
+	}
+	if got.ProviderID != "mbot" || got.Model != "mbot-model" {
+		t.Fatalf("pinned mbot = %#v, want mbot pair", got)
+	}
+	state, err = app.GetMaclawLLMProfilePanelState()
+	if err != nil {
+		t.Fatalf("panel after pin: %v", err)
+	}
+	if state.MBot.InheritAssistant || state.MBot.ProviderID != "mbot" || state.MBot.Model != "mbot-model" {
+		t.Fatalf("pinned mbot summary = %#v", state.MBot)
+	}
+
+	// Half-filled row normalizes back to nil.
+	updated = state.Profiles
+	updated.MBot = &corelib.MaclawLLMProfile{ProviderID: "mbot"}
+	if err := app.SaveMaclawLLMProfiles(updated, state.Revision); err != nil {
+		t.Fatalf("SaveMaclawLLMProfiles half row: %v", err)
+	}
+	saved, err = app.LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig after half row: %v", err)
+	}
+	if saved.MaclawLLMProfiles.MBot != nil {
+		t.Fatalf("half row should normalize to nil, got %#v", saved.MaclawLLMProfiles.MBot)
+	}
+}
+
+func TestSaveMaclawLLMProfilesRejectsUntestedMBotProvider(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("USERPROFILE", tmpHome)
+	t.Setenv("HOME", tmpHome)
+	app := &App{testHomeDir: tmpHome}
+	if err := app.SaveConfig(corelib.AppConfig{
+		MaclawLLMProviders: []corelib.MaclawLLMProvider{
+			{ID: "tested", Name: "Tested provider", URL: "https://tested.example/v1", Key: "key", Model: "tested-model", ConnectionTestPassed: true},
+			{ID: "untested", Name: "Untested provider", URL: "https://untested.example/v1", Key: "key", Model: "untested-model"},
+		},
+		MaclawLLMCurrentProvider: "Tested provider",
+		MaclawLLMProfiles: &corelib.MaclawLLMProfiles{
+			Version:   maclawLLMProfilesVersion,
+			Assistant: corelib.MaclawLLMProfile{ProviderID: "tested", Model: "tested-model"},
+			Coding:    corelib.MaclawLLMProfile{InheritAssistant: true},
+		},
+	}); err != nil {
+		t.Fatalf("SaveConfig: %v", err)
+	}
+
+	state, err := app.GetMaclawLLMProfilePanelState()
+	if err != nil {
+		t.Fatalf("GetMaclawLLMProfilePanelState: %v", err)
+	}
+	profiles := state.Profiles
+	profiles.MBot = &corelib.MaclawLLMProfile{ProviderID: "untested", Model: "untested-model"}
+	if err := app.SaveMaclawLLMProfiles(profiles, state.Revision); err == nil || !strings.Contains(err.Error(), "has not passed a connection test") {
+		t.Fatalf("SaveMaclawLLMProfiles untested mbot error = %v, want connection-test rejection", err)
+	}
+	saved, err := app.LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if saved.MaclawLLMProfiles.MBot != nil {
+		t.Fatalf("rejected save must not persist an mbot row, got %#v", saved.MaclawLLMProfiles.MBot)
+	}
+}

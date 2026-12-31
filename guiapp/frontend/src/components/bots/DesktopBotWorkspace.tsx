@@ -91,6 +91,7 @@ import {
     RestartDesktopComputer,
     ResetDesktopComputer,
     GetHubLLMServiceStatus,
+    GetMaclawLLMProfilePanelState,
     GetMaclawLLMProviders,
     ArmDesktopBotCrossRun,
     ClaimDesktopBotCrossStart,
@@ -251,6 +252,7 @@ import { BotEditDialog } from './BotEditDialog';
 import { BotAvatar } from './BotAvatar';
 import { appearancesForUser, botNameTaken, captureBotLookRevisions, defaultAppearance, hubAppearance, hydrateBotLooks, looksToMigrate, markLookMigrated, mergeLooks, nextAppearance, nextBotTitle, saveBotAppearance, storeHubLooks, type BotAppearance } from './botAppearance';
 import { BotLLMSettingsDialog, type BotLLMProviderOption, type BotLLMRolesSetting, type BotLLMRoleSetting, type BotLLMSettingsSubmit } from './BotLLMSettingsDialog';
+import { applyMBotDefaultPrefill, type MBotPanelProviderSummary, type MBotProfileDefaultSummary } from './botLLMDefaultPrefill';
 import { BotComputerSettingsDialog, type DesktopComputerAction, type DesktopComputerResetKind, type DesktopComputerState } from './BotComputerSettingsDialog';
 import { BotDesktopNodesDialog } from './BotDesktopNodesDialog';
 import { BotStyleDialog } from './BotStyleDialog';
@@ -9000,24 +9002,35 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
         closeSecondarySettings();
         setLlmNotice('');
         try {
-            const [current, rawProviders, nodes] = await Promise.all([
+            const [current, rawProviders, nodes, panelState] = await Promise.all([
                 SyncDesktopBotLLM(),
                 GetMaclawLLMProviders() as Promise<{ providers?: DesktopProviderWire[]; Providers?: DesktopProviderWire[] } | null>,
                 ListDesktopNodes().catch(() => null),
+                GetMaclawLLMProfilePanelState().catch(() => null) as Promise<{ mbot?: MBotProfileDefaultSummary; providers?: MBotPanelProviderSummary[] } | null>,
             ]);
             if (gen !== loadGen.current) return;
             const entries = rawProviders?.providers ?? rawProviders?.Providers ?? [];
+            const usableProviders = usableDesktopLLMProviders(Array.isArray(entries) ? entries : []);
             setLlmNeedsRoleSave(current?.needs_role_save === true);
             const route = modelRouteFrom(current);
             // The dialog and the header read the same response. A failed poll
             // must not leave the mark blank once this read has the choice.
             setCreditRoute(route.route);
             setCustomModelDetailText(route.detail);
-            setLlmProviders(usableDesktopLLMProviders(Array.isArray(entries) ? entries : []));
+            setLlmProviders(usableProviders);
             setLlmMode(route.route);
-            setLlmName(String(current?.name ?? '').trim());
-            setLlmModel(String(current?.model ?? '').trim());
-            setLlmRoles(rolesFromBotLLM(current));
+            const prefilled = applyMBotDefaultPrefill({
+                mode: route.route,
+                name: String(current?.name ?? '').trim(),
+                model: String(current?.model ?? '').trim(),
+                roles: rolesFromBotLLM(current),
+                providers: usableProviders,
+                mbotSummary: panelState?.mbot,
+                panelProviders: panelState?.providers,
+            });
+            setLlmName(prefilled.name);
+            setLlmModel(prefilled.model);
+            setLlmRoles(prefilled.roles ?? null);
             setLlmLocalRoles(localRolesFromChoice(current));
             if (nodes) {
                 const listed = nodes.nodes ?? [];

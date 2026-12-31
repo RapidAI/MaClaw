@@ -14,6 +14,14 @@ const (
 // syncBeforeSince counts row scans in tests. Production leaves it nil.
 var syncBeforeSince func()
 
+// deletedVersionBackend is an optional backend capability: the highest
+// tombstone version above a watermark. Only the SQLite backend implements
+// it; syncOnce falls back to leaving the watermark at the fetched batch's
+// max when absent.
+type deletedVersionBackend interface {
+	DeletedMaxVersionAfter(version int64) (int64, error)
+}
+
 // SyncConfig controls the sync loop behavior.
 type SyncConfig struct {
 	// Enabled controls whether the sync loop runs. Set to true for maclawsrv
@@ -123,7 +131,10 @@ func (s *Store) syncOnce() {
 		syncBeforeSince()
 	}
 
-	modified, deletedIDs, err := s.backend.Since(s.sync.lastVersion)
+	s.mu.RLock()
+	watermark := s.sync.lastVersion
+	s.mu.RUnlock()
+	modified, deletedIDs, err := s.backend.Since(watermark)
 	if err != nil {
 		log.Printf("[memory_sync] poll error: %v", err)
 		return
@@ -133,8 +144,27 @@ func (s *Store) syncOnce() {
 		return // no changes
 	}
 
+	// batchMax is the highest version this Since snapshot actually saw
+	// (modified rows, own rows, and tombstones). The watermark may only
+	// advance to batchMax: advancing to the current MaxVersion() would skip
+	// commits that landed after the Since snapshot was taken.
+	batchMax := watermark
+	for _, e := range modified {
+		if e.Version > batchMax {
+			batchMax = e.Version
+		}
+	}
+	if dv, ok := s.backend.(deletedVersionBackend); ok {
+		if dm, err := dv.DeletedMaxVersionAfter(watermark); err == nil && dm > batchMax {
+			batchMax = dm
+		}
+	}
+
 	s.mu.Lock()
 	modified, ownMax := s.dropOwnVersionsLocked(modified)
+	if ownMax > batchMax {
+		batchMax = ownMax
+	}
 	if len(modified) == 0 && len(deletedIDs) == 0 {
 		if s.sync != nil && ownMax > s.sync.lastVersion {
 			s.sync.lastVersion = ownMax
@@ -164,18 +194,27 @@ func (s *Store) syncOnce() {
 		}
 	}
 
-	// Update watermark from the backend's max version (covers deletions).
-	// Done outside the lock since MaxVersion() is a DB read that may block.
-	// Check stop signal first — backend may have been closed during shutdown.
+	// Advance the watermark to batchMax only when no commit arrived after
+	// the Since snapshot (MaxVersion() == batchMax). Otherwise the next
+	// poll refetches the unseen versions instead of skipping them.
+	// applyRemoteSyncBatchLocked already advanced lastVersion to the max
+	// modified version; this step covers tombstones and own rows.
 	select {
 	case <-s.stopCh:
 		return
 	default:
 	}
-	if maxV, err := s.backend.MaxVersion(); err == nil {
+	if maxV, err := s.backend.MaxVersion(); err == nil && maxV == batchMax {
 		s.mu.Lock()
-		if s.sync != nil && maxV > s.sync.lastVersion {
-			s.sync.lastVersion = maxV
+		if s.sync != nil && batchMax > s.sync.lastVersion {
+			s.sync.lastVersion = batchMax
+		}
+		s.pruneOwnVersionsLocked()
+		s.mu.Unlock()
+	} else {
+		s.mu.Lock()
+		if s.sync != nil && ownMax > s.sync.lastVersion {
+			s.sync.lastVersion = ownMax
 		}
 		s.pruneOwnVersionsLocked()
 		s.mu.Unlock()

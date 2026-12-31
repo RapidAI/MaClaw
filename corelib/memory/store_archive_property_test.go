@@ -113,7 +113,12 @@ func TestProperty_ArchiveRoundTrip(t *testing.T) {
 
 	rapid.Check(t, func(rt *rapid.T) {
 		archivePath := filepath.Join(dir, rapid.StringMatching(`[a-z]{8}`).Draw(rt, "fname")+".json")
-		_ = os.Remove(archivePath)
+		// ArchiveStore persists to the SQLite sidecar, not the .json file:
+		// removing only the .json leaves the previous iteration's rows, which
+		// a fresh open then loads on top of the new batch.
+		for _, stale := range []string{archivePath, archiveDBPath(archivePath), archiveDBPath(archivePath) + "-wal", archiveDBPath(archivePath) + "-shm"} {
+			_ = os.Remove(stale)
+		}
 
 		archive, err := NewArchiveStore(archivePath)
 		if err != nil {
@@ -163,11 +168,25 @@ func TestProperty_ArchiveRoundTrip(t *testing.T) {
 		}
 
 		// Verify field preservation via JSON round-trip comparison.
+		// SQLite stores timestamps in UTC, so normalize both sides to UTC
+		// before comparing — the instant is preserved, only the zone label
+		// changes.
 		for _, orig := range original {
+			orig.CreatedAt = orig.CreatedAt.UTC()
+			orig.UpdatedAt = orig.UpdatedAt.UTC()
+			if len(orig.Tags) == 0 {
+				orig.Tags = nil
+			}
 			for _, le := range loaded {
 				if orig.ID == le.ID {
+					loadedUTC := le
+					loadedUTC.CreatedAt = loadedUTC.CreatedAt.UTC()
+					loadedUTC.UpdatedAt = loadedUTC.UpdatedAt.UTC()
+					if len(loadedUTC.Tags) == 0 {
+						loadedUTC.Tags = nil
+					}
 					origJSON, _ := json.Marshal(orig)
-					loadedJSON, _ := json.Marshal(le)
+					loadedJSON, _ := json.Marshal(loadedUTC)
 					if string(origJSON) != string(loadedJSON) {
 						rt.Fatalf("entry %q fields changed after round-trip", orig.ID)
 					}

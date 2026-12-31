@@ -2434,10 +2434,62 @@
     line-height: 1.45;
 }
 
+/* ── Model assignment tabs: grouped horizontal navigation ── */
+.llm-profile-tablist {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    margin-bottom: 10px;
+    /* Use an inset hairline instead of border-bottom so overflow-x: auto
+       does not clip the active tab's underline or create a vertical scrollbar. */
+    box-shadow: inset 0 -1px 0 var(--theme-border);
+    overflow-x: auto;
+    scrollbar-width: none;
+}
+
+.llm-profile-tablist::-webkit-scrollbar {
+    display: none;
+}
+
+.llm-profile-tab {
+    position: relative;
+    padding: 6px 12px 8px;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    border-radius: var(--radius-md) var(--radius-md) 0 0;
+    background: transparent;
+    color: var(--theme-text-muted);
+    font-size: 0.78rem;
+    font-weight: 600;
+    line-height: 1.3;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+}
+
+.llm-profile-tab:hover {
+    color: var(--theme-text-primary);
+    background: var(--theme-surface-muted);
+}
+
+.llm-profile-tab.is-active {
+    color: var(--theme-primary-strong);
+    border-bottom-color: var(--theme-primary);
+}
+
+.llm-profile-tab:focus-visible {
+    outline: 2px solid var(--theme-primary);
+    outline-offset: -2px;
+}
+
 /* ── Model assignment bands: fixed label column + bounded control column ──
    The old auto-fit grid let the selects stretch across the whole panel. */
 .llm-profile-bands {
     display: grid;
+}
+
+.llm-profile-bands[hidden] {
+    display: none;
 }
 
 .llm-profile-band {

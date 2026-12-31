@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
+import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type Ref } from "react";
 import { FetchMaclawLLMProfileModels, GetMaclawLLMProfilePanelState, SaveMaclawLLMProfiles, TestMaclawLLMProfile } from "../../../wailsjs/go/main/App";
 import { EventsOff, EventsOn } from "../../../wailsjs/runtime";
 import { inputStyle, labelStyle, profileSelectorsGridStyle, redactProviderTestError } from "./LLMConfigPanelShared";
@@ -67,6 +67,10 @@ type PanelState = {
         // live; a saved non-inherit pair is a pin. The Go save collapses any
         // unassigned row back to nil — this row has no official pin.
         skydive?: Profile | null;
+        // MBot default model prefill. Nil/inherit follows the local chat agent
+        // live; a saved non-inherit pair overrides only the default prefill in
+        // MBot settings without affecting a separate setting saved there.
+        mbot?: Profile | null;
         foreground?: RoleAssignment;
         background?: RoleAssignment;
         computer_use?: RoleAssignment;
@@ -80,6 +84,7 @@ type PanelState = {
     coding: Summary;
     caption?: Summary;
     skydive?: Summary;
+    mbot?: Summary;
     // Resolved 云端 Agent defaults (follow shows the parent chain's live pick;
     // an unusable row degrades to the official display). Informational lines
     // for the 云端 Agent settings card; the assignment rows below edit the
@@ -102,6 +107,7 @@ export type LLMProfileAssignmentsHandle = {
     save: () => Promise<boolean>;
 };
 
+type AssignmentTabKey = "core" | "extensions" | "bubao" | "cloud";
 type Props = {
     lang?: string;
     onSaved?: () => void;
@@ -128,6 +134,8 @@ type Props = {
     // tenants must not see the row, and saving profiles must not touch a
     // cloud pick they cannot manage.
     showCloudAgent?: boolean;
+    // MBot default-prefill row. Shown only when MBot is enabled.
+    showMBot?: boolean;
 };
 
 // Draft edits persist themselves after this idle gap instead of waiting for a
@@ -162,6 +170,7 @@ const cloneProfiles = (profiles: PanelState["profiles"]): PanelState["profiles"]
     cloud_coding_implement: profiles.cloud_coding_implement ? { ...profiles.cloud_coding_implement } : undefined,
     bubao: profiles.bubao ? { ...profiles.bubao } : undefined,
     skydive: profiles.skydive ? { ...profiles.skydive } : undefined,
+    mbot: profiles.mbot ? { ...profiles.mbot } : undefined,
     foreground: { ...(profiles.foreground || {}) },
     background: { ...(profiles.background || {}) },
     computer_use: { ...(profiles.computer_use || {}) },
@@ -237,7 +246,7 @@ function applyVisionProbeToProvider(provider: Provider, model: string, status?: 
     };
 }
 
-export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0, agentProviderSwitch = null, descriptionAction, section = "profiles", assignmentsRef, disabled = false, showCloudAgent = false }: Props) {
+export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0, agentProviderSwitch = null, descriptionAction, section = "profiles", assignmentsRef, disabled = false, showCloudAgent = false, showMBot = false }: Props) {
     const t = useCallback((en: string, zhHans: string, zhHant = zhHans) =>
         panelText(lang ?? "", en, zhHans, zhHant), [lang]);
     const [state, setState] = useState<PanelState | null>(null);
@@ -256,6 +265,7 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
     // automatic catalog hydration stays quiet — only the button reports.
     const [catalogRefreshStatus, setCatalogRefreshStatus] = useState<Record<string, { busy?: boolean; error?: string; empty?: boolean }>>({});
     const [codingImplementOpen, setCodingImplementOpen] = useState(false);
+    const [activeTab, setActiveTab] = useState<AssignmentTabKey>("core");
     const catalogFetchSeqRef = useRef<Record<string, number>>({});
     const catalogRefreshBusyRef = useRef<Record<string, boolean>>({});
     const dirtyRef = useRef(false);
@@ -473,6 +483,12 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
     const skydiveEffectiveProviderId = skydiveFollows ? assistant?.provider_id : skydive?.provider_id;
     const skydiveEffectiveModel = skydiveFollows ? assistant?.model : skydive?.model;
     const skydiveEffectiveText = cloudPairText(skydiveEffectiveProviderId, skydiveEffectiveModel);
+    // MBot follows the local assistant until a pair is pinned.
+    const mbot = draft?.mbot;
+    const mbotFollows = mbot ? mbot.inherit_assistant === true : true;
+    const mbotEffectiveProviderId = mbotFollows ? assistant?.provider_id : mbot?.provider_id;
+    const mbotEffectiveModel = mbotFollows ? assistant?.model : mbot?.model;
+    const mbotEffectiveText = cloudPairText(mbotEffectiveProviderId, mbotEffectiveModel);
     // Cloud review vs coding same-model check (§11.3 order 1). Like the local
     // advisor hint it compares the materialized identity and folds case, with
     // no capability-band tolerance; cloud profiles carry no endpoint URL here,
@@ -513,6 +529,11 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
     const savedSkydiveModel = savedSkydiveFollows ? saved?.assistant?.model : saved?.skydive?.model;
     const savedSkydiveEffectiveText = cloudPairText(savedSkydiveProviderId, savedSkydiveModel);
     const skydivePreviewPending = skydiveEffectiveText !== savedSkydiveEffectiveText;
+    const savedMBotFollows = savedCloudFollows(saved?.mbot);
+    const savedMBotProviderId = savedMBotFollows ? saved?.assistant?.provider_id : saved?.mbot?.provider_id;
+    const savedMBotModel = savedMBotFollows ? saved?.assistant?.model : saved?.mbot?.model;
+    const savedMBotEffectiveText = cloudPairText(savedMBotProviderId, savedMBotModel);
+    const mbotPreviewPending = mbotEffectiveText !== savedMBotEffectiveText;
     // While editing, a follow row must reflect the unsaved parent draft, not
     // the last persisted snapshot: 编码 follows the assistant draft and 审查
     // follows the coding draft, so a parent edit shows up in the child row
@@ -681,6 +702,7 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
             implementFollows ? "" : storedImplement?.provider_id,
             caption?.provider_id,
             skydiveFollows ? "" : skydive?.provider_id,
+            showMBot && !mbotFollows ? mbot?.provider_id : "",
             cloudChatFollows ? "" : cloudChat?.provider_id,
             cloudReviewFollows ? "" : cloudReview?.provider_id,
             cloudImplementFollows ? "" : cloudImplement?.provider_id,
@@ -692,7 +714,7 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
         for (const id of Array.from(new Set(ids))) {
             void refreshProviderCatalog(id);
         }
-    }, [assistant?.provider_id, caption?.provider_id, coding?.provider_id, codingFollows, implementFollows, storedImplement?.provider_id, skydiveFollows, skydive?.provider_id, cloudChatFollows, cloudChat?.provider_id, cloudReviewFollows, cloudReview?.provider_id, cloudImplementFollows, cloudImplement?.provider_id, draft?.foreground?.provider_id, draft?.background?.provider_id, draft?.computer_use?.provider_id, draft?.grounder?.provider_id, refreshProviderCatalog]);
+    }, [assistant?.provider_id, caption?.provider_id, coding?.provider_id, codingFollows, implementFollows, storedImplement?.provider_id, skydiveFollows, skydive?.provider_id, showMBot, mbotFollows, mbot?.provider_id, cloudChatFollows, cloudChat?.provider_id, cloudReviewFollows, cloudReview?.provider_id, cloudImplementFollows, cloudImplement?.provider_id, draft?.foreground?.provider_id, draft?.background?.provider_id, draft?.computer_use?.provider_id, draft?.grounder?.provider_id, refreshProviderCatalog]);
 
     const providerModels = (providerID?: string) => {
         const id = String(providerID || "").trim();
@@ -717,7 +739,7 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
         const provider = providerByID.get(providerLookupKey(providerID));
         return provider?.is_hub_service ? officialModelAlias(raw) : raw;
     };
-    type AssignmentRowKey = "assistant" | "coding" | "caption" | "skydive" | "cloud_chat" | "cloud_coding_review" | "cloud_coding_implement";
+    type AssignmentRowKey = "assistant" | "coding" | "caption" | "skydive" | "mbot" | "cloud_chat" | "cloud_coding_review" | "cloud_coding_implement";
     const cloudRowKeys: AssignmentRowKey[] = ["cloud_chat", "cloud_coding_review", "cloud_coding_implement"];
     const setProvider = (profile: AssignmentRowKey, providerID: string, modelOverride?: string) => {
         const models = providerModels(providerID);
@@ -739,7 +761,7 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
             ...prev,
             [profile]: { ...prev[profile], provider_id: providerID, model: nextModel },
         }) : prev);
-        if (profile !== "skydive" && !cloudRowKeys.includes(profile)) {
+        if (profile !== "skydive" && profile !== "mbot" && !cloudRowKeys.includes(profile)) {
             invalidateProbeResults(profile as "assistant" | "coding" | "caption", ...(profile === "assistant" && codingFollows ? ["coding" as const] : []));
         }
     };
@@ -759,6 +781,7 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
             setProviderRef.current("assistant", provider.id, testedModel);
             setAssistantSwitchHint({ providerID: provider.id, name: provider.name, model: testedModel });
         }
+        setActiveTab("core");
         switchFocusReplayRef.current = false;
         const localTimers: Array<number> = [];
         const remember = (timer: number) => {
@@ -799,7 +822,7 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
     }, [assistantSwitchHint]);
     const setModel = (profile: AssignmentRowKey, model: string) => {
         updateDraft(prev => prev ? ({ ...prev, [profile]: { ...prev[profile], model } }) : prev);
-        if (profile !== "skydive" && !cloudRowKeys.includes(profile)) {
+        if (profile !== "skydive" && profile !== "mbot" && !cloudRowKeys.includes(profile)) {
             invalidateProbeResults(profile as "assistant" | "coding" | "caption", ...(profile === "assistant" && codingFollows ? ["coding" as const] : []));
         }
     };
@@ -814,6 +837,15 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
             // Unchecking starts from the pair that was in effect — the
             // assistant, since the row was following it.
             return { ...prev, skydive: { provider_id: prev.assistant?.provider_id, model: prev.assistant?.model, inherit_assistant: false } };
+        });
+    };
+    const setMBotFollows = (inherit: boolean) => {
+        updateDraft(prev => {
+            if (!prev) return prev;
+            if (inherit) {
+                return { ...prev, mbot: { inherit_assistant: true } };
+            }
+            return { ...prev, mbot: { provider_id: prev.assistant?.provider_id, model: prev.assistant?.model, inherit_assistant: false } };
         });
     };
     const setCodingFollows = (inherit: boolean) => {
@@ -1078,6 +1110,7 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
         if (profile === "cloud_coding_review") return kind === "provider" ? t("Cloud coding review provider", "云端编程审查服务商") : t("Cloud coding review model", "云端编程审查模型");
         if (profile === "cloud_coding_implement") return kind === "provider" ? t("Cloud coding provider", "云端编码服务商") : t("Cloud coding model", "云端编码模型");
         if (profile === "skydive") return kind === "provider" ? t("Skydive provider", "Skydive 服务商") : t("Skydive model", "Skydive 模型");
+        if (profile === "mbot") return kind === "provider" ? t("MBot provider", "MBot 服务商") : t("MBot model", "MBot 模型");
         return kind === "provider" ? t("Review provider", "审查服务商") : t("Review model", "审查模型");
     };
     const cloudRowProfile = (profile: AssignmentRowKey): boolean => profile === "cloud_chat" || profile === "cloud_coding_review" || profile === "cloud_coding_implement";
@@ -1246,12 +1279,60 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
         </div>
     );
 
+    const assignmentTabs: Array<{ key: AssignmentTabKey; label: string }> = [
+        { key: "core", label: t("Core", "基础", "基礎") },
+        { key: "extensions", label: t("Extensions", "扩展", "擴展") },
+        ...(section !== "roles" ? [{ key: "bubao" as const, label: t("Bubao", "布宝", "布寶") }] : []),
+        ...(showCloudAgent ? [{ key: "cloud" as const, label: t("Cloud", "云端", "雲端") }] : []),
+    ];
+    const resolvedActiveTab: AssignmentTabKey = assignmentTabs.some(tab => tab.key === activeTab) ? activeTab : "core";
+    const handleTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+        let nextIndex = -1;
+        if (event.key === "ArrowRight") nextIndex = (index + 1) % assignmentTabs.length;
+        else if (event.key === "ArrowLeft") nextIndex = (index - 1 + assignmentTabs.length) % assignmentTabs.length;
+        else if (event.key === "Home") nextIndex = 0;
+        else if (event.key === "End") nextIndex = assignmentTabs.length - 1;
+        if (nextIndex < 0) return;
+        event.preventDefault();
+        const next = assignmentTabs[nextIndex];
+        setActiveTab(next.key);
+        document.getElementById(`llm-profile-tab-${next.key}`)?.focus();
+    };
+
     return wrapSection(<>
         {providers.length === 0 && <div role="status" className="llm-profile-assignments__state llm-profile-assignments__state--soft">
             {t("No eligible providers yet. Test and save a provider in Provider management, or keep using the current chat provider.", "暂无可用服务商。请先在服务商管理中检测并保存，或继续使用当前会话服务商。")}
         </div>}
 
-        <div className="llm-profile-bands">
+        <div className="llm-profile-tablist" role="tablist" aria-label={t("Model assignment groups", "模型分配分组", "模型分配分組")}>
+            {assignmentTabs.map((tab, index) => {
+                const selected = resolvedActiveTab === tab.key;
+                return (
+                    <button
+                        key={tab.key}
+                        id={`llm-profile-tab-${tab.key}`}
+                        type="button"
+                        role="tab"
+                        aria-selected={selected}
+                        aria-controls={`llm-profile-tabpanel-${tab.key}`}
+                        tabIndex={selected ? 0 : -1}
+                        className={`llm-profile-tab${selected ? " is-active" : ""}`}
+                        onClick={() => setActiveTab(tab.key)}
+                        onKeyDown={event => handleTabKeyDown(event, index)}
+                    >
+                        {tab.label}
+                    </button>
+                );
+            })}
+        </div>
+
+        <div
+            role="tabpanel"
+            id="llm-profile-tabpanel-core"
+            aria-labelledby="llm-profile-tab-core"
+            hidden={resolvedActiveTab !== "core"}
+            className="llm-profile-bands"
+        >
             <section className="llm-profile-band">
                 <div className="llm-profile-band__copy">
                     <strong className="llm-profile-band__title">{t("Chat Agent", "会话 Agent")}</strong>
@@ -1362,7 +1443,15 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
                     </div>
                 </div>
             </section>
+        </div>
 
+        <div
+            role="tabpanel"
+            id="llm-profile-tabpanel-extensions"
+            aria-labelledby="llm-profile-tab-extensions"
+            hidden={resolvedActiveTab !== "extensions"}
+            className="llm-profile-bands"
+        >
             <section className="llm-profile-band">
                 <div className="llm-profile-band__copy">
                     <strong className="llm-profile-band__title">{t("Caption model", "Caption 模型")}</strong>
@@ -1403,25 +1492,57 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
                 </div>
             </section>
 
-            {section !== "roles" && (
-                <BubaoModelAssignment
-                    lang={lang}
-                    providers={providers}
-                    profile={draft.bubao}
-                    disabled={controlsLocked}
-                    onChange={(next) => updateDraft(prev => prev ? { ...prev, bubao: next ?? undefined } : prev)}
-                />
+            {showMBot && section !== "roles" && (
+                <section className="llm-profile-band" data-testid="mbot-model-assignment">
+                    <div className="llm-profile-band__copy">
+                        <strong className="llm-profile-band__title">{t("MBot model", "MBot 模型")}</strong>
+                        <p className="llm-profile-band__desc">{t("Default model prefill for MBot settings. Separate settings saved inside MBot take priority. Defaults to the local Chat Agent.", "作为 MBot 设置中的默认模型预填。MBot 设置里的单独修改优先生效。默认跟随会话 Agent（本机）。")}</p>
+                    </div>
+                    <div className="llm-profile-band__body">
+                        <label className="llm-profile-follow">
+                            <input type="checkbox" checked={mbotFollows} disabled={controlsLocked} onChange={e => setMBotFollows(e.target.checked)} />
+                            <span className="llm-profile-follow-track" aria-hidden="true" />
+                            <span className="llm-profile-follow-text">{t("Follow Chat Agent (local)", "跟随会话 Agent（本机）")}</span>
+                        </label>
+                        {mbotFollows
+                            ? <div className="llm-profile-effective" aria-live="polite"><span className="llm-profile-effective__text">{mbotPreviewPending ? t("Effective after save: ", "保存后生效：") : t("Effective now: ", "当前生效：")}{mbotEffectiveText}</span></div>
+                            : renderSelectors("mbot", mbot || {})}
+                    </div>
+                </section>
             )}
+        </div>
 
             {section !== "roles" && (
-                <BubaoModelPairingCard
-                    lang={lang}
-                    providers={providers}
-                    disabled={controlsLocked}
-                />
+                <div
+                    role="tabpanel"
+                    id="llm-profile-tabpanel-bubao"
+                    aria-labelledby="llm-profile-tab-bubao"
+                    hidden={resolvedActiveTab !== "bubao"}
+                    className="llm-profile-bands"
+                >
+                    <BubaoModelAssignment
+                        lang={lang}
+                        providers={providers}
+                        profile={draft.bubao}
+                        disabled={controlsLocked}
+                        onChange={(next) => updateDraft(prev => prev ? { ...prev, bubao: next ?? undefined } : prev)}
+                    />
+                    <BubaoModelPairingCard
+                        lang={lang}
+                        providers={providers}
+                        disabled={controlsLocked}
+                    />
+                </div>
             )}
 
             {showCloudAgent && (
+                <div
+                    role="tabpanel"
+                    id="llm-profile-tabpanel-cloud"
+                    aria-labelledby="llm-profile-tab-cloud"
+                    hidden={resolvedActiveTab !== "cloud"}
+                    className="llm-profile-bands"
+                >
                 <section className="llm-profile-band">
                     <div className="llm-profile-band__copy">
                         <strong className="llm-profile-band__title">{t("Cloud chat", "云端会话")}</strong>
@@ -1438,8 +1559,6 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
                             : renderSelectors("cloud_chat", cloudChat || {})}
                     </div>
                 </section>
-            )}
-            {showCloudAgent && (
                 <section className="llm-profile-band">
                     <div className="llm-profile-band__copy">
                         <strong className="llm-profile-band__title">{t("Cloud coding", "云端编程")}</strong>
@@ -1488,8 +1607,8 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
                         )}
                     </div>
                 </section>
+                </div>
             )}
-        </div>
         {error && (
             <div role="alert" className="llm-profile-error">
                 <span>{error}</span>

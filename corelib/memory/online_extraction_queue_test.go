@@ -245,8 +245,10 @@ func TestExtractionQueueCancellationRetainsUncommittedRequest(t *testing.T) {
 	queue.mu.Lock()
 	attempts := queue.pending[onlineExtractionRequestKey("owner", "")].Attempts
 	queue.mu.Unlock()
-	if attempts != 1 {
-		t.Fatalf("cancelled request attempts = %d, want 1", attempts)
+	// Shutdown cancellation retains the request without burning an attempt,
+	// so repeated restarts cannot dead-letter a healthy request.
+	if attempts != 0 {
+		t.Fatalf("cancelled request attempts = %d, want 0", attempts)
 	}
 }
 

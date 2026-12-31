@@ -34,6 +34,7 @@ import { isProviderShareExcluded, LLMConfigProviderShareHeading, TokenBankShareC
 import { agentProviderSwitchConfirmCopy, agentProviderSwitchPlan, type AgentProviderSwitchPlan, type AgentProviderSwitchTarget } from "./agentProviderSwitchOffer";
 import { cancelOrRemoveAgentShareConsumer, requestAgentShare, syncAgentShareConsumers } from "../../utils/agentShareApi";
 import { AgentShareRefreshButton, mergeAgentShareProviders } from "./AgentShareRefreshButton";
+import { currentBotAccessEnabled, subscribeBotGrant } from "../bots/botOpenGate";
 
 interface Props {
     lang?: string;
@@ -49,6 +50,11 @@ interface Props {
 
 export function LLMConfigPanel({ lang, onStatusChange, onProviderChanged, onRequestIdentityVerification, autoOpenProviderDialogSeq = 0, cloudAgentAvailable = false }: Props) {
     const { showAlert, showConfirm, showPrompt } = useDialog();
+    const [mbotEnabled, setMbotEnabled] = useState<boolean>(() => currentBotAccessEnabled());
+    useEffect(() => {
+        setMbotEnabled(currentBotAccessEnabled());
+        return subscribeBotGrant(enabled => setMbotEnabled(enabled));
+    }, []);
     const [providers, setProviders] = useState<LLMProvider[]>([]);
     const [currentName, setCurrentName] = useState(NONE_PROVIDER);
     // Keep the assignment-specific provider directory synchronized with a
@@ -1215,6 +1221,7 @@ export function LLMConfigPanel({ lang, onStatusChange, onProviderChanged, onRequ
                 providerListRevision={providerListRevision}
                 agentProviderSwitch={agentProviderSwitch}
                 showCloudAgent={cloudAgentAvailable}
+                showMBot={mbotEnabled}
                 descriptionAction={
                     <button
                         type="button"

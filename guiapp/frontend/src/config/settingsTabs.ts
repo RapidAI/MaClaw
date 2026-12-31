@@ -8,14 +8,11 @@ export type SettingsTabId = 'general' | 'proxy' | 'ui' | 'pet' | 'programmingToo
  */
 export const SETTINGS_CONTENT_TAB_IDS = [
     'general',
-    'proxy',
     'ui',
     'pet',
     'programmingTools',
-    'latex',
-    'pptStyles',
-    'pdfStyles',
     'searchEngine',
+    'proxy',
     'llm',
     'agentShare',
     'llmCache',
@@ -25,6 +22,9 @@ export const SETTINGS_CONTENT_TAB_IDS = [
     'knowledge',
     'misData',
     'migration',
+    'latex',
+    'pptStyles',
+    'pdfStyles',
     'virtualEmployee',
     'im',
     'email',
@@ -65,7 +65,7 @@ export function resolveSettingsTabId(
 }
 
 /** Nav grouping for the settings rail. Tabs sharing a group render under one localized header. */
-export type SettingsTabGroupId = 'essentials' | 'ai' | 'data' | 'system' | 'integration';
+export type SettingsTabGroupId = 'essentials' | 'network' | 'ai' | 'data' | 'system' | 'integration';
 
 export interface SettingsTabOption {
     id: SettingsTabId;
@@ -78,6 +78,7 @@ export interface SettingsTabOption {
 
 const settingsTabGroupMeta: Record<SettingsTabGroupId, { en: string; zhHans: string; zhHant: string }> = {
     essentials: { en: 'Essentials', zhHans: '基础设置', zhHant: '基礎設定' },
+    network: { en: 'Network', zhHans: '网络', zhHant: '網路' },
     ai: { en: 'AI & Models', zhHans: 'AI 与模型', zhHant: 'AI 與模型' },
     data: { en: 'Data & Memory', zhHans: '数据与记忆', zhHant: '資料與記憶' },
     system: { en: 'System', zhHans: '系统', zhHant: '系統' },
@@ -87,14 +88,11 @@ const settingsTabGroupMeta: Record<SettingsTabGroupId, { en: string; zhHans: str
 /** Group assignment per tab id (skills/mcp are legacy ids and stay ungrouped). */
 const settingsTabGroupById: Partial<Record<SettingsTabId, SettingsTabGroupId>> = {
     general: 'essentials',
-    proxy: 'essentials',
     ui: 'essentials',
     pet: 'essentials',
     programmingTools: 'essentials',
-    latex: 'essentials',
-    pptStyles: 'essentials',
-    pdfStyles: 'essentials',
-    searchEngine: 'ai',
+    searchEngine: 'network',
+    proxy: 'network',
     llm: 'ai',
     agentShare: 'ai',
     llmCache: 'ai',
@@ -104,6 +102,9 @@ const settingsTabGroupById: Partial<Record<SettingsTabId, SettingsTabGroupId>> =
     knowledge: 'data',
     misData: 'data',
     migration: 'data',
+    latex: 'data',
+    pptStyles: 'data',
+    pdfStyles: 'data',
     redeem: 'system',
     tokenBank: 'system',
     security: 'system',
@@ -175,12 +176,6 @@ export const getSettingsTabOptions = (lang: string, options: SettingsTabVisibili
             icon: settingsTabIcons.general,
         },
         {
-            id: 'proxy' as const,
-            label: textForLang(lang, 'Proxy', '代理设置', '代理設定'),
-            desc: textForLang(lang, 'Global network proxy configuration', '全局网络代理配置', '全域網路代理設定'),
-            icon: settingsTabIcons.proxy,
-        },
-        {
             id: 'ui' as const,
             label: textForLang(lang, 'UI Config', 'UI 配置', 'UI 配置'),
             desc: textForLang(lang, 'UI scaling, display, and assistant fonts', '界面缩放、显示与助手字体', '介面縮放、顯示與助手字體'),
@@ -199,28 +194,16 @@ export const getSettingsTabOptions = (lang: string, options: SettingsTabVisibili
             icon: settingsTabIcons.programmingTools,
         },
         {
-            id: 'latex' as const,
-            label: textForLang(lang, 'LaTeX', 'LaTeX', 'LaTeX'),
-            desc: textForLang(lang, 'TinyTeX and TeX Live scheme-small', 'TinyTeX 与 TeX Live scheme-small', 'TinyTeX 與 TeX Live scheme-small'),
-            icon: settingsTabIcons.latex,
-        },
-        {
-            id: 'pptStyles' as const,
-            label: textForLang(lang, 'PPT Styles', 'PPT 风格', 'PPT 風格'),
-            desc: textForLang(lang, 'Built-in decks styles, previews, and styles generated from a description', '内置风格、预览，以及按描述生成的风格', '內置風格、預覽，以及按描述生成的風格'),
-            icon: settingsTabIcons.pptStyles,
-        },
-        {
-            id: 'pdfStyles' as const,
-            label: textForLang(lang, 'PDF Styles', 'PDF 风格', 'PDF 風格'),
-            desc: textForLang(lang, 'Five document layouts, plus styles generated from a description', '五套文档版式，以及按描述生成的风格', '五套文件版式，以及按描述生成的風格'),
-            icon: settingsTabIcons.pdfStyles,
-        },
-        {
             id: 'searchEngine' as const,
             label: textForLang(lang, 'Search Engine', '搜索引擎', '搜尋引擎'),
             desc: textForLang(lang, 'Configure web search providers', '配置联网搜索引擎', '設定聯網搜尋引擎'),
             icon: settingsTabIcons.searchEngine,
+        },
+        {
+            id: 'proxy' as const,
+            label: textForLang(lang, 'Proxy', '代理设置', '代理設定'),
+            desc: textForLang(lang, 'Global network proxy configuration', '全局网络代理配置', '全域網路代理設定'),
+            icon: settingsTabIcons.proxy,
         },
         {
             id: 'llm' as const,
@@ -276,6 +259,24 @@ export const getSettingsTabOptions = (lang: string, options: SettingsTabVisibili
             label: textForLang(lang, 'Move Out & In', '\u8fc1\u51fa\u4e0e\u8fc1\u5165', '\u9077\u51fa\u8207\u9077\u5165'),
             desc: textForLang(lang, 'Move memory and local knowledge through the current Hub tenant', '\u901a\u8fc7\u5f53\u524d Hub \u79df\u6237\u8fc1\u79fb\u8bb0\u5fc6\u4e0e\u672c\u5730\u77e5\u8bc6\u5e93', '\u900f\u904e\u76ee\u524d Hub \u79df\u6236\u9077\u79fb\u8a18\u61b6\u8207\u672c\u5730\u77e5\u8b58\u5eab'),
             icon: settingsTabIcons.migration,
+        },
+        {
+            id: 'latex' as const,
+            label: textForLang(lang, 'LaTeX', 'LaTeX', 'LaTeX'),
+            desc: textForLang(lang, 'TinyTeX and TeX Live scheme-small', 'TinyTeX 与 TeX Live scheme-small', 'TinyTeX 與 TeX Live scheme-small'),
+            icon: settingsTabIcons.latex,
+        },
+        {
+            id: 'pptStyles' as const,
+            label: textForLang(lang, 'PPT Styles', 'PPT 风格', 'PPT 風格'),
+            desc: textForLang(lang, 'Built-in decks styles, previews, and styles generated from a description', '内置风格、预览，以及按描述生成的风格', '內置風格、預覽，以及按描述生成的風格'),
+            icon: settingsTabIcons.pptStyles,
+        },
+        {
+            id: 'pdfStyles' as const,
+            label: textForLang(lang, 'PDF Styles', 'PDF 风格', 'PDF 風格'),
+            desc: textForLang(lang, 'Five document layouts, plus styles generated from a description', '五套文档版式，以及按描述生成的风格', '五套文件版式，以及按描述生成的風格'),
+            icon: settingsTabIcons.pdfStyles,
         },
         {
             id: 'virtualEmployee' as const,

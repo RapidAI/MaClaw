@@ -168,6 +168,26 @@ describe('SettingsTabsRail', () => {
         expect(groups[1].querySelector('.settings-top-tab.active')?.textContent).toBe('LLM');
     });
 
+    it('renders the network group with search engine and proxy between essentials and ai', () => {
+        const { container } = render(
+            <SettingsTabsRail tabs={getSettingsTabOptions('zh-Hans')} activeTab="proxy" onChange={vi.fn()} />,
+        );
+        const labeled = Array.from(container.querySelectorAll('.settings-top-tabs__group')).map((group) => ({
+            label: group.querySelector('.settings-top-tabs__group-label')?.textContent,
+            items: Array.from(group.querySelectorAll('.settings-top-tab__label')).map((node) => node.textContent),
+        }));
+
+        const essentialsIndex = labeled.findIndex((group) => group.label === '基础设置');
+        const networkIndex = labeled.findIndex((group) => group.label === '网络');
+        const aiIndex = labeled.findIndex((group) => group.label === 'AI 与模型');
+
+        expect(networkIndex).toBe(essentialsIndex + 1);
+        expect(aiIndex).toBe(networkIndex + 1);
+        expect(labeled[networkIndex]?.items).toEqual(['搜索引擎', '代理设置']);
+        expect(labeled[essentialsIndex]?.items).not.toContain('代理设置');
+        expect(labeled[aiIndex]?.items).not.toContain('搜索引擎');
+    });
+
     it('renders the system group after the integration group', () => {
         const { container } = render(
             <SettingsTabsRail tabs={getSettingsTabOptions('zh-Hans')} activeTab="im" onChange={vi.fn()} />,
@@ -193,14 +213,22 @@ describe('SettingsTabsRail', () => {
         const { container } = render(
             <SettingsTabsRail tabs={getSettingsTabOptions('zh-Hans')} activeTab="userData" onChange={vi.fn()} />,
         );
-        const dataGroup = Array.from(container.querySelectorAll('.settings-top-tabs__group')).find(
-            (group) => group.querySelector('.settings-top-tabs__group-label')?.textContent === '数据与记忆',
-        );
+        const labeled = Array.from(container.querySelectorAll('.settings-top-tabs__group')).map((group) => ({
+            label: group.querySelector('.settings-top-tabs__group-label')?.textContent,
+            items: Array.from(group.querySelectorAll('.settings-top-tab__label')).map((node) => node.textContent),
+            active: group.querySelector('.settings-top-tab.active')?.textContent,
+        }));
+        const essentials = labeled.find((group) => group.label === '基础设置');
+        const dataGroup = labeled.find((group) => group.label === '数据与记忆');
         expect(dataGroup).toBeTruthy();
-        const items = Array.from(dataGroup?.querySelectorAll('.settings-top-tab__label') || []).map((node) => node.textContent);
+        const items = dataGroup?.items || [];
         expect(items).toContain('用户数据');
         expect(items.indexOf('用户数据')).toBe(items.indexOf('记忆管理') + 1);
-        expect(dataGroup?.querySelector('.settings-top-tab.active')?.textContent).toBe('用户数据');
+        expect(items.slice(-3)).toEqual(['LaTeX', 'PPT 风格', 'PDF 风格']);
+        expect(essentials?.items).not.toContain('LaTeX');
+        expect(essentials?.items).not.toContain('PPT 风格');
+        expect(essentials?.items).not.toContain('PDF 风格');
+        expect(dataGroup?.active).toBe('用户数据');
     });
 
     it('renders tabs without a group under no group label', () => {
