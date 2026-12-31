@@ -2,8 +2,8 @@
 
 | 项 | 值 |
 | --- | --- |
-| 文档版本 | **v12（已落地进度回填与查缺补漏版）** |
-| 文档状态 | In-Progress（Phase 1 核心、Linux CGO 采集编码实测、`pion/webrtc/v4` 单端口网关、三端安装骨架及远控 UI/通知双模式已提交；待补项见第 12 节） |
+| 文档版本 | **v13（对齐 `origin/main` `2a92b0b6` 镜像自动打包与 Review 修复闭环）** |
+| 文档状态 | Shipped-Baseline（Phase 1 核心、Linux CGO 采集编码、`pion/webrtc/v4` 网关、镜像自动打包 `/usr/bin/maclaw-rdpd` 与远控双模式 UI 均已推送至 `origin/main`；剩余原生平台项见 §12.2） |
 | 创建 / 修订日期 | 2026-12-31 |
 | 适用范围 | `desktopd` 云桌面容器（`maclaw-gui:2`）、独立桌面服务模块 `maclaw-rdpd`、`desktopd` 宿主机媒体网关、Hub / HubBus 控制面、`MaClawSrv` Bot 控制端、`desktopd /mcp` 外部代理入口、`guiapp` / `mobilebot` 人类接管端；Phase 4 扩展至 Windows/macOS/Linux 宿主机 |
 | 参考对标 | RDP（虚拟通道 DVC、硬件光标、动态分辨率、实时剪贴板、高精度滚轮）、网易 UU 远程 / Parsec / RustDesk（UDP/WebRTC 低延迟、脏矩形按需高帧率、自适应码率） |
@@ -471,7 +471,7 @@ CREATE TABLE IF NOT EXISTS mrdp_portal_tokens (
 
 ## 12. 实施进度与查缺补漏（对照代码实况，2026-12-31）
 
-对应提交：`ed4f480d`、`41c160ff`、`e78d21e6`、`83a3a336`、`c6ada0fb`。
+对应提交：`ed4f480d` → `41c160ff` → `e78d21e6` → `83a3a336` → `c6ada0fb` → `f8a4c735` → `aa0e0cb0` → `56870703` → `5253ee1e` → `dfd53d1f` → `2a92b0b6`（均已推送至 `origin/main`）。
 
 ### 12.1 已落地并实测通过
 
@@ -490,21 +490,22 @@ CREATE TABLE IF NOT EXISTS mrdp_portal_tokens (
 | 容器冒烟脚本 | `desktopd/scripts/smoke_mrdp2.sh` + `desktopd/image/Dockerfile.rdpd-cgo` | `hub.mypapers.top` 隔离容器 PASS |
 | 熔断守护模块 | `desktopd/image/mrdp_watchdog.py`（指数退避 + 30s 内 5 次崩溃熔断 `mrdp_degraded`） | Python `unittest` 3/3 PASS |
 | Browser 级 CDP 发现 | `rdpd/cdp_client.go`（`18000+display` `/json/version` + `Target.attachToTarget(flatten=true)`） | `TestCDPBrowserDiscoveryAndFlattenCommand` PASS |
-| 实时撤销联动 | `desktopd/mrdp_revoke.go`（原子释放 SQLite 租约并关闭活跃 WebRTC `PeerConnection`） | `TestRevokeMRDPSessionReleasesLease` PASS |
+| 实时撤销联动 | `desktopd/mrdp_revoke.go` + `POST /v1/mrdp/revoke`（原子释放 SQLite 租约并锁外安全关闭活跃 WebRTC `PeerConnection`） | `TestRevokeMRDPSessionReleasesLease` PASS |
+| CI 与镜像自动打包 | `.github/workflows/mrdp2-build.yml` + `.github/workflows/desktop-image.yml`（先编译 `Dockerfile.rdpd-cgo` 并将 `/usr/bin/maclaw-rdpd`、`libmaclaw_ime.so`、`xorg-dummy.conf`、`Xorg` 一并打包校验发布至 `ghcr.io/rapidai/maclaw-gui:2`） | 已推送触发 CI |
+| Review 并发/资源修复 | `Resize` 全程持锁防 `XShm BadMatch`、`shmat`/`XShmAttach` 失败释放 SysV shm、`old.Close()` 移出互斥锁、`openSeqRef` 防异步 URL 串台、`.gitignore` 忽略暂存二进制 | `go test` + Vitest 30/30 PASS |
+| 跨平台后端边界 | `rdpd/backend_windows.go`、`rdpd/backend_darwin.go`、`rdpd/backend_wayland_linux.go`（`PortalTokenStore`） | 3 端 `CGO_ENABLED=0` 构建 PASS |
 
 ### 12.2 尚待补齐的缺口（后续优先级清单）
 
-1. **高优（端到端实时流）**：
-   - 将 `desktopd` 收到 `/h264?proto=mrdp2` 后的二进制帧通道与容器 `maclaw-rdpd` 的 `X11ShmX264Capture` 输出流打通（当前两者各自单测/实测通过，尚未在生产 `desktop_supervisor.py` 内切换默认拉起 `maclaw-rdpd`）；
-   - 在 `RemoteDesktopViewport.tsx` 中接线真实的远控视频流 URL（当前已支持窗口/全屏/恢复窗口/`Escape` 与 `view_only` 参数透传，待 Hub 签发对端桌面的 handoff/WebRTC 地址）。
-2. **中优（Control Plane 与自动化）**：
-   - 在 HubBus 控制面接入 `mrdp.SignalMessage` 与权限撤销实时广播，自动触发 `desktopd` 的 `MRDPWebRTCGateway.CloseSession`；
-   - `maclaw-rdpd` 补充 **AT-SPI2（DBus）** 与 **Chromium Browser-level CDP（`flatten=true`）** 真实连接池实现（当前 `backend_linux.go` 感知层仍回退 `FakeBackend`）；
-   - `desktop_supervisor.py` 增加对 `/usr/bin/maclaw-rdpd` 的指数退避守护与 5 次崩溃熔断标记 `mrdp_degraded`。
-3. **中优（跨平台物理机后端）**：
-   - Windows 原生后端（DXGI + SendInput + UIA）与可选管理员服务模式（`CreateProcessAsUser`）；
-   - macOS 原生后端（ScreenCaptureKit + CGEvent + AX）与统一签名公证；
-   - Linux 桌面 Wayland 后端（XDG Desktop Portal + PipeWire + `mrdp_portal_tokens` 读写串联）。
-4. **低优（CI / 发版）**：
-   - 推送当前 5 个本地提交至远端，在 CI 流水线启用 `Dockerfile.rdpd-cgo` 预编译 `maclaw-rdpd` 并拷入 `maclaw-gui:2` 发布镜像；
-   - 将 `maclaw-rdpd.exe` 与 `maclaw-rdpd` 正式纳入 Windows/macOS/Linux 自动发版构建步骤。
+1. **高优（端到端实时流生产切换）**：
+   - `desktop_supervisor.py` 生产启动路径默认调用 `mrdp_watchdog.py` 拉起 `/usr/bin/maclaw-rdpd`（当前镜像已内置二进制与熔断模块），并打通 `/h264?proto=mrdp2` 二进制帧桥接；
+   - Hub 侧补齐 `GetRemoteControlStreamURL` 绑定，为 `RemoteDesktopViewport.tsx` 签发真实对端桌面流 URL。
+2. **中优（自动化感知与控制面联动）**：
+   - `maclaw-rdpd` 接入真实 **AT-SPI2（DBus）** 与 **Browser-level CDP（`cdp_client.go`）** 常驻连接池（当前 `backend_linux.go` 感知层仍回退 `FakeBackend`）；
+   - HubBus 控制面收到权限撤销事件时自动调用 `desktopd` `POST /v1/mrdp/revoke`。
+3. **中优（跨平台物理机原生实现）**：
+   - Windows（DXGI + SendInput + UIA）与可选管理员服务模式（`CreateProcessAsUser`）；
+   - macOS（ScreenCaptureKit + CGEvent + AX）与统一 Hardened Runtime 签名公证；
+   - Linux 桌面 Wayland（XDG Desktop Portal + PipeWire + `mrdp_portal_tokens` 读写串联）。
+4. **低优（三端自动发版）**：
+   - 将 `maclaw-rdpd.exe` 与 `maclaw-rdpd` 正式纳入 `main.yml` Windows NSIS / macOS `.pkg` / Linux AppImage 自动发版构建步骤。
