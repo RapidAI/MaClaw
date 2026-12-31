@@ -281,7 +281,7 @@ func TestWatchFollowSaysTheStructuredSummaryNotTheLog(t *testing.T) {
 			t.Fatalf("process log became the result %q in %q", bad, got)
 		}
 	}
-	if !strings.Contains(got, "做成了") || !strings.Contains(got, "F1") {
+	if strings.HasPrefix(got, "做成了。") || !strings.Contains(got, "F1") || !strings.Contains(got, "0.91") {
 		t.Fatalf("summary %q", got)
 	}
 	plain := "训练变慢，可能来不及完成。"
@@ -321,7 +321,7 @@ func TestWatchFollowSaysTheStructuredSummaryNotTheLog(t *testing.T) {
 			t.Fatalf("the watch getter returned the process log %q in %q", bad, reply)
 		}
 	}
-	if !strings.Contains(reply, "做成了") {
+	if strings.HasPrefix(reply, "做成了。") || !strings.Contains(reply, "F1") || !strings.Contains(reply, "0.91") {
 		t.Fatalf("getter reply %q", reply)
 	}
 	var sent []map[string]any
@@ -345,7 +345,7 @@ func TestWatchFollowSaysTheStructuredSummaryNotTheLog(t *testing.T) {
 			t.Fatalf("follow posted the process log %q in %q", bad, text)
 		}
 	}
-	if !strings.Contains(text, "做成了") {
+	if strings.HasPrefix(text, "做成了。") || !strings.Contains(text, "F1") || !strings.Contains(text, "0.91") {
 		t.Fatalf("follow text %q", text)
 	}
 }
@@ -385,7 +385,7 @@ func TestWatchFollowUsesTheLauncherFinishAfterReceiptCleanup(t *testing.T) {
 	raw := "下面是最后的输出\nBEST_VAL_METRICS {\"f1\": 0.1}\n" + strings.Repeat("epoch log\n", 8)
 	meta := desktopTaskOutcomeMetadata(launcher, agentservice.Message{Content: raw})
 	sentence := meta["send_to_user"]
-	if !strings.Contains(sentence, "做成了") || !strings.Contains(sentence, "F1") || !strings.Contains(sentence, "0.91") {
+	if strings.HasPrefix(sentence, "做成了。") || !strings.Contains(sentence, "F1") || !strings.Contains(sentence, "0.91") {
 		t.Fatalf("completion hook did not store the measured finish: %#v", meta)
 	}
 	for _, bad := range []string{"BEST_VAL", "下面是最后的输出", "epoch log"} {
@@ -449,7 +449,7 @@ func TestWatchFollowUsesTheLauncherFinishAfterReceiptCleanup(t *testing.T) {
 	if sent[0]["message_kind"] != desktopMsgOutcome {
 		t.Fatalf("kind %v", sent[0])
 	}
-	if !strings.Contains(text, "做成了") || !strings.Contains(text, "F1") || !strings.Contains(text, "0.91") {
+	if strings.HasPrefix(text, "做成了。") || !strings.Contains(text, "F1") || !strings.Contains(text, "0.91") {
 		t.Fatalf("follow text %q", text)
 	}
 	for _, bad := range []string{"BEST_VAL", "下面是最后的输出", "epoch log"} {

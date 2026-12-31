@@ -949,7 +949,7 @@ func (s *SQLiteStore) finishExecutionLeaseWithVerificationOnce(ctx context.Conte
 				unverifiedReason = "task outcome unverified"
 			}
 		}
-		res, err = tx.ExecContext(ctx, `UPDATE commitments SET status=?,wait_reason=?,execution_health=?,close_reason=?,next_action=?,blocker=CASE WHEN ?=1 THEN blocker ELSE ? END,active_run_id=CASE WHEN ?=1 THEN active_run_id ELSE '' END,unverified_reason=?,completed_at=CASE WHEN ?=0 THEN completed_at ELSE ? END,closed_at=CASE WHEN ?=0 THEN closed_at ELSE ? END,updated_at=? WHERE id=? AND execution_epoch=?`, status, wait, health, closeReason, nextAction, preservePausedInt, strings.TrimSpace(detail), preservePausedInt, unverifiedReason, completedAt, completedAt, closedAt, closedAt, now.Unix(), l.CommitmentID, epoch)
+		res, err = tx.ExecContext(ctx, `UPDATE commitments SET status=?,wait_reason=?,execution_health=?,close_reason=?,next_action=?,open_question=CASE WHEN ?='timer' THEN '' ELSE open_question END,blocker=CASE WHEN ?=1 THEN blocker ELSE ? END,active_run_id=CASE WHEN ?=1 THEN active_run_id ELSE '' END,unverified_reason=?,completed_at=CASE WHEN ?=0 THEN completed_at ELSE ? END,closed_at=CASE WHEN ?=0 THEN closed_at ELSE ? END,updated_at=? WHERE id=? AND execution_epoch=?`, status, wait, health, closeReason, nextAction, wait, preservePausedInt, strings.TrimSpace(detail), preservePausedInt, unverifiedReason, completedAt, completedAt, closedAt, closedAt, now.Unix(), l.CommitmentID, epoch)
 	}
 	if err != nil {
 		return err
@@ -1568,7 +1568,7 @@ func (s *SQLiteStore) ProjectRecoveredRunOutcomeWithVerification(ctx context.Con
 		return err
 	}
 	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx, `UPDATE commitments SET status=?,wait_reason=?,execution_health=?,close_reason=?,next_action=?,blocker=?,active_run_id='',verification_json=CASE WHEN ?=1 THEN ? ELSE verification_json END,unverified_reason=CASE WHEN ?=1 THEN ? ELSE unverified_reason END,completed_at=CASE WHEN ?=0 THEN completed_at ELSE ? END,closed_at=CASE WHEN ?=0 THEN closed_at ELSE ? END,updated_at=? WHERE id=? AND execution_epoch=? AND status NOT IN ('completed','closed')`, status, wait, health, closeReason, nextAction, strings.TrimSpace(detail), writeVerificationInt, verificationJSON, writeVerificationInt, unverifiedReason, completedAt, completedAt, closedAt, closedAt, now.Unix(), commitmentID, epoch)
+	res, err := tx.ExecContext(ctx, `UPDATE commitments SET status=?,wait_reason=?,execution_health=?,close_reason=?,next_action=?,open_question=CASE WHEN ?='timer' THEN '' ELSE open_question END,blocker=?,active_run_id='',verification_json=CASE WHEN ?=1 THEN ? ELSE verification_json END,unverified_reason=CASE WHEN ?=1 THEN ? ELSE unverified_reason END,completed_at=CASE WHEN ?=0 THEN completed_at ELSE ? END,closed_at=CASE WHEN ?=0 THEN closed_at ELSE ? END,updated_at=? WHERE id=? AND execution_epoch=? AND status NOT IN ('completed','closed')`, status, wait, health, closeReason, nextAction, wait, strings.TrimSpace(detail), writeVerificationInt, verificationJSON, writeVerificationInt, unverifiedReason, completedAt, completedAt, closedAt, closedAt, now.Unix(), commitmentID, epoch)
 	if err != nil {
 		return err
 	}

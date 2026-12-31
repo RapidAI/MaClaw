@@ -202,7 +202,11 @@ func (s *desktopEnvService) desktopEnvCtlHolder(in desktopEnvCtlRequest, r *http
 	// The simulator is its own seat. A bot that holds only that seat can
 	// ask about it; it still cannot type on this machine's screen.
 	if s.desktopEnvCtlSimulator(r) {
-		hold, held := s.lock.BotHold(rawBotID)
+		botID := scopedBotID(s.deviceOf(r), account, rawBotID)
+		hold, held := s.lock.BotHold(botID)
+		if !held {
+			hold, held = s.lock.BotHold(rawBotID)
+		}
 		return held && hold.Account == account && hold.User == iosSimSessionUser
 	}
 	botID := scopedBotID(s.deviceOf(r), account, rawBotID)

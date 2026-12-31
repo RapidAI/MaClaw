@@ -99,11 +99,12 @@ var desktopHandoffKeepaliveShot = func(ctx context.Context, tenantID, userID, in
 	if err != nil || strings.TrimSpace(endpoint.Display) == "" {
 		return
 	}
+	bgShotCtx := withDesktopBackgroundShot(shotCtx)
 	switch {
 	case desktopRemoteShot != nil:
-		_, _ = desktopRemoteShot(shotCtx, tenantID, userID, endpoint.Display, desktop.ShotOptions{})
+		_, _ = desktopRemoteShot(bgShotCtx, tenantID, userID, endpoint.Display, desktop.ShotOptions{})
 	case desktopHubClientFromEnv() != nil:
-		_, _, _ = desktopHubClientFromEnv().screenshotWith(shotCtx, tenantID, userID, endpoint.Display, "", desktop.ShotOptions{})
+		_, _, _ = desktopHubClientFromEnv().screenshotWith(bgShotCtx, tenantID, userID, endpoint.Display, "", desktop.ShotOptions{})
 	}
 	// The X11 screenshot refreshes desktopd's host stamp — what the
 	// container reaper reads. The display's own activity file is out of

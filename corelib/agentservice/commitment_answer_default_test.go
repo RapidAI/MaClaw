@@ -960,6 +960,26 @@ func TestScheduleCommitmentPartialReturnsToTimerAndHealsStaleWait(t *testing.T) 
 	if healed.Status != CommitmentStatusWaiting || healed.WaitReason != CommitmentWaitTimer || healed.OpenQuestion != "" {
 		t.Fatalf("healed commitment unexpected: status=%s wait=%s q=%q", healed.Status, healed.WaitReason, healed.OpenQuestion)
 	}
+
+	// Returning a schedule commitment to timer wait must also clear any stale open_question.
+	epoch3, err := store.BeginExecution(ctx, c.ID, "run_sched_clear_q", "maclawsrv", "w1", time.Minute)
+	if err != nil {
+		t.Fatalf("BeginExecution 3: %v", err)
+	}
+	if err := store.SetCommitmentOpenQuestion(ctx, c.ID, epoch3, "旧问题"); err != nil {
+		t.Fatalf("SetCommitmentOpenQuestion 3: %v", err)
+	}
+	lease3, err := store.ActiveLeaseForRun(ctx, "run_sched_clear_q")
+	if err != nil {
+		t.Fatalf("ActiveLeaseForRun 3: %v", err)
+	}
+	if err := store.FinishExecutionLeaseWithVerificationInput(ctx, lease3.LeaseID, epoch3, string(RunStatusSucceeded), TaskOutcomeUnverified, "", CommitmentVerificationInput{}); err != nil {
+		t.Fatalf("FinishExecutionLeaseWithVerificationInput 3: %v", err)
+	}
+	got3, _ := store.GetCommitment(ctx, c.ID)
+	if got3.Status != CommitmentStatusWaiting || got3.WaitReason != CommitmentWaitTimer || got3.OpenQuestion != "" {
+		t.Fatalf("schedule timer wait retained stale open_question: status=%s wait=%s q=%q", got3.Status, got3.WaitReason, got3.OpenQuestion)
+	}
 }
 
 func TestResolveCommitmentTitleInheritsBusinessTitleOverControlLabel(t *testing.T) {
