@@ -4,6 +4,7 @@ package accessibility
 
 import (
 	"testing"
+	"time"
 	"unsafe"
 )
 
@@ -83,5 +84,27 @@ func TestPickFrameUsesAHiddenFrame(t *testing.T) {
 	}
 	if _, ok := pickFrame("Program Manager", hits); !ok {
 		t.Fatal("an ordinary visible title still matches")
+	}
+}
+
+func TestWaitUntilForegroundForZeroHandleReturnsFalse(t *testing.T) {
+	called := false
+	if waitUntilForegroundFor(0, focusPollInterval, func() { called = true }) {
+		t.Fatal("zero hwnd must never report foreground")
+	}
+	if called {
+		t.Fatal("zero hwnd must bail before running trigger")
+	}
+}
+
+func TestRestoreForegroundWaitCoversShellAnimation(t *testing.T) {
+	if restoreForegroundWait < 300*time.Millisecond {
+		t.Fatalf("restoreForegroundWait = %v, too short for DWM restore animation", restoreForegroundWait)
+	}
+}
+
+func TestSwitchToWindowForegroundZeroHandle(t *testing.T) {
+	if switchToWindowForeground(0) {
+		t.Fatal("zero hwnd must not attempt SwitchToThisWindow")
 	}
 }

@@ -111,6 +111,7 @@ func (s *realDesktopSession) Start(ctx context.Context, exe, dir string) (int, f
 		_ = windows.CloseHandle(proc)
 		return 0, nil, errors.New("refusing process id")
 	}
+	allowAcceptanceChildForeground(uint32(pid))
 	s.exe = exe
 	s.cleanup = registerAcceptanceComputerUse(exe)
 	var once sync.Once
@@ -129,6 +130,13 @@ func (s *realDesktopSession) Start(ctx context.Context, exe, dir string) (int, f
 		return 0, nil, err
 	}
 	return pid, kill, nil
+}
+
+func allowAcceptanceChildForeground(pid uint32) {
+	if pid == 0 || testing.Testing() {
+		return
+	}
+	_, _, _ = acceptanceAllowSetFG.Call(uintptr(pid))
 }
 
 // acceptanceWaitOwnedWindow waits until the started process has a visible
@@ -529,6 +537,7 @@ var (
 	acceptanceGetWindowRect         = acceptanceUser32.NewProc("GetWindowRect")
 	acceptanceGetSystemMetrics      = acceptanceUser32.NewProc("GetSystemMetrics")
 	acceptanceGetForegroundWindow   = acceptanceUser32.NewProc("GetForegroundWindow")
+	acceptanceAllowSetFG            = acceptanceUser32.NewProc("AllowSetForegroundWindow")
 	acceptanceEnumChildWindows      = acceptanceUser32.NewProc("EnumChildWindows")
 	acceptanceGetGUIThreadInfo      = acceptanceUser32.NewProc("GetGUIThreadInfo")
 	acceptanceGetWindowLong         = acceptanceUser32.NewProc("GetWindowLongW")

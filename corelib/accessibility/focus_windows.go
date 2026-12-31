@@ -22,6 +22,9 @@ var (
 	procInternalGetWindowText    = user32Enum.NewProc("InternalGetWindowText")
 	procIsWindowVisible          = user32Enum.NewProc("IsWindowVisible")
 	procSetForegroundWindow      = user32Enum.NewProc("SetForegroundWindow")
+	procBringWindowToTop         = user32Enum.NewProc("BringWindowToTop")
+	procSetActiveWindow          = user32Enum.NewProc("SetActiveWindow")
+	procSwitchToThisWindow       = user32Enum.NewProc("SwitchToThisWindow")
 	procAllowSetForegroundWindow = user32Enum.NewProc("AllowSetForegroundWindow")
 	procShowWindow               = user32Enum.NewProc("ShowWindow")
 	procGetForegroundWindow      = user32Enum.NewProc("GetForegroundWindow")
@@ -247,21 +250,54 @@ func activateWindow(id uint64) error {
 // can return success while the previous window stays in front, so every
 // attempt is checked against GetForegroundWindow. The attempts escalate:
 // first the attached input queues, then an Alt tap that makes this process
-// the last input source, and finally the shell's restore activation, which
-// still works when Windows refuses to attach to a foreground window of a
-// higher integrity level (AttachThreadInput returns access denied and the
-// injected Alt key is dropped by UIPI).
+// the last input source, then SwitchToThisWindow, and finally the shell's
+// restore activation, which still works when Windows refuses to attach to a
+// foreground window of a higher integrity level (AttachThreadInput returns
+// access denied and the injected Alt key is dropped by UIPI).
 func bringToForeground(found uintptr) bool {
-	requestForeground(found, false)
-	if waitUntilForeground(found) {
+	if found == 0 {
+		return false
+	}
+	var last foregroundAttempt
+	if waitUntilForegroundFor(found, focusStepWait, func() { last = requestForeground(found, false) }) {
 		return true
 	}
-	requestForeground(found, true)
-	if waitUntilForeground(found) {
+	if waitUntilForegroundFor(found, focusStepWait, func() { last = requestForeground(found, true) }) {
 		log.Printf("[computer-use] focus raised without moving")
 		return true
 	}
-	return restoreForegroundActivation(found)
+	if switchToWindowForeground(found) {
+		log.Printf("[computer-use] focus raised via SwitchToThisWindow")
+		return true
+	}
+	if restoreForegroundActivation(found) {
+		return true
+	}
+	logFocusFailure(found, last)
+	return false
+}
+
+const (
+	focusStepWait         = 100 * time.Millisecond
+	restoreForegroundWait = 400 * time.Millisecond
+	focusPollInterval     = 20 * time.Millisecond
+)
+
+type foregroundAttempt struct {
+	fgBefore        uintptr
+	fgPID           uint32
+	targetPID       uint32
+	attachFGErr     error
+	attachTargetErr error
+	setFGRet        uintptr
+}
+
+func switchToWindowForeground(found uintptr) bool {
+	if found == 0 || procSwitchToThisWindow.Find() != nil {
+		return false
+	}
+	procSwitchToThisWindow.Call(found, 1)
+	return waitUntilForegroundFor(found, focusStepWait, nil)
 }
 
 // restoreForegroundActivation minimizes and restores the window. Activating
@@ -279,7 +315,36 @@ func restoreForegroundActivation(found uintptr) bool {
 		waitUntilIconic(found)
 	}
 	procShowWindow.Call(found, restoreShowCommand(zoomed != 0, windowRestoreToMaximized(found)))
-	return waitUntilForeground(found)
+	procSetForegroundWindow.Call(found)
+	return waitUntilForegroundFor(found, restoreForegroundWait, nil)
+}
+
+func logFocusFailure(found uintptr, last foregroundAttempt) {
+	fgAfter, _, _ := procGetForegroundWindow.Call()
+	var fgAfterPID uint32
+	if fgAfter != 0 {
+		procGetWindowThreadProcessId.Call(fgAfter, uintptr(unsafe.Pointer(&fgAfterPID)))
+	}
+	vis, _, _ := procIsWindowVisible.Call(found)
+	exStyle, _, _ := procGetWindowLongPtrW.Call(found, gwlExStyleArg)
+	log.Printf(
+		"[computer-use] focus failed hwnd=0x%x target_pid=%d target_class=%q ex=0x%x vis=%v iconic=%v hung=%v fg_before=0x%x fg_before_pid=%d fg_after=0x%x fg_after_pid=%d fg_class=%q attach_fg_err=%v attach_target_err=%v set_fg=%d",
+		found,
+		last.targetPID,
+		windowClass(found),
+		exStyle,
+		vis != 0,
+		windowIconic(found),
+		windowIsHung(uint64(found)),
+		last.fgBefore,
+		last.fgPID,
+		fgAfter,
+		fgAfterPID,
+		windowClass(fgAfter),
+		last.attachFGErr,
+		last.attachTargetErr,
+		last.setFGRet,
+	)
 }
 
 // restoreShowCommand keeps a maximized window maximized when the shell
@@ -292,7 +357,7 @@ func restoreShowCommand(zoomed, restoreToMaximized bool) uintptr {
 }
 
 func waitUntilIconic(hwnd uintptr) bool {
-	for i := 0; i < 10; i++ {
+	for i := 0; i < 20; i++ {
 		if windowIconic(hwnd) {
 			return true
 		}
@@ -380,12 +445,19 @@ func foregroundIs(hwnd uintptr) bool {
 	return fg == hwnd
 }
 
-func waitUntilForeground(hwnd uintptr) bool {
+func waitUntilForegroundFor(hwnd uintptr, timeout time.Duration, trigger func()) bool {
+	if hwnd == 0 {
+		return false
+	}
+	if trigger != nil {
+		trigger()
+	}
 	if foregroundIs(hwnd) {
 		return true
 	}
-	for i := 0; i < 5; i++ {
-		time.Sleep(20 * time.Millisecond)
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		time.Sleep(focusPollInterval)
 		if foregroundIs(hwnd) {
 			return true
 		}
@@ -412,13 +484,19 @@ func ensureInputQueue() {
 	procPeekMessage.Call(uintptr(unsafe.Pointer(&msg)), 0, 0, 0, pmNoRemove)
 }
 
-func requestForeground(found uintptr, tapAlt bool) {
+func requestForeground(found uintptr, tapAlt bool) foregroundAttempt {
 	fg, _, _ := procGetForegroundWindow.Call()
+	var fgPID, targetPID uint32
 	var fgTID, targetTID uintptr
 	if fg != 0 && fg != found {
-		fgTID, _, _ = procGetWindowThreadProcessId.Call(fg, 0)
+		fgTID, _, _ = procGetWindowThreadProcessId.Call(fg, uintptr(unsafe.Pointer(&fgPID)))
 	}
-	targetTID, _, _ = procGetWindowThreadProcessId.Call(found, 0)
+	targetTID, _, _ = procGetWindowThreadProcessId.Call(found, uintptr(unsafe.Pointer(&targetPID)))
+	attempt := foregroundAttempt{
+		fgBefore:  fg,
+		fgPID:     fgPID,
+		targetPID: targetPID,
+	}
 	curTID, _, _ := procGetCurrentThreadId.Call()
 	ensureInputQueue()
 	if fgTID != 0 && fgTID != curTID {
@@ -426,13 +504,17 @@ func requestForeground(found uintptr, tapAlt bool) {
 		// foreground window can belong to a higher-integrity process, and
 		// the caller still gets its SetForegroundWindow attempt (which
 		// succeeds when the foreground lock is not held).
-		if r, _, _ := procAttachThreadInput.Call(curTID, fgTID, 1); r != 0 {
+		if r, _, err := procAttachThreadInput.Call(curTID, fgTID, 1); r != 0 {
 			defer procAttachThreadInput.Call(curTID, fgTID, 0)
+		} else {
+			attempt.attachFGErr = err
 		}
 	}
 	if targetTID != 0 && targetTID != curTID && targetTID != fgTID {
-		if r, _, _ := procAttachThreadInput.Call(curTID, targetTID, 1); r != 0 {
+		if r, _, err := procAttachThreadInput.Call(curTID, targetTID, 1); r != 0 {
 			defer procAttachThreadInput.Call(curTID, targetTID, 0)
+		} else {
+			attempt.attachTargetErr = err
 		}
 	}
 	procAllowSetForegroundWindow.Call(^uintptr(0))
@@ -444,7 +526,10 @@ func requestForeground(found uintptr, tapAlt bool) {
 	}
 	// Z-order while the threads are attached. After detach, SetForegroundWindow is ignored.
 	raiseWindowInPlace(found)
-	procSetForegroundWindow.Call(found)
+	procBringWindowToTop.Call(found)
+	procSetActiveWindow.Call(found)
+	attempt.setFGRet, _, _ = procSetForegroundWindow.Call(found)
+	return attempt
 }
 
 // focusAltTapEvents is keybd_event flags for one Alt press. The release is
