@@ -74,12 +74,28 @@ static mrdp_x11_cap *mrdp_cap_open(const char *display_name) {
         if (c->img) {
             c->shminfo.shmid = shmget(IPC_PRIVATE, (size_t)c->img->bytes_per_line * (size_t)c->img->height, IPC_CREAT | 0600);
             if (c->shminfo.shmid >= 0) {
-                c->shminfo.shmaddr = c->img->data = (char *)shmat(c->shminfo.shmid, NULL, 0);
-                c->shminfo.readOnly = False;
-                if (XShmAttach(dpy, &c->shminfo)) {
-                    XSync(dpy, False);
-                    c->has_shm = 1;
+                void *addr = shmat(c->shminfo.shmid, NULL, 0);
+                if (addr != (void *)-1) {
+                    c->shminfo.shmaddr = c->img->data = (char *)addr;
+                    c->shminfo.readOnly = False;
+                    if (XShmAttach(dpy, &c->shminfo)) {
+                        XSync(dpy, False);
+                        c->has_shm = 1;
+                    } else {
+                        c->img->data = NULL;
+                        shmdt(addr);
+                        shmctl(c->shminfo.shmid, IPC_RMID, NULL);
+                        XDestroyImage(c->img);
+                        c->img = NULL;
+                    }
+                } else {
+                    shmctl(c->shminfo.shmid, IPC_RMID, NULL);
+                    XDestroyImage(c->img);
+                    c->img = NULL;
                 }
+            } else {
+                XDestroyImage(c->img);
+                c->img = NULL;
             }
         }
     }
