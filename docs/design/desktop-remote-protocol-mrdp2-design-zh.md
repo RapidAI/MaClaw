@@ -2,8 +2,8 @@
 
 | 项 | 值 |
 | --- | --- |
-| 文档版本 | **v11（第九轮物理机本机 IPC 安全/多显示器/SQLite 闭环终稿）** |
-| 文档状态 | Ready-for-Implementation（已完成全栈、跨平台与安全闭环 Review，可直接进入 Phase 1） |
+| 文档版本 | **v12（已落地进度回填与查缺补漏版）** |
+| 文档状态 | In-Progress（Phase 1 核心、Linux CGO 采集编码实测、`pion/webrtc/v4` 单端口网关、三端安装骨架及远控 UI/通知双模式已提交；待补项见第 12 节） |
 | 创建 / 修订日期 | 2026-12-31 |
 | 适用范围 | `desktopd` 云桌面容器（`maclaw-gui:2`）、独立桌面服务模块 `maclaw-rdpd`、`desktopd` 宿主机媒体网关、Hub / HubBus 控制面、`MaClawSrv` Bot 控制端、`desktopd /mcp` 外部代理入口、`guiapp` / `mobilebot` 人类接管端；Phase 4 扩展至 Windows/macOS/Linux 宿主机 |
 | 参考对标 | RDP（虚拟通道 DVC、硬件光标、动态分辨率、实时剪贴板、高精度滚轮）、网易 UU 远程 / Parsec / RustDesk（UDP/WebRTC 低延迟、脏矩形按需高帧率、自适应码率） |
@@ -466,3 +466,42 @@ CREATE TABLE IF NOT EXISTS mrdp_portal_tokens (
 1. **三端与云容器的排期顺序**：Windows / macOS / Linux 三端安装包集成已纳入目标方案；请确认是否按「**Phase 1~2 先交付云桌面容器（`maclaw-gui:2` / `desktopd`）快速见效，Phase 4 落地三端物理机后端与安装器**」，还是希望在 Phase 1 同步搭好 `corelib/mrdp/install/` 三端安装骨架？
 2. **传输层推进节奏**：是否采用「**Phase 2 先在现有 WSS 链路上落地 `MRDP/2` 核心体验（硬件光标 + fcitx5 IME 直通 + 平滑滚轮 + XDamage 动态帧率 + Xorg/XRandR 动态分辨率），Phase 3 再在宿主机 `desktopd` 上叠加 WebRTC/UDP 网关**」的渐进路线？
 3. **服务模块语言**：确认使用 **Go（+ 少量 C/CGO 绑定 X11/XShm/XDamage/XFixes/XRandR/XI2/libx264）** 与仓库现有主栈统一，还是倾向于 Rust？
+
+---
+
+## 12. 实施进度与查缺补漏（对照代码实况，2026-12-31）
+
+对应提交：`ed4f480d`、`41c160ff`、`e78d21e6`、`83a3a336`、`c6ada0fb`。
+
+### 12.1 已落地并实测通过
+
+| 模块 | 代码路径 | 验证状态 |
+| :--- | :--- | :--- |
+| 纯 Go 协议库（零 CGO） | `corelib/mrdp/`（帧编解码、3 态租约、票据校验、密码脱敏、WebRTC 降级状态机） | `go test ./corelib/mrdp/...` PASS |
+| 三端幂等安装与自检库 | `corelib/mrdp/install/` + `guiapp/mrdp_ensure.go` | `go test` + `guiapp` linux/purego PASS |
+| 独立服务守护进程 | `rdpd/` + `cmd/maclaw-rdpd/`（无锁双缓冲、`Observe`/`ActAndSettle` 幂等防重、3 层 `TextCommit` 路由） | Windows 单测 + `hub.mypapers.top` TCP `:6081` & `0600` UDS PASS |
+| Linux CGO 原生后端 | `rdpd/x11_cgo_linux.go`（`XShm` + `XDamage` + `libx264` + `XFixesGetCursorImage` + `XTest` + `CaptureBackend`/`XRandR` 动态缩放） | `hub.mypapers.top` Go 1.27.5 + `Xorg dummy` `:99` 抓帧编码 3706B IDR PASS（0.084s） |
+| `fcitx5` 文本提交插件 | `desktopd/image/fcitx5-maclaw-ime/` + `Dockerfile.v2` `maclaw-ime` 多阶段构建 | Docker 20.10 实编 `libmaclaw_ime.so`（26KB）PASS |
+| `Xorg + dummy` 配置 | `desktopd/image/xorg-dummy.conf` + `Dockerfile.v2` | `1280x800` ↔ `1600x900` ↔ `1280x720` 动态切换 PASS |
+| 宿主机 `desktopd` 集成 | `desktopd/mrdp_store.go`（SQLite 4 表零 JSON）、`mrdp_pool.go`、`mrdp_gateway.go`、`mrdp_http.go`、`mrdp_webrtc.go`（`pion/webrtc/v4` 单端口 UDP mux）、`cmd/desktopd/main.go` | `TestMRDP*` 5/5 PASS + Win/Linux 双端构建 PASS |
+| 前端播放器协商与扩展 | `DesktopBotH264Player.tsx` + `desktopH264.ts`（`?proto=mrdp2`、`cursor_shape`/`cursor_set` 64 条缓存、`compositionend` → `text_commit`、防回声与缩放门控） | Vitest 29/29 PASS |
+| 远程控制工具面板与通知 | `RemoteControlPanel.tsx` + `RemoteDesktopViewport.tsx` + `UtilitiesPage.tsx` + 通知中心双模式（`通过（仅查看）`/`通过（全功能控制）`/`拒绝`/`忽略`）+ Hub `AcceptWithPermission` | Vitest 19/19 + 32/32 PASS；Hub `remotecontrol`/`httpapi` PASS |
+| 三端安装脚本 | `build/windows/installer/maclaw_rdpd.nsi`、`build/scripts_universal/postinstall`（LaunchAgent）、`build/linux/package_appimage.sh`（`--extra-binary`） | 模板与路径契约对齐 |
+| 容器冒烟脚本 | `desktopd/scripts/smoke_mrdp2.sh` + `desktopd/image/Dockerfile.rdpd-cgo` | `hub.mypapers.top` 隔离容器 PASS |
+
+### 12.2 尚待补齐的缺口（后续优先级清单）
+
+1. **高优（端到端实时流）**：
+   - 将 `desktopd` 收到 `/h264?proto=mrdp2` 后的二进制帧通道与容器 `maclaw-rdpd` 的 `X11ShmX264Capture` 输出流打通（当前两者各自单测/实测通过，尚未在生产 `desktop_supervisor.py` 内切换默认拉起 `maclaw-rdpd`）；
+   - 在 `RemoteDesktopViewport.tsx` 中接线真实的远控视频流 URL（当前已支持窗口/全屏/恢复窗口/`Escape` 与 `view_only` 参数透传，待 Hub 签发对端桌面的 handoff/WebRTC 地址）。
+2. **中优（Control Plane 与自动化）**：
+   - 在 HubBus 控制面接入 `mrdp.SignalMessage` 与权限撤销实时广播，自动触发 `desktopd` 的 `MRDPWebRTCGateway.CloseSession`；
+   - `maclaw-rdpd` 补充 **AT-SPI2（DBus）** 与 **Chromium Browser-level CDP（`flatten=true`）** 真实连接池实现（当前 `backend_linux.go` 感知层仍回退 `FakeBackend`）；
+   - `desktop_supervisor.py` 增加对 `/usr/bin/maclaw-rdpd` 的指数退避守护与 5 次崩溃熔断标记 `mrdp_degraded`。
+3. **中优（跨平台物理机后端）**：
+   - Windows 原生后端（DXGI + SendInput + UIA）与可选管理员服务模式（`CreateProcessAsUser`）；
+   - macOS 原生后端（ScreenCaptureKit + CGEvent + AX）与统一签名公证；
+   - Linux 桌面 Wayland 后端（XDG Desktop Portal + PipeWire + `mrdp_portal_tokens` 读写串联）。
+4. **低优（CI / 发版）**：
+   - 推送当前 5 个本地提交至远端，在 CI 流水线启用 `Dockerfile.rdpd-cgo` 预编译 `maclaw-rdpd` 并拷入 `maclaw-gui:2` 发布镜像；
+   - 将 `maclaw-rdpd.exe` 与 `maclaw-rdpd` 正式纳入 Windows/macOS/Linux 自动发版构建步骤。
