@@ -488,6 +488,9 @@ CREATE TABLE IF NOT EXISTS mrdp_portal_tokens (
 | 远程控制工具面板与通知 | `RemoteControlPanel.tsx` + `RemoteDesktopViewport.tsx` + `UtilitiesPage.tsx` + 通知中心双模式（`通过（仅查看）`/`通过（全功能控制）`/`拒绝`/`忽略`）+ Hub `AcceptWithPermission` | Vitest 19/19 + 32/32 PASS；Hub `remotecontrol`/`httpapi` PASS |
 | 三端安装脚本 | `build/windows/installer/maclaw_rdpd.nsi`、`build/scripts_universal/postinstall`（LaunchAgent）、`build/linux/package_appimage.sh`（`--extra-binary`） | 模板与路径契约对齐 |
 | 容器冒烟脚本 | `desktopd/scripts/smoke_mrdp2.sh` + `desktopd/image/Dockerfile.rdpd-cgo` | `hub.mypapers.top` 隔离容器 PASS |
+| 熔断守护模块 | `desktopd/image/mrdp_watchdog.py`（指数退避 + 30s 内 5 次崩溃熔断 `mrdp_degraded`） | Python `unittest` 3/3 PASS |
+| Browser 级 CDP 发现 | `rdpd/cdp_client.go`（`18000+display` `/json/version` + `Target.attachToTarget(flatten=true)`） | `TestCDPBrowserDiscoveryAndFlattenCommand` PASS |
+| 实时撤销联动 | `desktopd/mrdp_revoke.go`（原子释放 SQLite 租约并关闭活跃 WebRTC `PeerConnection`） | `TestRevokeMRDPSessionReleasesLease` PASS |
 
 ### 12.2 尚待补齐的缺口（后续优先级清单）
 
