@@ -1021,6 +1021,7 @@ export function VirtualRepositoryWorkspace({ isZh, onBack, onOpenCodingTask }: {
     nodeChanges: tailText(lang, 'Review working-tree changes for this mapping', '查看此映射的工作区变更'),
     rootMenu: tailText(lang, 'Virtual repository actions', '虚拟仓库操作'),
     addEnvMapping: tailText(lang, 'Bind an environment variable path to a machine mapping', '为指定机器映射绑定环境变量路径'),
+    envMappingsJump: tailText(lang, 'Jump to the variable mappings section', '跳转到变量映射区域'),
     editEnvMapping: tailText(lang, 'Edit this variable mapping', '编辑此变量映射'),
     removeEnvMapping: tailText(lang, 'Remove this variable mapping', '移除此变量映射'),
 };
@@ -3683,7 +3684,7 @@ export function VirtualRepositoryWorkspace({ isZh, onBack, onOpenCodingTask }: {
 									<div className={`vrepo-kpi ${healthStateClass}`}><span>{text.health}</span><strong>{hasAttention ? text.needsAttention : hasChecked ? text.healthy : text.pendingStatus}</strong></div>
 									<div className="vrepo-kpi"><span>{text.subRepoMappings}</span><strong>{repo.nodes.filter((node) => node.repository).length}</strong></div>
 									<div className="vrepo-kpi"><span>{text.machineMappings}</span><strong>{machineMappings.length || '—'}</strong></div>
-									<div className="vrepo-kpi is-clickable" role="button" tabIndex={0} onClick={() => document.querySelector('.vrepo-env-mappings')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); document.querySelector('.vrepo-env-mappings')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } }}><span>{text.envMappings}</span><strong>{allEnvRows.length}</strong></div>
+									<div className="vrepo-kpi is-clickable" role="button" tabIndex={0} title={tips.envMappingsJump} onClick={() => document.querySelector('.vrepo-env-mappings')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); document.querySelector('.vrepo-env-mappings')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } }}><span>{text.envMappings}</span><strong>{allEnvRows.length}</strong></div>
 								</div>
 								<div className="vrepo-machine-mappings" role="group" aria-label={text.machineMappings}>
 									<div className="vrepo-machine-mappings__head">
@@ -3737,7 +3738,7 @@ export function VirtualRepositoryWorkspace({ isZh, onBack, onOpenCodingTask }: {
 												<button type="button" className="danger" title={tips.removeEnvMapping} disabled={mutationLocked} onClick={() => void deleteEnvMapping(mapping, envVar)}>{text.removeMapping}</button>
 											</div>
 										</div>;
-									})}</div> : <div className="vrepo-env-mappings__empty"><p>{text.envVarEmpty}</p><button type="button" className="secondary" disabled={mutationLocked || !machineMappings.length} onClick={() => openAddEnvMapping(effectiveFilter !== 'all' ? effectiveFilter : undefined)}>{text.addEnvMapping}</button></div>}
+									})}</div> : <div className="vrepo-env-mappings__empty"><p>{text.envVarEmpty}</p><button type="button" className="secondary" title={tips.addEnvMapping} disabled={mutationLocked || !machineMappings.length} onClick={() => openAddEnvMapping(effectiveFilter !== 'all' ? effectiveFilter : undefined)}>{text.addEnvMapping}</button></div>}
 								</div>
 							</section>;
 						})()}

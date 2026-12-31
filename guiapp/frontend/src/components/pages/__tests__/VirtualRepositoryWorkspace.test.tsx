@@ -3085,7 +3085,7 @@ describe('Virtual repository utility', () => {
 		fireEvent.click(await screen.findByText('Workspace'));
 		fireEvent.click(await screen.findByLabelText('Add mapping'));
 		const dialog = await screen.findByRole('dialog', { name: 'Add mapping' });
-		const credSelect = within(dialog).getByLabelText('Credentials') as HTMLSelectElement;
+		const credSelect = within(dialog).getByLabelText('Repository credentials') as HTMLSelectElement;
 		fireEvent.change(credSelect, { target: { value: 'account:github' } });
 		expect(credSelect.value).toBe('account:github');
 		const urlInput = within(dialog).getByLabelText('Repository URL');
