@@ -97,4 +97,80 @@ describe('RemoteControlPanel', () => {
         fireEvent.click(screen.getByTestId('remote-desktop-close'));
         expect(screen.queryByTestId('remote-desktop-viewport')).toBeNull();
     });
+
+    it('validates empty invite input, clears error on typing, and supports manual refresh', async () => {
+        render(<RemoteControlPanel lang="zh-Hans" onBack={() => undefined} />);
+
+        await waitFor(() => {
+            expect(listState).toHaveBeenCalledTimes(1);
+        });
+
+        // Empty submission shows validation error banner
+        fireEvent.click(screen.getByTestId('remote-control-invite-submit'));
+        expect(screen.getByTestId('remote-control-error')).toBeTruthy();
+        expect(invite).not.toHaveBeenCalled();
+
+        // Typing clears the validation error
+        fireEvent.change(screen.getByTestId('remote-control-account-input'), { target: { value: 'a' } });
+        expect(screen.queryByTestId('remote-control-error')).toBeNull();
+
+        // Manual refresh reloads state
+        fireEvent.click(screen.getByTestId('remote-control-refresh'));
+        await waitFor(() => {
+            expect(listState).toHaveBeenCalledTimes(2);
+        });
+    });
+
+    it('closes active remote viewport automatically when its grant is revoked on refresh', async () => {
+        render(<RemoteControlPanel lang="zh-Hans" onBack={() => undefined} />);
+
+        await waitFor(() => {
+            expect(screen.getByTestId('remote-open-peer-g-out')).toBeTruthy();
+        });
+
+        fireEvent.click(screen.getByTestId('remote-open-peer-g-out'));
+        expect(screen.getByTestId('remote-desktop-viewport')).toBeTruthy();
+
+        // Next refresh returns no grants (revoked remotely)
+        listState.mockResolvedValueOnce({
+            machine_id: 'm-self',
+            grants: [],
+            pending: [],
+            invites: [],
+            controlled: [],
+        });
+        fireEvent.click(screen.getByTestId('remote-control-refresh'));
+
+        await waitFor(() => {
+            expect(screen.queryByTestId('remote-desktop-viewport')).toBeNull();
+        });
+        expect(screen.getByTestId('remote-control-notice')).toBeTruthy();
+    });
+
+    it('appends view_only parameter to relative stream URLs and focuses viewport controls on open', async () => {
+        const getStreamURL = vi.fn().mockResolvedValue('/remote/stream?token=abc');
+        (window as unknown as { go: { main: { App: Record<string, unknown> } } }).go.main.App.GetRemoteControlStreamURL = getStreamURL;
+        listState.mockResolvedValueOnce({
+            machine_id: 'm-self',
+            grants: [{ id: 'g-view', account: 'viewer@example.com', permission: 'view', status: 'active', online: true }],
+            pending: [],
+            invites: [],
+            controlled: [],
+        });
+
+        render(<RemoteControlPanel lang="zh-Hans" onBack={() => undefined} />);
+
+        await waitFor(() => {
+            expect(screen.getByTestId('remote-open-peer-g-view')).toBeTruthy();
+        });
+
+        fireEvent.click(screen.getByTestId('remote-open-peer-g-view'));
+        expect(document.activeElement).toBe(screen.getByTestId('remote-desktop-fullscreen-toggle'));
+
+        await waitFor(() => {
+            const iframe = document.querySelector('iframe.rc-viewport__frame') as HTMLIFrameElement | null;
+            expect(iframe).toBeTruthy();
+            expect(iframe?.getAttribute('src')).toBe('/remote/stream?token=abc&view_only=1');
+        });
+    });
 });
