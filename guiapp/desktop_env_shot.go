@@ -17,7 +17,6 @@ import (
 	"runtime"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/desktop"
@@ -60,9 +59,22 @@ func (s desktopEnvShot) toDesktopShot() desktop.Shot {
 // its 90s hard step timeout.
 var desktopEnvCaptureShotTimeout = 10 * time.Second
 
-// desktopEnvShotInFlight caps concurrent OS screen captures at 1 so a hung
-// display driver cannot accumulate leaked capture goroutines under retries.
-var desktopEnvShotInFlight atomic.Int32
+// desktopEnvShotFlight coalesces concurrent host screen captures (e.g. the
+// live viewer stream and a bot screenshot arriving together) onto one OS
+// capture call. Normal concurrent callers share the fresh frame instead of
+// getting spurious busy errors, while a hung display driver still keeps at
+// most one OS capture goroutine in flight and times out every waiter at
+// desktopEnvCaptureShotTimeout.
+type desktopEnvShotCall struct {
+	done chan struct{}
+	shot desktopEnvShot
+	err  error
+}
+
+var (
+	desktopEnvShotMu     sync.Mutex
+	desktopEnvShotActive *desktopEnvShotCall
+)
 
 // desktopEnvCaptureShot takes the picture of this computer. The tests
 // swap it so they do not need a real screen.
@@ -74,25 +86,30 @@ func (s *desktopEnvService) captureHostShotWithTimeout(timeout time.Duration) (d
 	if timeout <= 0 {
 		return s.captureHostShot()
 	}
-	if !desktopEnvShotInFlight.CompareAndSwap(0, 1) {
-		log.Printf("[desktop-env] captureHostShot rejected: previous capture still in flight")
-		return desktopEnvShot{}, errors.New("host screen capture is busy (previous capture still in flight)")
+	desktopEnvShotMu.Lock()
+	call := desktopEnvShotActive
+	if call == nil {
+		call = &desktopEnvShotCall{done: make(chan struct{})}
+		desktopEnvShotActive = call
+		go func(c *desktopEnvShotCall) {
+			defer func() {
+				desktopEnvShotMu.Lock()
+				if desktopEnvShotActive == c {
+					desktopEnvShotActive = nil
+				}
+				desktopEnvShotMu.Unlock()
+				close(c.done)
+			}()
+			c.shot, c.err = s.captureHostShot()
+		}(call)
 	}
-	type shotRes struct {
-		shot desktopEnvShot
-		err  error
-	}
-	ch := make(chan shotRes, 1)
-	go func() {
-		defer desktopEnvShotInFlight.Store(0)
-		shot, err := s.captureHostShot()
-		ch <- shotRes{shot: shot, err: err}
-	}()
+	desktopEnvShotMu.Unlock()
+
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	select {
-	case res := <-ch:
-		return res.shot, res.err
+	case <-call.done:
+		return call.shot, call.err
 	case <-timer.C:
 		log.Printf("[desktop-env] captureHostShot timed out after %s", timeout)
 		return desktopEnvShot{}, fmt.Errorf("host screen capture timed out after %s", timeout)
@@ -284,8 +301,8 @@ func desktopEnvScreenSize() (int, int) {
 	return display.X + display.Width, display.Y + display.Height
 }
 
-// desktopEnvHostPNG photographs this computer's screen.
-func desktopEnvHostPNG() (string, error) {
+// desktopEnvHostPNG photographs this computer's screen. Tests may swap it.
+var desktopEnvHostPNG = func() (string, error) {
 	switch runtime.GOOS {
 	case "darwin":
 		png, err := desktopEnvDarwinPNG()

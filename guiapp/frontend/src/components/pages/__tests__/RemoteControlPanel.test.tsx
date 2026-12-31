@@ -13,7 +13,7 @@ describe('RemoteControlPanel', () => {
     const acceptWithPerm = vi.fn().mockResolvedValue(undefined);
     const reject = vi.fn().mockResolvedValue(undefined);
     const ignore = vi.fn().mockResolvedValue(undefined);
-    const listState = vi.fn<[], Promise<RemoteControlState>>();
+    const listState = vi.fn<() => Promise<RemoteControlState>>();
 
     beforeEach(() => {
         vi.clearAllMocks();

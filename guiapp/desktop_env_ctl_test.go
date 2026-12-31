@@ -3,6 +3,7 @@ package guiapp
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"image"
 	"image/color"
@@ -11,6 +12,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -801,5 +804,94 @@ func TestDesktopEnvShotGeometryFollowsThePrimaryDisplay(t *testing.T) {
 	}
 	if scale != 1 {
 		t.Fatalf("scale = %v", scale)
+	}
+}
+
+func TestDesktopEnvHostShotSingleFlightCoalescesAndTimesOut(t *testing.T) {
+	svc := desktopEnvCtlTestService(t)
+	var buf bytes.Buffer
+	img := image.NewNRGBA(image.Rect(0, 0, 16, 16))
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	encoded := base64.StdEncoding.EncodeToString(buf.Bytes())
+
+	oldPNG := desktopEnvHostPNG
+	oldDisplays := desktopEnvDisplays
+	t.Cleanup(func() {
+		desktopEnvHostPNG = oldPNG
+		desktopEnvDisplays = oldDisplays
+	})
+	desktopEnvDisplays = func() ([]remote.DisplayInfo, error) {
+		return []remote.DisplayInfo{{X: 0, Y: 0, Width: 16, Height: 16, Primary: true}}, nil
+	}
+
+	// 1. Concurrent callers coalesce onto a single OS capture call.
+	var calls atomic.Int32
+	gate := make(chan struct{})
+	started := make(chan struct{}, 1)
+	desktopEnvHostPNG = func() (string, error) {
+		calls.Add(1)
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		<-gate
+		return encoded, nil
+	}
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	shots := make([]desktopEnvShot, 2)
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			shots[idx], errs[idx] = svc.captureHostShotWithTimeout(2 * time.Second)
+		}(i)
+	}
+	<-started
+	time.Sleep(20 * time.Millisecond)
+	close(gate)
+	wg.Wait()
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("concurrent captures invoked OS shot %d times, want 1", got)
+	}
+	for i := 0; i < 2; i++ {
+		if errs[i] != nil || len(shots[i].Data) == 0 {
+			t.Fatalf("caller %d failed: err=%v len=%d", i, errs[i], len(shots[i].Data))
+		}
+	}
+
+	// 2. A stalled OS capture times out promptly without leaking extra capture calls.
+	releaseHung := make(chan struct{})
+	hungDone := make(chan struct{})
+	calls.Store(0)
+	desktopEnvHostPNG = func() (string, error) {
+		defer close(hungDone)
+		calls.Add(1)
+		<-releaseHung
+		return encoded, nil
+	}
+	if _, err := svc.captureHostShotWithTimeout(40 * time.Millisecond); err == nil || !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("expected timeout error, got %v", err)
+	}
+	if _, err := svc.captureHostShotWithTimeout(40 * time.Millisecond); err == nil || !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("expected second waiter timeout error, got %v", err)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("hung capture launched %d OS calls, want 1", got)
+	}
+	close(releaseHung)
+	<-hungDone
+	// Wait briefly for the single-flight defer to clear desktopEnvShotActive.
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		desktopEnvShotMu.Lock()
+		active := desktopEnvShotActive
+		desktopEnvShotMu.Unlock()
+		if active == nil {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }

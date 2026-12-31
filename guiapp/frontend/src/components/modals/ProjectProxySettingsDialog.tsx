@@ -77,7 +77,7 @@ export const ProjectProxySettingsDialog = ({
                                         );
                                         const newConfig = new corelib.AppConfig({ ...config, projects: newProjects });
                                         setConfig(newConfig);
-                                        PatchConfigFields({ projects: newProjects }).catch((err) => console.error('Failed to save project proxy:', err));
+                                        PatchConfigFields({ projects: newConfig.projects }).catch((err) => console.error('Failed to save project proxy:', err));
                                     }
                                 }}
                             />
@@ -135,7 +135,7 @@ export const ProjectProxySettingsDialog = ({
                         );
                         const newConfig = new corelib.AppConfig({ ...config, projects: newProjects });
                         setConfig(newConfig);
-                        PatchConfigFields({ projects: newProjects }).catch((err) => console.error('Failed to save project proxy:', err));
+                        PatchConfigFields({ projects: newConfig.projects }).catch((err) => console.error('Failed to save project proxy:', err));
                     }}>
                         {saveLabel}
                     </button>
