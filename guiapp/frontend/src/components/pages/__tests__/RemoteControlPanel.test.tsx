@@ -225,7 +225,7 @@ describe('RemoteControlPanel', () => {
             const img = screen.getByTestId('remote-desktop-frame') as HTMLImageElement;
             expect(img.getAttribute('src')).toBe('data:image/jpeg;base64,aGVsbG8=');
         });
-        expect(remoteOp).toHaveBeenCalledWith('g-out', 'desktop_frame', JSON.stringify({ max_width: 1280, quality: 62 }));
+        expect(remoteOp).toHaveBeenCalledWith('g-out', 'desktop_frame', JSON.stringify({ max_width: 1280, quality: 62, mode: 'tiles', since_seq: 0 }));
     });
 
     it('lists same-account other machines and allows direct selection alongside multiple cross-account machines', async () => {
@@ -262,9 +262,13 @@ describe('RemoteControlPanel', () => {
             expect(screen.getByTestId('remote-control-own-machines-section')).toBeTruthy();
         });
         expect(screen.getByTestId('remote-own-machine-row-m-home').textContent).toContain('Home-PC');
-        expect(screen.getByTestId('remote-own-machine-row-m-lab').textContent).toContain('Lab-PC');
+        expect(screen.queryByTestId('remote-own-machine-row-m-lab')).toBeNull();
         expect(screen.getByTestId('remote-grant-row-g-a').textContent).toContain('DESKTOP-A');
         expect(screen.getByTestId('remote-grant-row-g-b').textContent).toContain('DESKTOP-B');
+
+        // Checking "显示离线机器" reveals Lab-PC
+        fireEvent.click(screen.getByTestId('remote-control-show-offline'));
+        expect(screen.getByTestId('remote-own-machine-row-m-lab').textContent).toContain('Lab-PC');
 
         fireEvent.click(screen.getByTestId('remote-control-own-machine-m-home'));
         await waitFor(() => {
@@ -287,6 +291,15 @@ describe('RemoteControlPanel', () => {
 
         render(<RemoteControlPanel lang="zh-Hans" onBack={() => undefined} />);
 
+        await waitFor(() => {
+            expect(screen.getByTestId('remote-control-own-machines-section')).toBeTruthy();
+        });
+        // Default: only online PC-20 is shown
+        expect(screen.getByTestId('remote-control-own-machines-grid').children.length).toBe(1);
+        expect(screen.getByTestId('remote-control-own-machines-grid').children[0].textContent).toContain('PC-20');
+
+        // Toggle "显示离线机器" -> shows all 20 across 2 pages (18 + 2)
+        fireEvent.click(screen.getByTestId('remote-control-show-offline'));
         await waitFor(() => {
             expect(screen.getByTestId('remote-control-own-machines-pagination')).toBeTruthy();
         });

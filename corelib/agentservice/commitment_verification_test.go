@@ -1000,3 +1000,25 @@ func TestStructuredRequiredEffectsOverrideKeywordHeuristics(t *testing.T) {
 		t.Fatalf("expected contradicted coverage, got %#v", cov)
 	}
 }
+
+func TestRunRequiredEffectsFromDesktopDeliverablesContract(t *testing.T) {
+	run := &Run{ID: "run_ro_link_lookup", Metadata: map[string]string{}}
+	recordDesktopRunRequiredEffects(run.ID, nil, true)
+	defer clearDesktopRunRequiredEffects(run.ID)
+
+	effects, declared := runRequiredEffects(run)
+	if !declared || len(effects) != 0 {
+		t.Fatalf("expected declared empty effects for read-only lookup, got effects=%#v declared=%v", effects, declared)
+	}
+	if run.Metadata[RequiredEffectsKey] != "" {
+		t.Fatalf("runRequiredEffects must stay read-only and not mutate run.Metadata, got %q", run.Metadata[RequiredEffectsKey])
+	}
+
+	c := Commitment{
+		OriginalRequest:    "用户要钻石迷情 v1.0.1 安装包下载链接。如果 v1.0.1 的 Release 还没正式发布或资产尚未上传完成，就去 Actions 里找到构建状态并把 artifact 下载链接回复给用户。",
+		AcceptanceCriteria: `["用户要求：如果 v1.0.1 的 Release 还没正式发布或资产尚未上传完成，就去 Actions 里找到构建状态并把 artifact 下载链接回复给用户"]`,
+	}
+	if commitmentRequiresExternalEvidenceForRun(c, run) {
+		t.Fatalf("read-only link lookup with model-declared required_effects=[] must not require external mutation evidence")
+	}
+}

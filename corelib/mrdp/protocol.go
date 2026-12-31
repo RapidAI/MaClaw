@@ -444,14 +444,15 @@ type SettlePolicy struct {
 
 // BotAction is one atomic action inside ActAndSettle.
 type BotAction struct {
-	Kind   string  `json:"kind"` // click|double_click|move|drag|wheel|key|text_commit|focus_window
-	Handle string  `json:"handle,omitempty"`
-	X      float64 `json:"x,omitempty"`
-	Y      float64 `json:"y,omitempty"`
-	Button int     `json:"button,omitempty"`
-	Code   string  `json:"code,omitempty"`
-	Text   string  `json:"text,omitempty"`
-	WindowID string `json:"window_id,omitempty"`
+	Kind     string  `json:"kind"` // click|double_click|move|drag|wheel|key|text_commit|focus_window
+	Handle   string  `json:"handle,omitempty"`
+	X        float64 `json:"x,omitempty"`
+	Y        float64 `json:"y,omitempty"`
+	DeltaY   float64 `json:"delta_y,omitempty"`
+	Button   int     `json:"button,omitempty"`
+	Code     string  `json:"code,omitempty"`
+	Text     string  `json:"text,omitempty"`
+	WindowID string  `json:"window_id,omitempty"`
 }
 
 // ActAndSettleRequest executes actions idempotently and waits for visual settle.

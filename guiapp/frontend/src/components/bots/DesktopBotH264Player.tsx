@@ -488,7 +488,9 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
                     if (oldest !== undefined) cursorCache.delete(oldest);
                 }
             } else if (m.type === 'cursor_set') {
-                if (m.visible === false) surface.style.cursor = 'none';
+                // During live takeover the video stream already renders the remote
+                // cursor; keep the local cursor hidden to avoid double cursors.
+                if (params.wantInput || m.visible === false) surface.style.cursor = 'none';
                 else if (typeof m.cursor_id === 'string') surface.style.cursor = cursorCache.get(m.cursor_id) || 'auto';
             } else if (m.type === 'input_error' && m.code === 'sequence_gap' && typeof m.expected === 'number') {
                 seq = m.expected;

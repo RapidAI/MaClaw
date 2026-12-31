@@ -51,3 +51,30 @@ func TestDesktopDeliverablesInJudgeAndNote(t *testing.T) {
 		t.Fatal("empty note")
 	}
 }
+
+func TestParseDesktopDeliverableContractWithEffects(t *testing.T) {
+	items, effects, hasEffects, err := ParseDesktopDeliverableContractWithEffects(`{"items":[{"id":"d1","kind":"text","text":"钻石迷情 v1.0.1 下载链接"}],"required_effects":[]}`)
+	if err != nil {
+		t.Fatalf("read-only contract err=%v", err)
+	}
+	if len(items) != 1 || items[0].Kind != "text" || !hasEffects || len(effects) != 0 {
+		t.Fatalf("got items=%#v effects=%#v hasEffects=%v", items, effects, hasEffects)
+	}
+
+	items, effects, hasEffects, err = ParseDesktopDeliverableContractWithEffects(`{"items":[{"id":"d1","kind":"post","text":"CSDN文章"}],"required_effects":["publish_confirmed","PUBLISH_CONFIRMED"]}`)
+	if err != nil {
+		t.Fatalf("publish contract err=%v", err)
+	}
+	if len(items) != 1 || !hasEffects || len(effects) != 1 || effects[0] != "publish_confirmed" {
+		t.Fatalf("got items=%#v effects=%#v hasEffects=%v", items, effects, hasEffects)
+	}
+
+	// Legacy model output without required_effects leaves hasEffects=false.
+	items, effects, hasEffects, err = ParseDesktopDeliverableContractWithEffects(`{"items":[{"id":"d1","kind":"text","text":"答案"}]}`)
+	if err != nil {
+		t.Fatalf("legacy contract err=%v", err)
+	}
+	if len(items) != 1 || hasEffects || len(effects) != 0 {
+		t.Fatalf("legacy got items=%#v effects=%#v hasEffects=%v", items, effects, hasEffects)
+	}
+}

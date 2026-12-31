@@ -5,6 +5,26 @@ import type { RemoteControlGrant } from './RemoteControlPanel';
 
 type RemoteOpFn = (grantID: string, op: string, body: string) => Promise<string>;
 
+type TilePatch = {
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    mime?: string;
+    data_b64?: string;
+};
+
+type FrameResponse = {
+    seq?: number;
+    width?: number;
+    height?: number;
+    full?: boolean;
+    unchanged?: boolean;
+    tiles?: TilePatch[];
+    jpeg_b64?: string;
+    mime?: string;
+};
+
 function remoteOpFn(): RemoteOpFn | null {
     const app = (window as unknown as { go?: { main?: { App?: { RemoteControlOp?: RemoteOpFn } } } }).go?.main?.App;
     return typeof app?.RemoteControlOp === 'function' ? app.RemoteControlOp.bind(app) : null;
@@ -85,15 +105,15 @@ function mapMouseButton(button: number): string {
     return 'left';
 }
 
-function normalizedPointInImage(img: HTMLImageElement | null, clientX: number, clientY: number): { x: number; y: number } | null {
-    if (!img) return null;
-    const rect = img.getBoundingClientRect();
+function normalizedPointInSurface(el: HTMLElement | null, natW: number, natH: number, clientX: number, clientY: number): { x: number; y: number } | null {
+    if (!el) return null;
+    const rect = el.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return null;
-    const natW = img.naturalWidth || rect.width;
-    const natH = img.naturalHeight || rect.height;
-    const scale = Math.min(rect.width / natW, rect.height / natH);
-    const drawW = natW * scale;
-    const drawH = natH * scale;
+    const nw = natW > 0 ? natW : rect.width;
+    const nh = natH > 0 ? natH : rect.height;
+    const scale = Math.min(rect.width / nw, rect.height / nh);
+    const drawW = nw * scale;
+    const drawH = nh * scale;
     const offsetX = rect.left + (rect.width - drawW) / 2;
     const offsetY = rect.top + (rect.height - drawH) / 2;
     const nx = (clientX - offsetX) / drawW;
@@ -114,13 +134,19 @@ export function RemoteDesktopViewport({
     onClose: () => void;
 }) {
     const [fullscreen, setFullscreen] = useState(false);
+    const [audioEnabled, setAudioEnabled] = useState(false);
     const [frameSrc, setFrameSrc] = useState('');
+    const [hasTileFrame, setHasTileFrame] = useState(false);
     const [streamError, setStreamError] = useState('');
     const [retryTick, setRetryTick] = useState(0);
     const fullscreenBtnRef = useRef<HTMLButtonElement | null>(null);
     const imgRef = useRef<HTMLImageElement | null>(null);
+    const canvasRef = useRef<HTMLCanvasElement | null>(null);
+    const surfaceSizeRef = useRef<{ w: number; h: number }>({ w: 0, h: 0 });
     const enteredOSFullscreenRef = useRef(false);
     const lastMoveAtRef = useRef(0);
+    const lastAudioSeqRef = useRef(0);
+    const lastFrameSeqRef = useRef(0);
     const pressedButtonsRef = useRef<Set<string>>(new Set());
     const lastPointRef = useRef<{ x: number; y: number }>({ x: 0.5, y: 0.5 });
 
@@ -161,7 +187,8 @@ export function RemoteDesktopViewport({
         return () => window.removeEventListener('keydown', onKeyDown);
     }, [fullscreen]);
 
-    // Live frame streaming via RemoteControlOp("desktop_frame") when no direct iframe URL is active.
+    // Incremental dirty-tile streaming via RemoteControlOp("desktop_frame") with
+    // seamless fallback to legacy full-frame JPEG when talking to an older peer.
     useEffect(() => {
         if (resolvedURL) return;
         const op = remoteOpFn();
@@ -170,21 +197,88 @@ export function RemoteDesktopViewport({
         let cancelled = false;
         let timer: number | null = null;
         let consecutiveFailures = 0;
+        lastFrameSeqRef.current = 0;
+
+        const paintTiles = (width: number, height: number, tiles: TilePatch[], attemptsLeft = 5) => {
+            const canvas = canvasRef.current;
+            if (!canvas) {
+                if (!cancelled && attemptsLeft > 0) {
+                    window.requestAnimationFrame(() => paintTiles(width, height, tiles, attemptsLeft - 1));
+                }
+                return;
+            }
+            if (width <= 0 || height <= 0) return;
+            if (canvas.width !== width || canvas.height !== height) {
+                canvas.width = width;
+                canvas.height = height;
+            }
+            surfaceSizeRef.current = { w: width, h: height };
+            const ctx = canvas.getContext('2d');
+            if (!ctx) return;
+            for (const tile of tiles) {
+                if (!tile.data_b64) continue;
+                const mime = tile.mime || 'image/jpeg';
+                const img = new Image();
+                img.onload = () => {
+                    if (!cancelled) {
+                        ctx.drawImage(img, tile.x, tile.y, tile.w, tile.h);
+                    }
+                };
+                img.src = `data:${mime};base64,${tile.data_b64}`;
+            }
+        };
 
         const pullNext = async () => {
             if (cancelled) return;
             try {
-                const raw = await op(grant.id, 'desktop_frame', JSON.stringify({ max_width: 1280, quality: 62 }));
+                const reqBody = JSON.stringify({
+                    max_width: 1280,
+                    quality: 62,
+                    mode: 'tiles',
+                    since_seq: lastFrameSeqRef.current,
+                });
+                const raw = await op(grant.id, 'desktop_frame', reqBody);
                 if (cancelled) return;
-                const parsed = JSON.parse(raw || '{}') as { jpeg_b64?: string; mime?: string };
+                const parsed = JSON.parse(raw || '{}') as FrameResponse;
+
+                // New incremental dirty-tile response
+                if (parsed.unchanged === true) {
+                    if (typeof parsed.seq === 'number' && parsed.seq > 0) {
+                        lastFrameSeqRef.current = parsed.seq;
+                    }
+                    setStreamError('');
+                    consecutiveFailures = 0;
+                    timer = window.setTimeout(() => { void pullNext(); }, 120);
+                    return;
+                }
+                if (Array.isArray(parsed.tiles) && parsed.tiles.length > 0 && parsed.width && parsed.height) {
+                    if (typeof parsed.seq === 'number' && parsed.seq > 0) {
+                        lastFrameSeqRef.current = parsed.seq;
+                    }
+                    setHasTileFrame(true);
+                    setFrameSrc('');
+                    setStreamError('');
+                    consecutiveFailures = 0;
+                    // Paint on next tick once canvas ref is guaranteed mounted.
+                    window.requestAnimationFrame(() => paintTiles(parsed.width!, parsed.height!, parsed.tiles!));
+                    timer = window.setTimeout(() => { void pullNext(); }, 140);
+                    return;
+                }
+
+                // Legacy full-frame JPEG/PNG fallback
                 if (parsed.jpeg_b64) {
                     const mime = parsed.mime || 'image/jpeg';
+                    setHasTileFrame(false);
                     setFrameSrc(`data:${mime};base64,${parsed.jpeg_b64}`);
+                    if (parsed.width && parsed.height) {
+                        surfaceSizeRef.current = { w: parsed.width, h: parsed.height };
+                    }
                     setStreamError('');
                     consecutiveFailures = 0;
                     timer = window.setTimeout(() => { void pullNext(); }, 180);
                     return;
                 }
+
                 consecutiveFailures += 1;
                 if (consecutiveFailures >= 2) {
                     setStreamError(tailText(lang, 'Peer did not return a desktop frame.', '对端未返回桌面画面。'));
@@ -214,6 +308,73 @@ export function RemoteDesktopViewport({
         };
     }, [grant.id, resolvedURL, lang, retryTick]);
 
+    // Optional remote audio polling via RemoteControlOp("desktop_audio") when user unmutes.
+    // Queues WAV chunks sequentially (capped at 3 to bound latency) so jitter never clips playback.
+    useEffect(() => {
+        if (!audioEnabled || resolvedURL) return;
+        const op = remoteOpFn();
+        if (!op) return;
+        let cancelled = false;
+        let timer: number | null = null;
+        let activeAudio: HTMLAudioElement | null = null;
+        const queue: string[] = [];
+
+        const playNext = () => {
+            if (cancelled || activeAudio || queue.length === 0) return;
+            const src = queue.shift()!;
+            const el = new Audio(src);
+            activeAudio = el;
+            const finish = () => {
+                if (activeAudio === el) {
+                    activeAudio = null;
+                }
+                if (!cancelled) playNext();
+            };
+            el.addEventListener('ended', finish, { once: true });
+            el.addEventListener('error', finish, { once: true });
+            const played = el.play();
+            if (played && typeof played.catch === 'function') {
+                played.catch(finish);
+            }
+        };
+
+        const pullAudio = async () => {
+            if (cancelled) return;
+            try {
+                const raw = await op(grant.id, 'desktop_audio', '{}');
+                if (cancelled) return;
+                const parsed = JSON.parse(raw || '{}') as { seq?: number; wav_b64?: string; mime?: string };
+                const seq = typeof parsed.seq === 'number' ? parsed.seq : 0;
+                if (parsed.wav_b64 && seq !== lastAudioSeqRef.current) {
+                    lastAudioSeqRef.current = seq;
+                    const mime = parsed.mime || 'audio/wav';
+                    if (queue.length >= 3) {
+                        queue.shift();
+                    }
+                    queue.push(`data:${mime};base64,${parsed.wav_b64}`);
+                    playNext();
+                }
+            } catch {
+                // Silent when peer has no audio stream yet.
+            }
+            if (!cancelled) {
+                timer = window.setTimeout(() => { void pullAudio(); }, 400);
+            }
+        };
+
+        void pullAudio();
+        return () => {
+            cancelled = true;
+            queue.length = 0;
+            if (timer !== null) window.clearTimeout(timer);
+            if (activeAudio) {
+                activeAudio.pause();
+                activeAudio.removeAttribute('src');
+                activeAudio = null;
+            }
+        };
+    }, [audioEnabled, grant.id, resolvedURL]);
+
     const sendInput = useCallback((payload: Record<string, unknown>) => {
         if (!isOperate || resolvedURL) return;
         const op = remoteOpFn();
@@ -221,9 +382,16 @@ export function RemoteDesktopViewport({
         void op(grant.id, 'desktop_input', JSON.stringify(payload)).catch(() => undefined);
     }, [grant.id, isOperate, resolvedURL]);
 
-    const handleMouseDown = (e: React.MouseEvent<HTMLImageElement>) => {
+    const pointFromEvent = (el: HTMLElement | null, clientX: number, clientY: number) => {
+        const img = imgRef.current;
+        const nw = hasTileFrame ? surfaceSizeRef.current.w : (img?.naturalWidth || surfaceSizeRef.current.w);
+        const nh = hasTileFrame ? surfaceSizeRef.current.h : (img?.naturalHeight || surfaceSizeRef.current.h);
+        return normalizedPointInSurface(el, nw, nh, clientX, clientY);
+    };
+
+    const handleMouseDown = (e: React.MouseEvent<HTMLElement>) => {
         if (!isOperate) return;
-        const pt = normalizedPointInImage(imgRef.current, e.clientX, e.clientY);
+        const pt = pointFromEvent(e.currentTarget, e.clientX, e.clientY);
         if (!pt) return;
         e.currentTarget.focus();
         const btn = mapMouseButton(e.button);
@@ -232,10 +400,10 @@ export function RemoteDesktopViewport({
         sendInput({ kind: 'down', x: pt.x, y: pt.y, button: btn });
     };
 
-    const handleMouseUp = (e: React.MouseEvent<HTMLImageElement>) => {
+    const handleMouseUp = (e: React.MouseEvent<HTMLElement>) => {
         if (!isOperate) return;
         const btn = mapMouseButton(e.button);
-        const pt = normalizedPointInImage(imgRef.current, e.clientX, e.clientY) ?? (pressedButtonsRef.current.has(btn) ? lastPointRef.current : null);
+        const pt = pointFromEvent(e.currentTarget, e.clientX, e.clientY) ?? (pressedButtonsRef.current.has(btn) ? lastPointRef.current : null);
         if (!pt) return;
         pressedButtonsRef.current.delete(btn);
         lastPointRef.current = pt;
@@ -251,46 +419,39 @@ export function RemoteDesktopViewport({
         pressedButtonsRef.current.clear();
     };
 
-    const handleDoubleClick = (e: React.MouseEvent<HTMLImageElement>) => {
-        if (!isOperate) return;
-        const pt = normalizedPointInImage(imgRef.current, e.clientX, e.clientY);
-        if (!pt) return;
-        sendInput({ kind: 'dblclick', x: pt.x, y: pt.y, button: 'left' });
-    };
-
-    const handleMouseMove = (e: React.MouseEvent<HTMLImageElement>) => {
+    const handleMouseMove = (e: React.MouseEvent<HTMLElement>) => {
         if (!isOperate) return;
         const now = Date.now();
         if (now - lastMoveAtRef.current < 120) return;
         lastMoveAtRef.current = now;
-        const pt = normalizedPointInImage(imgRef.current, e.clientX, e.clientY);
+        const pt = pointFromEvent(e.currentTarget, e.clientX, e.clientY);
         if (!pt) return;
         lastPointRef.current = pt;
         sendInput({ kind: 'move', x: pt.x, y: pt.y });
     };
 
-    const handleWheel = (e: React.WheelEvent<HTMLImageElement>) => {
+    const handleWheel = (e: React.WheelEvent<HTMLElement>) => {
         if (!isOperate) return;
-        const pt = normalizedPointInImage(imgRef.current, e.clientX, e.clientY);
+        const pt = pointFromEvent(e.currentTarget, e.clientX, e.clientY);
         if (!pt) return;
         sendInput({ kind: 'wheel', x: pt.x, y: pt.y, delta_y: e.deltaY });
     };
 
-    const handleKeyDown = (e: React.KeyboardEvent<HTMLImageElement>) => {
+    const handleKeyDown = (e: React.KeyboardEvent<HTMLElement>) => {
         if (!isOperate) return;
         if (e.key === 'Escape' && fullscreen) return;
         e.preventDefault();
         sendInput({ kind: 'keydown', code: e.code, key: e.key });
     };
 
-    const handleKeyUp = (e: React.KeyboardEvent<HTMLImageElement>) => {
+    const handleKeyUp = (e: React.KeyboardEvent<HTMLElement>) => {
         if (!isOperate) return;
         if (e.key === 'Escape' && fullscreen) return;
         e.preventDefault();
         sendInput({ kind: 'keyup', code: e.code, key: e.key });
     };
 
-    const isReady = Boolean(resolvedURL || frameSrc);
+    const isReady = Boolean(resolvedURL || frameSrc || hasTileFrame);
 
     return (
         <>
@@ -318,6 +479,19 @@ export function RemoteDesktopViewport({
                         </span>
                     </div>
                     <div className="rc-viewport__controls">
+                        {!resolvedURL ? (
+                            <button
+                                type="button"
+                                className="rc-viewport__btn"
+                                data-testid="remote-desktop-audio-toggle"
+                                aria-pressed={audioEnabled}
+                                onClick={() => setAudioEnabled((prev) => !prev)}
+                            >
+                                {audioEnabled
+                                    ? tailText(lang, 'Mute', '静音')
+                                    : tailText(lang, 'Sound', '声音')}
+                            </button>
+                        ) : null}
                         <button
                             ref={fullscreenBtnRef}
                             type="button"
@@ -360,6 +534,21 @@ export function RemoteDesktopViewport({
                             allow="clipboard-read; clipboard-write; fullscreen"
                             className="rc-viewport__frame"
                         />
+                    ) : hasTileFrame ? (
+                        <canvas
+                            ref={canvasRef}
+                            className="rc-viewport__img"
+                            data-testid="remote-desktop-canvas"
+                            tabIndex={0}
+                            onContextMenu={(e) => { if (isOperate) e.preventDefault(); }}
+                            onMouseDown={handleMouseDown}
+                            onMouseUp={handleMouseUp}
+                            onMouseLeave={handleMouseLeave}
+                            onMouseMove={handleMouseMove}
+                            onWheel={handleWheel}
+                            onKeyDown={handleKeyDown}
+                            onKeyUp={handleKeyUp}
+                        />
                     ) : frameSrc ? (
                         <img
                             ref={imgRef}
@@ -373,7 +562,6 @@ export function RemoteDesktopViewport({
                             onMouseDown={handleMouseDown}
                             onMouseUp={handleMouseUp}
                             onMouseLeave={handleMouseLeave}
-                            onDoubleClick={handleDoubleClick}
                             onMouseMove={handleMouseMove}
                             onWheel={handleWheel}
                             onKeyDown={handleKeyDown}

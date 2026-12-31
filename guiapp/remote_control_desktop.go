@@ -3,11 +3,34 @@ package guiapp
 import (
 	"encoding/json"
 	"errors"
+	"log"
+	"sync"
+	"time"
 )
 
+var (
+	rcDiagMu        sync.Mutex
+	rcDiagLastFrame time.Time
+	rcDiagLastAudio time.Time
+	rcDiagLastCap   time.Time
+)
+
+func rcDiagAllow(slot *time.Time, interval time.Duration) bool {
+	now := time.Now()
+	rcDiagMu.Lock()
+	defer rcDiagMu.Unlock()
+	if slot.IsZero() || now.Sub(*slot) >= interval {
+		*slot = now
+		return true
+	}
+	return false
+}
+
 type desktopFrameRequest struct {
-	MaxWidth int `json:"max_width,omitempty"`
-	Quality  int `json:"quality,omitempty"`
+	MaxWidth int    `json:"max_width,omitempty"`
+	Quality  int    `json:"quality,omitempty"`
+	Mode     string `json:"mode,omitempty"`      // "" (legacy full JPEG) | "tiles"
+	SinceSeq uint64 `json:"since_seq,omitempty"` // 0 forces a full tile frame
 }
 
 type desktopFrameResult struct {
@@ -53,15 +76,66 @@ func (a *App) remoteControlDesktopFrame(body json.RawMessage) (any, error) {
 	if req.Quality > 90 {
 		req.Quality = 90
 	}
-	return captureDesktopFrameJPEG(req.MaxWidth, req.Quality)
+	start := time.Now()
+	if frame, ok := defaultRDPDBridge.tryFrame(req.MaxWidth, req.Quality); ok {
+		if rcDiagAllow(&rcDiagLastFrame, 10*time.Second) {
+			log.Printf("[rc-desktop] frame source=rdpd mode=%s mime=%s size=%dx%d b64_len=%d dur_ms=%d",
+				req.Mode, frame.MIME, frame.Width, frame.Height, len(frame.JPEGBase64), time.Since(start).Milliseconds())
+		}
+		return frame, nil
+	}
+	if req.Mode == "tiles" {
+		res, err := captureDesktopTileFrame(req.MaxWidth, req.Quality, req.SinceSeq == 0)
+		if err != nil {
+			log.Printf("[rc-desktop] frame source=builtin_tiles since_seq=%d dur_ms=%d err=%v", req.SinceSeq, time.Since(start).Milliseconds(), err)
+			return nil, err
+		}
+		if rcDiagAllow(&rcDiagLastFrame, 10*time.Second) {
+			log.Printf("[rc-desktop] frame source=builtin_tiles since_seq=%d dur_ms=%d ok=true", req.SinceSeq, time.Since(start).Milliseconds())
+		}
+		return res, nil
+	}
+	res, err := captureDesktopFrameJPEG(req.MaxWidth, req.Quality)
+	if err != nil {
+		log.Printf("[rc-desktop] frame source=builtin_jpeg dur_ms=%d err=%v", time.Since(start).Milliseconds(), err)
+		return nil, err
+	}
+	if rcDiagAllow(&rcDiagLastFrame, 10*time.Second) {
+		log.Printf("[rc-desktop] frame source=builtin_jpeg size=%dx%d b64_len=%d dur_ms=%d", res.Width, res.Height, len(res.JPEGBase64), time.Since(start).Milliseconds())
+	}
+	return res, nil
+}
+
+type desktopAudioResult struct {
+	Seq        uint64 `json:"seq"`
+	SampleRate int    `json:"sample_rate"`
+	Channels   int    `json:"channels"`
+	WAVBase64  string `json:"wav_b64"`
+	MIME       string `json:"mime"`
+}
+
+func (a *App) remoteControlDesktopAudio(_ json.RawMessage) (any, error) {
+	if chunk, ok := defaultRDPDBridge.tryAudio(); ok {
+		if rcDiagAllow(&rcDiagLastAudio, 10*time.Second) {
+			log.Printf("[rc-desktop] audio source=rdpd seq=%d wav_b64_len=%d", chunk.Seq, len(chunk.WAVBase64))
+		}
+		return chunk, nil
+	}
+	chunk := captureDesktopAudioChunk()
+	if rcDiagAllow(&rcDiagLastAudio, 10*time.Second) {
+		log.Printf("[rc-desktop] audio source=builtin seq=%d sr=%d ch=%d wav_b64_len=%d", chunk.Seq, chunk.SampleRate, chunk.Channels, len(chunk.WAVBase64))
+	}
+	return chunk, nil
 }
 
 func (a *App) remoteControlDesktopInput(body json.RawMessage) (any, error) {
 	var ev desktopInputEvent
 	if err := json.Unmarshal(body, &ev); err != nil {
+		log.Printf("[rc-desktop] input decode_err=%v", err)
 		return nil, errors.New("远控输入事件无效")
 	}
 	if err := applyRemoteDesktopInput(ev); err != nil {
+		log.Printf("[rc-desktop] input kind=%s err=%v", ev.Kind, err)
 		return nil, err
 	}
 	return map[string]any{"ok": true}, nil

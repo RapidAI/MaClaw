@@ -6355,7 +6355,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
     // Structured state for a status line: what Hub says is on the desktop.
     const statusFor = async (botId: string, lastTask = ''): Promise<DesktopBotStatusPayload> => {
         const rows = await withinBudget(ListDesktopBotActiveRuns(botId) as Promise<DesktopBotActiveRunRow[] | null>, 2500);
-        const running = (rows || []).filter(row => row && row.status === 'running' && !row.stale);
+        const running = (rows || []).filter(row => row && !row.stale && !row.paused && !row.waiting_for_user && (row.status === 'running' || row.status === 'in_progress' || row.status === 'verifying' || row.commitment_status === 'in_progress' || row.commitment_status === 'verifying'));
         const queued = (rows || []).filter(row => row && row.status === 'queued').length + (queueRef.current.get(botId)?.length || 0);
         return {
             active_run: running.map(row => oneLine(stripConfirmedOrderLead(row.task || '')).slice(0, 120)).filter(task => task && !desktopBotControlText(task)).join(' / ') || undefined,
@@ -13420,7 +13420,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                                         // the person may know the machine is off for a while and want to stop the
                                         // checks without ending the work.
                                         const controlPausable = row.commitment_status === 'open' || (row.commitment_status === 'waiting' && (waitReason === 'external_job' || waitReason === 'timer' || waitReason === 'user_input' || waitReason === 'manual_review' || waitReason === 'recheck'));
-                                        const canPause = !!commitmentId && !row.stale && !userPaused && ((!!row.run_id && row.status === 'running') || controlPausable);
+                                        const canPause = !!commitmentId && !row.stale && !userPaused && ((!!row.run_id && (row.status === 'running' || row.status === 'in_progress' || row.status === 'verifying' || row.commitment_status === 'in_progress' || row.commitment_status === 'verifying')) || controlPausable);
                                         // A self-checking wait can also be pushed forward now: the
                                         // person may know the desktop is free without waiting for the
                                         // next check tick.

@@ -56,6 +56,9 @@ ${StrRep}
 !ifndef PLUGIN_TEST_EXECUTABLE
 !define PLUGIN_TEST_EXECUTABLE "plugintest.exe"
 !endif
+!ifndef RDPD_EXECUTABLE
+!define RDPD_EXECUTABLE "maclaw-rdpd.exe"
+!endif
 !ifndef REQUEST_EXECUTION_LEVEL
     !define REQUEST_EXECUTION_LEVEL "admin"
 !endif
@@ -98,6 +101,12 @@ ${StrRep}
 !endif
 !ifndef ARG_PLUGINTEST_ARM64_BINARY
 !define ARG_PLUGINTEST_ARM64_BINARY "..\..\..\dist\plugintest_arm64.exe"
+!endif
+!ifndef ARG_RDPD_AMD64_BINARY
+!define ARG_RDPD_AMD64_BINARY "..\..\..\dist\maclaw-rdpd_amd64.exe"
+!endif
+!ifndef ARG_RDPD_ARM64_BINARY
+!define ARG_RDPD_ARM64_BINARY "..\..\..\dist\maclaw-rdpd_arm64.exe"
 !endif
 
 VIProductVersion "${INFO_PRODUCTVERSION}"
@@ -432,6 +441,12 @@ Function .onInit
     # it as a stdio helper). Stop it before replacing the bundled binary.
     Push "${GEMINI_ACP_EXECUTABLE}"
     Call SilentTaskKill
+    # Stop existing MaClawRDPD NT service and process before replacing binary.
+    IfFileExists "$INSTDIR\${RDPD_EXECUTABLE}" 0 +2
+        nsExec::Exec '"$INSTDIR\${RDPD_EXECUTABLE}" --service-stop'
+    Pop $0
+    Push "${RDPD_EXECUTABLE}"
+    Call SilentTaskKill
 
     # New installers write their registry entries to the 64-bit view. Check it
     # first, but retain a 32-bit fallback so upgrades can find installers built
@@ -510,6 +525,8 @@ Section
         # passes no -DARG_PLUGINTEST_ARM64_BINARY); /nonfatal so a missing source is
         # skipped rather than aborting makensis, matching the UIA sidecar below.
         File /nonfatal "/oname=${PLUGIN_TEST_EXECUTABLE}" "${ARG_PLUGINTEST_ARM64_BINARY}"
+        # MaClaw Remote Desktop Service (MRDP/2): optional if omitted in CI.
+        File /nonfatal "/oname=${RDPD_EXECUTABLE}" "${ARG_RDPD_ARM64_BINARY}"
     ${ElseIf} ${IsNativeAMD64}
         DetailPrint "Detected AMD64 Architecture"
         File "/oname=${PRODUCT_EXECUTABLE}" "${ARG_WAILS_AMD64_BINARY}"
@@ -522,6 +539,8 @@ Section
         # plugintest: optional (see ARM64 branch); /nonfatal so a missing source is
         # skipped rather than aborting makensis.
         File /nonfatal "/oname=${PLUGIN_TEST_EXECUTABLE}" "${ARG_PLUGINTEST_AMD64_BINARY}"
+        # MaClaw Remote Desktop Service (MRDP/2): optional if omitted in CI.
+        File /nonfatal "/oname=${RDPD_EXECUTABLE}" "${ARG_RDPD_AMD64_BINARY}"
     ${Else}
         MessageBox MB_OK|MB_ICONSTOP "Unsupported architecture." /SD IDOK
         Abort
@@ -530,6 +549,22 @@ Section
     # Computer Use: prebuilt Windows UIA sidecar (AnyCPU). Optional if build skipped.
     DetailPrint "Installing Computer Use UIA sidecar (if present in dist)..."
     File /nonfatal "/oname=maclaw-uia-sidecar.exe" "..\..\..\dist\maclaw-uia-sidecar.exe"
+
+    # Install and start bundled MaClaw Remote Desktop Service (MaClawRDPD).
+    IfFileExists "$INSTDIR\${RDPD_EXECUTABLE}" 0 skipRDPDInstall
+        DetailPrint "Configuring MaClaw Remote Desktop Service (MaClawRDPD)..."
+        ReadRegStr $R3 HKLM "SYSTEM\CurrentControlSet\Control\Session Manager\Environment" "MACLAW_MRDP_TOKEN"
+        StrCmp $R3 "" 0 rdpdTokenReady
+            DetailPrint "Generating MACLAW_MRDP_TOKEN for MaClawRDPD..."
+            nsExec::ExecToLog "powershell.exe -NoProfile -ExecutionPolicy Bypass -Command $\"$$b=New-Object byte[] 32; [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($$b); $$t=([BitConverter]::ToString($$b) -replace '-','').ToLower(); [Environment]::SetEnvironmentVariable('MACLAW_MRDP_TOKEN',$$t,'Machine')$\""
+            SendMessage ${HWND_BROADCAST} ${WM_SETTINGCHANGE} 0 "STR:Environment" /TIMEOUT=5000
+        rdpdTokenReady:
+        DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "MaClawRDPD"
+        nsExec::ExecToLog '"$INSTDIR\${RDPD_EXECUTABLE}" --service-stop'
+        nsExec::ExecToLog '"$INSTDIR\${RDPD_EXECUTABLE}" --service-uninstall'
+        nsExec::ExecToLog '"$INSTDIR\${RDPD_EXECUTABLE}" --service-install --listen 127.0.0.1:19100'
+        nsExec::ExecToLog '"$INSTDIR\${RDPD_EXECUTABLE}" --service-start'
+    skipRDPDInstall:
 
     # Install other assets if any (e.g., from wails.json assets or specific files)
     # File "..\..\frontend\dist\..." # Frontend is embedded in binary
@@ -907,6 +942,15 @@ Section "uninstall"
     Pop $0
     nsExec::Exec 'taskkill /F /IM "${GEMINI_ACP_EXECUTABLE}"'
     Pop $0
+    IfFileExists "$INSTDIR\${RDPD_EXECUTABLE}" 0 skipRDPDUninstall
+        nsExec::Exec '"$INSTDIR\${RDPD_EXECUTABLE}" --service-stop'
+        Pop $0
+        nsExec::Exec '"$INSTDIR\${RDPD_EXECUTABLE}" --service-uninstall'
+        Pop $0
+    skipRDPDUninstall:
+    nsExec::Exec 'taskkill /F /IM "${RDPD_EXECUTABLE}"'
+    Pop $0
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "MaClawRDPD"
 
     # Drop the plugin registration while the install directory still exists.
     SetRegView 64

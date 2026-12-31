@@ -54,6 +54,33 @@ describe('bot busy from Hub active runs', () => {
             pending: [{ pending: true, phase: 'execute', stale: false }],
         })).toBe('execute');
     });
+
+    it('marks bot busy when a server-side commitment projection is in_progress or verifying', () => {
+        expect(botBusyPhase({
+            hubReachable: true,
+            runs: [{ run_id: 'run_eafa2269', status: 'in_progress', commitment_status: 'in_progress' }],
+            turnLive: false,
+            pending: [],
+        })).toBe('execute');
+        expect(botBusyPhase({
+            hubReachable: true,
+            runs: [{ run_id: 'run_verify', status: 'verifying', commitment_status: 'verifying' }],
+            turnLive: false,
+            pending: [],
+        })).toBe('execute');
+        expect(botBusyPhase({
+            hubReachable: true,
+            runs: [{ status: 'waiting', commitment_status: 'waiting' }],
+            turnLive: false,
+            pending: [],
+        })).toBe('');
+        expect(botBusyPhase({
+            hubReachable: true,
+            runs: [{ run_id: 'run_ask', status: 'in_progress', commitment_status: 'in_progress', waiting_for_user: true }],
+            turnLive: false,
+            pending: [],
+        })).toBe('');
+    });
 });
 
 describe('a turn Hub no longer lists is over', () => {

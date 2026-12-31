@@ -30,8 +30,11 @@ const desktopDeliverablesSystem = "从用户这条要求里列出用户明确要
 	"用户把已经在手里的文件放到另一台机器、某个桌面或某个路径上时，那不是要发回聊天的文件：交付物写成一句确认（放到了哪里），kind 用 text。" +
 	"只列用户明确要的，不要推测，不要列步骤或中间产物。每项用一句不超过 40 字，写清是什么、交到哪里。" +
 	"用户只是让做一件事、没有要求交付任何东西时返回空列表。只回复 JSON：" +
-	"{\"items\":[{\"id\":\"d1\",\"kind\":\"file\",\"text\":\"要交给用户的文件\"},{\"id\":\"d2\",\"kind\":\"post\",\"text\":\"要发布的帖子\"},{\"id\":\"d3\",\"kind\":\"text\",\"text\":\"要写在回复里的答案\"}]}。" +
-	"kind 只能是 file、post 或 text。id 用 d1、d2 这种稳定编号，同一份清单里不重复。"
+	"{\"items\":[{\"id\":\"d1\",\"kind\":\"file\",\"text\":\"要交给用户的文件\"},{\"id\":\"d2\",\"kind\":\"post\",\"text\":\"要发布的帖子\"},{\"id\":\"d3\",\"kind\":\"text\",\"text\":\"要写在回复里的答案\"}],\"required_effects\":[]}。" +
+	"kind 只能是 file、post 或 text。id 用 d1、d2 这种稳定编号，同一份清单里不重复。" +
+	"required_effects 是本轮用户明确要求执行的外部写操作/不可逆副作用枚举数组，仅从以下值中选取：" +
+	"publish_confirmed（对外发布/发帖/发布Release）、payment_confirmed（支付/付款/下单购买）、download_verified（下载文件到本地）、install_verified（安装软件/包）、deploy_verified（部署上线）、delete_verified（删除外部资源）、submit_verified（提交外部表单/PR/工单）、upload_verified（上传文件到远端）、message_sent_confirmed（发邮件/短信/给他人发消息）。" +
+	"如果用户只是查询状态、检查构建、获取链接、回答问题或读取信息（即使文字里带有「如果还没发布/尚未上传就去查看链接」这类条件句），没有要求本轮执行上述写操作，required_effects 必须返回空数组 []。"
 
 // desktopDeliverablesSystemPrompt binds the deliverable checklist wording to
 // the user's message language instead of forcing Chinese.
@@ -73,15 +76,7 @@ func ExtractDesktopDeliverables(ctx context.Context, cfg corelib.MaclawLLMConfig
 // parsed items. A parse failure is returned and must not be treated as an
 // empty checklist.
 func ExtractDesktopDeliverableContract(ctx context.Context, cfg corelib.MaclawLLMConfig, httpClient *http.Client, userText string) ([]DesktopDeliverable, error) {
-	userText = strings.TrimSpace(userText)
-	if userText == "" {
-		return nil, nil
-	}
-	messages := []interface{}{
-		map[string]interface{}{"role": "system", "content": desktopDeliverablesSystemPrompt()},
-		map[string]interface{}{"role": "user", "content": clipDesktopOutcome(userText, 1500)},
-	}
-	items, _, err := desktopDeliverableContractFromMessages(ctx, cfg, httpClient, messages)
+	items, _, err := ExtractDesktopDeliverableContractRaw(ctx, cfg, httpClient, userText)
 	return items, err
 }
 
@@ -89,22 +84,25 @@ func ExtractDesktopDeliverableContract(ctx context.Context, cfg corelib.MaclawLL
 // that also returns the raw model text. Callers that may run one bounded
 // correction need the malformed output to ground the retry on.
 func ExtractDesktopDeliverableContractRaw(ctx context.Context, cfg corelib.MaclawLLMConfig, httpClient *http.Client, userText string) ([]DesktopDeliverable, string, error) {
+	items, _, _, raw, err := ExtractDesktopDeliverableContractWithEffectsRaw(ctx, cfg, httpClient, userText)
+	return items, raw, err
+}
+
+// ExtractDesktopDeliverableContractWithEffectsRaw extracts both the deliverable
+// checklist and the model-declared required_effects list from one model call.
+func ExtractDesktopDeliverableContractWithEffectsRaw(ctx context.Context, cfg corelib.MaclawLLMConfig, httpClient *http.Client, userText string) ([]DesktopDeliverable, []string, bool, string, error) {
 	userText = strings.TrimSpace(userText)
 	if userText == "" {
-		return nil, "", nil
+		return nil, nil, false, "", nil
 	}
 	messages := []interface{}{
 		map[string]interface{}{"role": "system", "content": desktopDeliverablesSystemPrompt()},
 		map[string]interface{}{"role": "user", "content": clipDesktopOutcome(userText, 1500)},
 	}
-	return desktopDeliverableContractFromMessages(ctx, cfg, httpClient, messages)
+	return desktopDeliverableContractWithEffectsFromMessages(ctx, cfg, httpClient, messages)
 }
 
-// desktopDeliverableContractFromMessages runs one model call and parses the
-// checklist, returning the raw model text beside the items so a corrective
-// retry can be grounded on what the model actually emitted. raw is empty on a
-// transport error or an empty completion.
-func desktopDeliverableContractFromMessages(ctx context.Context, cfg corelib.MaclawLLMConfig, httpClient *http.Client, messages []interface{}) (items []DesktopDeliverable, raw string, err error) {
+func desktopDeliverableContractWithEffectsFromMessages(ctx context.Context, cfg corelib.MaclawLLMConfig, httpClient *http.Client, messages []interface{}) (items []DesktopDeliverable, effects []string, hasEffects bool, raw string, err error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -112,17 +110,17 @@ func desktopDeliverableContractFromMessages(ctx context.Context, cfg corelib.Mac
 	defer cancel()
 	resp, err := CompleteDesktopOutcome(ctx, cfg, httpClient, messages)
 	if err != nil {
-		return nil, "", err
+		return nil, nil, false, "", err
 	}
 	if resp == nil || len(resp.Choices) == 0 {
-		return nil, "", fmt.Errorf("deliverables extraction returned nothing")
+		return nil, nil, false, "", fmt.Errorf("deliverables extraction returned nothing")
 	}
 	raw = resp.Choices[0].Message.Content
-	parsed, err := ParseDesktopDeliverableContract(raw)
+	parsed, effects, hasEffects, err := ParseDesktopDeliverableContractWithEffects(raw)
 	if err != nil {
-		return nil, raw, err
+		return nil, nil, false, raw, err
 	}
-	return parsed, raw, nil
+	return parsed, effects, hasEffects, raw, nil
 }
 
 // RepairDesktopDeliverableContract is the single bounded correction after a
@@ -133,9 +131,16 @@ func desktopDeliverableContractFromMessages(ctx context.Context, cfg corelib.Mac
 // or an empty completion) it re-issues the original request once; the bound
 // still holds because the caller invokes this at most once per turn.
 func RepairDesktopDeliverableContract(ctx context.Context, cfg corelib.MaclawLLMConfig, httpClient *http.Client, userText string, priorRaw string) ([]DesktopDeliverable, error) {
+	items, _, _, err := RepairDesktopDeliverableContractWithEffects(ctx, cfg, httpClient, userText, priorRaw)
+	return items, err
+}
+
+// RepairDesktopDeliverableContractWithEffects is RepairDesktopDeliverableContract
+// that also preserves any declared required_effects list.
+func RepairDesktopDeliverableContractWithEffects(ctx context.Context, cfg corelib.MaclawLLMConfig, httpClient *http.Client, userText string, priorRaw string) ([]DesktopDeliverable, []string, bool, error) {
 	userText = strings.TrimSpace(userText)
 	if userText == "" {
-		return nil, nil
+		return nil, nil, false, nil
 	}
 	priorRaw = strings.TrimSpace(priorRaw)
 	var user string
@@ -150,8 +155,8 @@ func RepairDesktopDeliverableContract(ctx context.Context, cfg corelib.MaclawLLM
 		map[string]interface{}{"role": "system", "content": desktopDeliverablesSystemPrompt()},
 		map[string]interface{}{"role": "user", "content": user},
 	}
-	items, _, err := desktopDeliverableContractFromMessages(ctx, cfg, httpClient, messages)
-	return items, err
+	items, effects, hasEffects, _, err := desktopDeliverableContractWithEffectsFromMessages(ctx, cfg, httpClient, messages)
+	return items, effects, hasEffects, err
 }
 
 // ParseDesktopDeliverables reads {"items":[...]} from a model reply.
@@ -176,29 +181,71 @@ func ParseDesktopDeliverables(raw string) ([]string, error) {
 // requires kind file, post, or text. A missing id becomes d1, d2, … in order.
 // Invalid JSON or an unknown kind is an error.
 func ParseDesktopDeliverableContract(raw string) ([]DesktopDeliverable, error) {
+	items, _, _, err := ParseDesktopDeliverableContractWithEffects(raw)
+	return items, err
+}
+
+// ParseDesktopDeliverableContractWithEffects parses both items and the
+// optional required_effects declaration from the model JSON reply.
+func ParseDesktopDeliverableContractWithEffects(raw string) ([]DesktopDeliverable, []string, bool, error) {
 	raw = strings.TrimSpace(raw)
 	start, end := strings.Index(raw, "{"), strings.LastIndex(raw, "}")
 	if start < 0 || end <= start {
-		return nil, fmt.Errorf("deliverables extraction was not json")
+		return nil, nil, false, fmt.Errorf("deliverables extraction was not json")
 	}
 	var parsed struct {
-		Items json.RawMessage `json:"items"`
+		Items           json.RawMessage `json:"items"`
+		RequiredEffects json.RawMessage `json:"required_effects"`
 	}
 	if err := json.Unmarshal([]byte(raw[start:end+1]), &parsed); err != nil {
-		return nil, err
+		return nil, nil, false, err
 	}
+	effects, hasEffects := parseDesktopDeliverableRequiredEffects(parsed.RequiredEffects)
 	if len(bytesTrim(parsed.Items)) == 0 || string(bytesTrim(parsed.Items)) == "null" {
-		return nil, nil
+		return nil, effects, hasEffects, nil
 	}
 	var stringsOnly []string
 	if err := json.Unmarshal(parsed.Items, &stringsOnly); err == nil {
-		return legacyDeliverables(stringsOnly), nil
+		return legacyDeliverables(stringsOnly), effects, hasEffects, nil
 	}
 	var objects []DesktopDeliverable
 	if err := json.Unmarshal(parsed.Items, &objects); err != nil {
-		return nil, fmt.Errorf("deliverables extraction was not a checklist")
+		return nil, nil, false, fmt.Errorf("deliverables extraction was not a checklist")
 	}
-	return normalizeDeliverables(objects)
+	items, err := normalizeDeliverables(objects)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	return items, effects, hasEffects, nil
+}
+
+func parseDesktopDeliverableRequiredEffects(raw json.RawMessage) ([]string, bool) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return nil, false
+	}
+	var list []string
+	if err := json.Unmarshal(raw, &list); err != nil {
+		var single string
+		if err2 := json.Unmarshal(raw, &single); err2 != nil {
+			return nil, false
+		}
+		if strings.EqualFold(strings.TrimSpace(single), "none") || strings.TrimSpace(single) == "" {
+			return nil, true
+		}
+		list = []string{single}
+	}
+	seen := map[string]bool{}
+	out := make([]string, 0, len(list))
+	for _, entry := range list {
+		kind := strings.ToLower(strings.TrimSpace(entry))
+		if kind == "" || kind == "none" || seen[kind] {
+			continue
+		}
+		seen[kind] = true
+		out = append(out, kind)
+	}
+	return out, true
 }
 
 func bytesTrim(raw json.RawMessage) json.RawMessage {

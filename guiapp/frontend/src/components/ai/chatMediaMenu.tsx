@@ -11,6 +11,12 @@ export interface ChatMediaTarget {
     /** Absolute path, data:image URL, or http(s) image URL. */
     source: string;
     fileName: string;
+    /** Optional custom copy label (defaults to "复制" / "Copy"). */
+    copyLabel?: string;
+    /** Optional custom copy handler (used when content is rendered on demand, e.g. Mermaid diagrams). */
+    onCopy?: () => Promise<void>;
+    /** Optional custom save handler (used when content is rendered on demand, e.g. Mermaid diagrams). */
+    onSave?: () => Promise<void>;
 }
 
 interface MenuState {
@@ -76,7 +82,7 @@ function ChatMediaContextMenu({
     // variables live. Mirror the theme attributes so --theme-surface/border/
     // danger follow the active light scheme (and dark) instead of :root.
     const portalThemeAttributes = usePortalThemeAttributes();
-    const copyLabel = tailText(lang, "Copy", "复制", "複製");
+    const copyLabel = menu.target.copyLabel || tailText(lang, "Copy", "复制", "複製");
     const saveLabel = tailText(lang, "Save", "保存", "儲存");
     const menuLabel = tailText(lang, "Image and file menu", "图片和附件菜单", "圖片和附件選單");
 
@@ -191,7 +197,7 @@ function ChatMediaContextMenu({
                 data-testid="chat-media-copy"
                 disabled={busy}
                 style={itemStyle}
-                onClick={() => run(() => CopyChatMediaToClipboard(menu.target.kind, menu.target.source))}
+                onClick={() => run(() => (menu.target.onCopy ? menu.target.onCopy() : CopyChatMediaToClipboard(menu.target.kind, menu.target.source)))}
             >
                 {copyLabel}
             </button>
@@ -202,7 +208,7 @@ function ChatMediaContextMenu({
                 data-testid="chat-media-save"
                 disabled={busy}
                 style={itemStyle}
-                onClick={() => run(() => SaveChatMediaAs(menu.target.kind, menu.target.source, menu.target.fileName || "file", saveLabel))}
+                onClick={() => run(() => (menu.target.onSave ? menu.target.onSave() : SaveChatMediaAs(menu.target.kind, menu.target.source, menu.target.fileName || "file", saveLabel)))}
             >
                 {saveLabel}
             </button>
@@ -239,7 +245,7 @@ export function useChatMediaMenu(lang?: string) {
     }, []);
     const onContextMenu = useCallback((event: ReactMouseEvent, target: ChatMediaTarget) => {
         const source = String(target.source || "").trim();
-        if (!source) return;
+        if (!source && !target.onCopy && !target.onSave) return;
         event.preventDefault();
         event.stopPropagation();
         const next = { x: event.clientX, y: event.clientY, target: { ...target, source } };

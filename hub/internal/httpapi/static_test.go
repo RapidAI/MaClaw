@@ -245,6 +245,27 @@ func TestProfessionalStylesheetsServedByStaticRoutes(t *testing.T) {
 	}
 }
 
+func TestSharedProUICSSServed(t *testing.T) {
+	mux := http.NewServeMux()
+	registerSharedStaticAssets(mux, filepath.Join("..", "..", "web"))
+
+	req := httptest.NewRequest(http.MethodGet, "/pro-ui.css", nil)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /pro-ui.css status = %d, want 200", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "text/css") {
+		t.Fatalf("Content-Type = %q, want text/css", ct)
+	}
+	if nosniff := rec.Header().Get("X-Content-Type-Options"); nosniff != "nosniff" {
+		t.Fatalf("X-Content-Type-Options = %q, want nosniff", nosniff)
+	}
+	if !strings.Contains(rec.Body.String(), "--ui-bg:") {
+		t.Fatalf("GET /pro-ui.css body missing --ui-bg design token")
+	}
+}
+
 func TestAdminLegacyMirrorTreeRemoved(t *testing.T) {
 	legacyDir := filepath.Join("..", "..", "web", "admin", "js")
 	if _, err := os.Stat(legacyDir); !os.IsNotExist(err) {

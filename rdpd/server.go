@@ -1,7 +1,14 @@
 package rdpd
 
 import (
+	"bytes"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"image"
+	"image/jpeg"
+	"image/png"
+	"math"
 	"net/http"
 	"strings"
 	"sync"
@@ -21,6 +28,7 @@ type Server struct {
 
 	mu      sync.Mutex
 	workers map[string]*DisplayWorker
+	audios  map[string]AudioBackend
 }
 
 // NewServer constructs a maclaw-rdpd HTTP server authenticated by a bearer token
@@ -32,6 +40,7 @@ func NewServer(token, version, executorID string, factory func(DisplayContext) (
 		executorID:  executorID,
 		factory:     factory,
 		workers:     map[string]*DisplayWorker{},
+		audios:      map[string]AudioBackend{},
 	}
 }
 
@@ -40,6 +49,16 @@ func (s *Server) RegisterWorker(displayID string, w *DisplayWorker) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.workers[displayID] = w
+}
+
+// RegisterAudio attaches an AudioBackend for a display.
+func (s *Server) RegisterAudio(displayID string, a AudioBackend) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.audios == nil {
+		s.audios = map[string]AudioBackend{}
+	}
+	s.audios[displayID] = a
 }
 
 // Handler returns the authenticated HTTP mux for maclaw-rdpd.
@@ -177,6 +196,90 @@ func (s *Server) Handler() http.Handler {
 		writeJSON(w, http.StatusOK, wk.HandoffSummary(r.Context()))
 	})
 
+	mux.HandleFunc("POST /v1/mrdp/frame", func(w http.ResponseWriter, r *http.Request) {
+		if !auth(r) {
+			writeJSON(w, http.StatusUnauthorized, mrdp.ErrorPayload{Code: mrdp.ErrUnauthorized})
+			return
+		}
+		var body struct {
+			DisplayID string `json:"display_id"`
+			MaxWidth  int    `json:"max_width,omitempty"`
+			Quality   int    `json:"quality,omitempty"`
+			Format    string `json:"format,omitempty"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, mrdp.ErrorPayload{Code: mrdp.ErrDisplayUnavailable, Detail: err.Error()})
+			return
+		}
+		wk, err := s.worker(body.DisplayID)
+		if err != nil {
+			writeJSON(w, http.StatusNotFound, mrdp.ErrorPayload{Code: mrdp.ErrDisplayUnavailable, Detail: err.Error()})
+			return
+		}
+		if wk.capture == nil {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		snap := wk.capture.LatestFrame()
+		if snap == nil || len(snap.PNG) == 0 {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if strings.EqualFold(strings.TrimSpace(body.Format), "jpeg") {
+			jpegBytes, dw, dh, jErr := transcodePNGToJPEG(snap.PNG, body.MaxWidth, body.Quality)
+			if jErr == nil && len(jpegBytes) > 0 {
+				writeJSON(w, http.StatusOK, map[string]any{
+					"seq":      snap.Seq,
+					"width":    dw,
+					"height":   dh,
+					"jpeg_b64": base64.StdEncoding.EncodeToString(jpegBytes),
+					"mime":     "image/jpeg",
+				})
+				return
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"seq":     snap.Seq,
+			"width":   snap.Width,
+			"height":  snap.Height,
+			"png_b64": base64.StdEncoding.EncodeToString(snap.PNG),
+			"mime":    "image/png",
+		})
+	})
+
+	mux.HandleFunc("POST /v1/mrdp/audio", func(w http.ResponseWriter, r *http.Request) {
+		if !auth(r) {
+			writeJSON(w, http.StatusUnauthorized, mrdp.ErrorPayload{Code: mrdp.ErrUnauthorized})
+			return
+		}
+		var body struct {
+			DisplayID string `json:"display_id"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, mrdp.ErrorPayload{Code: mrdp.ErrDisplayUnavailable, Detail: err.Error()})
+			return
+		}
+		s.mu.Lock()
+		audio := s.audios[body.DisplayID]
+		s.mu.Unlock()
+		if audio == nil {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		chunk := audio.LatestAudio()
+		if chunk == nil || len(chunk.WAV) == 0 {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"seq":         chunk.Seq,
+			"sample_rate": chunk.SampleRate,
+			"channels":    chunk.Channels,
+			"wav_b64":     base64.StdEncoding.EncodeToString(chunk.WAV),
+			"mime":        "audio/wav",
+		})
+	})
+
 	return mux
 }
 
@@ -201,4 +304,48 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+func transcodePNGToJPEG(pngBytes []byte, maxWidth, quality int) ([]byte, int, int, error) {
+	src, err := png.Decode(bytes.NewReader(pngBytes))
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	b := src.Bounds()
+	sw, sh := b.Dx(), b.Dy()
+	if sw <= 0 || sh <= 0 {
+		return nil, 0, 0, errors.New("empty frame")
+	}
+	if quality <= 0 {
+		quality = 62
+	} else if quality < 30 {
+		quality = 30
+	} else if quality > 90 {
+		quality = 90
+	}
+	dw, dh := sw, sh
+	if maxWidth > 0 && sw > maxWidth {
+		dw = maxWidth
+		dh = int(math.Round(float64(sh) * float64(maxWidth) / float64(sw)))
+		if dh < 1 {
+			dh = 1
+		}
+	}
+	var target image.Image = src
+	if dw != sw || dh != sh {
+		dst := image.NewRGBA(image.Rect(0, 0, dw, dh))
+		for dy := 0; dy < dh; dy++ {
+			sy := b.Min.Y + dy*sh/dh
+			for dx := 0; dx < dw; dx++ {
+				sx := b.Min.X + dx*sw/dw
+				dst.Set(dx, dy, src.At(sx, sy))
+			}
+		}
+		target = dst
+	}
+	var out bytes.Buffer
+	if err := jpeg.Encode(&out, target, &jpeg.Options{Quality: quality}); err != nil {
+		return nil, 0, 0, err
+	}
+	return out.Bytes(), dw, dh, nil
 }

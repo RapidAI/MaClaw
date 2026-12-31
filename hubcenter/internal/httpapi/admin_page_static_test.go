@@ -119,8 +119,8 @@ func TestAdminFeatureIcons(t *testing.T) {
 		`item-title" data-icon="mail" id="mailCardTitle"`,
 		`item-title" data-icon="activity" id="routingDiagnosticsTitle"`,
 		`id="llmSubTabProviders" data-icon="spark"`,
-		`admin-responsive.css?v=token-bank-margin-cards-20261004-compact2`,
-		`pro-ui.css?v=modern-polish-20261028-5`,
+		`admin-responsive.css?v=minimal-console-20261231-1`,
+		`pro-ui.css?v=minimal-console-20261231-1`,
 	})
 	assertContainsAll(t, css, "hubcenter feature icons css", []string{
 		`--icon-cloud`,
@@ -149,7 +149,7 @@ func TestAdminFeatureIcons(t *testing.T) {
 	})
 	assertContainsAll(t, proUI, "hubcenter feature icons pro-ui", []string{
 		`.item-title:not([data-icon])::before`,
-		`background-color: #2563eb !important`,
+		`background-color: transparent`,
 	})
 	assertContainsAll(t, core, "hubcenter page tab icons", []string{
 		`TAB_ICONS.petstore=`,

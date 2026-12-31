@@ -1189,3 +1189,143 @@ describe("getMermaidTheme", () => {
         expect(dark[0].rim).not.toBe(light[0].rim);
     });
 });
+
+describe("diagram right-click context menu", () => {
+    function stubRasterizer() {
+        const pngDataUrl = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+        const origGetContext = HTMLCanvasElement.prototype.getContext;
+        const origToDataURL = HTMLCanvasElement.prototype.toDataURL;
+        const origImage = globalThis.Image;
+        const origCreateObjectURL = URL.createObjectURL;
+        const origRevokeObjectURL = URL.revokeObjectURL;
+
+        HTMLCanvasElement.prototype.getContext = vi.fn(() => ({
+            fillStyle: "",
+            fillRect: vi.fn(),
+            drawImage: vi.fn(),
+        })) as unknown as typeof HTMLCanvasElement.prototype.getContext;
+        HTMLCanvasElement.prototype.toDataURL = vi.fn(() => pngDataUrl);
+        URL.createObjectURL = vi.fn(() => "blob:mock-mermaid-svg");
+        URL.revokeObjectURL = vi.fn();
+        globalThis.Image = class MockImage {
+            onload: (() => void) | null = null;
+            onerror: (() => void) | null = null;
+            set src(_value: string) {
+                queueMicrotask(() => this.onload?.());
+            }
+        } as unknown as typeof Image;
+
+        return {
+            pngDataUrl,
+            restore() {
+                HTMLCanvasElement.prototype.getContext = origGetContext;
+                HTMLCanvasElement.prototype.toDataURL = origToDataURL;
+                globalThis.Image = origImage;
+                URL.createObjectURL = origCreateObjectURL;
+                URL.revokeObjectURL = origRevokeObjectURL;
+            },
+        };
+    }
+
+    it("opens a right-click menu with copy image and save actions on the inline diagram", async () => {
+        const raster = stubRasterizer();
+        const copyBridge = vi.fn(async () => undefined);
+        const saveBridge = vi.fn(async () => "D:\\tmp\\diagram.png");
+        const prevGo = (globalThis as { go?: unknown }).go;
+        (globalThis as { go?: unknown }).go = {
+            main: { App: { CopyChatMediaToClipboard: copyBridge, SaveDiagramPNG: saveBridge } },
+        };
+        try {
+            const diagram = await renderDiagram();
+            fireEvent.contextMenu(diagram);
+            const menu = screen.getByTestId("chat-media-context-menu");
+            expect(screen.getByTestId("chat-media-copy").textContent).toBe("图像复制");
+            expect(screen.getByTestId("chat-media-save").textContent).toBe("保存");
+            expect(menu.querySelectorAll('[role="menuitem"]')).toHaveLength(2);
+
+            fireEvent.click(screen.getByTestId("chat-media-copy"));
+            await waitFor(() => expect(copyBridge).toHaveBeenCalledWith("image", raster.pngDataUrl));
+            await waitFor(() => expect(screen.queryByTestId("chat-media-context-menu")).toBeNull());
+
+            fireEvent.contextMenu(diagram);
+            fireEvent.click(screen.getByTestId("chat-media-save"));
+            await waitFor(() => expect(saveBridge).toHaveBeenCalledWith(raster.pngDataUrl));
+            await waitFor(() => expect(screen.queryByTestId("chat-media-context-menu")).toBeNull());
+        } finally {
+            (globalThis as { go?: unknown }).go = prevGo;
+            raster.restore();
+        }
+    });
+
+    it("supports right-click menu inside full-screen preview and Escape closes only the menu", async () => {
+        render(<AssistantMermaidDiagram code={"flowchart TD\n  A --> B"} theme={lightTheme} lang="en" />);
+        await screen.findByTestId("assistant-mermaid-diagram");
+        fireEvent.click(screen.getByTestId("assistant-mermaid-view"));
+        const stage = screen.getByTestId("assistant-mermaid-preview-stage");
+
+        fireEvent.contextMenu(stage);
+        expect(screen.getByTestId("chat-media-copy").textContent).toBe("Copy image");
+        expect(screen.getByTestId("chat-media-save").textContent).toBe("Save");
+
+        fireEvent.keyDown(window, { key: "Escape" });
+        expect(screen.queryByTestId("chat-media-context-menu")).toBeNull();
+        expect(screen.getByTestId("assistant-mermaid-preview")).toBeTruthy();
+    });
+
+    it("shows copy errors inside the menu when the desktop bridge rejects", async () => {
+        const raster = stubRasterizer();
+        const copyBridge = vi.fn(async () => {
+            throw new Error("clipboard busy");
+        });
+        const prevGo = (globalThis as { go?: unknown }).go;
+        (globalThis as { go?: unknown }).go = {
+            main: { App: { CopyChatMediaToClipboard: copyBridge } },
+        };
+        try {
+            const diagram = await renderDiagram();
+            fireEvent.contextMenu(diagram);
+            fireEvent.click(screen.getByTestId("chat-media-copy"));
+            await waitFor(() => expect(screen.getByTestId("chat-media-menu-error").textContent).toContain("clipboard busy"));
+            expect((screen.getByTestId("chat-media-copy") as HTMLButtonElement).disabled).toBe(false);
+        } finally {
+            (globalThis as { go?: unknown }).go = prevGo;
+            raster.restore();
+        }
+    });
+
+    it("falls back to navigator.clipboard.write when the desktop bridge is absent", async () => {
+        const raster = stubRasterizer();
+        const origToBlob = HTMLCanvasElement.prototype.toBlob;
+        const origClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+        const origClipboardItem = (globalThis as { ClipboardItem?: unknown }).ClipboardItem;
+        const prevGo = (globalThis as { go?: unknown }).go;
+        const pngBlob = new Blob(["png"], { type: "image/png" });
+        const write = vi.fn(async () => undefined);
+        class MockClipboardItem {
+            items: Record<string, Blob>;
+            constructor(items: Record<string, Blob>) {
+                this.items = items;
+            }
+        }
+        (globalThis as { go?: unknown }).go = undefined;
+        HTMLCanvasElement.prototype.toBlob = vi.fn((cb: BlobCallback) => cb(pngBlob));
+        Object.defineProperty(navigator, "clipboard", { configurable: true, value: { write } });
+        (globalThis as { ClipboardItem?: unknown }).ClipboardItem = MockClipboardItem;
+        try {
+            const diagram = await renderDiagram();
+            fireEvent.contextMenu(diagram);
+            fireEvent.click(screen.getByTestId("chat-media-copy"));
+            await waitFor(() => expect(write).toHaveBeenCalledTimes(1));
+            const arg = (write.mock.calls as unknown as MockClipboardItem[][])[0]?.[0];
+            expect(arg?.items["image/png"]).toBe(pngBlob);
+            await waitFor(() => expect(screen.queryByTestId("chat-media-context-menu")).toBeNull());
+        } finally {
+            (globalThis as { go?: unknown }).go = prevGo;
+            HTMLCanvasElement.prototype.toBlob = origToBlob;
+            if (origClipboard) Object.defineProperty(navigator, "clipboard", origClipboard);
+            else delete (navigator as { clipboard?: unknown }).clipboard;
+            (globalThis as { ClipboardItem?: unknown }).ClipboardItem = origClipboardItem;
+            raster.restore();
+        }
+    });
+});

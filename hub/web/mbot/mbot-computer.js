@@ -26,6 +26,12 @@
       try { state.pictureSocket.close(); } catch (err) {}
       state.pictureSocket = null;
     }
+    if (state.pictureAudio) {
+      state.pictureAudio.pause();
+      state.pictureAudio.removeAttribute("src");
+      try { state.pictureAudio.load(); } catch (err) {}
+      state.pictureAudio = null;
+    }
     if (state.h264Close) {
       state.h264Close();
       state.h264Close = null;
@@ -558,6 +564,38 @@
       setStageStatusCopy(mbotStageStatus(view, ""));
       var canvas = document.createElement("canvas");
       stage.appendChild(canvas);
+      // 同步拉起与桌面视频同源的 /audio 音频流（若网关未提供则静默忽略）。
+      var audioURL = "";
+      try {
+        var resolvedPage = new URL(view.novnc_url, window.location.href);
+        var audioPath = /h264\.html$/.test(resolvedPage.pathname)
+          ? resolvedPage.pathname.replace(/h264\.html$/, "audio")
+          : resolvedPage.pathname.replace(/[^/]*$/, "audio");
+        audioURL = resolvedPage.origin + audioPath + resolvedPage.search;
+      } catch (err) {
+        audioURL = "";
+      }
+      if (audioURL && typeof Audio === "function") {
+        var audioEl = new Audio(audioURL);
+        audioEl.autoplay = true;
+        audioEl.onerror = function () {
+          try { audioEl.pause(); audioEl.removeAttribute("src"); } catch (err) {}
+        };
+        var playPromise = null;
+        try { playPromise = audioEl.play(); } catch (err) {}
+        if (playPromise && typeof playPromise.catch === "function") {
+          playPromise.catch(function () {});
+        }
+        state.pictureAudio = audioEl;
+        canvas.addEventListener("pointerdown", function () {
+          if (state.pictureAudio) {
+            try {
+              var p = state.pictureAudio.play();
+              if (p && typeof p.catch === "function") p.catch(function () {});
+            } catch (err) {}
+          }
+        }, { once: true });
+      }
       var socket = new WebSocket(socketURL);
       state.pictureSocket = socket;
       state.h264Close = attachH264(canvas, socket, bot.id, function (kind) {

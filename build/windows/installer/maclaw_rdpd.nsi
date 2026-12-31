@@ -55,12 +55,19 @@ RequestExecutionLevel admin
 
 Section "Install"
     SetOutPath "$INSTDIR"
-    # Stop any running user-session maclaw-rdpd before replacing the binary.
+    # Stop existing NT Service and any stale process before replacing the binary.
+    IfFileExists "$INSTDIR\${PRODUCT_EXECUTABLE}" 0 +3
+      nsExec::ExecToLog '"$INSTDIR\${PRODUCT_EXECUTABLE}" --service-stop'
+      nsExec::ExecToLog '"$INSTDIR\${PRODUCT_EXECUTABLE}" --service-uninstall'
     nsExec::ExecToLog 'taskkill /IM ${PRODUCT_EXECUTABLE} /F'
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "MaClawRDPD"
+
     File "/oname=${PRODUCT_EXECUTABLE}" "${ARG_RDPD_AMD64_BINARY}"
 
-    # Register interactive user-session autostart (avoids Session 0 black screen).
-    WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "MaClawRDPD" '"$INSTDIR\${PRODUCT_EXECUTABLE}"'
+    # Register and start as an auto-start Windows NT Service (Session 0 supervisor
+    # spawns a Session 1+ interactive worker to avoid Session 0 black screens).
+    nsExec::ExecToLog '"$INSTDIR\${PRODUCT_EXECUTABLE}" --service-install --listen 127.0.0.1:19100'
+    nsExec::ExecToLog '"$INSTDIR\${PRODUCT_EXECUTABLE}" --service-start'
     WriteUninstaller "$INSTDIR\uninstall.exe"
 
     WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\${INFO_PRODUCTNAME}" "DisplayName" "${INFO_PRODUCTNAME}"
@@ -70,6 +77,9 @@ Section "Install"
 SectionEnd
 
 Section "Uninstall"
+    IfFileExists "$INSTDIR\${PRODUCT_EXECUTABLE}" 0 +3
+      nsExec::ExecToLog '"$INSTDIR\${PRODUCT_EXECUTABLE}" --service-stop'
+      nsExec::ExecToLog '"$INSTDIR\${PRODUCT_EXECUTABLE}" --service-uninstall'
     nsExec::ExecToLog 'taskkill /IM ${PRODUCT_EXECUTABLE} /F'
     DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "MaClawRDPD"
     DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\${INFO_PRODUCTNAME}"

@@ -7164,6 +7164,22 @@ fieldset.expert-editor__body {
     color: var(--theme-text-muted);
 }
 
+.rc-offline-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.78rem;
+    color: var(--theme-text-secondary, var(--theme-text-muted));
+    cursor: pointer;
+    user-select: none;
+    white-space: nowrap;
+}
+
+.rc-offline-toggle input[type='checkbox'] {
+    cursor: pointer;
+    accent-color: var(--theme-primary);
+}
+
 .rc-row {
     display: flex;
     align-items: center;

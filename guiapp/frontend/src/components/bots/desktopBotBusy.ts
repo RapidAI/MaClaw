@@ -2,17 +2,29 @@
 export type ActiveRunRef = {
     run_id?: string;
     status?: string;
+    commitment_status?: string;
+    waiting_for_user?: boolean;
+    paused?: boolean;
     stale?: boolean;
     phase?: string;
 };
 
+function activeRunIsLive(row: ActiveRunRef | null | undefined): boolean {
+    if (!row || row.stale || row.paused || row.waiting_for_user) return false;
+    const status = String(row.status || '').trim();
+    const commitmentStatus = String(row.commitment_status || '').trim();
+    if (status === 'running' || status === 'queued' || status === 'in_progress' || status === 'verifying') {
+        return true;
+    }
+    if (commitmentStatus === 'in_progress' || commitmentStatus === 'verifying') {
+        return status !== 'paused' && status !== 'waiting' && status !== 'completed' && status !== 'closed' && status !== 'failed' && status !== 'cancelled';
+    }
+    return status === '' && commitmentStatus === '';
+}
+
 // A run Hub still has open. A stale row does not keep the bot busy.
 export function activeRunsOccupy(runs: readonly ActiveRunRef[] | null | undefined): boolean {
-    return (runs || []).some(row => {
-        if (!row || row.stale) return false;
-        const status = String(row.status || '').trim();
-        return status === '' || status === 'running' || status === 'queued';
-    });
+    return (runs || []).some(row => activeRunIsLive(row));
 }
 
 export type BusyPending = { pending?: boolean; phase?: string; stale: boolean };
@@ -59,7 +71,14 @@ export function botBusyPhase(input: {
     if (input.hubReachable) {
         const runs = input.runs || [];
         if (activeRunsOccupy(runs)) {
-            if (runs.some(row => row && !row.stale && (row.phase === 'execute' || row.status === 'running'))) return 'execute';
+            if (runs.some(row => activeRunIsLive(row) && (
+                row.phase === 'execute' ||
+                row.status === 'running' ||
+                row.status === 'in_progress' ||
+                row.status === 'verifying' ||
+                row.commitment_status === 'in_progress' ||
+                row.commitment_status === 'verifying'
+            ))) return 'execute';
             return 'plan';
         }
         if (input.turnLive) {
@@ -86,7 +105,7 @@ type PendingBubble = {
 // still lists that same run. A bubble with no run id is not attached to
 // whichever run happens to be open.
 export function reattachStalePending<T extends PendingBubble>(messages: T[], runs: readonly ActiveRunRef[] | null | undefined): T[] {
-    const open = (runs || []).filter(row => row.run_id && !row.stale && (row.status === 'running' || row.status === 'queued' || !String(row.status || '').trim()));
+    const open = (runs || []).filter(row => row.run_id && activeRunIsLive(row));
     if (!open.length) return messages;
     let changed = false;
     const next = messages.map(item => {

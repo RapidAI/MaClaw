@@ -1,0 +1,340 @@
+//go:build windows
+
+package rdpd
+
+import (
+	"fmt"
+	"image"
+	"math"
+	"sync"
+	"syscall"
+	"time"
+	"unsafe"
+)
+
+var (
+	winD3D11              = syscall.NewLazyDLL("d3d11.dll")
+	procD3D11CreateDevice = winD3D11.NewProc("D3D11CreateDevice")
+)
+
+const (
+	d3dDriverTypeHardware   = 1
+	d3d11SDKVersion         = 7
+	d3d11CreateBGRADevice   = 0x20
+	d3d11UsageStaging       = 3
+	d3d11CPUAccessRead      = 0x20000
+	d3d11MapRead            = 1
+	dxgiErrorAccessLost     = 0x887A0026
+	dxgiErrorWaitTimeout    = 0x887A0027
+	dxgiErrorInvalidCall    = 0x887A0001
+	winErrAccessDeniedHR    = 0x80070005
+	dxgiFormatB8G8R8A8UNorm = 87
+)
+
+var (
+	iidIDXGIDevice      = winGUID{0x54EC77FA, 0x1377, 0x44E6, [8]byte{0x8C, 0x32, 0x88, 0xFD, 0x5F, 0x44, 0xC8, 0x4C}}
+	iidIDXGIOutput1     = winGUID{0x00CDDEA8, 0x939B, 0x4B83, [8]byte{0xA3, 0x40, 0xA6, 0x85, 0x22, 0x66, 0x66, 0xCC}}
+	iidID3D11Texture2D  = winGUID{0x6F15AAF2, 0xD208, 0x4E89, [8]byte{0x9A, 0xB4, 0x48, 0x95, 0x35, 0xD3, 0x4F, 0x9C}}
+)
+
+type dxgiTexture2DDesc struct {
+	Width          uint32
+	Height         uint32
+	MipLevels      uint32
+	ArraySize      uint32
+	Format         uint32
+	SampleCount    uint32
+	SampleQuality  uint32
+	Usage          uint32
+	BindFlags      uint32
+	CPUAccessFlags uint32
+	MiscFlags      uint32
+}
+
+type dxgiOutduplFrameInfo struct {
+	LastPresentTime           int64
+	LastMouseUpdateTime       int64
+	AccumulatedFrames         uint32
+	RectsCoalesced            int32
+	ProtectedContentMaskedOut int32
+	PointerX                  int32
+	PointerY                  int32
+	PointerVisible            int32
+	TotalMetadataBufferSize   uint32
+	PointerShapeBufferSize    uint32
+}
+
+type d3d11MappedSubresource struct {
+	Data       uintptr
+	RowPitch   uint32
+	DepthPitch uint32
+}
+
+// DXGIDuplicator captures the primary Windows display directly from GPU memory
+// via pure-Go Direct3D 11 + IDXGIOutputDuplication COM vtables (zero CGO).
+// It automatically handles DXGI_ERROR_WAIT_TIMEOUT (reusing the cached frame)
+// and DXGI_ERROR_ACCESS_LOST (reinitializing on next capture).
+type DXGIDuplicator struct {
+	mu            sync.Mutex
+	device        uintptr
+	ctx           uintptr
+	dupl          uintptr
+	staging       uintptr
+	width         int
+	height        int
+	last          *image.RGBA
+	initFailUntil time.Time
+}
+
+// NewDXGIDuplicator creates a lazy-initialized DXGIDuplicator.
+func NewDXGIDuplicator() *DXGIDuplicator {
+	return &DXGIDuplicator{}
+}
+
+// Close releases all held COM interfaces.
+func (d *DXGIDuplicator) Close() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.releaseLocked()
+}
+
+func (d *DXGIDuplicator) releaseLocked() {
+	if d.staging != 0 {
+		comRelease(d.staging)
+		d.staging = 0
+	}
+	if d.dupl != 0 {
+		comRelease(d.dupl)
+		d.dupl = 0
+	}
+	if d.ctx != 0 {
+		comRelease(d.ctx)
+		d.ctx = 0
+	}
+	if d.device != 0 {
+		comRelease(d.device)
+		d.device = 0
+	}
+	d.width = 0
+	d.height = 0
+}
+
+func (d *DXGIDuplicator) initLocked() error {
+	if d.dupl != 0 && d.device != 0 && d.ctx != 0 {
+		return nil
+	}
+	if !d.initFailUntil.IsZero() && time.Now().Before(d.initFailUntil) {
+		return fmt.Errorf("DXGI init in backoff until %s", d.initFailUntil.Format(time.RFC3339))
+	}
+	d.releaseLocked()
+
+	var featureLevel uint32
+	hr, _, _ := procD3D11CreateDevice.Call(
+		0,
+		d3dDriverTypeHardware,
+		0,
+		d3d11CreateBGRADevice,
+		0,
+		0,
+		d3d11SDKVersion,
+		uintptr(unsafe.Pointer(&d.device)),
+		uintptr(unsafe.Pointer(&featureLevel)),
+		uintptr(unsafe.Pointer(&d.ctx)),
+	)
+	if hr != 0 || d.device == 0 || d.ctx == 0 {
+		d.releaseLocked()
+		d.initFailUntil = time.Now().Add(5 * time.Second)
+		return fmt.Errorf("D3D11CreateDevice: 0x%x", hr)
+	}
+
+	var dxgiDev uintptr
+	hr, _, _ = syscall.SyscallN(comMethod(d.device, 0), d.device, uintptr(unsafe.Pointer(&iidIDXGIDevice)), uintptr(unsafe.Pointer(&dxgiDev)))
+	if hr != 0 || dxgiDev == 0 {
+		d.releaseLocked()
+		d.initFailUntil = time.Now().Add(5 * time.Second)
+		return fmt.Errorf("QueryInterface(IDXGIDevice): 0x%x", hr)
+	}
+	defer comRelease(dxgiDev)
+
+	var adapter uintptr
+	hr, _, _ = syscall.SyscallN(comMethod(dxgiDev, 7), dxgiDev, uintptr(unsafe.Pointer(&adapter)))
+	if hr != 0 || adapter == 0 {
+		d.releaseLocked()
+		d.initFailUntil = time.Now().Add(5 * time.Second)
+		return fmt.Errorf("IDXGIDevice.GetAdapter: 0x%x", hr)
+	}
+	defer comRelease(adapter)
+
+	var output uintptr
+	hr, _, _ = syscall.SyscallN(comMethod(adapter, 7), adapter, 0, uintptr(unsafe.Pointer(&output)))
+	if hr != 0 || output == 0 {
+		d.releaseLocked()
+		d.initFailUntil = time.Now().Add(5 * time.Second)
+		return fmt.Errorf("IDXGIAdapter.EnumOutputs(0): 0x%x", hr)
+	}
+	defer comRelease(output)
+
+	var output1 uintptr
+	hr, _, _ = syscall.SyscallN(comMethod(output, 0), output, uintptr(unsafe.Pointer(&iidIDXGIOutput1)), uintptr(unsafe.Pointer(&output1)))
+	if hr != 0 || output1 == 0 {
+		d.releaseLocked()
+		d.initFailUntil = time.Now().Add(5 * time.Second)
+		return fmt.Errorf("QueryInterface(IDXGIOutput1): 0x%x", hr)
+	}
+	defer comRelease(output1)
+
+	hr, _, _ = syscall.SyscallN(comMethod(output1, 22), output1, d.device, uintptr(unsafe.Pointer(&d.dupl)))
+	if hr != 0 || d.dupl == 0 {
+		d.releaseLocked()
+		d.initFailUntil = time.Now().Add(5 * time.Second)
+		return fmt.Errorf("IDXGIOutput1.DuplicateOutput: 0x%x", hr)
+	}
+	d.initFailUntil = time.Time{}
+	return nil
+}
+
+// CaptureRGBA captures the primary display and returns an RGBA image (scaled to
+// maxWidth if > 0) along with the native screen dimensions.
+func (d *DXGIDuplicator) CaptureRGBA(maxWidth int) (*image.RGBA, int, int, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	if err := d.initLocked(); err != nil {
+		return nil, 0, 0, err
+	}
+
+	var frameInfo dxgiOutduplFrameInfo
+	var resource uintptr
+	hr, _, _ := syscall.SyscallN(
+		comMethod(d.dupl, 8), // AcquireNextFrame
+		d.dupl,
+		150, // 150ms timeout
+		uintptr(unsafe.Pointer(&frameInfo)),
+		uintptr(unsafe.Pointer(&resource)),
+	)
+	hrCode := uint32(hr)
+	if hrCode == dxgiErrorWaitTimeout {
+		if d.last != nil {
+			img, sw, sh := scaleRGBAIfNeeded(d.last, maxWidth)
+			return img, sw, sh, nil
+		}
+		return nil, 0, 0, fmt.Errorf("AcquireNextFrame timeout (no initial frame)")
+	}
+	if hrCode == dxgiErrorAccessLost || hrCode == dxgiErrorInvalidCall || hrCode == winErrAccessDeniedHR {
+		d.releaseLocked()
+		return nil, 0, 0, fmt.Errorf("IDXGIOutputDuplication reset (hr=0x%x)", hrCode)
+	}
+	if hr != 0 || resource == 0 {
+		return nil, 0, 0, fmt.Errorf("AcquireNextFrame: 0x%x", hrCode)
+	}
+	defer func() {
+		comRelease(resource)
+		_, _, _ = syscall.SyscallN(comMethod(d.dupl, 14), d.dupl) // ReleaseFrame
+	}()
+
+	var srcTex uintptr
+	hr, _, _ = syscall.SyscallN(comMethod(resource, 0), resource, uintptr(unsafe.Pointer(&iidID3D11Texture2D)), uintptr(unsafe.Pointer(&srcTex)))
+	if hr != 0 || srcTex == 0 {
+		return nil, 0, 0, fmt.Errorf("QueryInterface(ID3D11Texture2D): 0x%x", hr)
+	}
+	defer comRelease(srcTex)
+
+	var desc dxgiTexture2DDesc
+	_, _, _ = syscall.SyscallN(comMethod(srcTex, 10), srcTex, uintptr(unsafe.Pointer(&desc))) // GetDesc
+	w, h := int(desc.Width), int(desc.Height)
+	if w <= 0 || h <= 0 {
+		return nil, 0, 0, fmt.Errorf("invalid DXGI texture size: %dx%d", w, h)
+	}
+	if desc.Format != dxgiFormatB8G8R8A8UNorm {
+		return nil, w, h, fmt.Errorf("unsupported DXGI format: %d", desc.Format)
+	}
+
+	if d.staging == 0 || d.width != w || d.height != h {
+		if d.staging != 0 {
+			comRelease(d.staging)
+			d.staging = 0
+		}
+		sdesc := dxgiTexture2DDesc{
+			Width:          uint32(w),
+			Height:         uint32(h),
+			MipLevels:      1,
+			ArraySize:      1,
+			Format:         dxgiFormatB8G8R8A8UNorm,
+			SampleCount:    1,
+			SampleQuality:  0,
+			Usage:          d3d11UsageStaging,
+			BindFlags:      0,
+			CPUAccessFlags: d3d11CPUAccessRead,
+			MiscFlags:      0,
+		}
+		hr, _, _ = syscall.SyscallN(comMethod(d.device, 5), d.device, uintptr(unsafe.Pointer(&sdesc)), 0, uintptr(unsafe.Pointer(&d.staging)))
+		if hr != 0 || d.staging == 0 {
+			return nil, w, h, fmt.Errorf("CreateTexture2D(staging): 0x%x", hr)
+		}
+		d.width = w
+		d.height = h
+	}
+
+	_, _, _ = syscall.SyscallN(comMethod(d.ctx, 47), d.ctx, d.staging, srcTex) // CopyResource
+
+	var mapped d3d11MappedSubresource
+	hr, _, _ = syscall.SyscallN(comMethod(d.ctx, 14), d.ctx, d.staging, 0, d3d11MapRead, 0, uintptr(unsafe.Pointer(&mapped)))
+	if hr != 0 || mapped.Data == 0 {
+		return nil, w, h, fmt.Errorf("ID3D11DeviceContext.Map: 0x%x", hr)
+	}
+	defer func() {
+		_, _, _ = syscall.SyscallN(comMethod(d.ctx, 15), d.ctx, d.staging, 0) // Unmap
+	}()
+
+	pitch := int(mapped.RowPitch)
+	if pitch < w*4 {
+		return nil, w, h, fmt.Errorf("invalid DXGI row pitch: %d < %d", pitch, w*4)
+	}
+	src := unsafe.Slice((*byte)(unsafe.Pointer(mapped.Data)), pitch*h)
+	full := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		srow := y * pitch
+		drow := y * full.Stride
+		for x := 0; x < w; x++ {
+			si := srow + x*4
+			di := drow + x*4
+			full.Pix[di+0] = src[si+2]
+			full.Pix[di+1] = src[si+1]
+			full.Pix[di+2] = src[si+0]
+			full.Pix[di+3] = 255
+		}
+	}
+	d.last = full
+
+	img, sw, sh := scaleRGBAIfNeeded(full, maxWidth)
+	return img, sw, sh, nil
+}
+
+func scaleRGBAIfNeeded(full *image.RGBA, maxWidth int) (*image.RGBA, int, int) {
+	b := full.Bounds()
+	srcW, srcH := b.Dx(), b.Dy()
+	if maxWidth <= 0 || srcW <= maxWidth {
+		return full, srcW, srcH
+	}
+	dstW := maxWidth
+	dstH := int(math.Round(float64(srcH) * float64(maxWidth) / float64(srcW)))
+	if dstH < 1 {
+		dstH = 1
+	}
+	dst := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
+	for dy := 0; dy < dstH; dy++ {
+		sy := dy * srcH / dstH
+		srow := sy * full.Stride
+		drow := dy * dst.Stride
+		for dx := 0; dx < dstW; dx++ {
+			sx := dx * srcW / dstW
+			si := srow + sx*4
+			di := drow + dx*4
+			dst.Pix[di+0] = full.Pix[si+0]
+			dst.Pix[di+1] = full.Pix[si+1]
+			dst.Pix[di+2] = full.Pix[si+2]
+			dst.Pix[di+3] = 255
+		}
+	}
+	return dst, srcW, srcH
+}

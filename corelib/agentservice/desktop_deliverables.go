@@ -2,6 +2,7 @@ package agentservice
 
 import (
 	"context"
+	"encoding/json"
 	"log"
 	"os"
 	"strings"
@@ -10,6 +11,45 @@ import (
 
 	"github.com/RapidAI/CodeClaw/corelib/agent"
 )
+
+// desktopRunRequiredEffects holds the model-declared required_effects for an
+// active desktop run so commitment verification uses the LLM's structured
+// classification instead of brittle natural-language keyword scanning.
+var desktopRunRequiredEffects sync.Map // runID -> encoded required_effects ("none" or JSON array)
+
+func recordDesktopRunRequiredEffects(runID string, effects []string, hasEffects bool) {
+	runID = strings.TrimSpace(runID)
+	if runID == "" || !hasEffects {
+		return
+	}
+	if len(effects) == 0 {
+		desktopRunRequiredEffects.Store(runID, "none")
+		return
+	}
+	if raw, err := json.Marshal(effects); err == nil {
+		desktopRunRequiredEffects.Store(runID, string(raw))
+	}
+}
+
+func lookupDesktopRunRequiredEffects(runID string) string {
+	runID = strings.TrimSpace(runID)
+	if runID == "" {
+		return ""
+	}
+	if v, ok := desktopRunRequiredEffects.Load(runID); ok {
+		if s, ok := v.(string); ok {
+			return s
+		}
+	}
+	return ""
+}
+
+func clearDesktopRunRequiredEffects(runID string) {
+	runID = strings.TrimSpace(runID)
+	if runID != "" {
+		desktopRunRequiredEffects.Delete(runID)
+	}
+}
 
 // desktopDeliverablesState holds one turn's checklist of what the person
 // explicitly asked to receive. A model reads it from the request beside the
@@ -148,9 +188,12 @@ func (c *coreAgentCallbacks) startDesktopDeliverables() {
 		// that output; a transport blip re-issues the request once. A still
 		// failing correction stays failed — it repairs the read, never
 		// invents a checklist.
-		items, raw, err := agent.ExtractDesktopDeliverableContractRaw(context.Background(), cfg, client, text)
+		items, effects, hasEffects, raw, err := agent.ExtractDesktopDeliverableContractWithEffectsRaw(context.Background(), cfg, client, text)
 		if err != nil {
-			items, err = agent.RepairDesktopDeliverableContract(context.Background(), cfg, client, text, raw)
+			items, effects, hasEffects, err = agent.RepairDesktopDeliverableContractWithEffects(context.Background(), cfg, client, text, raw)
+		}
+		if err == nil {
+			recordDesktopRunRequiredEffects(c.runID, effects, hasEffects)
 		}
 		RecordDesktopDeliverableExtraction(c.runID, items, err)
 		if err != nil {

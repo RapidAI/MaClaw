@@ -32,3 +32,68 @@ input[type="checkbox"],input[type="radio"]{accent-color:#2563eb}
 .condition-branch-advanced summary:hover{background:#f1f5f9;color:#1d4ed8}
 @media (prefers-reduced-motion:reduce){.approver-picker-dialog,.workflow-context-menu{animation:none}}
 
+/* === MINIMALIST CONSOLE SUBPAGE UNIFICATION v4 (2026-12-31) === */
+/* Strictly ASCII-only. Aligns subpage visual tokens with pro-ui.css. */
+:root {
+  --bg: var(--ui-bg, #ffffff);
+  --panel: var(--ui-surface, #ffffff);
+  --surface: var(--ui-surface, #ffffff);
+  --ink: var(--ui-text, #111827);
+  --text: var(--ui-text, #111827);
+  --muted: var(--ui-text-muted, #6b7280);
+  --line: var(--ui-border, #eceef2);
+  --border: var(--ui-border, #eceef2);
+  --primary: var(--ui-accent, #111827);
+  --primary-strong: var(--ui-accent-hover, #1f2937);
+  --accent: var(--ui-accent, #111827);
+  --shadow: none;
+}
+html, body {
+  background-color: var(--ui-bg, #ffffff) !important;
+  background-image: none !important;
+  color: var(--ui-text, #111827) !important;
+}
+.card, .panel, .item, .stage-card, .metric, .stat {
+  background-color: #ffffff !important;
+  background-image: none !important;
+  border: 1px solid var(--ui-border, #eceef2) !important;
+  border-radius: 12px !important;
+  box-shadow: none !important;
+}
+.btn-primary, button.primary {
+  background-color: var(--ui-accent, #111827) !important;
+  background-image: none !important;
+  border: 1px solid var(--ui-accent, #111827) !important;
+  color: #ffffff !important;
+  border-radius: 9999px !important;
+  box-shadow: none !important;
+}
+.btn-primary:hover, button.primary:hover {
+  background-color: var(--ui-accent-hover, #1f2937) !important;
+  border-color: var(--ui-accent-hover, #1f2937) !important;
+  transform: none !important;
+}
+.btn-secondary, .btn-ghost, .btn-outline {
+  background-color: #ffffff !important;
+  border: 1px solid var(--ui-border, #eceef2) !important;
+  color: var(--ui-text-secondary, #374151) !important;
+  border-radius: 8px !important;
+  box-shadow: none !important;
+}
+.btn-secondary:hover, .btn-ghost:hover, .btn-outline:hover {
+  background-color: var(--ui-surface-hover, #f9fafb) !important;
+  border-color: var(--ui-border-strong, #d8dde6) !important;
+  color: var(--ui-text, #111827) !important;
+  transform: none !important;
+}
+.hint {
+  background-color: var(--ui-info-bg, #f3f6fd) !important;
+  border: 1px solid var(--ui-info-border, #e3ebfc) !important;
+  color: var(--ui-info-text, #2f5fd0) !important;
+  border-radius: 8px !important;
+}
+input:not([type="checkbox"]):not([type="radio"]):focus,
+select:focus, textarea:focus {
+  border-color: var(--ui-accent, #111827) !important;
+  box-shadow: 0 0 0 2px rgba(17, 24, 39, 0.08) !important;
+}

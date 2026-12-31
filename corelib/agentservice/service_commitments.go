@@ -266,9 +266,20 @@ func (s *Service) finishCommitmentForRun(run *Run) {
 	defer s.runDownloadedFacts.Delete(run.ID)
 	defer s.runArtifactFacts.Delete(run.ID)
 	defer s.runProbeFacts.Delete(run.ID)
+	defer clearDesktopRunRequiredEffects(run.ID)
 	db, ok := s.store.(*SQLiteStore)
 	if !ok || db == nil {
 		return
+	}
+	runMetaDirty := false
+	if raw := lookupDesktopRunRequiredEffects(run.ID); raw != "" {
+		if run.Metadata == nil {
+			run.Metadata = map[string]string{}
+		}
+		if strings.TrimSpace(run.Metadata[RequiredEffectsKey]) == "" {
+			run.Metadata[RequiredEffectsKey] = raw
+			runMetaDirty = true
+		}
 	}
 	// Persist host-measured download facts into the run metadata before the
 	// terminal projection: cross-run fact aggregation reads prior runs from the
@@ -304,9 +315,7 @@ func (s *Service) finishCommitmentForRun(run *Run) {
 							run.Metadata = map[string]string{}
 						}
 						run.Metadata[VerificationFactsKey] = MarshalVerificationFacts(facts)
-						if err := db.SaveRun(*run); err != nil {
-							log.Printf("[commitment] persist %s facts run=%s failed: %v", measured.kind, run.ID, err)
-						}
+						runMetaDirty = true
 					}
 				}
 			}
@@ -338,11 +347,14 @@ func (s *Service) finishCommitmentForRun(run *Run) {
 						run.Metadata = map[string]string{}
 					}
 					run.Metadata[VerificationFactsKey] = MarshalVerificationFacts(facts)
-					if err := db.SaveRun(*run); err != nil {
-						log.Printf("[commitment] persist verification probe facts run=%s failed: %v", run.ID, err)
-					}
+					runMetaDirty = true
 				}
 			}
+		}
+	}
+	if runMetaDirty {
+		if err := db.SaveRun(*run); err != nil {
+			log.Printf("[commitment] persist terminal metadata run=%s failed: %v", run.ID, err)
 		}
 	}
 	lease, err := db.ActiveLeaseForRun(context.Background(), run.ID)
@@ -2846,11 +2858,13 @@ func (s *Service) commitmentNoticeSupersededByRestartNotice(c Commitment, n Noti
 }
 
 // commitmentNotificationNeedsDelivery reports whether nobody is waiting on
-// this notification's turn: reminders have no run at all, and internal turns
+// this notification's turn: reminders have no run at all, internal turns
 // mint their own client message ids (commitment-…, sched-…) instead of
-// carrying one a relayed request supplied. A relayed turn's reply already
-// arrives through the run delivery path, and mailbox/delegate turns arrive
-// through the feed; offering either here would double the bubble.
+// carrying one a relayed request supplied, and restart-resumed runs outlive
+// the original relayed poll (which exited when the process restarted and the
+// run became interrupted). A fresh relayed turn's reply already arrives
+// through the run delivery path, and mailbox/delegate turns arrive through
+// the feed; offering those here would double the bubble.
 func (s *Service) commitmentNotificationNeedsDelivery(c Commitment, runID, instanceID string) bool {
 	runID = strings.TrimSpace(runID)
 	if runID == "" {
@@ -2858,6 +2872,17 @@ func (s *Service) commitmentNotificationNeedsDelivery(c Commitment, runID, insta
 	}
 	run, err := s.store.GetRun(c.TenantID, c.UserID, instanceID, runID)
 	if err != nil {
+		return true
+	}
+	if runWasRestartResumed(run) || s.restartNoticeSpokeForRun(run.SessionID, run.ID) {
+		if sess, serr := s.store.GetSession(c.TenantID, c.UserID, instanceID, run.SessionID); serr == nil && sess.Metadata != nil {
+			key := strings.TrimSpace(sess.Metadata["client_session_key"])
+			// Delegate, group-chat room, and collab wake sessions belong to their
+			// own room/feed, never the bot's 1-on-1 DM say channel (room="").
+			if hubInternalWakeSessionKey(key) || hubDelegateSessionKey(key) {
+				return false
+			}
+		}
 		return true
 	}
 	if strings.TrimSpace(run.UserMessageID) == "" {
@@ -2868,6 +2893,21 @@ func (s *Service) commitmentNotificationNeedsDelivery(c Commitment, runID, insta
 		return true
 	}
 	return internalTurnClientMessageID(msg.Metadata["client_message_id"])
+}
+
+func runWasRestartResumed(run Run) bool {
+	if run.Metadata == nil {
+		return false
+	}
+	raw := strings.TrimSpace(run.Metadata[metaRestartCheckpoint])
+	if raw == "" {
+		return false
+	}
+	var cp restartCheckpoint
+	if err := json.Unmarshal([]byte(raw), &cp); err != nil {
+		return false
+	}
+	return cp.Resumed || cp.Attempts > 0
 }
 
 func internalTurnClientMessageID(id string) bool {

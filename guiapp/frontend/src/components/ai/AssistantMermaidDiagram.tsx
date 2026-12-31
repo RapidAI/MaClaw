@@ -5,6 +5,7 @@ import { Z } from "../ui/zIndex";
 import { type Theme } from "./aiAssistantPanelTheme";
 import { chatCodeWellStyle, codeFenceInnerStyle, codeFenceScrollUnderLangStyle } from "./assistantCodeFence";
 import { copyTextToClipboard } from "./AssistantReplyCopyButton";
+import { useChatMediaMenu } from "./chatMediaMenu";
 import { quoteFlowchartEdgeLabels } from "./mermaidFlowEdgeLabels";
 import { quoteMermaidTextLabels } from "./mermaidQuotedLabels";
 import { typesetMermaidLabelMath } from "./mermaidLabelMath";
@@ -684,6 +685,38 @@ function saveDiagramPngViaDesktop(dataUrl: string): Promise<string> | null {
     return bridge(dataUrl);
 }
 
+function copyDiagramImageViaDesktop(dataUrl: string): Promise<void> | null {
+    const bridge = (globalThis as { go?: { main?: { App?: { CopyChatMediaToClipboard?: (kind: string, source: string) => Promise<void> } } } }).go?.main?.App?.CopyChatMediaToClipboard;
+    if (typeof bridge !== "function") return null;
+    return bridge("image", dataUrl);
+}
+
+async function copyMermaidSvgToClipboard(svg: string, paper: string): Promise<boolean> {
+    if (!svg || typeof document === "undefined") return false;
+    const canvas = await rasterizeMermaidSvg(svg, paper);
+    if (!canvas) return false;
+    let dataUrl = "";
+    try {
+        dataUrl = canvas.toDataURL("image/png");
+    } catch {
+        dataUrl = "";
+    }
+    if (dataUrl.startsWith("data:image/png")) {
+        const desktop = copyDiagramImageViaDesktop(dataUrl);
+        if (desktop) {
+            await desktop;
+            return true;
+        }
+    }
+    if (typeof navigator !== "undefined" && typeof navigator.clipboard?.write === "function" && typeof ClipboardItem === "function") {
+        const blob = await canvasToPngBlob(canvas);
+        if (!blob || blob.size <= 0) return false;
+        await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+        return true;
+    }
+    return false;
+}
+
 function downloadPngViaAnchor(href: string): boolean {
     const anchor = document.createElement("a");
     anchor.href = href;
@@ -771,6 +804,54 @@ function lockPreviewScroll(): () => void {
  * drawing can also be dragged and nudged with the arrow keys. The corner
  * close control is the same dismiss the other preview panels use.
  */
+function useMermaidDiagramContextMenu({
+    svg,
+    theme,
+    lang,
+    onCopied,
+    savingRef,
+}: {
+    svg: string;
+    theme: Theme;
+    lang: string;
+    onCopied?: (label: string) => void;
+    savingRef?: React.MutableRefObject<boolean>;
+}) {
+    const copyImageLabel = localizeText(lang, "Copy image", "图像复制", "圖像複製");
+    const copiedLabel = localizeText(lang, "Copied", "已复制", "已複製");
+    const copyFailedLabel = localizeText(lang, "Copy failed", "复制失败", "複製失敗");
+    const saveFailedLabel = localizeText(lang, "Could not save the image", "无法保存图片", "無法儲存圖片");
+    const { onContextMenu: openMediaMenu, menu: mediaMenu } = useChatMediaMenu(lang);
+    const onContextMenu = React.useCallback((event: React.MouseEvent) => {
+        if (!svg) return;
+        const paper = mermaidRasterPaper(theme.fieldBg);
+        openMediaMenu(event, {
+            kind: "image",
+            source: "",
+            fileName: "diagram.png",
+            copyLabel: copyImageLabel,
+            onCopy: async () => {
+                const ok = await copyMermaidSvgToClipboard(svg, paper);
+                if (!ok) throw new Error(copyFailedLabel);
+                onCopied?.(copiedLabel);
+            },
+            onSave: async () => {
+                if (savingRef) {
+                    if (savingRef.current) return;
+                    savingRef.current = true;
+                }
+                try {
+                    const ok = await downloadMermaidSvg(svg, paper);
+                    if (!ok) throw new Error(saveFailedLabel);
+                } finally {
+                    if (savingRef) savingRef.current = false;
+                }
+            },
+        });
+    }, [copiedLabel, copyFailedLabel, copyImageLabel, onCopied, openMediaMenu, saveFailedLabel, savingRef, svg, theme.fieldBg]);
+    return { onContextMenu, mediaMenu };
+}
+
 function MermaidDiagramPreview({ svg, theme, lang, onClose }: { svg: string; theme: Theme; lang: string; onClose: () => void }) {
     const [zoom, setZoom] = React.useState(DEFAULT_MERMAID_ZOOM);
     const [pan, setPan] = React.useState({ x: 0, y: 0 });
@@ -804,6 +885,7 @@ function MermaidDiagramPreview({ svg, theme, lang, onClose }: { svg: string; the
     const zoomInLabel = localizeText(lang, "Zoom in", "放大图表", "放大圖表");
     const zoomResetLabel = localizeText(lang, "Reset diagram size", "重置图表大小", "重設圖表大小");
     const diagramLabel = localizeText(lang, "Mermaid diagram", "Mermaid 图表", "Mermaid 圖表");
+    const { onContextMenu: onDiagramContextMenu, mediaMenu } = useMermaidDiagramContextMenu({ svg, theme, lang });
     const shellStyle = React.useMemo(() => ({
         zIndex: Z.topmost,
         "--amd-preview-bg": theme.bg,
@@ -1129,6 +1211,7 @@ function MermaidDiagramPreview({ svg, theme, lang, onClose }: { svg: string; the
                 ref={stageRef}
                 className={panning ? "amd-preview-stage is-panning" : "amd-preview-stage"}
                 data-testid="assistant-mermaid-preview-stage"
+                onContextMenu={onDiagramContextMenu}
                 onPointerDown={onPointerDown}
                 onPointerMove={onPointerMove}
                 onPointerUp={onPointerUp}
@@ -1145,6 +1228,7 @@ function MermaidDiagramPreview({ svg, theme, lang, onClose }: { svg: string; the
                     />
                 </div>
             </div>
+            {mediaMenu}
         </div>
     );
 
@@ -1238,14 +1322,14 @@ export const AssistantMermaidDiagram = React.memo(function AssistantMermaidDiagr
         "--amd-menu-shadow": menuDark ? "0 8px 24px rgba(0, 0, 0, 0.45)" : "0 8px 28px rgba(15, 23, 42, 0.12)",
     } as React.CSSProperties;
 
-    const flash = (text: string) => {
+    const flash = React.useCallback((text: string) => {
         if (!mountedRef.current) return;
         setNote(text);
         if (noteTimerRef.current) clearTimeout(noteTimerRef.current);
         noteTimerRef.current = setTimeout(() => {
             if (mountedRef.current) setNote("");
         }, 1600);
-    };
+    }, []);
     const saveDiagram = () => {
         if (savingRef.current || !svg) return;
         savingRef.current = true;
@@ -1261,6 +1345,13 @@ export const AssistantMermaidDiagram = React.memo(function AssistantMermaidDiagr
             if (mountedRef.current) flash(ok ? copiedLabel : copyFailedLabel);
         });
     };
+    const { onContextMenu: onDiagramContextMenu, mediaMenu } = useMermaidDiagramContextMenu({
+        svg,
+        theme,
+        lang,
+        onCopied: flash,
+        savingRef,
+    });
 
     React.useEffect(() => () => {
         mountedRef.current = false;
@@ -1459,6 +1550,7 @@ export const AssistantMermaidDiagram = React.memo(function AssistantMermaidDiagr
                             event.preventDefault();
                             openPreview();
                         }}
+                        onContextMenu={onDiagramContextMenu}
                         style={Object.assign({ color: theme.text }, {
                             "--amd-ink": diagramTheme.primaryTextColor,
                             "--amd-line": diagramTheme.lineColor,
@@ -1470,6 +1562,7 @@ export const AssistantMermaidDiagram = React.memo(function AssistantMermaidDiagr
                     {previewOpen ? (
                         <MermaidDiagramPreview svg={svg} theme={theme} lang={lang} onClose={closePreview} />
                     ) : null}
+                    {mediaMenu}
                     {sourceOpen ? (
                         <pre data-testid="assistant-mermaid-source" className="amd-source" style={codeFenceScrollUnderLangStyle}>
                             <code style={codeFenceInnerStyle}>{source}</code>

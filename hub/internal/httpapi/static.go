@@ -67,6 +67,21 @@ func (c *staticContentCache) brandedJS(path, brandName string) ([]byte, bool) {
 	return replaced, true
 }
 
+func registerSharedStaticAssets(mux *http.ServeMux, staticDir string) {
+	staticDir = resolveStaticDir(staticDir)
+	staticDir = strings.TrimSpace(staticDir)
+	if staticDir == "" {
+		return
+	}
+	cssPath := filepath.Join(staticDir, "pro-ui.css")
+	mux.HandleFunc("GET /pro-ui.css", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/css; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		httpgzip.ServeFile(w, r, cssPath)
+	})
+}
+
 func registerAdminStaticRoutes(mux *http.ServeMux, staticDir string, routePrefix string) {
 	staticDir = resolveStaticDir(staticDir)
 	staticDir = strings.TrimSpace(staticDir)

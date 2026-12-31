@@ -76,6 +76,8 @@ del /q "%OUTPUT_DIR%\maclawsrv*.exe" 2>nul
 del /q "%OUTPUT_DIR%\maclawsrv-Setup.exe" 2>nul
 del /q "%OUTPUT_DIR%\maclaw-data-srv*.exe" 2>nul
 del /q "%OUTPUT_DIR%\maclaw-data-srv-Setup.exe" 2>nul
+del /q "%OUTPUT_DIR%\maclaw-rdpd*.exe" 2>nul
+del /q "%OUTPUT_DIR%\maclaw-rdpd-Setup.exe" 2>nul
 
 REM -- Increment build number and set version (single PowerShell call) --
 echo [Step 2/14] Updating version number...
@@ -263,6 +265,21 @@ if !errorlevel! neq 0 (
     echo [WARN] Go build for maclaw-data-srv arm64 failed ^(x86 host^); skipping.
 )
 
+REM -- Build MaClaw Remote Desktop Service (maclaw-rdpd) Binary --
+echo [Step 10b/14] Compiling maclaw-rdpd binaries...
+set "CGO_ENABLED=0"
+set "GOARCH=amd64"
+call :go_build -p 1 -ldflags "-s -w -X main.serviceVersion=%VERSION%" -o "%OUTPUT_DIR%\maclaw-rdpd_amd64.exe" ./cmd/maclaw-rdpd/
+if !errorlevel! neq 0 (
+    echo [ERROR] Go build for maclaw-rdpd amd64 failed.
+    goto :error
+)
+set "GOARCH=arm64"
+call :go_build -p 1 -ldflags "-s -w -X main.serviceVersion=%VERSION%" -o "%OUTPUT_DIR%\maclaw-rdpd_arm64.exe" ./cmd/maclaw-rdpd/
+if !errorlevel! neq 0 (
+    echo [WARN] Go build for maclaw-rdpd arm64 failed ^(x86 host^); skipping.
+)
+
 REM -- Build maclaw-cli Binary --
 echo [Step 11/14] Compiling maclaw-cli binaries...
 set "GOARCH=amd64"
@@ -387,6 +404,17 @@ if exist "%OUTPUT_DIR%\maclaw-data-srv-Setup.exe" (
     echo [SUCCESS] DataSrv Windows installer created at: %OUTPUT_DIR%\maclaw-data-srv-Setup.exe
 )
 
+REM -- Create standalone MaClaw Remote Desktop Service (MaClawRDPD) NSIS installer --
+echo [Step 14b/14] Creating standalone maclaw-rdpd NSIS installer...
+"%NSIS_PATH%" /DINFO_COMPANYNAME="%COMPANY_NAME%" /DINFO_COPYRIGHT="%COPYRIGHT_TEXT%" /DINFO_PRODUCTVERSION="%VERSION%" /DARG_RDPD_AMD64_BINARY="%OUTPUT_DIR%\maclaw-rdpd_amd64.exe" "%~dp0build\windows\installer\maclaw_rdpd.nsi"
+if !errorlevel! neq 0 (
+    echo [ERROR] maclaw-rdpd NSIS installer creation failed.
+    goto :error
+)
+if exist "%OUTPUT_DIR%\maclaw-rdpd-Setup.exe" (
+    echo [SUCCESS] maclaw-rdpd Windows installer created at: %OUTPUT_DIR%\maclaw-rdpd-Setup.exe
+)
+
 REM -- Copy/Rename Main Binaries for convenience --
 :copy_binaries
 if /i "%~1"=="compile-only" echo [INFO] Compile-only mode: skipping NSIS installers.
@@ -408,6 +436,7 @@ copy /Y "%OUTPUT_DIR%\plugintest_amd64.exe" "%OUTPUT_DIR%\plugintest.exe" >nul
 copy /Y "%OUTPUT_DIR%\maclaw-tool_amd64.exe" "%OUTPUT_DIR%\maclaw-tool.exe" >nul
 copy /Y "%OUTPUT_DIR%\maclawsrv_amd64.exe" "%OUTPUT_DIR%\maclawsrv.exe" >nul
 copy /Y "%OUTPUT_DIR%\maclaw-data-srv_amd64.exe" "%OUTPUT_DIR%\maclaw-data-srv.exe" >nul
+copy /Y "%OUTPUT_DIR%\maclaw-rdpd_amd64.exe" "%OUTPUT_DIR%\maclaw-rdpd.exe" >nul
 
 if exist "%OUTPUT_DIR%\%APP_NAME%.exe" (
     echo [SUCCESS] GUI binary: %OUTPUT_DIR%\%APP_NAME%.exe
@@ -462,6 +491,9 @@ if exist "%OUTPUT_DIR%\maclawsrv.exe" (
 )
 if exist "%OUTPUT_DIR%\maclaw-data-srv.exe" (
     echo [SUCCESS] maclaw-data-srv binary: %OUTPUT_DIR%\maclaw-data-srv.exe
+)
+if exist "%OUTPUT_DIR%\maclaw-rdpd.exe" (
+    echo [SUCCESS] maclaw-rdpd binary: %OUTPUT_DIR%\maclaw-rdpd.exe
 )
 
 goto :success

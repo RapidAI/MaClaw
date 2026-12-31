@@ -27,6 +27,8 @@ $lines = @(
     "!define ARG_ACPBRIDGE_ARM64_BINARY `"$OutputDir\maclaw-acp-bridge`_arm64.exe`""
     "!define ARG_GEMINIACP_AMD64_BINARY `"$OutputDir\gemini-desktop-acp`_amd64.exe`""
     "!define ARG_GEMINIACP_ARM64_BINARY `"$OutputDir\gemini-desktop-acp`_arm64.exe`""
+    "!define ARG_RDPD_AMD64_BINARY `"$OutputDir\maclaw-rdpd`_amd64.exe`""
+    "!define ARG_RDPD_ARM64_BINARY `"$OutputDir\maclaw-rdpd`_arm64.exe`""
 )
 # The ARM64 MaClaw binary needs an aarch64 CGO toolchain, so a build on an x86 host cannot produce it.
 # The installer then skips the ARM64 payload instead of failing on the missing file.

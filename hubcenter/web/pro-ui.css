@@ -1,452 +1,989 @@
-/* HubCenter professional UI layer. Loaded after page-local styles. */
-/* !important on the tokens: admin-shell.css loads later and re-declares :root with the legacy pink theme; these must win. */
+/* ==========================================================================
+   MaClaw Hub & HubCenter Unified Minimalist Console Design System (pro-ui.css)
+   Byte-identical across hub/web/pro-ui.css and hubcenter/web/pro-ui.css.
+   Strict ASCII-only. No background shorthand on icon/heading pseudo selectors.
+   ========================================================================== */
+
 :root {
-  --bg: #f5f7fa !important;
-  --bg-2: #fbfcfe !important;
-  --panel: #ffffff !important;
-  --panel-strong: #ffffff !important;
-  --card: #ffffff !important;
-  --soft: #f8fafc !important;
-  --soft-2: #f1f5f9 !important;
-  --text: #172033 !important;
-  --muted: #526075 !important;
-  --line: #d9e2ec !important;
-  --line-strong: #bcc8d8 !important;
-  --primary: #2563eb !important;
-  --primary-strong: #1d4ed8 !important;
-  --primary-soft: #eef5ff !important;
-  --green: #15803d !important;
-  --ok: #15803d !important;
-  --warn: #b45309 !important;
-  --danger: #dc2626 !important;
-  --shadow: 0 10px 28px -6px rgba(15, 23, 42, .08) !important;
-  --shadow-soft: 0 1px 3px rgba(15, 23, 42, .04), 0 4px 12px -2px rgba(15, 23, 42, .04) !important;
-  --radius: 10px !important;
+  /* 1. Canvas & Surfaces */
+  --ui-bg: #ffffff;
+  --ui-bg-subtle: #fafafa;
+  --ui-surface: #ffffff;
+  --ui-surface-muted: #f7f8fa;
+  --ui-surface-active: #f4f5f7;
+  --ui-surface-hover: #f9fafb;
+
+  /* 2. Borders & Hairlines */
+  --ui-border: #eceef2;
+  --ui-border-strong: #d8dde6;
+  --ui-border-subtle: #f1f2f5;
+
+  /* 3. Text Scale */
+  --ui-text: #111827;
+  --ui-text-secondary: #374151;
+  --ui-text-muted: #6b7280;
+  --ui-text-faint: #9ca3af;
+
+  /* 4. Primary Action (Obsidian Pill) */
+  --ui-accent: #111827;
+  --ui-accent-hover: #1f2937;
+  --ui-accent-text: #ffffff;
+
+  /* 5. Semantic Status (Low-saturation) */
+  --ui-info-bg: #f3f6fd;
+  --ui-info-border: #e3ebfc;
+  --ui-info-text: #2f5fd0;
+  --ui-ok-bg: #eefbf3;
+  --ui-ok-border: #cdeed9;
+  --ui-ok-text: #15803d;
+  --ui-warn-bg: #fff8eb;
+  --ui-warn-border: #f5dfb3;
+  --ui-warn-text: #b45309;
+  --ui-danger-bg: #fef2f2;
+  --ui-danger-border: #fecaca;
+  --ui-danger-text: #dc2626;
+
+  /* 6. Elevation (Flat cards, subtle popovers/modals only) */
+  --ui-shadow-none: none;
+  --ui-shadow-popover: 0 8px 24px rgba(17, 24, 39, 0.08);
+  --ui-shadow-modal: 0 20px 50px rgba(17, 24, 39, 0.14);
+
+  /* 7. Radii */
+  --ui-radius-sm: 6px;
+  --ui-radius-md: 8px;
+  --ui-radius-lg: 12px;
+  --ui-radius-pill: 9999px;
+
+  /* 8. Typography & Shell Dimensions */
+  --ui-font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+  --ui-font-mono: ui-monospace, "SF Mono", Consolas, Menlo, monospace;
+  --ui-topbar-h: 54px;
+  --ui-sidebar-w: 224px;
+  --ui-control-h: 36px;
+  --ui-control-h-sm: 30px;
+
+  /* 9. Legacy Variable Aliases (Smooth migration without color drift) */
+  --bg: var(--ui-bg);
+  --bg-2: var(--ui-bg);
+  --panel: var(--ui-surface);
+  --panel-strong: var(--ui-surface);
+  --surface: var(--ui-surface);
+  --soft: var(--ui-surface-muted);
+  --soft-2: var(--ui-surface-active);
+  --ink: var(--ui-text);
+  --text: var(--ui-text);
+  --muted: var(--ui-text-muted);
+  --line: var(--ui-border);
+  --line-strong: var(--ui-border-strong);
+  --primary: var(--ui-accent);
+  --primary-strong: var(--ui-accent-hover);
+  --primary-soft: var(--ui-surface-active);
+  --accent: var(--ui-accent);
+  --accent-2: var(--ui-accent-hover);
+  --accent-soft: var(--ui-surface-active);
+  --accent-line: var(--ui-border-strong);
+  --ok: var(--ui-ok-text);
+  --warn: var(--ui-warn-text);
+  --danger: var(--ui-danger-text);
+  --shadow: var(--ui-shadow-none);
+  --shadow-soft: var(--ui-shadow-none);
+  --radius: var(--ui-radius-lg);
 }
 
-html { background: #f5f7fa; scrollbar-gutter: stable; }
+/* Base Reset & Rendering */
+*, *::before, *::after { box-sizing: border-box; }
+html { background-color: var(--ui-bg); }
 body {
-  background: #f5f7fa !important;
-  color: var(--text) !important;
-  font-family: "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif !important;
+  margin: 0;
+  background-color: var(--ui-bg);
+  color: var(--ui-text);
+  font-family: var(--ui-font-sans);
   font-size: 14px;
-  line-height: 1.55;
-  color-scheme: light;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
 }
 
-body, input, select, textarea, button { letter-spacing: 0 !important; }
-h1, h2, h3, .brand h1, .top h2, .head h3, .card-name, .item-title, .metric-value, .metric strong,
-.stat .val, .stat strong, .detail h2, .auth-brand-panel h2, .auth-card-head h3, .console-title h2 {
-  color: var(--text) !important;
-  font-weight: 600 !important;
-  letter-spacing: -0.01em !important;
-}
-.metric-value, .metric strong, .stat .val, .stat strong {
-  font-variant-numeric: tabular-nums;
-}
-p, .subtitle, .brand-sub, .brand p, .desc, .hint, .item-meta, .muted, .section-note, .card-desc,
-.card-meta, .meta, .footer, .pager span, .console-sub, .auth-lead, .auth-desc, .auth-footnote,
-.detail p, .detail-meta, th, label {
-  color: var(--muted) !important;
-}
-a { text-underline-offset: 3px; }
-.footer a { display: inline-flex; align-items: center; min-height: 36px; }
-
-.wrap, .container { max-width: 1200px !important; }
-.shell, .main { background: transparent !important; }
-.main::before, .hero::after, .auth-brand-panel::before { display: none !important; }
-
-.hero, .search-panel, .insight-panel, .content-panel, .card, .panel, .item, .metric, .summary-card,
-.stat, .post, .state, .detail, .logged-in-bar, .console-hero, .auth-brand-panel, .auth-card,
-.auth-point, .auth-metric, .detail-item, .table-wrap, .admin-chip, .lang-switch, .stage-card,
-.status-card, .sm-section, .sm-config-card, .ha-overview-card, .ha-sync-card, .ha-peer-card,
-.ha-node-plan-card, .ha-peer-config-card, .user-link, .nav-btn, .nav-link {
-  background: var(--panel) !important;
-  border-color: var(--line) !important;
-  border-radius: var(--radius) !important;
-  box-shadow: var(--shadow-soft) !important;
-}
-
-.hero, .search-panel, .content-panel, .panel, .card, .auth-card, .auth-brand-panel { padding: 18px 20px !important; }
-.grid, .metrics, .market-shell, .summary, .stats, .split-grid, .grid2, .grid3 { gap: 14px !important; }
-.card:hover, .post:hover, .item:hover, .metric:hover {
-  border-color: var(--line-strong) !important;
-  box-shadow: var(--shadow) !important;
-  transform: translateY(-1px);
-}
-
-input, select, textarea, .toolbar input, .toolbar select, .toolbar button, .pager button,
-.rating-row button, .detail-close {
-  min-height: 38px !important;
-  min-width: 38px !important;
-  border-color: var(--line) !important;
-  border-radius: 8px !important;
-  background: #fff !important;
-  color: var(--text) !important;
-}
-input:focus, select:focus, textarea:focus, button:focus-visible, a:focus-visible,
-[role="button"]:focus-visible, [role="tab"]:focus-visible {
-  outline: 2px solid transparent !important;
-  border-color: var(--primary) !important;
-  box-shadow: 0 0 0 3px rgba(37, 99, 235, .15) !important;
-}
-
-button, .btn, .tab, .cap-tab, .auth-tab, .filter, .user-link, .nav-link, .nav-btn, [role="button"] {
-  min-height: 38px !important;
-  min-width: 38px !important;
-  border-radius: 8px !important;
-  font-weight: 600 !important;
-}
-/* Button labels never wrap mid-word (search chips were breaking vertically). */
-button, .btn, [role="button"] { white-space: nowrap !important; }
-/* Nav buttons carry label + description; let their copy wrap. */
-.app .nav button, .app .nav button span:not(.nav-icon), .app .nav small { white-space: normal !important; }
-[role="button"] { cursor: pointer; }
-.btn-primary, .toolbar button, .lang-switch button.active, .tab.active, .cap-tab.active,
-.auth-tab.active, .rating-row button.selected, .rating-row button:hover {
-  background: var(--primary) !important;
-  border-color: var(--primary) !important;
-  color: #fff !important;
-  box-shadow: 0 1px 2px rgba(37, 99, 235, .22) !important;
-}
-.btn-primary:hover, .toolbar button:hover {
-  background: var(--primary-strong) !important;
-  border-color: var(--primary-strong) !important;
-}
-.btn-secondary, .btn-ghost, .btn-outline, .pager button, .rating-row button, .tab, .cap-tab, .auth-tab,
-.filter, .user-link, .nav-link, .nav-btn {
-  background: #fff !important;
-  border: 1px solid var(--line) !important;
-  color: var(--text) !important;
-  box-shadow: none !important;
-}
-.btn-danger { background: #fef2f2 !important; border: 1px solid #fecaca !important; color: var(--danger) !important; }
-.btn-success { background: #ecfdf3 !important; border: 1px solid #bbf7d0 !important; color: var(--green) !important; }
-
-.tag, .trust, .badge, .price-pill, .sm-pill {
-  border-radius: 999px !important;
-  border: 1px solid var(--line) !important;
-  background: var(--soft) !important;
-  color: #475467 !important;
-  font-weight: 600 !important;
-}
-.ok, .badge-ok, .trust-official, .price-pill { background: #ecfdf3 !important; color: var(--green) !important; border-color: #badfcb !important; }
-.warn, .badge-warn { background: #fffbeb !important; color: var(--warn) !important; border-color: #f0d99a !important; }
-.danger, .msg-err { background: #fff5f5 !important; color: var(--danger) !important; border-color: #f1c4c0 !important; }
-.info, .msg-info { background: var(--primary-soft) !important; color: var(--primary-strong) !important; border-color: #c7d7fe !important; }
-
-.side {
-  background: #ffffff !important;
-  border-right-color: var(--line) !important;
-  box-shadow: 10px 0 30px rgba(15, 23, 42, .04) !important;
-}
-.side::before { background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%) !important; }
-.brand-mark, .avatar { background: var(--primary) !important; box-shadow: 0 4px 12px rgba(37, 99, 235, .18) !important; }
-.nav button { border-radius: 12px !important; color: #344054 !important; }
-.nav button:hover, .nav button.active { background: var(--primary-soft) !important; border-color: #c7d7fe !important; box-shadow: none !important; }
-.nav-icon, .page-tab-icon, .head h3::before, h1::before, h2::before, h3::before, .card-name::before,
-.post-name::before { background-color: #fff !important; border-color: var(--line) !important; box-shadow: none !important; }
-.nav button.active .nav-icon, .nav button:hover .nav-icon, .page-tab-icon { color: var(--primary) !important; }
-
-.metric, .stat, .summary-card, .auth-metric { background: var(--panel) !important; }
-.console { background: #fbfcfe !important; border-color: var(--line) !important; color: #475569 !important; }
-.state, .empty, .hint { border-style: solid !important; background: #fbfcfe !important; }
-.route-query-kv .item-meta { min-width: 0; overflow-wrap: anywhere; }
-#hubs.list { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
-.hub-card { min-width: 0; overflow-wrap: anywhere; }
-.hub-tenant-panel { margin-top: 12px; padding: 14px; border: 1px solid var(--line); border-radius: 10px; background: #fbfcfe; }
-.hub-tenant-controls { display: grid; grid-template-columns: minmax(0, 1fr) minmax(180px, .8fr); gap: 10px; margin-top: 12px; }
-.hub-tenant-controls input, .hub-tenant-controls select { min-width: 0; width: 100%; }
-.hub-tenant-detail { margin-top: 12px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
-.hub-tenant-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 10px; }
-.hub-tenant-stats label { display: block; font-size: 12px; }
-.hub-tenant-stats strong { display: block; font-size: 16px; color: var(--text); overflow-wrap: anywhere; }
-.user-mgmt-layout { display: grid; grid-template-columns: 1fr; gap: 14px; align-items: start; }
-.user-mgmt-section { width: 100%; }
-.user-mgmt-section-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding-bottom: 14px; border-bottom: 1px solid var(--line); }
-.user-mgmt-migration-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start; margin-top: 16px; }
-.user-mgmt-form-panel, .user-mgmt-result-panel { min-width: 0; display: contents; }
-.user-mgmt-form-panel .grid2 { order: 1; }
-.user-mgmt-form-panel > .section-gap { order: 2; }
-.user-mgmt-result-panel > :first-child { order: 3; }
-.user-mgmt-form-panel .actions { order: 4; }
-.user-mgmt-result-panel > .section-gap { order: 5; }
-.user-mgmt-route-box { min-height: 76px; padding: 14px !important; overflow-wrap: anywhere; }
-.user-mgmt-card-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; align-items: stretch; }
-.user-mgmt-data-card { min-height: 100%; box-shadow: none !important; overflow-wrap: anywhere; }
-.user-mgmt-migration { width: 100%; }
-.user-mgmt-stat-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; align-items: start; }
-.user-mgmt-stat-grid strong { display: block; font-size: 26px; line-height: 1.05; color: var(--text); }
-.user-mgmt-signup-title { font-size: 14px !important; line-height: 1.35; }
-.user-mgmt-report-row { display: grid; grid-template-columns: 96px minmax(0, 1fr) 42px; gap: 10px; align-items: center; color: var(--muted); font-size: 13px; line-height: 1.5; }
-.user-mgmt-report-row + .user-mgmt-report-row { margin-top: 6px; }
-.user-mgmt-report-row strong { text-align: right; color: var(--muted); font-size: 13px; }
-.user-mgmt-report-bar { height: 8px; border-radius: 999px; background: #edf0f4; overflow: hidden; }
-.user-mgmt-report-bar i { display: block; height: 100%; border-radius: inherit; background: var(--primary); }
-.user-mgmt-pager { grid-column: 1 / -1; }
-table { border-collapse: separate !important; border-spacing: 0; }
-th { background: #f1f5f9 !important; font-weight: 600 !important; }
-td, th { border-bottom-color: var(--line) !important; }
-.table-wrap { max-width: 100%; }
-
-@media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after {
-    animation-duration: .01ms !important;
-    animation-iteration-count: 1 !important;
-    scroll-behavior: auto !important;
-    transition-duration: .01ms !important;
-  }
-}
-
-@media (max-width: 760px) {
-  .wrap, .container, .shell, .main { padding: 16px !important; }
-  .hero, .search-panel, .content-panel, .panel, .card, .auth-card, .auth-brand-panel { padding: 16px !important; }
-  h1, .hero h1, .search-panel h2, .auth-brand-panel h2, .top h2 { font-size: 24px !important; }
-  .toolbar, .topbar, .head, .section-head, .nav-actions { align-items: stretch !important; }
-  .toolbar input, .toolbar button, .nav-link, .user-link { width: 100%; }
-  #hubs.list, .hub-tenant-controls, .hub-tenant-stats { grid-template-columns: 1fr !important; }
-  .user-mgmt-layout, .user-mgmt-migration-grid, .user-mgmt-card-grid, .user-mgmt-stat-grid { grid-template-columns: 1fr; }
-  .user-mgmt-report-row { grid-template-columns: 82px minmax(0, 1fr) 34px; }
-}
-
-/* --- Unified theme pass: match Hub's professional control surface --- */
-/* Kills the hard-coded legacy pink that survives the token override. */
-.mini { background: #eef5ff !important; border: 1px solid #dbe7ff !important; color: #1d4ed8 !important; box-shadow: none !important; }
-.hero p, .hero li { color: var(--muted) !important; }
-.item-title:not([data-icon])::before { background-color: #2563eb !important; box-shadow: none !important; }
-.nav button::before { background-color: #2563eb !important; }
-h1::after, h2::after, .card-name::after, .post-name::after { background-color: #64748b !important; }
-.ha-node-plan-peer { background: #f4f8ff !important; border-color: #dbe7ff !important; }
-.side-note, .mcp-secret-panel { background: #fff !important; border-color: var(--line) !important; border-radius: var(--radius) !important; }
-.user-card, .session-item, .ha-secret-card { background: #fff !important; border-color: var(--line) !important; border-radius: var(--radius) !important; }
-/* Login heroes carry the same quiet brand tint as Hub's. */
-.login-card .hero, .auth-brand-panel { background: linear-gradient(135deg, #eef5ff 0%, #f7fbff 54%, #e9f7f4 100%) !important; }
-.toast::before, .toast.info::before { background: #2563eb !important; }
-.toast.success::before { background: #147d58 !important; }
-.toast.error::before { background: #c2413a !important; }
-.toast.warning::before, .toast.warn::before { background: #9a6700 !important; }
-::selection { background: rgba(37, 99, 235, .16); }
-/* Decorative OS-window dots removed from the markup; hide stragglers from older cached HTML. */
+::selection { background-color: rgba(17, 24, 39, 0.12); color: var(--ui-text); }
 .window-chrome { display: none !important; }
 
-/* Admin console density: the 44px touch floor stays on consumer pages; the control surface runs tighter. */
-.app button { min-height: 38px !important; }
-.app input, .app select { min-height: 38px !important; }
-.app .filter-group button { min-height: 32px !important; }
-.app .card:hover, .app .item:hover, .app .metric:hover, .app .post:hover { transform: none !important; }
+/* Calm Thin Scrollbars */
+* { scrollbar-width: thin; scrollbar-color: #d1d5db transparent; }
+*::-webkit-scrollbar { width: 7px; height: 7px; }
+*::-webkit-scrollbar-thumb { background-color: #d1d5db; border-radius: 9999px; }
+*::-webkit-scrollbar-thumb:hover { background-color: #9ca3af; }
+*::-webkit-scrollbar-track, *::-webkit-scrollbar-corner { background-color: transparent; }
 
-/* --- Review fixes --- */
-/* Decorative gradient strips / glow blobs from the legacy theme: off. */
-.metric::before, .metric::after, .item::after, .sm-config-card::before, .sm-section::before { content: none !important; }
-/* Neutralize leftover pink borders on status surfaces. */
-.hint, .sm-status.loading { background: #fbfcfe !important; border: 1px solid var(--line) !important; }
-#tab-system .item { border-style: solid !important; }
-.sm-config-field:hover { border-color: var(--line-strong) !important; }
-/* Active nav icon matches Hub: blue chip, white glyph. */
-.app .nav button.active .nav-icon { background: #2563eb !important; border-color: #2563eb !important; color: #fff !important; }
-/* Checkboxes/radios must not inherit the text-input size floor (was rendering them stretched). */
-input[type="checkbox"], input[type="radio"] { min-height: 0 !important; min-width: 0 !important; }
+/* Tabular Figures & Monospace */
+.mono, .console, .code-textarea, .hub-config-box,
+.metric strong, .stat b, .stat .val, .detail-item .val,
+.auth-metric .val, .summary-card strong, .ha-overview-card strong,
+.hub-runtime-summary strong, .user-mgmt-stat-grid strong,
+.cm-data-table td.num, .cm-stats-period-cell, input[type="number"] {
+  font-variant-numeric: tabular-nums;
+}
+.mono, .console, .code-textarea { font-family: var(--ui-font-mono); }
 
-/* Filter chips inside toolbars: ghost with a single active primary (aligns with the .filter vocabulary above). */
-.toolbar button.filter { background: #fff !important; border: 1px solid var(--line) !important; color: #475467 !important; box-shadow: none !important; }
-.toolbar button.filter.active, .toolbar button.filter[aria-pressed="true"] { background: var(--primary) !important; border-color: var(--primary) !important; color: #fff !important; }
-/* These surfaces render opaque now; the legacy backdrop blur costs GPU and shows nothing. */
-.card, .panel, .item, .metric, .side { backdrop-filter: none !important; }
+/* Focus & Disabled States */
+a:focus-visible, button:focus-visible, summary:focus-visible,
+input:focus-visible, select:focus-visible, textarea:focus-visible {
+  outline: 2px solid rgba(17, 24, 39, 0.25);
+  outline-offset: 1px;
+}
+button:disabled, input:disabled, select:disabled, textarea:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+input::placeholder, textarea::placeholder { color: var(--ui-text-faint); opacity: 1; }
 
 /* ==========================================================================
-   Modern surface polish (2026-10). Presentation only: calmer scrollbars,
-   tabular figures, unified motion and states. Kept here (not admin-shell.css)
-   so both the admin console and the consumer pages share one pass.
+   Core Primitives (Buttons, Forms, Switches, Cards, Tables, Banners, Modals)
    ========================================================================== */
 
-/* Rendering: antialiased text everywhere, tabular numerals for data. */
-body { -webkit-font-smoothing: antialiased !important; -moz-osx-font-smoothing: grayscale !important; text-rendering: optimizeLegibility !important; }
-.metric strong, .stat b, .summary-card strong, .ha-overview-card strong, .hub-runtime-summary strong,
-.user-mgmt-stat-grid strong, .hub-route-stat strong, .user-mgmt-report-row strong { font-variant-numeric: tabular-nums !important; }
-.mono, .console, .code-textarea, .hub-config-box, .cm-data-table td.num, .cm-stats-period-cell { font-variant-numeric: tabular-nums !important; }
-input::placeholder, textarea::placeholder { color: #9aa4b2 !important; opacity: 1 !important; }
-
-/* Scrollbars: thin, quiet, rounded - replaces the chunky OS defaults. */
-* { scrollbar-width: thin !important; scrollbar-color: #c9d3e0 transparent !important; }
-*::-webkit-scrollbar { width: 10px !important; height: 10px !important; }
-*::-webkit-scrollbar-thumb { background: #c9d3e0 !important; border-radius: 999px !important; border: 3px solid transparent !important; background-clip: content-box !important; }
-*::-webkit-scrollbar-thumb:hover { background-color: #aebac9 !important; }
-*::-webkit-scrollbar-track, *::-webkit-scrollbar-corner { background: transparent !important; }
-.nav, .side, .panel, .console, .im-content, .sm-section, .table-wrap { scrollbar-width: thin !important; }
-
-/* Leftover decorative gradient strips from the legacy theme: off. */
-.hub-route-preview::before, .sm-section::before, .sm-config-card::before,
-.metric::before, .metric::after, .item::after, .hero::after { content: none !important; }
-
-/* Interactive surfaces: quiet border shift on hover, no layout movement. */
-.card, .panel, .item, .metric, .summary-card, .stat { transition: border-color .18s ease, box-shadow .18s ease !important; }
-.app .card:hover, .app .item:hover, .app .metric:hover { border-color: #d5dde8 !important; box-shadow: var(--shadow-soft) !important; }
-.nav button { transition: background-color .16s ease, border-color .16s ease, color .16s ease !important; }
-.badge { transition: background-color .16s ease !important; }
-
-/* Primary action: steadier shadow, no decorative motion. */
-.btn-primary, .toolbar button { box-shadow: 0 2px 8px rgba(37, 99, 235, .2) !important; }
-.btn-primary:hover, .toolbar button:hover { box-shadow: 0 4px 14px rgba(37, 99, 235, .26) !important; }
-
-/* Panels enter with a short fade; motion-sensitive users opt out below. */
-@media (prefers-reduced-motion: no-preference) {
-  .panel.active { animation: panel-in .22s cubic-bezier(.2, .7, .3, 1); }
-  @keyframes panel-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+button, .btn {
+  height: var(--ui-control-h);
+  padding: 0 14px;
+  border-radius: var(--ui-radius-md);
+  border: 1px solid var(--ui-border-strong);
+  background-color: var(--ui-surface);
+  color: var(--ui-text-secondary);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  box-shadow: none;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+button:hover, .btn:hover {
+  background-color: var(--ui-surface-hover);
+  border-color: #cbd5e1;
+  color: var(--ui-text);
+  transform: none;
 }
 
-/* Modals: slightly deeper scrim and one elevation level for focus. */
-.session-modal-overlay { background: rgba(15, 23, 42, .32) !important; }
-.session-modal { border-radius: 14px !important; box-shadow: 0 24px 64px rgba(15, 23, 42, .18) !important; }
-.ve-auth-dialog, .guest-domain-dialog { border-radius: 14px !important; }
-
-/* Empty hints read as quiet neutral callouts, not alerts. */
-.hint, .route-query-empty, .muted-result { border-style: solid !important; border-color: #e3e8f0 !important; background: #f8fafc !important; }
-/* A lone hint inside a list is an empty state: center it and give it presence. */
-.list > .hint:only-child { text-align: center !important; padding: 30px 18px !important; font-size: 13px !important; }
-/* Data rows echo Hub's quiet hover shift. */
-.row:not(.header) { transition: border-color .16s ease, background-color .16s ease !important; }
-.row:not(.header):hover { border-color: #dbe3ee !important; }
-
-/* Toast: frosted white so it reads above any panel. */
-.toast { background: rgba(255, 255, 255, .96) !important; backdrop-filter: saturate(160%) blur(10px) !important; }
-
-/* Setup gate card: same elevation language as panels. */
-.setup-gate .card { border-radius: 14px !important; box-shadow: 0 24px 64px rgba(15, 23, 42, .16) !important; }
-
-/* Topbar controls stay on one row; the page title absorbs narrow widths instead. */
-.app .topbar { flex-wrap: nowrap !important; flex: 0 0 auto !important; max-width: 100% !important; }
-.app .topbar .lang-switch { flex-wrap: nowrap !important; }
-@media (max-width: 1200px) { .app .topbar { flex-wrap: wrap !important; flex: 0 1 auto !important; } }
-
-/* Layout pass (2026-10 v2): sticky page header, wider canvas, denser nav.
-   Presentation only; scoped to the admin console.
-   When the header runs out of room the controls drop below the title instead of squeezing it. */
-.app .main > .top {
-  position: sticky; top: 0; z-index: 40;
-  background: rgba(246, 247, 249, .92);
-  backdrop-filter: saturate(150%) blur(10px);
-  border-bottom: 1px solid rgba(28, 39, 55, .06);
-  padding: 12px 0 14px;
-  margin: -12px auto 4px;
-  max-width: 1320px;
-  flex-wrap: wrap;
+.btn-primary {
+  background-color: var(--ui-accent);
+  border-color: var(--ui-accent);
+  color: var(--ui-accent-text);
+  border-radius: var(--ui-radius-pill);
+  padding: 0 18px;
+  font-weight: 500;
+  box-shadow: none;
 }
-.app .main > .top .page-copy { flex: 1 1 340px; min-width: 260px; }
-.app .metrics, .app .panel { max-width: 1320px; }
-/* The console always renders exactly three hero metrics; a 4-track grid left a dead column. */
-.app .metrics { grid-template-columns: repeat(3, minmax(0, 1fr)) !important; }
-@media (max-width: 1180px) { .app .metrics { grid-template-columns: repeat(3, minmax(0, 1fr)) !important; } }
-@media (max-width: 760px) { .app .metrics { grid-template-columns: 1fr !important; } }
-.app .nav button { min-height: 48px; padding: 8px 10px 8px 12px; column-gap: 10px; border-radius: 10px; grid-template-columns: 36px minmax(0, 1fr); }
-.app .nav .nav-icon { width: 36px; height: 36px; border-radius: 10px; }
-.app .nav .nav-icon svg { width: 18px; height: 18px; }
-.app .nav button > span:not(.nav-icon) { font-size: 14.5px; }
-.app .nav small { font-size: 11px; }
-@media (max-width: 1180px) {
-  .app .main > .top { position: static; background: transparent; border-bottom: 0; backdrop-filter: none; margin: 0 auto 22px; padding: 0; }
+.btn-primary:hover {
+  background-color: var(--ui-accent-hover);
+  border-color: var(--ui-accent-hover);
+  color: var(--ui-accent-text);
+  box-shadow: none;
 }
 
-/* ==========================================================================
-   Round 12: Portal Surface Calibration (Home, Market, Developer, Gossip, etc.)
-   ========================================================================== */
-:root {
-  --shadow: 0 8px 22px rgba(15, 23, 42, .07) !important;
-  --shadow-soft: 0 1px 3px rgba(15, 23, 42, .05) !important;
+.btn-secondary, .btn-ghost {
+  background-color: var(--ui-surface);
+  border: 1px solid var(--ui-border);
+  color: var(--ui-text-secondary);
+  box-shadow: none;
 }
-.panel:hover, .search-panel:hover, .content-panel:hover, .item:hover {
-  transform: none !important;
-  box-shadow: var(--shadow-soft) !important;
+.btn-secondary:hover, .btn-ghost:hover {
+  background-color: var(--ui-surface-hover);
+  border-color: var(--ui-border-strong);
+  color: var(--ui-text);
+  box-shadow: none;
+}
+
+.btn-danger {
+  background-color: var(--ui-surface);
+  border: 1px solid var(--ui-danger-border);
+  color: var(--ui-danger-text);
+  box-shadow: none;
+}
+.btn-danger:hover {
+  background-color: var(--ui-danger-bg);
+  border-color: #fca5a5;
+  color: var(--ui-danger-text);
+  box-shadow: none;
+}
+
+/* Form Controls */
+label {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ui-text-secondary);
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]),
+select {
+  height: var(--ui-control-h);
+  min-height: var(--ui-control-h);
+  padding: 0 12px;
+  border-radius: var(--ui-radius-md);
+  border: 1px solid var(--ui-border-strong);
+  background-color: var(--ui-surface);
+  color: var(--ui-text);
+  font-family: inherit;
+  font-size: 13px;
+  box-shadow: none;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+textarea {
+  padding: 10px 12px;
+  border-radius: var(--ui-radius-md);
+  border: 1px solid var(--ui-border-strong);
+  background-color: var(--ui-surface);
+  color: var(--ui-text);
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.5;
+  box-shadow: none;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+input:not([type="checkbox"]):not([type="radio"]):hover,
+select:hover, textarea:hover {
+  border-color: #c2c9d6;
+}
+input:not([type="checkbox"]):not([type="radio"]):focus,
+select:focus, textarea:focus {
+  outline: none;
+  border-color: var(--ui-accent);
+  box-shadow: 0 0 0 2px rgba(17, 24, 39, 0.08);
+  background-color: var(--ui-surface);
 }
 input[type="checkbox"], input[type="radio"] {
-  accent-color: #2563eb;
+  min-height: 0;
+  min-width: 0;
+  accent-color: var(--ui-accent);
 }
+
+/* Pill Toggle Switch (Progressive enhancement for .auto-check / .ui-switch) */
+input[type="checkbox"].auto-check,
+input[type="checkbox"].ui-switch {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 36px;
+  height: 20px;
+  border-radius: var(--ui-radius-pill);
+  background-color: #d1d5db;
+  border: 0;
+  position: relative;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 0.16s ease;
+}
+input[type="checkbox"].auto-check::after,
+input[type="checkbox"].ui-switch::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background-color: #ffffff;
+  transition: transform 0.16s ease;
+}
+input[type="checkbox"].auto-check:checked,
+input[type="checkbox"].ui-switch:checked {
+  background-color: var(--ui-accent);
+}
+input[type="checkbox"].auto-check:checked::after,
+input[type="checkbox"].ui-switch:checked::after {
+  transform: translateX(16px);
+}
+
+/* File Input */
 input[type="file"] {
-  padding: 5px 8px !important;
+  padding: 6px 10px;
   font-size: 12.5px;
-  color: #475569;
-  background: #f8fafc !important;
-  border: 1px dashed #cbd5e1 !important;
-  border-radius: 10px !important;
+  color: var(--ui-text-secondary);
+  background-color: var(--ui-surface-muted);
+  border: 1px dashed var(--ui-border-strong);
+  border-radius: var(--ui-radius-md);
   cursor: pointer;
 }
 input[type="file"]::file-selector-button {
   margin-right: 10px;
-  padding: 5px 11px;
-  border: 1px solid #cbd5e1;
-  border-radius: 7px;
-  background: #ffffff;
-  color: #1e293b;
+  padding: 5px 12px;
+  border: 1px solid var(--ui-border-strong);
+  border-radius: var(--ui-radius-sm);
+  background-color: var(--ui-surface);
+  color: var(--ui-text);
   font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+/* Info Banners & Status Hints (Reference soft ice-blue single-line banner) */
+.ui-banner, .hint {
+  background-color: var(--ui-info-bg);
+  border: 1px solid var(--ui-info-border);
+  border-radius: var(--ui-radius-md);
+  color: var(--ui-info-text);
+  font-size: 13px;
+  line-height: 1.5;
+  padding: 10px 14px;
+  box-shadow: none;
+}
+.list > .hint:only-child, .empty, .state {
+  background-color: var(--ui-surface);
+  border: 1px solid var(--ui-border-subtle);
+  border-radius: var(--ui-radius-md);
+  color: var(--ui-text-faint);
+  text-align: center;
+  padding: 40px 16px;
+  font-size: 13px;
+}
+
+/* Badges */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: var(--ui-radius-pill);
+  font-size: 11.5px;
+  font-weight: 500;
+  letter-spacing: 0;
+  text-transform: none;
+  border: 1px solid transparent;
+}
+.badge.ok, .ok { background-color: var(--ui-ok-bg); border-color: var(--ui-ok-border); color: var(--ui-ok-text); }
+.badge.warn, .warn { background-color: var(--ui-warn-bg); border-color: var(--ui-warn-border); color: var(--ui-warn-text); }
+.badge.danger, .danger { background-color: var(--ui-danger-bg); border-color: var(--ui-danger-border); color: var(--ui-danger-text); }
+.badge.info, .info { background-color: var(--ui-info-bg); border-color: var(--ui-info-border); color: var(--ui-info-text); }
+
+/* Flat Cards & Surfaces */
+.card, .item, .stage-card, .status-card, .sm-section, .sm-config-card,
+.user-card, .session-item, .ha-secret-card, .feishu-bind-card {
+  background-color: var(--ui-surface);
+  border: 1px solid var(--ui-border);
+  border-radius: var(--ui-radius-lg);
+  box-shadow: none;
+  backdrop-filter: none;
+}
+.card:hover, .item:hover, .stage-card:hover, .metric:hover {
+  transform: none;
+}
+
+/* Remove legacy decorative strips & blobs */
+.metric::before, .metric::after, .item::after,
+.sm-config-card::before, .sm-section::before,
+.hub-route-preview::before, .hero::after, .main::before, .side::before {
+  content: none;
+  display: none;
+}
+
+/* Subtle neutral marker for non-icon item titles (no background shorthand) */
+.item-title:not([data-icon])::before {
+  display: none;
+  background-color: transparent;
+}
+
+/* Tables & Data Rows */
+table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+thead th, .table-wrap thead th {
+  background-color: var(--ui-surface-muted);
+  color: var(--ui-text-secondary);
+  font-size: 12.5px;
   font-weight: 600;
-  cursor: pointer;
+  text-align: left;
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--ui-border);
+  text-transform: none;
+  letter-spacing: 0;
 }
-input[type="file"]::file-selector-button:hover {
-  border-color: #93c5fd;
-  color: #1d4ed8;
+thead th:first-child { border-top-left-radius: var(--ui-radius-md); border-bottom-left-radius: var(--ui-radius-md); }
+thead th:last-child { border-top-right-radius: var(--ui-radius-md); border-bottom-right-radius: var(--ui-radius-md); }
+tbody td {
+  padding: 13px 16px;
+  font-size: 13px;
+  color: var(--ui-text);
+  border-bottom: 1px solid var(--ui-border-subtle);
 }
-details > summary {
-  cursor: pointer;
-  user-select: none;
-  transition: color .14s ease;
+table tbody tr:hover td { background-color: var(--ui-surface-hover); }
+
+.row {
+  background-color: var(--ui-surface);
+  border: 0;
+  border-bottom: 1px solid var(--ui-border-subtle);
+  border-radius: 0;
+  padding: 12px 16px;
+  box-shadow: none;
 }
-details > summary:hover {
-  color: #1d4ed8;
+.row.header {
+  background-color: var(--ui-surface-muted);
+  border: 0;
+  border-radius: var(--ui-radius-md);
+  color: var(--ui-text-secondary);
+  font-size: 12.5px;
+  font-weight: 600;
+  text-transform: none;
+  letter-spacing: 0;
 }
-.empty, .state {
-  border-style: dashed !important;
-  border-color: #cbd5e1 !important;
-  background: #f8fafc !important;
-  color: #64748b !important;
+.row:not(.header):hover { background-color: var(--ui-surface-hover); }
+
+/* Console / Logs */
+.console {
+  background-color: var(--ui-surface-muted);
+  border: 1px solid var(--ui-border);
+  border-radius: var(--ui-radius-md);
+  color: var(--ui-text-secondary);
+  padding: 12px 14px;
+  font-size: 12px;
+  line-height: 1.6;
+  box-shadow: none;
+}
+
+/* Modals & Toasts */
+.session-modal-overlay {
+  background-color: rgba(17, 24, 39, 0.35);
+  backdrop-filter: blur(4px);
+}
+.session-modal, .setup-gate .card, .ve-auth-dialog, .guest-domain-dialog {
+  background-color: var(--ui-surface);
+  border: 1px solid var(--ui-border);
+  border-radius: var(--ui-radius-lg);
+  box-shadow: var(--ui-shadow-modal);
+}
+.toast {
+  background-color: var(--ui-surface);
+  color: var(--ui-text);
+  border: 1px solid var(--ui-border);
+  border-radius: var(--ui-radius-md);
+  box-shadow: var(--ui-shadow-popover);
+}
+
+/* Minimalist Login Surface */
+.login { background-color: var(--ui-bg-subtle); }
+.login-card {
+  background-color: var(--ui-surface);
+  border: 1px solid var(--ui-border);
+  border-radius: 16px;
+  box-shadow: none;
+}
+.login-card .hero, .auth-brand-panel {
+  background-color: var(--ui-surface-muted);
+  background-image: none;
+  color: var(--ui-text);
+  border-right: 1px solid var(--ui-border);
+}
+.login-card .form {
+  background-color: var(--ui-surface);
+  background-image: none;
 }
 
 /* ==========================================================================
-   Round 16: Portal Scrollbars, Tabular Metrics, Table Hover, and Focus Polish
+   Shared Minimalist Admin Shell (Zero DOM Restructuring, Pixel-Aligned 54px)
    ========================================================================== */
-* {
-  scrollbar-width: thin;
-  scrollbar-color: #cbd5e1 transparent;
+
+.app {
+  min-height: 100vh;
+  display: grid;
+  grid-template-columns: var(--ui-sidebar-w) minmax(0, 1fr);
+  background-color: var(--ui-bg);
 }
-::-webkit-scrollbar {
-  width: 7px;
-  height: 7px;
-}
-::-webkit-scrollbar-thumb {
-  background: #cbd5e1;
-  border-radius: 999px;
-}
-::-webkit-scrollbar-thumb:hover {
-  background: #94a3b8;
-}
-.stat .val,
-.detail-item .val,
-.auth-metric .val,
-input[type="number"] {
-  font-variant-numeric: tabular-nums;
-}
-.table-wrap thead th {
+
+/* Left Sidebar: 224px Pure White + 54px Top Brand Strip */
+.app .side {
   position: sticky;
   top: 0;
-  z-index: 2;
-  background: #f8fafc;
+  height: 100vh;
+  padding: 0;
+  gap: 0;
+  display: flex;
+  flex-direction: column;
+  background-color: var(--ui-bg);
+  border-right: 1px solid var(--ui-border);
+  box-shadow: none;
+  overflow: hidden;
 }
-table tbody tr:hover td {
-  background: #f8fbff;
+
+.app .side > .brand {
+  height: var(--ui-topbar-h);
+  min-height: var(--ui-topbar-h);
+  padding: 0 14px;
+  margin: 0;
+  border-bottom: 1px solid var(--ui-border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background-color: var(--ui-bg);
+  position: relative;
 }
-button:disabled,
-input:disabled,
-select:disabled,
-textarea:disabled {
-  opacity: .56;
-  cursor: not-allowed;
+.app .side > .brand .brand-shell {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  flex: 1;
 }
-a:focus-visible,
-button:focus-visible,
-summary:focus-visible {
-  outline: 3px solid rgba(37, 99, 235, .34);
-  outline-offset: 2px;
+.app .side > .brand .brand-mark {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  background-color: var(--ui-accent);
+  background-image: none;
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  box-shadow: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
 }
+.app .side > .brand .brand-mark.has-logo {
+  background-color: #ffffff;
+  border: 1px solid var(--ui-border);
+}
+.app .side > .brand .brand-copy { min-width: 0; }
+.app .side > .brand .brand-copy .mini,
+.app .side > .brand .brand-copy p { display: none; }
+.app .side > .brand h1 {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 700;
+  line-height: 1.2;
+  color: var(--ui-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Sidebar Search & Collapsible Nav */
+.app .nav-search-wrap,
+.app .hc-nav-search-wrap {
+  margin: 10px 10px 4px;
+}
+.app .nav-search-input,
+.app .hc-nav-search-input {
+  height: 32px;
+  min-height: 32px;
+  border-radius: var(--ui-radius-md);
+  border: 1px solid var(--ui-border);
+  background-color: var(--ui-surface-muted);
+  color: var(--ui-text);
+  font-size: 12.5px;
+}
+
+.app .nav {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 6px 10px 14px;
+  display: grid;
+  grid-template-columns: 1fr;
+  align-content: start;
+  gap: 2px;
+}
+.app .nav .nav-group { gap: 2px; margin-top: 4px; }
+.app .nav .nav-group.is-follow {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--ui-border-subtle);
+}
+.app .nav .nav-group-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  height: 34px;
+  padding: 0 10px;
+  margin: 0;
+  border-radius: var(--ui-radius-md);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--ui-text);
+  cursor: pointer;
+  user-select: none;
+}
+.app .nav .nav-group-label:hover {
+  background-color: var(--ui-surface-hover);
+  color: var(--ui-text);
+}
+
+/* Single-line Minimalist Nav Sub-items (34px, no subtitles, no boxed icons, no left blue bar) */
+.app .nav button[data-tab] {
+  min-height: 34px;
+  height: 34px;
+  padding: 0 10px 0 22px;
+  border-radius: var(--ui-radius-md);
+  border: 0;
+  background-color: transparent;
+  color: var(--ui-text-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  box-shadow: none;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  text-align: left;
+  width: 100%;
+}
+.app .nav button[data-tab]::before { display: none; }
+.app .nav button[data-tab] .nav-row {
+  display: flex;
+  align-items: center;
+  padding: 0;
+  width: 100%;
+  min-width: 0;
+}
+.app .nav button[data-tab] .nav-icon { display: none; }
+.app .nav button[data-tab] .nav-copy { display: block; min-width: 0; width: 100%; }
+.app .nav button[data-tab] .nav-copy small,
+.app .nav button[data-tab] > small { display: none; }
+.app .nav button[data-tab] .nav-copy span,
+.app .nav button[data-tab] > span:not(.nav-icon) {
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.3;
+  color: var(--ui-text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.app .nav button[data-tab]:hover {
+  background-color: var(--ui-surface-hover);
+  color: var(--ui-text);
+}
+.app .nav button[data-tab]:hover .nav-copy span,
+.app .nav button[data-tab]:hover > span:not(.nav-icon) {
+  color: var(--ui-text);
+}
+.app .nav button[data-tab].active {
+  background-color: var(--ui-surface-active);
+  color: var(--ui-text);
+  box-shadow: none;
+}
+.app .nav button[data-tab].active .nav-copy span,
+.app .nav button[data-tab].active > span:not(.nav-icon) {
+  color: var(--ui-text);
+  font-weight: 600;
+}
+
+/* Quiet Sidebar Footer */
+.app .side-note {
+  margin: 0;
+  padding: 10px 14px;
+  border: 0;
+  border-top: 1px solid var(--ui-border-subtle);
+  border-radius: 0;
+  background-color: var(--ui-bg);
+  color: var(--ui-text-faint);
+  font-size: 11px;
+  line-height: 1.45;
+  box-shadow: none;
+}
+
+/* Main Canvas & 54px Flush Sticky Topbar */
+.app .main {
+  padding: 0;
+  margin: 0;
+  background-color: var(--ui-bg);
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.app .main > .top {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  height: var(--ui-topbar-h);
+  min-height: var(--ui-topbar-h);
+  max-width: none;
+  width: 100%;
+  margin: 0;
+  padding: 0 28px;
+  border: 0;
+  border-bottom: 1px solid var(--ui-border);
+  border-radius: 0;
+  background-color: var(--ui-bg);
+  backdrop-filter: none;
+  box-shadow: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.app .main > .top .page-kicker,
+.app .main > .top .page-tab-icon,
+.app .main > .top .subtle,
+.app .main > .top .sub {
+  display: none;
+}
+.app .main > .top .page-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.app .main > .top h2 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ui-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.app .topbar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: nowrap;
+}
+.app .topbar .lang-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--ui-radius-pill);
+  border: 1px solid var(--ui-border);
+  background-color: var(--ui-surface-muted);
+  box-shadow: none;
+}
+.app .topbar .lang-switch button {
+  height: 26px;
+  min-height: 26px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: var(--ui-radius-pill);
+  background-color: transparent;
+  color: var(--ui-text-muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+.app .topbar .lang-switch button.active,
+.app .topbar .lang-switch button[aria-pressed="true"] {
+  background-color: var(--ui-surface);
+  color: var(--ui-text);
+  font-weight: 600;
+}
+.app .topbar .admin-chip,
+.app .topbar .tenant-chip {
+  padding: 4px 10px;
+  min-height: 32px;
+  min-width: 0;
+  border-radius: var(--ui-radius-md);
+  border: 1px solid var(--ui-border);
+  background-color: var(--ui-surface);
+  box-shadow: none;
+}
+.app .topbar .admin-chip strong { font-size: 12.5px; font-weight: 600; color: var(--ui-text); }
+.app .topbar .admin-chip span { font-size: 11px; color: var(--ui-text-muted); }
+
+/* Global Metrics Strip: Overview Tab Only (Direct child selector protects inner tab metrics) */
+.app .main > .metrics {
+  display: none;
+  width: 100%;
+  max-width: 1248px;
+  margin: 20px auto 0;
+  padding: 0 32px;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+}
+.app .main[data-active-tab="overview"] > .metrics,
+.app .main:has(#tab-overview.active) > .metrics {
+  display: grid;
+}
+.app .metric {
+  background-color: var(--ui-surface-muted);
+  border: 0;
+  border-radius: var(--ui-radius-md);
+  padding: 16px 18px;
+  box-shadow: none;
+}
+.app .metric label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ui-text-muted);
+  margin-bottom: 6px;
+}
+.app .metric strong {
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1.2;
+  color: var(--ui-text);
+}
+.app .metric span {
+  font-size: 11.5px;
+  color: var(--ui-text-faint);
+}
+
+/* Frameless Section Panel (Breaks 3-layer box-in-box nesting) */
+.app section.panel {
+  width: 100%;
+  max-width: 1248px;
+  margin: 0 auto;
+  padding: 24px 32px 48px;
+  background-color: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+/* Page-level Header (section.panel > .head) vs Card-level Header (.item > .head) */
+.app section.panel > .head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 0 0 16px;
+  margin: 0 0 16px;
+  border-bottom: 0;
+}
+.app section.panel > .head h3 {
+  margin: 0;
+  padding-left: 0;
+  min-height: 0;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.015em;
+  color: var(--ui-text);
+}
+.app section.panel > .head h3::before,
+.app section.panel > .head h3::after {
+  display: none;
+}
+.app section.panel > .head .desc {
+  margin-top: 4px;
+  font-size: 13px;
+  color: var(--ui-text-muted);
+}
+
+/* Inner Card Header */
+.app .item > .head,
+.app .sm-section-head {
+  padding: 0 0 12px;
+  margin: 0 0 14px;
+  border-bottom: 1px solid var(--ui-border-subtle);
+}
+
+/* Flat Section Cards inside Frameless Panel */
+.app section.panel .item,
+.app section.panel .stage-card,
+.app section.panel .sm-section {
+  background-color: var(--ui-surface);
+  border: 1px solid var(--ui-border);
+  border-radius: var(--ui-radius-lg);
+  padding: 20px 24px;
+  box-shadow: none;
+}
+/* Nested .item inside .item becomes a quiet borderless inset block */
+.app .item .item,
+.app .stage-card .item {
+  background-color: var(--ui-surface-muted);
+  border: 0;
+  border-radius: var(--ui-radius-md);
+  padding: 14px 16px;
+}
+
+/* Subtabs (Minimalist Segmented / Underline Bar) */
+.app .subtab-bar {
+  display: flex;
+  gap: 4px;
+  border-bottom: 1px solid var(--ui-border);
+  margin-bottom: 16px;
+}
+.app .subtab {
+  height: 36px;
+  padding: 0 14px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background-color: transparent;
+  color: var(--ui-text-muted);
+  font-size: 13px;
+  font-weight: 500;
+  margin-bottom: -1px;
+}
+.app .subtab:hover { color: var(--ui-text); background-color: transparent; }
+.app .subtab.active {
+  color: var(--ui-text);
+  font-weight: 600;
+  border-bottom-color: var(--ui-accent);
+}
+
+/* Filter Group / Subtabs (HubCenter & Hub) */
+.app .filter-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border-radius: var(--ui-radius-md);
+  background-color: var(--ui-surface-active);
+  border: 0;
+}
+.app .filter-group button {
+  height: 30px;
+  min-height: 30px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--ui-radius-sm);
+  background-color: transparent;
+  color: var(--ui-text-muted);
+  font-size: 12.5px;
+  font-weight: 500;
+  box-shadow: none;
+}
+.app .filter-group button:hover { color: var(--ui-text); background-color: rgba(255, 255, 255, 0.5); }
+.app .filter-group button.btn-secondary,
+.app .filter-group button[aria-pressed="true"],
+.app .filter-group button.active {
+  background-color: var(--ui-surface);
+  color: var(--ui-text);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(17, 24, 39, 0.06);
+}
+
+/* Responsive Breakpoints */
+@media (max-width: 1180px) {
+  .app .main > .top { padding: 0 18px; }
+  .app section.panel { padding: 20px 20px 36px; }
+  .app .main > .metrics { padding: 0 20px; }
+}
+@media (max-width: 760px) {
+  .app .main > .top { padding: 0 14px; height: auto; min-height: var(--ui-topbar-h); flex-wrap: wrap; padding-top: 8px; padding-bottom: 8px; }
+  .app section.panel { padding: 16px 14px 32px; }
+  .app section.panel > .head { flex-direction: column; align-items: stretch; }
+  .app .main > .metrics { padding: 0 14px; grid-template-columns: 1fr; }
+}
+
+/* Shared Accessibility & HubCenter Layout Contracts */
+[role="button"] { cursor: pointer; }
+[role="button"]:focus-visible { outline: 2px solid var(--ui-accent); outline-offset: 2px; }
+.user-mgmt-card-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+#hubs.list { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
+.hub-tenant-controls { display: grid; gap: 8px; }
+.user-mgmt-migration-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.user-mgmt-form-panel, .user-mgmt-result-panel { min-width: 0; display: contents; }
+.route-query-kv .item-meta { min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 760px) {
+  .user-mgmt-layout, .user-mgmt-migration-grid, .user-mgmt-card-grid, .user-mgmt-stat-grid { grid-template-columns: 1fr; }
+}
+
+.hidden, [hidden] { display: none !important; }
+
 @media print {
-  .topbar, .nav-actions, .lang-switch, .toast-stack {
-    display: none !important;
-  }
+  .topbar, .nav-actions, .lang-switch, .toast-stack, .side { display: none !important; }
 }

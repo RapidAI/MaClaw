@@ -2165,6 +2165,7 @@ func NewRouterWithReadDB(
 	registerStaticRoutes(mux, "./web/pet-pack-help", "/pet-pack-help")
 	registerStaticRoutes(mux, "./web/approval_workflow", "/approval_workflow")
 	registerStaticRoutes(mux, "./web/user-ranking", "/user-ranking")
+	registerSharedStaticAssets(mux, "./web")
 	registerHomeStaticRoutes(mux, "./web/home", "/")
 	registerPublicDocs(mux)
 

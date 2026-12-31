@@ -333,3 +333,126 @@ func TestStaleWaitingNotificationsForClosedCommitmentAndConsecutiveDupes(t *test
 		}
 	}
 }
+
+func TestCommitmentNotificationDelivererCoversRestartResumedRelayedRun(t *testing.T) {
+	ctx := context.Background()
+	svc, store, p, inst, sess := setupCommitmentVerificationService(t, &verificationTestExecutor{})
+	defer svc.Close()
+
+	var delivered []string
+	svc.CommitmentNotificationDeliverer = func(_ context.Context, _ NotificationOutbox, _ Commitment, body string) error {
+		delivered = append(delivered, body)
+		return nil
+	}
+
+	// 1. Fresh relayed GUI turn: Hub is still polling this run, so outbox must
+	// NOT double-deliver via CommitmentNotificationDeliverer.
+	freshMsg := Message{
+		ID: NewID("msg"), SessionID: sess.ID, TenantID: p.TenantID, UserID: p.UserID, InstanceID: inst.ID,
+		Role: MessageRoleUser, Content: "查下载链接",
+		Metadata: map[string]string{"client_message_id": "desktop-bot-fresh-1"},
+	}
+	if err := store.SaveMessage(freshMsg); err != nil {
+		t.Fatal(err)
+	}
+	freshRun := Run{
+		ID: NewID("run"), SessionID: sess.ID, TenantID: p.TenantID, UserID: p.UserID, InstanceID: inst.ID,
+		UserMessageID: freshMsg.ID, Status: RunStatusSucceeded,
+	}
+	if err := store.SaveRun(freshRun); err != nil {
+		t.Fatal(err)
+	}
+	freshC, _, err := store.CreateCommitmentIdempotent(ctx, CreateCommitmentInput{
+		MessageID: freshMsg.ID, TenantID: p.TenantID, UserID: p.UserID, SessionID: sess.ID, BotID: inst.ID,
+		Title: "fresh relayed task", Request: "fresh relayed task",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if svc.commitmentNotificationNeedsDelivery(freshC, freshRun.ID, inst.ID) {
+		t.Fatalf("fresh relayed run should not trigger out-of-band delivery")
+	}
+
+	// 2. Restart-resumed relayed GUI turn: the original Hub poll exited when
+	// maclawsrv restarted, while the resumed run kept the original UserMessageID
+	// ("desktop-bot-..."). Outbox MUST deliver via CommitmentNotificationDeliverer
+	// so the reply actually reaches the user's chat.
+	resumedMsg := Message{
+		ID: NewID("msg"), SessionID: sess.ID, TenantID: p.TenantID, UserID: p.UserID, InstanceID: inst.ID,
+		Role: MessageRoleUser, Content: "用户要钻石迷情 v1.0.1 下载链接",
+		Metadata: map[string]string{"client_message_id": "desktop-bot-resumed-1"},
+	}
+	if err := store.SaveMessage(resumedMsg); err != nil {
+		t.Fatal(err)
+	}
+	resumedRun := Run{
+		ID: NewID("run"), SessionID: sess.ID, TenantID: p.TenantID, UserID: p.UserID, InstanceID: inst.ID,
+		UserMessageID: resumedMsg.ID, Status: RunStatusSucceeded,
+		Metadata: map[string]string{
+			metaRestartCheckpoint: `{"session_id":"` + sess.ID + `","instance_id":"` + inst.ID + `","resumed":true,"attempts":1}`,
+		},
+	}
+	if err := store.SaveRun(resumedRun); err != nil {
+		t.Fatal(err)
+	}
+	resumedC, _, err := store.CreateCommitmentIdempotent(ctx, CreateCommitmentInput{
+		MessageID: resumedMsg.ID, TenantID: p.TenantID, UserID: p.UserID, SessionID: sess.ID, BotID: inst.ID,
+		Title: "resumed relayed task", Request: "resumed relayed task",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !svc.commitmentNotificationNeedsDelivery(resumedC, resumedRun.ID, inst.ID) {
+		t.Fatalf("restart-resumed relayed run MUST require out-of-band delivery")
+	}
+	if _, err := store.QueueNotification(ctx, NotificationOutbox{
+		ID:           "notice:" + resumedC.ID + ":" + resumedRun.ID,
+		CommitmentID: resumedC.ID, TenantID: p.TenantID, UserID: p.UserID, BotID: inst.ID,
+		Kind: "final", Body: "v1.0.1 产物下载链接：https://github.com/example/repo/actions/runs/1",
+		Payload: `{"run_id":"` + resumedRun.ID + `","instance_id":"` + inst.ID + `"}`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	svc.processDueCommitmentNotifications(store)
+	if len(delivered) != 1 || !strings.Contains(delivered[0], "https://github.com/example/repo/actions/runs/1") {
+		t.Fatalf("expected restart-resumed reply to be delivered out-of-band, got %#v", delivered)
+	}
+
+	// 3. A restart-resumed room/delegate/collab session MUST NOT leak into the
+	// bot's 1-on-1 DM say channel (room="").
+	roomSess, err := svc.CreateSession(ctx, p, inst.ID, CreateSessionInput{
+		Title:    "room",
+		Metadata: map[string]string{"client_session_key": inst.ID + "#xroom-note_1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	roomMsg := Message{
+		ID: NewID("msg"), SessionID: roomSess.ID, TenantID: p.TenantID, UserID: p.UserID, InstanceID: inst.ID,
+		Role: MessageRoleUser, Content: "群聊任务",
+		Metadata: map[string]string{"client_message_id": "room-msg-1"},
+	}
+	if err := store.SaveMessage(roomMsg); err != nil {
+		t.Fatal(err)
+	}
+	roomRun := Run{
+		ID: NewID("run"), SessionID: roomSess.ID, TenantID: p.TenantID, UserID: p.UserID, InstanceID: inst.ID,
+		UserMessageID: roomMsg.ID, Status: RunStatusSucceeded,
+		Metadata: map[string]string{
+			metaRestartCheckpoint: `{"session_id":"` + roomSess.ID + `","instance_id":"` + inst.ID + `","resumed":true,"attempts":1}`,
+		},
+	}
+	if err := store.SaveRun(roomRun); err != nil {
+		t.Fatal(err)
+	}
+	roomC, _, err := store.CreateCommitmentIdempotent(ctx, CreateCommitmentInput{
+		MessageID: roomMsg.ID, TenantID: p.TenantID, UserID: p.UserID, SessionID: roomSess.ID, BotID: inst.ID,
+		Title: "room task", Request: "room task",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if svc.commitmentNotificationNeedsDelivery(roomC, roomRun.ID, inst.ID) {
+		t.Fatalf("restart-resumed #xroom- session must not leak into DM say channel")
+	}
+}

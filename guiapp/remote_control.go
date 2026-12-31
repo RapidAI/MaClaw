@@ -469,6 +469,8 @@ func (a *App) executeRemoteControl(op string, body json.RawMessage, grantIDs ...
 		return a.remoteControlWriteAttachment(body)
 	case "desktop_frame":
 		return a.remoteControlDesktopFrame(body)
+	case "desktop_audio":
+		return a.remoteControlDesktopAudio(body)
 	case "desktop_input":
 		return a.remoteControlDesktopInput(body)
 	case "fetch_file":

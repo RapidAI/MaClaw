@@ -118,11 +118,15 @@ function authorizedPeerLabel(grant: RemoteControlGrant): string {
     return peerLabel(grant);
 }
 
-function authorizedPeerSubLabel(grant: RemoteControlGrant): string {
+function authorizedPeerSubLabel(lang: string, grant: RemoteControlGrant): string {
     const name = (grant.machine_name || '').trim();
     const parts: string[] = [];
     if (name) {
-        if (grant.account && grant.account !== name) parts.push(grant.account);
+        if (grant.same_account) {
+            parts.push(tailText(lang, 'My device', '我的设备'));
+        } else if (grant.account && grant.account !== name) {
+            parts.push(grant.account);
+        }
         if (grant.machine_id && grant.machine_id !== name && grant.machine_id !== grant.account) parts.push(grant.machine_id);
         return parts.join(' · ');
     }
@@ -139,6 +143,7 @@ function peerInitial(label: string): string {
 export function RemoteControlPanel({ lang, onBack }: { lang: string; onBack: () => void }) {
     const [state, setState] = useState<RemoteControlState>(EMPTY_STATE);
     const [ownMachines, setOwnMachines] = useState<RemoteControlMachine[]>([]);
+    const [showOfflineOwn, setShowOfflineOwn] = useState(false);
     const [ownMachinesPage, setOwnMachinesPage] = useState(1);
     const [account, setAccount] = useState('');
     const [permission, setPermission] = useState<RemotePermission>('operate');
@@ -377,7 +382,9 @@ export function RemoteControlPanel({ lang, onBack }: { lang: string; onBack: () 
     };
 
     const onlineGrantCount = state.grants.filter((g) => g.online).length;
-    const sortedOwnMachines = [...ownMachines].sort((a, b) => {
+    const onlineOwnCount = ownMachines.filter((m) => m.online).length;
+    const filteredOwnMachines = showOfflineOwn ? ownMachines : ownMachines.filter((m) => m.online);
+    const sortedOwnMachines = [...filteredOwnMachines].sort((a, b) => {
         if (a.online !== b.online) return a.online ? -1 : 1;
         return (a.name || a.id).localeCompare(b.name || b.id);
     });
@@ -709,10 +716,36 @@ export function RemoteControlPanel({ lang, onBack }: { lang: string; onBack: () 
                                 <h3 className="utilities-deploy-card__title">{tailText(lang, 'My other devices', '我的其他设备')}</h3>
                                 <p className="rc-card__desc">{tailText(lang, 'Other computers signed in with the same account. Click to connect directly.', '同一账号下登录的其他电脑，点击即可直接远控。')}</p>
                             </div>
-                            <span className="rc-count-pill" data-active={ownMachines.some((m) => m.online) ? 'true' : 'false'}>
-                                {ownMachines.length}
+                            <label className="rc-offline-toggle" data-testid="remote-control-show-offline-label">
+                                <input
+                                    type="checkbox"
+                                    data-testid="remote-control-show-offline"
+                                    checked={showOfflineOwn}
+                                    onChange={(e) => {
+                                        setShowOfflineOwn(e.target.checked);
+                                        setOwnMachinesPage(1);
+                                    }}
+                                />
+                                <span>{tailText(lang, 'Show offline devices', '显示离线机器')}</span>
+                            </label>
+                            <span className="rc-count-pill" data-active={onlineOwnCount > 0 ? 'true' : 'false'}>
+                                {showOfflineOwn ? ownMachines.length : onlineOwnCount}
                             </span>
                         </div>
+                        {visibleOwnMachines.length === 0 ? (
+                            <div className="rc-empty" data-testid="remote-control-own-machines-empty">
+                                <div className="rc-empty__body">
+                                    <p className="rc-empty__title">{tailText(lang, 'No online devices', '当前没有在线的其他设备')}</p>
+                                    <p className="rc-empty__desc">
+                                        {tailText(
+                                            lang,
+                                            `Check "Show offline devices" to view all ${ownMachines.length} devices.`,
+                                            `勾选「显示离线机器」可查看全部 ${ownMachines.length} 台设备。`,
+                                        )}
+                                    </p>
+                                </div>
+                            </div>
+                        ) : (
                         <ul className="rc-device-grid" data-testid="remote-control-own-machines-grid">
                             {visibleOwnMachines.map((m) => {
                                 const label = (m.name || m.id).trim();
@@ -757,6 +790,7 @@ export function RemoteControlPanel({ lang, onBack }: { lang: string; onBack: () 
                                 );
                             })}
                         </ul>
+                        )}
                         {ownMachinesTotalPages > 1 ? (
                             <nav className="rc-pagination" data-testid="remote-control-own-machines-pagination" aria-label={tailText(lang, 'Device pages', '设备分页')}>
                                 <button
@@ -894,7 +928,7 @@ export function RemoteControlPanel({ lang, onBack }: { lang: string; onBack: () 
                             <ul className="rc-list">
                                 {state.grants.map((g) => {
                                     const label = authorizedPeerLabel(g);
-                                    const sub = authorizedPeerSubLabel(g);
+                                    const sub = authorizedPeerSubLabel(lang, g);
                                     return (
                                         <li key={g.id} className="rc-row" data-testid={`remote-grant-row-${g.id}`}>
                                             <div className="rc-row__identity">

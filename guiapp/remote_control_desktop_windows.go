@@ -7,27 +7,47 @@ import (
 	"encoding/base64"
 	"fmt"
 	"image"
+	"image/draw"
 	"image/jpeg"
+	"image/png"
+	"log"
 	"math"
+	"runtime"
 	"strings"
+	"sync"
+	"syscall"
+	"time"
 	"unicode/utf16"
 	"unsafe"
+
+	"github.com/RapidAI/CodeClaw/corelib/remote"
+	"github.com/RapidAI/CodeClaw/rdpd"
 )
 
 var (
-	procRCGetDC         = user32.NewProc("GetDC")
-	procRCSetCursorPos  = user32.NewProc("SetCursorPos")
-	procRCMouseEvent    = user32.NewProc("mouse_event")
-	procRCKeybdEvent    = user32.NewProc("keybd_event")
-	procRCSendInput     = user32.NewProc("SendInput")
-	procRCSetStretchBlt = gdi32.NewProc("SetStretchBltMode")
-	procRCStretchBlt    = gdi32.NewProc("StretchBlt")
-	procRCSetBrushOrgEx = gdi32.NewProc("SetBrushOrgEx")
+	kernel32               = syscall.NewLazyDLL("kernel32.dll")
+	procRCGetCurrentTID    = kernel32.NewProc("GetCurrentThreadId")
+	procRCGetDC            = user32.NewProc("GetDC")
+	procRCCreateDCW        = gdi32.NewProc("CreateDCW")
+	procRCOpenInputDesktop = user32.NewProc("OpenInputDesktop")
+	procRCGetThreadDesktop = user32.NewProc("GetThreadDesktop")
+	procRCSetThreadDesktop = user32.NewProc("SetThreadDesktop")
+	procRCCloseDesktop     = user32.NewProc("CloseDesktop")
+	procRCSetCursorPos     = user32.NewProc("SetCursorPos")
+	procRCMouseEvent       = user32.NewProc("mouse_event")
+	procRCKeybdEvent       = user32.NewProc("keybd_event")
+	procRCSendInput        = user32.NewProc("SendInput")
+	procRCSetStretchBlt    = gdi32.NewProc("SetStretchBltMode")
+	procRCStretchBlt       = gdi32.NewProc("StretchBlt")
+	procRCSetBrushOrgEx    = gdi32.NewProc("SetBrushOrgEx")
 )
 
 const (
-	rcStretchHalftone = 4
-	rcCaptureBlt      = 0x40000000
+	rcStretchHalftone   = 4
+	rcCaptureBlt        = 0x40000000
+	rcDesktopReadObject = 0x0001
+	rcDesktopWriteObj   = 0x0080
+	rcErrAccessDenied   = syscall.Errno(5)
 	rcMouseEventFLeftDown   = 0x0002
 	rcMouseEventFLeftUp     = 0x0004
 	rcMouseEventFRightDown  = 0x0008
@@ -59,29 +79,234 @@ type rcInput struct {
 	_    [8]byte
 }
 
+var (
+	rcAudioOnce    sync.Once
+	rcAudioBackend *rdpd.WindowsAudioBackend
+	rcTileDiffer   = rdpd.NewTileDiffer(rdpd.DefaultTileSize)
+	rcDXGI         = rdpd.NewDXGIDuplicator()
+)
+
+func captureDesktopRGBA(maxWidth int) (*image.RGBA, int, int, error) {
+	type captureOut struct {
+		img  *image.RGBA
+		srcW int
+		srcH int
+		err  error
+	}
+	ch := make(chan captureOut, 1)
+	go func() {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+
+		// 0. Preferred: GPU DXGI Desktop Duplication (bypasses GDI BitBlt limits).
+		if img, sw, sh, dxErr := rcDXGI.CaptureRGBA(maxWidth); dxErr == nil {
+			if rcDiagAllow(&rcDiagLastCap, 10*time.Second) {
+				log.Printf("[rc-capture] ok method=dxgi src=%dx%d", sw, sh)
+			}
+			ch <- captureOut{img: img, srcW: sw, srcH: sh}
+			return
+		} else {
+			if rcDiagAllow(&rcDiagLastCap, 10*time.Second) {
+				log.Printf("[rc-capture] dxgi_fallback err=%v", dxErr)
+			}
+		}
+
+		// 1. Try default desktop via GetDC(0) WITHOUT switching thread desktop.
+		img, sw, sh, err1 := captureDesktopRGBAWithDC(maxWidth, "getdc")
+		if err1 == nil {
+			if rcDiagAllow(&rcDiagLastCap, 10*time.Second) {
+				log.Printf("[rc-capture] ok method=getdc src=%dx%d", sw, sh)
+			}
+			ch <- captureOut{img: img, srcW: sw, srcH: sh}
+			return
+		}
+
+		// 1b. Try GetWindowDC(GetDesktopWindow()) (matches nativeScreenshot).
+		img, sw, sh, err1b := captureDesktopRGBAWithDC(maxWidth, "windowdc")
+		if err1b == nil {
+			if rcDiagAllow(&rcDiagLastCap, 10*time.Second) {
+				log.Printf("[rc-capture] ok method=windowdc src=%dx%d (getdc_err=%v)", sw, sh, err1)
+			}
+			ch <- captureOut{img: img, srcW: sw, srcH: sh}
+			return
+		}
+
+		// 2. Try GDI CreateDCW("DISPLAY") (works better on some multi-GPU/DWM drivers).
+		img, sw, sh, err2 := captureDesktopRGBAWithDC(maxWidth, "createdc_display")
+		if err2 == nil {
+			if rcDiagAllow(&rcDiagLastCap, 10*time.Second) {
+				log.Printf("[rc-capture] ok method=createdc_display src=%dx%d (getdc_err=%v)", sw, sh, err1)
+			}
+			ch <- captureOut{img: img, srcW: sw, srcH: sh}
+			return
+		}
+
+		// 3. Fallback: attach thread to active input desktop (OpenInputDesktop + SetThreadDesktop).
+		tid, _, _ := procRCGetCurrentTID.Call()
+		prevDesk, _, _ := procRCGetThreadDesktop.Call(tid)
+		hInput, _, openErr := procRCOpenInputDesktop.Call(0, 0, rcDesktopReadObject|rcDesktopWriteObj)
+		var setDeskOK uintptr
+		var setDeskErr error
+		if hInput != 0 {
+			setDeskOK, _, setDeskErr = procRCSetThreadDesktop.Call(hInput)
+			if setDeskOK != 0 && prevDesk != 0 {
+				defer procRCSetThreadDesktop.Call(prevDesk)
+			}
+			defer procRCCloseDesktop.Call(hInput)
+		}
+		img, sw, sh, err3 := captureDesktopRGBAWithDC(maxWidth, "getdc")
+		if err3 == nil {
+			if rcDiagAllow(&rcDiagLastCap, 10*time.Second) {
+				log.Printf("[rc-capture] ok method=input_desk_getdc src=%dx%d", sw, sh)
+			}
+			ch <- captureOut{img: img, srcW: sw, srcH: sh}
+			return
+		}
+
+		// 4. Final fallback: PrintWindow composite via corelib/remote.NativeScreenshot.
+		// On WDDM indirect displays / RDP sessions where both DXGI and GDI BitBlt
+		// return ERROR_ACCESS_DENIED / E_ACCESSDENIED, PW_RENDERFULLCONTENT still
+		// paints each visible top-level window into a memory DC.
+		if img, sw, sh, pwErr := captureDesktopRGBAViaPrintWindow(maxWidth); pwErr == nil {
+			if rcDiagAllow(&rcDiagLastCap, 10*time.Second) {
+				log.Printf("[rc-capture] ok method=printwindow src=%dx%d (getdc_err=%v)", sw, sh, err1)
+			}
+			ch <- captureOut{img: img, srcW: sw, srcH: sh}
+			return
+		} else {
+			log.Printf("[rc-capture] all_failed getdc_err=%v createdc_err=%v input_desk=(open=%v:%v set=%v:%v) input_err=%v printwindow_err=%v",
+				err1, err2, hInput != 0, openErr, setDeskOK != 0, setDeskErr, err3, pwErr)
+		}
+		finalErr := err1
+		if err3 != nil && err3.Error() != err1.Error() {
+			finalErr = fmt.Errorf("%v (fallback: %v)", err1, err3)
+		}
+		ch <- captureOut{srcW: sw, srcH: sh, err: finalErr}
+	}()
+	out := <-ch
+	return out.img, out.srcW, out.srcH, out.err
+}
+
+func captureDesktopRGBAViaPrintWindow(maxWidth int) (*image.RGBA, int, int, error) {
+	b64, err := remote.NativeScreenshot()
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	raw, err := base64.StdEncoding.DecodeString(b64)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	src, err := png.Decode(bytes.NewReader(raw))
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	sb := src.Bounds()
+	srcW, srcH := sb.Dx(), sb.Dy()
+	if srcW <= 0 || srcH <= 0 {
+		return nil, 0, 0, fmt.Errorf("printwindow: empty frame")
+	}
+	var full *image.RGBA
+	if r, ok := src.(*image.RGBA); ok {
+		full = r
+	} else {
+		full = image.NewRGBA(image.Rect(0, 0, srcW, srcH))
+		draw.Draw(full, full.Bounds(), src, sb.Min, draw.Src)
+	}
+	if maxWidth <= 0 || srcW <= maxWidth {
+		return full, srcW, srcH, nil
+	}
+	dstW := maxWidth
+	dstH := int(math.Round(float64(srcH) * float64(maxWidth) / float64(srcW)))
+	if dstH < 1 {
+		dstH = 1
+	}
+	dst := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
+	for dy := 0; dy < dstH; dy++ {
+		sy := dy * srcH / dstH
+		srcRow := sy * full.Stride
+		dstRow := dy * dst.Stride
+		for dx := 0; dx < dstW; dx++ {
+			sx := dx * srcW / dstW
+			si := srcRow + sx*4
+			di := dstRow + dx*4
+			dst.Pix[di+0] = full.Pix[si+0]
+			dst.Pix[di+1] = full.Pix[si+1]
+			dst.Pix[di+2] = full.Pix[si+2]
+			dst.Pix[di+3] = 255
+		}
+	}
+	return dst, srcW, srcH, nil
+}
+
+func captureDesktopTileFrame(maxWidth, quality int, forceFull bool) (any, error) {
+	img, _, _, err := captureDesktopRGBA(maxWidth)
+	if err != nil {
+		return nil, err
+	}
+	return rcTileDiffer.Diff(img, quality, forceFull), nil
+}
+
 func captureDesktopFrameJPEG(maxWidth, quality int) (desktopFrameResult, error) {
+	img, srcW, srcH, err := captureDesktopRGBA(maxWidth)
+	if err != nil {
+		return desktopFrameResult{}, err
+	}
+	b := img.Bounds()
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: quality}); err != nil {
+		return desktopFrameResult{}, fmt.Errorf("jpeg encode: %w", err)
+	}
+	return desktopFrameResult{
+		JPEGBase64: base64.StdEncoding.EncodeToString(buf.Bytes()),
+		Width:      b.Dx(),
+		Height:     b.Dy(),
+		SrcWidth:   srcW,
+		SrcHeight:  srcH,
+		MIME:       "image/jpeg",
+	}, nil
+}
+
+func captureDesktopRGBAWithDC(maxWidth int, dcKind string) (*image.RGBA, int, int, error) {
 	widthPtr, _, _ := procGetSystemMetrics.Call(uintptr(smCxScreen))
 	heightPtr, _, _ := procGetSystemMetrics.Call(uintptr(smCyScreen))
 	srcW := int(widthPtr)
 	srcH := int(heightPtr)
 	if srcW <= 0 || srcH <= 0 {
-		return desktopFrameResult{}, fmt.Errorf("failed to get screen dimensions: %dx%d", srcW, srcH)
+		return nil, 0, 0, fmt.Errorf("failed to get screen dimensions: %dx%d", srcW, srcH)
 	}
 
 	var hDesktop uintptr
-	hDC, _, dcErr := procRCGetDC.Call(0)
-	if hDC == 0 {
+	var hDC uintptr
+	var dcErr error
+	if dcKind == "createdc_display" {
+		displayPtr, _ := syscall.UTF16PtrFromString("DISPLAY")
+		hDC, _, dcErr = procRCCreateDCW.Call(uintptr(unsafe.Pointer(displayPtr)), 0, 0, 0)
+		if hDC == 0 {
+			return nil, srcW, srcH, fmt.Errorf("CreateDCW(DISPLAY) failed: %v", dcErr)
+		}
+		defer procScreenshotDeleteDC.Call(hDC)
+	} else if dcKind == "windowdc" {
 		hDesktop, _, _ = procGetDesktopWindow.Call()
 		hDC, _, dcErr = procGetWindowDC.Call(hDesktop)
+		if hDC == 0 {
+			return nil, srcW, srcH, fmt.Errorf("GetWindowDC failed: %v", dcErr)
+		}
+		defer procReleaseDC.Call(hDesktop, hDC)
+	} else {
+		hDC, _, dcErr = procRCGetDC.Call(0)
+		if hDC == 0 {
+			hDesktop, _, _ = procGetDesktopWindow.Call()
+			hDC, _, dcErr = procGetWindowDC.Call(hDesktop)
+		}
+		if hDC == 0 {
+			return nil, srcW, srcH, fmt.Errorf("GetDC failed: %v", dcErr)
+		}
+		defer procReleaseDC.Call(hDesktop, hDC)
 	}
-	if hDC == 0 {
-		return desktopFrameResult{}, fmt.Errorf("GetDC failed: %v", dcErr)
-	}
-	defer procReleaseDC.Call(hDesktop, hDC)
 
 	memDC, _, _ := procCreateCompatibleDC.Call(hDC)
 	if memDC == 0 {
-		return desktopFrameResult{}, fmt.Errorf("CreateCompatibleDC failed")
+		return nil, 0, 0, fmt.Errorf("CreateCompatibleDC failed")
 	}
 	defer procScreenshotDeleteDC.Call(memDC)
 
@@ -98,7 +323,7 @@ func captureDesktopFrameJPEG(maxWidth, quality int) (desktopFrameResult, error) 
 		bmi := bitmapInfoHeader{
 			BiSize:        uint32(unsafe.Sizeof(bitmapInfoHeader{})),
 			BiWidth:       int32(w),
-			BiHeight:      -int32(h), // top-down
+			BiHeight:      -int32(h),
 			BiPlanes:      1,
 			BiBitCount:    32,
 			BiCompression: biRGB,
@@ -124,35 +349,29 @@ func captureDesktopFrameJPEG(maxWidth, quality int) (desktopFrameResult, error) 
 	}
 
 	var img *image.RGBA
-	var captureErr error
-
-	// Fast path: GDI HALFTONE StretchBlt directly into the target bitmap.
 	if dstW != srcW || dstH != srcH {
 		hBitmap, _, _ := procCreateCompatibleBitmap.Call(hDC, uintptr(dstW), uintptr(dstH))
 		if hBitmap != 0 {
 			old, _, _ := procScreenshotSelectObject.Call(memDC, hBitmap)
 			_, _, _ = procRCSetStretchBlt.Call(memDC, rcStretchHalftone)
 			_, _, _ = procRCSetBrushOrgEx.Call(memDC, 0, 0, 0)
-			ret, _, serr := procRCStretchBlt.Call(
+			ret, _, _ := procRCStretchBlt.Call(
 				memDC, 0, 0, uintptr(dstW), uintptr(dstH),
 				hDC, 0, 0, uintptr(srcW), uintptr(srcH),
 				srcCopy,
 			)
 			if ret != 0 {
-				img, captureErr = readBitmapRGBA(memDC, hBitmap, dstW, dstH)
-			} else {
-				captureErr = fmt.Errorf("StretchBlt failed: %v", serr)
+				img, _ = readBitmapRGBA(memDC, hBitmap, dstW, dstH)
 			}
 			_, _, _ = procScreenshotSelectObject.Call(memDC, old)
 			_, _, _ = procScreenshotDeleteObject.Call(hBitmap)
 		}
 	}
 
-	// Fallback: native-resolution BitBlt (SRCCOPY, then SRCCOPY|CAPTUREBLT) + Go downsample.
 	if img == nil {
 		hBitmap, _, _ := procCreateCompatibleBitmap.Call(hDC, uintptr(srcW), uintptr(srcH))
 		if hBitmap == 0 {
-			return desktopFrameResult{}, fmt.Errorf("CreateCompatibleBitmap failed")
+			return nil, 0, 0, fmt.Errorf("CreateCompatibleBitmap failed")
 		}
 		old, _, _ := procScreenshotSelectObject.Call(memDC, hBitmap)
 		ret, _, berr := procBitBlt.Call(memDC, 0, 0, uintptr(srcW), uintptr(srcH), hDC, 0, 0, srcCopy)
@@ -162,13 +381,16 @@ func captureDesktopFrameJPEG(maxWidth, quality int) (desktopFrameResult, error) 
 		if ret == 0 {
 			_, _, _ = procScreenshotSelectObject.Call(memDC, old)
 			_, _, _ = procScreenshotDeleteObject.Call(hBitmap)
-			return desktopFrameResult{}, fmt.Errorf("BitBlt failed: %v", berr)
+			if berr == rcErrAccessDenied {
+				return nil, 0, 0, fmt.Errorf("BitBlt failed: Access is denied (被控端可能处于锁屏、UAC 弹窗、断开的 RDP 会话或被安全软件拦截截屏)")
+			}
+			return nil, 0, 0, fmt.Errorf("BitBlt failed: %v", berr)
 		}
 		fullImg, err := readBitmapRGBA(memDC, hBitmap, srcW, srcH)
 		_, _, _ = procScreenshotSelectObject.Call(memDC, old)
 		_, _, _ = procScreenshotDeleteObject.Call(hBitmap)
 		if err != nil {
-			return desktopFrameResult{}, err
+			return nil, 0, 0, err
 		}
 		if dstW == srcW && dstH == srcH {
 			img = fullImg
@@ -189,21 +411,8 @@ func captureDesktopFrameJPEG(maxWidth, quality int) (desktopFrameResult, error) 
 				}
 			}
 		}
-		_ = captureErr
 	}
-
-	var buf bytes.Buffer
-	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: quality}); err != nil {
-		return desktopFrameResult{}, fmt.Errorf("jpeg encode: %w", err)
-	}
-	return desktopFrameResult{
-		JPEGBase64: base64.StdEncoding.EncodeToString(buf.Bytes()),
-		Width:      dstW,
-		Height:     dstH,
-		SrcWidth:   srcW,
-		SrcHeight:  srcH,
-		MIME:       "image/jpeg",
-	}, nil
+	return img, srcW, srcH, nil
 }
 
 func moveCursorNormalized(nx, ny float64) {
@@ -431,4 +640,24 @@ func mapCodeToWin32VK(code, key string) (uint16, bool) {
 		}
 	}
 	return 0, false
+}
+
+func captureDesktopAudioChunk() desktopAudioResult {
+	rcAudioOnce.Do(func() {
+		rcAudioBackend = rdpd.NewWindowsAudioBackend()
+	})
+	if rcAudioBackend == nil {
+		return desktopAudioResult{MIME: "audio/wav"}
+	}
+	chunk := rcAudioBackend.LatestAudio()
+	if chunk == nil || len(chunk.WAV) == 0 {
+		return desktopAudioResult{MIME: "audio/wav"}
+	}
+	return desktopAudioResult{
+		Seq:        chunk.Seq,
+		SampleRate: chunk.SampleRate,
+		Channels:   chunk.Channels,
+		WAVBase64:  base64.StdEncoding.EncodeToString(chunk.WAV),
+		MIME:       "audio/wav",
+	}
 }

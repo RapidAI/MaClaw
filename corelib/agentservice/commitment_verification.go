@@ -590,12 +590,20 @@ func parseRequiredEffects(raw string) ([]criterionEffect, bool) {
 }
 
 // runRequiredEffects reads the structured required_effects metadata declared
-// on the run (when present).
+// on the run (when present), falling back to the in-process model-declared
+// deliverable contract effects for the active run without mutating run.Metadata.
 func runRequiredEffects(run *Run) ([]criterionEffect, bool) {
-	if run == nil || run.Metadata == nil {
+	if run == nil {
 		return nil, false
 	}
-	return parseRequiredEffects(run.Metadata[RequiredEffectsKey])
+	raw := ""
+	if run.Metadata != nil {
+		raw = strings.TrimSpace(run.Metadata[RequiredEffectsKey])
+	}
+	if raw == "" && strings.TrimSpace(run.ID) != "" {
+		raw = lookupDesktopRunRequiredEffects(run.ID)
+	}
+	return parseRequiredEffects(raw)
 }
 
 // commitmentRequiresExternalEvidenceForRun prefers structured required_effects

@@ -6,17 +6,17 @@ import (
 )
 
 func TestDesktopOpsPermissions(t *testing.T) {
-	if !allowedOp(OpDesktopFrame) || !allowedOp(OpDesktopInput) {
-		t.Fatalf("expected desktop_frame and desktop_input to be allowed ops")
+	if !allowedOp(OpDesktopFrame) || !allowedOp(OpDesktopInput) || !allowedOp(OpDesktopAudio) {
+		t.Fatalf("expected desktop_frame, desktop_input, and desktop_audio to be allowed ops")
 	}
-	if !permissionAllows(PermView, OpDesktopFrame) {
-		t.Fatalf("view permission must allow desktop_frame")
+	if !permissionAllows(PermView, OpDesktopFrame) || !permissionAllows(PermView, OpDesktopAudio) {
+		t.Fatalf("view permission must allow desktop_frame and desktop_audio")
 	}
 	if permissionAllows(PermView, OpDesktopInput) {
 		t.Fatalf("view permission must deny desktop_input")
 	}
-	if !permissionAllows(PermOperate, OpDesktopFrame) || !permissionAllows(PermOperate, OpDesktopInput) {
-		t.Fatalf("operate permission must allow both desktop_frame and desktop_input")
+	if !permissionAllows(PermOperate, OpDesktopFrame) || !permissionAllows(PermOperate, OpDesktopInput) || !permissionAllows(PermOperate, OpDesktopAudio) {
+		t.Fatalf("operate permission must allow desktop_frame, desktop_input, and desktop_audio")
 	}
 }
 
