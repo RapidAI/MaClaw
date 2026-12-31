@@ -1864,7 +1864,7 @@ func (a *App) checkoutVirtualRepositoryNode(parent context.Context, repo *Virtua
 		if credential != nil && (strings.ContainsAny(credential.Username, "\r\n") || strings.ContainsAny(secret, "\r\n")) {
 			return &virtualRepositoryOperationError{Code: "credential_unavailable", Err: errors.New("Git credential contains unsupported line breaks")}
 		}
-		args := []string{"clone"}
+		args := []string{"clone", "--recurse-submodules"}
 		if node.Repository.RefName != "" {
 			args = append(args, "--branch", node.Repository.RefName, "--single-branch")
 		}

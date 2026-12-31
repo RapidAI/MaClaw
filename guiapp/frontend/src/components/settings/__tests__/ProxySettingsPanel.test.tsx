@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { useState } from 'react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { type Dispatch, type SetStateAction, useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DetectSystemProxy, SaveProxyConfig, TestProxyConfig } from '../../../../wailsjs/go/main/App';
 import { corelib } from '../../../../wailsjs/go/models';
@@ -47,8 +47,10 @@ function renderHarness(
     initial: corelib.AppConfig,
     showToastMessage?: (message: string, duration?: number) => void,
 ) {
+    let pushExternalConfig: Dispatch<SetStateAction<corelib.AppConfig | null>> = () => undefined;
     const Harness = () => {
         const [config, setConfig] = useState<corelib.AppConfig | null>(initial);
+        pushExternalConfig = setConfig;
         return (
             <ProxySettingsPanel
                 config={config}
@@ -61,6 +63,13 @@ function renderHarness(
         );
     };
     render(<Harness />);
+    return {
+        pushExternalConfig: (next: corelib.AppConfig) => {
+            act(() => {
+                pushExternalConfig(next);
+            });
+        },
+    };
 }
 
 describe('ProxySettingsPanel', () => {
@@ -444,5 +453,184 @@ describe('ProxySettingsPanel', () => {
         fireEvent.click(screen.getByLabelText('proxyScopeServer'));
         expect(screen.getByRole('status').textContent).toContain('proxyTestHubCenter');
         expect(screen.getByRole('status').textContent).toContain('proxyTestInternet');
+    });
+
+    it('preserves unsaved host and port inputs when background config refreshes arrive', async () => {
+        const { pushExternalConfig } = renderHarness(
+            new corelib.AppConfig({
+                default_proxy_enabled: false,
+                default_proxy_protocol: 'http',
+                default_proxy_host: '',
+                default_proxy_port: '',
+            } as any),
+        );
+
+        const hostInput = screen.getByPlaceholderText('proxyHostPlaceholder') as HTMLInputElement;
+        const portInput = screen.getByPlaceholderText('proxyPortPlaceholder') as HTMLInputElement;
+
+        fireEvent.change(hostInput, { target: { value: '127.0.0.1' } });
+        fireEvent.change(portInput, { target: { value: '7890' } });
+
+        // Simulate repeated background config-changed / config-updated snapshots from backend
+        // where proxy fields are still empty on disk.
+        pushExternalConfig(
+            new corelib.AppConfig({
+                default_proxy_enabled: false,
+                default_proxy_protocol: 'http',
+                default_proxy_host: '',
+                default_proxy_port: '',
+            } as any),
+        );
+        pushExternalConfig(
+            new corelib.AppConfig({
+                default_proxy_enabled: false,
+                default_proxy_protocol: 'http',
+                default_proxy_host: '',
+                default_proxy_port: '',
+            } as any),
+        );
+
+        expect(hostInput.value).toBe('127.0.0.1');
+        expect(portInput.value).toBe('7890');
+
+        // Enabling the switch afterwards must persist the user's draft rather than the empty snapshot.
+        fireEvent.click(screen.getByLabelText('proxyEnabled'));
+        await waitFor(() =>
+            expect(SaveProxyConfig).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    enabled: true,
+                    host: '127.0.0.1',
+                    port: '7890',
+                }),
+            ),
+        );
+    });
+
+    it('keeps newer keystrokes when a background config echo arrives during an in-flight save', async () => {
+        let resolveSave: () => void = () => undefined;
+        vi.mocked(SaveProxyConfig).mockImplementationOnce(
+            () =>
+                new Promise<void>((resolve) => {
+                    resolveSave = resolve;
+                }),
+        );
+
+        const { pushExternalConfig } = renderHarness(
+            new corelib.AppConfig({
+                default_proxy_enabled: true,
+                default_proxy_protocol: 'http',
+                default_proxy_host: '127.0.0.1',
+                default_proxy_port: '7890',
+            } as any),
+        );
+
+        const hostInput = screen.getByPlaceholderText('proxyHostPlaceholder') as HTMLInputElement;
+        fireEvent.change(hostInput, { target: { value: '10.0.0.1' } });
+
+        // Wait for the 400ms debounced auto-save to start.
+        await waitFor(() => expect(SaveProxyConfig).toHaveBeenCalledTimes(1));
+
+        // User keeps typing while SaveProxyConfig('10.0.0.1') is still in flight.
+        fireEvent.change(hostInput, { target: { value: '10.0.0.12' } });
+
+        // Backend emits config-changed for the earlier '10.0.0.1' write.
+        pushExternalConfig(
+            new corelib.AppConfig({
+                default_proxy_enabled: true,
+                default_proxy_protocol: 'http',
+                default_proxy_host: '10.0.0.1',
+                default_proxy_port: '7890',
+            } as any),
+        );
+        resolveSave();
+
+        await waitFor(() => expect(SaveProxyConfig).toHaveBeenCalledTimes(2));
+        expect(hostInput.value).toBe('10.0.0.12');
+        expect(SaveProxyConfig).toHaveBeenLastCalledWith(
+            expect.objectContaining({
+                host: '10.0.0.12',
+                port: '7890',
+            }),
+        );
+    });
+
+    it('still adopts external config updates for fields the user has not edited', () => {
+        const { pushExternalConfig } = renderHarness(
+            new corelib.AppConfig({
+                default_proxy_enabled: false,
+                default_proxy_protocol: 'http',
+                default_proxy_host: '',
+                default_proxy_port: '',
+            } as any),
+        );
+
+        pushExternalConfig(
+            new corelib.AppConfig({
+                default_proxy_enabled: true,
+                default_proxy_protocol: 'socks5',
+                default_proxy_host: '10.1.2.3',
+                default_proxy_port: '1080',
+            } as any),
+        );
+
+        expect((screen.getByPlaceholderText('proxyHostPlaceholder') as HTMLInputElement).value).toBe('10.1.2.3');
+        expect((screen.getByPlaceholderText('proxyPortPlaceholder') as HTMLInputElement).value).toBe('1080');
+        expect((screen.getByLabelText('proxyEnabled') as HTMLInputElement).checked).toBe(true);
+    });
+
+    it('does not flush debounced auto-save early when parent re-renders with a new t callback', async () => {
+        vi.useFakeTimers();
+        try {
+            const setConfig = vi.fn();
+            const initial = new corelib.AppConfig({
+                default_proxy_enabled: true,
+                default_proxy_protocol: 'http',
+                default_proxy_host: '127.0.0.1',
+                default_proxy_port: '7890',
+            } as any);
+
+            const { rerender } = render(
+                <ProxySettingsPanel
+                    config={initial}
+                    setConfig={setConfig}
+                    isWindows={true}
+                    lang="en"
+                    t={(key) => key}
+                />,
+            );
+
+            fireEvent.change(screen.getByPlaceholderText('proxyHostPlaceholder'), {
+                target: { value: '10.0.0.1' },
+            });
+
+            // Typing must stay local to the panel instead of re-rendering the entire App tree.
+            expect(setConfig).not.toHaveBeenCalled();
+
+            // Parent re-renders with a brand-new `t` closure before the 400ms debounce expires.
+            rerender(
+                <ProxySettingsPanel
+                    config={initial}
+                    setConfig={setConfig}
+                    isWindows={true}
+                    lang="en"
+                    t={(key) => `${key}`}
+                />,
+            );
+            expect(SaveProxyConfig).not.toHaveBeenCalled();
+
+            await act(async () => {
+                vi.advanceTimersByTime(450);
+                await Promise.resolve();
+            });
+            expect(SaveProxyConfig).toHaveBeenCalledTimes(1);
+            expect(SaveProxyConfig).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    host: '10.0.0.1',
+                    port: '7890',
+                }),
+            );
+        } finally {
+            vi.useRealTimers();
+        }
     });
 });

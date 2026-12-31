@@ -872,6 +872,9 @@ func executeGitVirtualRepositoryOperationWithAuthor(ctx context.Context, executa
 		if err := run("pull", "--ff-only"); err != nil {
 			return strings.Join(outputs, "\n"), err
 		}
+		if err := run("submodule", "update", "--init", "--recursive"); err != nil {
+			return strings.Join(outputs, "\n"), err
+		}
 	case "commit", "commit_push":
 		if err := run("add", "-A"); err != nil {
 			return strings.Join(outputs, "\n"), err

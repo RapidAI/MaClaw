@@ -1,5 +1,6 @@
+import { useEffect, useState } from 'react';
 import { PatchConfigFields } from '../../../wailsjs/go/main/App';
-import { corelib, main } from '../../../wailsjs/go/models';
+import { corelib } from '../../../wailsjs/go/models';
 
 type ProjectProxySettingsDialogProps = {
     config: corelib.AppConfig;
@@ -10,6 +11,20 @@ type ProjectProxySettingsDialogProps = {
     onClose: () => void;
 };
 
+type ProjectProxyDraft = {
+    proxy_host: string;
+    proxy_port: string;
+    proxy_username: string;
+    proxy_password: string;
+};
+
+const extractProjectProxyDraft = (project: any): ProjectProxyDraft => ({
+    proxy_host: project?.proxy_host || '',
+    proxy_port: project?.proxy_port || '',
+    proxy_username: project?.proxy_username || '',
+    proxy_password: project?.proxy_password || '',
+});
+
 export const ProjectProxySettingsDialog = ({
     config,
     selectedProjectForLaunch,
@@ -19,12 +34,17 @@ export const ProjectProxySettingsDialog = ({
     onClose,
 }: ProjectProxySettingsDialogProps) => {
     const selectedProject = config?.projects?.find((p: any) => p.id === selectedProjectForLaunch);
-    const updateSelectedProject = (patch: Record<string, string>) => {
-        if (!selectedProject) return;
-        const newProjects = config.projects.map((p: any) =>
-            p.id === selectedProject.id ? { ...p, ...patch } : p
-        );
-        setConfig(new corelib.AppConfig({ ...config, projects: newProjects }));
+    const [draft, setDraft] = useState<ProjectProxyDraft>(() => extractProjectProxyDraft(selectedProject));
+
+    useEffect(() => {
+        setDraft(extractProjectProxyDraft(selectedProject));
+        // Only reset draft when switching which project the dialog is editing;
+        // background config refreshes must not wipe in-progress inputs.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [selectedProjectForLaunch]);
+
+    const updateDraft = (patch: Partial<ProjectProxyDraft>) => {
+        setDraft((prev) => ({ ...prev, ...patch }));
     };
 
     return (
@@ -42,11 +62,18 @@ export const ProjectProxySettingsDialog = ({
                         <label className="project-proxy-modal__check">
                             <input
                                 type="checkbox"
-                                checked={!!selectedProject && !selectedProject.proxy_host}
+                                checked={!!selectedProject && !draft.proxy_host}
                                 onChange={(e) => {
                                     if (selectedProject && e.target.checked) {
+                                        const cleared: ProjectProxyDraft = {
+                                            proxy_host: '',
+                                            proxy_port: '',
+                                            proxy_username: '',
+                                            proxy_password: '',
+                                        };
+                                        setDraft(cleared);
                                         const newProjects = config.projects.map((p: any) =>
-                                            p.id === selectedProject.id ? { ...p, proxy_host: '', proxy_port: '', proxy_username: '', proxy_password: '' } : p
+                                            p.id === selectedProject.id ? { ...p, ...cleared } : p
                                         );
                                         const newConfig = new corelib.AppConfig({ ...config, projects: newProjects });
                                         setConfig(newConfig);
@@ -64,16 +91,16 @@ export const ProjectProxySettingsDialog = ({
                         <label className="form-label project-proxy-modal__label">{t("proxyHost")}</label>
                         <input type="text" className="form-input" spellCheck={false}
                             placeholder={t("proxyHostPlaceholder")}
-                            value={selectedProject?.proxy_host || ''}
-                            onChange={(e) => updateSelectedProject({ proxy_host: e.target.value })}
+                            value={draft.proxy_host}
+                            onChange={(e) => updateDraft({ proxy_host: e.target.value })}
                         />
                     </div>
                     <div className="project-proxy-modal__field project-proxy-modal__field--port">
                         <label className="form-label project-proxy-modal__label">{t("proxyPort")}</label>
                         <input type="text" className="form-input" spellCheck={false}
                             placeholder={t("proxyPortPlaceholder")}
-                            value={selectedProject?.proxy_port || ''}
-                            onChange={(e) => updateSelectedProject({ proxy_port: e.target.value })}
+                            value={draft.proxy_port}
+                            onChange={(e) => updateDraft({ proxy_port: e.target.value })}
                         />
                     </div>
                 </div>
@@ -82,15 +109,15 @@ export const ProjectProxySettingsDialog = ({
                     <div className="project-proxy-modal__field">
                         <label className="form-label project-proxy-modal__label">{t("proxyUsername")}</label>
                         <input type="text" className="form-input" spellCheck={false} autoComplete="off"
-                            value={selectedProject?.proxy_username || ''}
-                            onChange={(e) => updateSelectedProject({ proxy_username: e.target.value })}
+                            value={draft.proxy_username}
+                            onChange={(e) => updateDraft({ proxy_username: e.target.value })}
                         />
                     </div>
                     <div className="project-proxy-modal__field">
                         <label className="form-label project-proxy-modal__label">{t("proxyPassword")}</label>
                         <input type="password" className="form-input" autoComplete="new-password"
-                            value={selectedProject?.proxy_password || ''}
-                            onChange={(e) => updateSelectedProject({ proxy_password: e.target.value })}
+                            value={draft.proxy_password}
+                            onChange={(e) => updateDraft({ proxy_password: e.target.value })}
                         />
                     </div>
                 </div>
@@ -100,13 +127,15 @@ export const ProjectProxySettingsDialog = ({
                         {t("cancel")}
                     </button>
                     <button className="btn-primary" onClick={() => {
-                        let newConfig = config;
-                        if (selectedProject && !selectedProject.use_proxy) {
-                            const newProjects = config.projects.map((p: any) => p.id === selectedProject.id ? { ...p, use_proxy: true } : p);
-                            newConfig = new corelib.AppConfig({ ...config, projects: newProjects });
-                            setConfig(newConfig);
-                        }
-                        PatchConfigFields({ projects: newConfig.projects }).catch((err) => console.error('Failed to save project proxy:', err));
+                        if (!selectedProject) return;
+                        const newProjects = config.projects.map((p: any) =>
+                            p.id === selectedProject.id
+                                ? { ...p, ...draft, use_proxy: true }
+                                : p
+                        );
+                        const newConfig = new corelib.AppConfig({ ...config, projects: newProjects });
+                        setConfig(newConfig);
+                        PatchConfigFields({ projects: newProjects }).catch((err) => console.error('Failed to save project proxy:', err));
                     }}>
                         {saveLabel}
                     </button>

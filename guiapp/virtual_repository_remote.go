@@ -1269,7 +1269,7 @@ func (a *App) CheckoutRemoteVirtualRepositoryNode(repositoryID, nodeID, mappingI
 		stagingTarget := remoteGitCheckoutStagingPath(target)
 		quotedStagingTarget := remoteShellQuote(stagingTarget)
 		defer func() { _ = cleanupRemoteGitCheckoutStaging(client, quotedStagingTarget) }()
-		command := prefix + "git -c http.version=HTTP/1.1 clone "
+		command := prefix + "git -c http.version=HTTP/1.1 clone --recurse-submodules "
 		if node.Repository.RefName != "" {
 			command += "--branch " + remoteShellQuote(node.Repository.RefName) + " --single-branch "
 		}
@@ -1405,6 +1405,7 @@ func (a *App) executeRemoteVirtualRepositoryOperationWithClient(parent context.C
 		switch req.Action {
 		case "sync":
 			commands = append(commands, gitPrefix+"git -C "+workingDir+" pull --ff-only")
+			commands = append(commands, gitPrefix+"git -C "+workingDir+" submodule update --init --recursive")
 		case "commit", "commit_push":
 			commitCmd := "git -C " + workingDir + " commit -m " + remoteShellQuote(req.Message)
 			if credential != nil && isVirtualRepositoryAccountCredentialID(credential.ID) {

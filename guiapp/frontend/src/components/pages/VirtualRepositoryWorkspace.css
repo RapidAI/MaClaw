@@ -95,6 +95,8 @@
   background: color-mix(in srgb, var(--vrepo-muted) 48%, var(--vrepo-surface));
 }
 .vrepo-actions__operation .vrepo-actions__buttons button { min-height: 32px; padding: 0 10px; font-size: .74rem; }
+.vrepo-actions__operation .vrepo-actions__buttons button.vrepo-icon-action-button { width: 32px; min-width: 32px; padding: 0; display: inline-flex; align-items: center; justify-content: center; }
+.vrepo-icon-action-button svg { width: 15px; height: 15px; flex: 0 0 15px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 .vrepo-coding-task-button { display: inline-flex; align-items: center; gap: 6px; border-color: color-mix(in srgb, var(--vrepo-primary) 72%, var(--vrepo-border)) !important; color: var(--theme-on-primary, #ffffff) !important; background: var(--vrepo-primary) !important; }
 .vrepo-coding-task-button:hover:not(:disabled) { border-color: var(--vrepo-primary) !important; background: var(--mc-btn-primary-bg-hover, color-mix(in srgb, var(--vrepo-primary) 88%, #000000)) !important; }
 .vrepo-coding-task-button svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
@@ -400,6 +402,7 @@ button.vrepo-tree__chevron:focus-visible { outline: 2px solid var(--vrepo-primar
   .vrepo-actions__group { grid-template-columns: 1fr; gap: 6px; }
   .vrepo-actions__buttons { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .vrepo-actions__buttons button { width: 100%; }
+  .vrepo-actions__operation .vrepo-actions__buttons button.vrepo-icon-action-button { width: 100%; min-height: 44px; }
   .vrepo-page button { min-height: 44px; }
   .vrepo-management-shell, .vrepo-layout, .vrepo-credential-layout { grid-template-columns: 1fr; }
   .vrepo-repository-list { max-height: 250px; box-shadow: inset 0 -1px 0 var(--vrepo-border); }

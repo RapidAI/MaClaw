@@ -122,6 +122,97 @@ func TestGitVirtualRepositoryCheckoutBranchAndDefault(t *testing.T) {
 	}
 }
 
+func setupGitRepoWithSubmodule(t *testing.T, git string) (root, mainRemote string) {
+	t.Helper()
+	t.Setenv("GIT_CONFIG_COUNT", "1")
+	t.Setenv("GIT_CONFIG_KEY_0", "protocol.file.allow")
+	t.Setenv("GIT_CONFIG_VALUE_0", "always")
+
+	root = t.TempDir()
+	subRemote, subSeed := filepath.Join(root, "sub.git"), filepath.Join(root, "sub-seed")
+	mainRemote, mainSeed := filepath.Join(root, "main.git"), filepath.Join(root, "main-seed")
+	gitTestRun(t, git, root, "init", "--bare", subRemote)
+	gitTestRun(t, git, root, "clone", subRemote, subSeed)
+	gitTestRun(t, git, subSeed, "config", "user.email", "test@example.com")
+	gitTestRun(t, git, subSeed, "config", "user.name", "VRepo Test")
+	if err := os.WriteFile(filepath.Join(subSeed, "sub.txt"), []byte("submodule content\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitTestRun(t, git, subSeed, "add", ".")
+	gitTestRun(t, git, subSeed, "commit", "-m", "init sub")
+	gitTestRun(t, git, subSeed, "push", "origin", "HEAD")
+
+	gitTestRun(t, git, root, "init", "--bare", mainRemote)
+	gitTestRun(t, git, root, "clone", mainRemote, mainSeed)
+	gitTestRun(t, git, mainSeed, "config", "user.email", "test@example.com")
+	gitTestRun(t, git, mainSeed, "config", "user.name", "VRepo Test")
+	if err := os.WriteFile(filepath.Join(mainSeed, "main.txt"), []byte("main content\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitTestRun(t, git, mainSeed, "submodule", "add", subRemote, "deps/sub")
+	gitTestRun(t, git, mainSeed, "add", ".")
+	gitTestRun(t, git, mainSeed, "commit", "-m", "add submodule")
+	gitTestRun(t, git, mainSeed, "push", "origin", "HEAD")
+	return root, mainRemote
+}
+
+func TestGitVirtualRepositoryCheckoutRecursivelyInitializesSubmodules(t *testing.T) {
+	git := requireGitForVRepoTest(t)
+	root, mainRemote := setupGitRepoWithSubmodule(t, git)
+
+	repo := &VirtualRepository{
+		Version:  1,
+		ID:       "repo",
+		Name:     "Repo",
+		RootPath: root,
+		Nodes: []VirtualRepositoryNode{{
+			ID:   "main",
+			Name: "Main",
+			Repository: &VirtualRepositoryBinding{
+				Kind:         "git",
+				RelativePath: "checkout",
+				RemoteURL:    mainRemote,
+				Enabled:      true,
+			},
+		}},
+	}
+	if err := (&App{}).checkoutVirtualRepositoryNode(context.Background(), repo, "main"); err != nil {
+		t.Fatal(err)
+	}
+	subFile := filepath.Join(root, "checkout", "deps", "sub", "sub.txt")
+	data, err := os.ReadFile(subFile)
+	if err != nil {
+		t.Fatalf("expected submodule file to be checked out: %v", err)
+	}
+	if strings.ReplaceAll(string(data), "\r\n", "\n") != "submodule content\n" {
+		t.Fatalf("unexpected submodule content: %q", string(data))
+	}
+}
+
+func TestGitVirtualRepositorySyncInitializesExistingCheckoutSubmodules(t *testing.T) {
+	git := requireGitForVRepoTest(t)
+	root, mainRemote := setupGitRepoWithSubmodule(t, git)
+
+	// Simulate an existing checkout created before --recurse-submodules was enabled.
+	work := filepath.Join(root, "existing")
+	gitTestRun(t, git, root, "clone", mainRemote, work)
+	subFile := filepath.Join(work, "deps", "sub", "sub.txt")
+	if _, err := os.Stat(subFile); err == nil {
+		t.Fatal("expected submodule file to be absent before sync")
+	}
+
+	if _, err := executeGitVirtualRepositoryOperation(context.Background(), git, work, VirtualRepositoryOperationRequest{Action: "sync"}, nil, "", mainRemote); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(subFile)
+	if err != nil {
+		t.Fatalf("expected submodule file to be checked out after sync: %v", err)
+	}
+	if strings.ReplaceAll(string(data), "\r\n", "\n") != "submodule content\n" {
+		t.Fatalf("unexpected submodule content after sync: %q", string(data))
+	}
+}
+
 func TestInspectGitVirtualRepositoryReportsTagMismatch(t *testing.T) {
 	git := requireGitForVRepoTest(t)
 	root := t.TempDir()

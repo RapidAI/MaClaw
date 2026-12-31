@@ -2,6 +2,49 @@ import { corelib } from '../../../wailsjs/go/models';
 
 export const DEFAULT_BYPASS_PRESET = 'localhost;127.*;::1;10.*;172.16.*;192.168.*;*.local';
 
+export const PROXY_FIELD_KEYS = [
+    'default_proxy_enabled',
+    'default_proxy_protocol',
+    'default_proxy_host',
+    'default_proxy_port',
+    'default_proxy_username',
+    'default_proxy_password',
+    'default_proxy_bypass',
+    'default_proxy_scope_maclaw',
+    'default_proxy_scope_agent',
+    'default_proxy_scope_server',
+] as const;
+
+export type ProxyFieldKey = (typeof PROXY_FIELD_KEYS)[number];
+
+export const PROXY_FIELD_KEY_SET: ReadonlySet<string> = new Set(PROXY_FIELD_KEYS);
+
+export type ProxyDraft = {
+    default_proxy_enabled: boolean;
+    default_proxy_protocol: string;
+    default_proxy_host: string;
+    default_proxy_port: string;
+    default_proxy_username: string;
+    default_proxy_password: string;
+    default_proxy_bypass: string;
+    default_proxy_scope_maclaw: boolean;
+    default_proxy_scope_agent: boolean;
+    default_proxy_scope_server: boolean;
+};
+
+export const extractProxyDraft = (config: corelib.AppConfig | null): ProxyDraft => ({
+    default_proxy_enabled: Boolean(config?.default_proxy_enabled),
+    default_proxy_protocol: config?.default_proxy_protocol || 'http',
+    default_proxy_host: config?.default_proxy_host || '',
+    default_proxy_port: config?.default_proxy_port || '',
+    default_proxy_username: config?.default_proxy_username || '',
+    default_proxy_password: config?.default_proxy_password || '',
+    default_proxy_bypass: config?.default_proxy_bypass || '',
+    default_proxy_scope_maclaw: Boolean(config?.default_proxy_scope_maclaw),
+    default_proxy_scope_agent: Boolean(config?.default_proxy_scope_agent),
+    default_proxy_scope_server: Boolean(config?.default_proxy_scope_server),
+});
+
 export const LOCAL_PROXY_PRESETS = [
     { id: 'clash', label: 'Clash (7890)', protocol: 'http', host: '127.0.0.1', port: '7890' },
     { id: 'v2rayn', label: 'v2rayN (10809)', protocol: 'http', host: '127.0.0.1', port: '10809' },

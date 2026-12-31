@@ -781,9 +781,9 @@ export function VirtualRepositoryWorkspace({ isZh, onBack, onOpenCodingTask }: {
     syncUnavailable: tailText(lang, 'Connect and register with Hub before syncing.', '同步需要先连接并注册 Hub。'),
     commit: tailText(lang, 'Commit', '提交'),
     push: tailText(lang, 'Push', '推送'),
-    syncWorkingCopies: tailText(lang, 'Sync checked-out repositories', '同步已检出仓库'),
-    syncWorkingCopiesTitle: tailText(lang, 'Sync checked-out repositories', '同步已检出仓库'),
-    syncWorkingCopiesHint: tailText(lang, 'Git uses fast-forward-only pull; SVN uses update. Local changes and conflicts are never merged automatically.', 'Git 将执行仅快进更新；SVN 将执行 update。存在本地改动或冲突时不会自动合并。'),
+    syncWorkingCopies: tailText(lang, 'Pull updates', '拉取更新'),
+    syncWorkingCopiesTitle: tailText(lang, 'Pull updates', '拉取更新'),
+    syncWorkingCopiesHint: tailText(lang, 'Git uses fast-forward-only pull and initializes/updates submodules recursively; SVN uses update. Local changes and conflicts are never merged automatically.', 'Git 将执行仅快进更新并递归初始化/更新子模块；SVN 将执行 update。存在本地改动或冲突时不会自动合并。'),
     commitPush: tailText(lang, 'Commit & push', '提交并推送'),
     revert: tailText(lang, 'Revert', '还原'),
     execute: tailText(lang, 'Execute', '执行'),
@@ -971,7 +971,7 @@ export function VirtualRepositoryWorkspace({ isZh, onBack, onOpenCodingTask }: {
     editConnection: tailText(lang, 'Edit the remote SSH connection', '编辑远程 SSH 连接信息'),
     startCoding: tailText(lang, 'Start a coding task at this repository root', '以当前仓库根目录启动编程任务'),
     refresh: tailText(lang, 'Refresh checkout and change status for all mappings', '刷新各映射的检出与变更状态'),
-    syncWC: tailText(lang, 'Pull/update checked-out repositories (fast-forward only)', '对已检出仓库执行 pull/update（仅快进）'),
+    syncWC: tailText(lang, 'Pull/update checked-out repositories (fast-forward only, initializes submodules)', '对已检出仓库执行 pull/update（仅快进，并初始化/更新子模块）'),
     commit: tailText(lang, 'Preview and commit local changes in checked-out repositories', '预览并提交已检出仓库的本地更改'),
     push: tailText(lang, 'Preview and push committed changes to remotes', '预览并推送已提交更改到远端'),
     commitPush: tailText(lang, 'Preview, commit local changes, then push', '预览后提交本地更改并推送到远端'),
@@ -3500,7 +3500,7 @@ export function VirtualRepositoryWorkspace({ isZh, onBack, onOpenCodingTask }: {
 						{startingRepositoryID === repo.id ? <span className="vrepo-button-spinner" aria-hidden="true" /> : null}
 						<span>{startingRepositoryID === repo.id ? text.startingCodingTask : text.startCodingTask}</span>
 					</button>
-                    <button type="button" className="secondary" disabled={mutationLocked} title={tips.refresh} onClick={() => void refreshStatus()}>{text.refresh}</button>
+                    <button type="button" className="secondary vrepo-icon-action-button" disabled={mutationLocked} aria-label={text.refresh} title={tips.refresh} onClick={() => void refreshStatus()}>{vrepoMenuIcon('refresh')}</button>
 					<button type="button" className="secondary" disabled={mutationLocked} title={tips.syncWC} onClick={() => void previewOperation('sync')}>{text.syncWorkingCopies}</button>
                     <button type="button" className="secondary" disabled={mutationLocked} title={tips.commit} onClick={() => void previewOperation('commit')}>{text.commit}</button>
                     <button type="button" className="secondary" disabled={mutationLocked} title={tips.push} onClick={() => void previewOperation('push')}>{text.push}</button>

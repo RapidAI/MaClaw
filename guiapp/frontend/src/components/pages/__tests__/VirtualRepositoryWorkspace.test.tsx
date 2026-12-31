@@ -679,7 +679,7 @@ describe('Virtual repository utility', () => {
         render(<UtilitiesPage lang="en" />);
         fireEvent.click(screen.getByTestId('utilities-virtual-repository-card'));
         fireEvent.click(await screen.findByText('First workspace'));
-        const [refresh] = await screen.findAllByText('Refresh status');
+        const refresh = await screen.findByRole('button', { name: 'Refresh status' });
         fireEvent.click(refresh);
         await waitFor(() => expect(backend.InspectVirtualRepository).toHaveBeenCalledWith('D:\\first'));
         await act(async () => rejectRefresh(new Error('first workspace is unavailable')));
@@ -708,7 +708,7 @@ describe('Virtual repository utility', () => {
 			fireEvent.click(screen.getByTestId('utilities-virtual-repository-card'));
 			fireEvent.click(await screen.findByText('Workspace'));
 			await waitFor(() => expect(backend.InspectVirtualRepository).toHaveBeenCalledTimes(1));
-			fireEvent.click(screen.getByText('Refresh status'));
+			fireEvent.click(screen.getByRole('button', { name: 'Refresh status' }));
 			await waitFor(() => expect(backend.InspectVirtualRepository).toHaveBeenCalledTimes(2));
 			await act(async () => rejectAutomaticInspection(new Error('automatic inspection is unavailable')));
 
@@ -821,7 +821,7 @@ describe('Virtual repository utility', () => {
 			expect(syncActions.textContent).toContain('Open existing root');
 			expect(syncActions.textContent).toContain('New virtual repository');
 			expect(syncActions.textContent).not.toContain('Workspace actions');
-			expect(syncActions.textContent).not.toContain('Sync checked-out repositories');
+			expect(syncActions.textContent).not.toContain('Pull updates');
 			await waitFor(() => {
 				expect(toolbar.children[toolbar.children.length - 1]?.textContent).toContain('Repository actions');
 				expect(syncActions.textContent).toContain('Move root');
@@ -1031,7 +1031,7 @@ describe('Virtual repository utility', () => {
 		render(<UtilitiesPage lang="en" />);
 		fireEvent.click(screen.getByTestId('utilities-virtual-repository-card'));
 		fireEvent.click(await screen.findByText('Workspace'));
-		fireEvent.click(await screen.findByText('Sync checked-out repositories'));
+		fireEvent.click(await screen.findByText('Pull updates'));
 		expect(await screen.findByText(/fast-forward-only pull/i)).toBeTruthy();
 		await waitFor(() => expect(backend.PreviewVirtualRepositoryOperation).toHaveBeenCalled());
 		expect(JSON.parse(backend.PreviewVirtualRepositoryOperation.mock.calls[0][0]).action).toBe('sync');
@@ -1051,7 +1051,7 @@ describe('Virtual repository utility', () => {
 		render(<UtilitiesPage lang="zh" />);
 		fireEvent.click(screen.getByTestId('utilities-virtual-repository-card'));
 		fireEvent.click(await screen.findByText('工作区'));
-		fireEvent.click(await screen.findByText('同步已检出仓库'));
+		fireEvent.click(await screen.findByText('拉取更新'));
 		fireEvent.click(await screen.findByText('执行'));
 		await waitFor(() => expect(screen.getByRole('region').textContent).toContain('仓库尚未检出，请先完成检出后再执行此操作。'));
 	});
@@ -2684,7 +2684,7 @@ describe('Virtual repository utility', () => {
 		const switcher = await screen.findByLabelText('Active mapping');
 		fireEvent.change(switcher, { target: { value: 'map_second' } });
 		await waitFor(() => expect(backend.InspectVirtualRepository).toHaveBeenCalledWith('E:\\workspace'));
-		fireEvent.click(screen.getByText('Sync checked-out repositories'));
+		fireEvent.click(screen.getByText('Pull updates'));
 		await waitFor(() => expect(backend.PreviewVirtualRepositoryOperation).toHaveBeenCalled());
 		const payload = JSON.parse(backend.PreviewVirtualRepositoryOperation.mock.calls[0][0]);
 		expect(payload.repository_id).toBe('vrepo_1');

@@ -1,12 +1,17 @@
-import { Dispatch, SetStateAction, useCallback, useEffect, useRef, useState } from 'react';
+import { Dispatch, SetStateAction, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { DetectSystemProxy, SaveProxyConfig, TestProxyConfig } from '../../../wailsjs/go/main/App';
 import { corelib } from '../../../wailsjs/go/models';
 import { ProxyScopeSettings } from './ProxyScopeSettings';
 import { ProxySettingsFields } from './ProxySettingsFields';
 import {
+    PROXY_FIELD_KEYS,
+    PROXY_FIELD_KEY_SET,
+    ProxyDraft,
+    ProxyFieldKey,
     buildConfig,
     countActiveScopes,
     errorText,
+    extractProxyDraft,
     formatProxyAddress,
     isValidProxyPort,
     proxyFormPayload,
@@ -70,6 +75,9 @@ export const ProxySettingsPanel = ({
     const [testing, setTesting] = useState(false);
     const [detecting, setDetecting] = useState(false);
     const [banner, setBanner] = useState<ProxyStatusBanner | null>(null);
+    const [draft, setDraft] = useState<ProxyDraft>(() => extractProxyDraft(config));
+    const draftRef = useRef<ProxyDraft>(draft);
+    const dirtyKeysRef = useRef<Set<ProxyFieldKey>>(new Set());
     const configRef = useRef<corelib.AppConfig | null>(config);
     const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const pendingDebounceConfigRef = useRef<corelib.AppConfig | null>(null);
@@ -82,10 +90,40 @@ export const ProxySettingsPanel = ({
 
     useEffect(() => {
         configRef.current = config;
+        const incoming = extractProxyDraft(config);
+        let changed = false;
+        const next: ProxyDraft = { ...draftRef.current };
+        for (const key of PROXY_FIELD_KEYS) {
+            if (dirtyKeysRef.current.has(key)) continue;
+            if (next[key] !== incoming[key]) {
+                (next as Record<string, any>)[key] = incoming[key];
+                changed = true;
+            }
+        }
+        if (changed) {
+            draftRef.current = next;
+            setDraft(next);
+        }
     }, [config]);
+
+    const applyDraftPatch = useCallback(
+        (patch: Record<string, any>): corelib.AppConfig => {
+            const nextDraft: ProxyDraft = { ...draftRef.current, ...patch };
+            for (const key of Object.keys(patch)) {
+                if (PROXY_FIELD_KEY_SET.has(key)) {
+                    dirtyKeysRef.current.add(key as ProxyFieldKey);
+                }
+            }
+            draftRef.current = nextDraft;
+            setDraft(nextDraft);
+            return buildConfig(configRef.current, nextDraft);
+        },
+        [],
+    );
 
     const persistConfig = useCallback(
         (target: corelib.AppConfig, notifyMode: 'banner' | 'toast' | 'silent' = 'silent'): Promise<boolean> => {
+            const savedSnapshot = extractProxyDraft(target);
             const runSave = async (): Promise<boolean> => {
                 activeSavesRef.current += 1;
                 if (mountedRef.current) setSaving(true);
@@ -93,6 +131,12 @@ export const ProxySettingsPanel = ({
                 try {
                     await SaveProxyConfig(proxyFormPayload(target));
                     ok = true;
+                    for (const key of PROXY_FIELD_KEYS) {
+                        if (draftRef.current[key] === savedSnapshot[key]) {
+                            dirtyKeysRef.current.delete(key);
+                        }
+                    }
+                    setConfig((prev) => buildConfig(prev, savedSnapshot));
                     if (mountedRef.current) {
                         if (notifyMode === 'banner') {
                             setBanner({ kind: 'simple', ok: true, text: t('saved') });
@@ -120,8 +164,13 @@ export const ProxySettingsPanel = ({
             saveChainRef.current = chained;
             return chained;
         },
-        [showToastMessage, t],
+        [setConfig, showToastMessage, t],
     );
+
+    const persistConfigRef = useRef(persistConfig);
+    persistConfigRef.current = persistConfig;
+    const setConfigRef = useRef(setConfig);
+    setConfigRef.current = setConfig;
 
     useEffect(() => {
         mountedRef.current = true;
@@ -133,11 +182,15 @@ export const ProxySettingsPanel = ({
                 const pending = pendingDebounceConfigRef.current;
                 pendingDebounceConfigRef.current = null;
                 if (pending) {
-                    void persistConfig(pending, 'silent');
+                    void persistConfigRef.current(pending, 'silent');
                 }
             }
+            if (dirtyKeysRef.current.size > 0) {
+                const latestDraft = draftRef.current;
+                setConfigRef.current((prev) => buildConfig(prev, latestDraft));
+            }
         };
-    }, [persistConfig]);
+    }, []);
 
     const scheduleAutoSave = useCallback(
         (nextConfig: corelib.AppConfig) => {
@@ -175,25 +228,23 @@ export const ProxySettingsPanel = ({
             setBanner(null);
             lastTestedSignatureRef.current = null;
         }
-        setConfig((prev) => {
-            const next = buildConfig(prev, patch);
-            configRef.current = next;
-            scheduleAutoSave(next);
-            return next;
-        });
+        const next = applyDraftPatch(patch);
+        scheduleAutoSave(next);
     };
 
-    const enabled = Boolean(config?.default_proxy_enabled);
-    const activeScopes = countActiveScopes(config);
-    const rawHost = config?.default_proxy_host || '';
-    const rawPort = config?.default_proxy_port || '';
+    const effectiveConfig = useMemo(() => buildConfig(config, draft), [config, draft]);
+
+    const enabled = Boolean(effectiveConfig.default_proxy_enabled);
+    const activeScopes = countActiveScopes(effectiveConfig);
+    const rawHost = effectiveConfig.default_proxy_host || '';
+    const rawPort = effectiveConfig.default_proxy_port || '';
     const hasValidServer = Boolean(rawHost.trim() && isValidProxyPort(rawPort));
     const canTest = hasValidServer;
 
     const hostDisplay = formatProxyAddress(
-        config?.default_proxy_protocol,
-        config?.default_proxy_host,
-        config?.default_proxy_port,
+        effectiveConfig.default_proxy_protocol,
+        effectiveConfig.default_proxy_host,
+        effectiveConfig.default_proxy_port,
     );
 
     const heroSummary = enabled
@@ -209,10 +260,10 @@ export const ProxySettingsPanel = ({
             saveTimerRef.current = null;
             pendingDebounceConfigRef.current = null;
         }
-        const current = configRef.current ?? config;
+        const current = buildConfig(configRef.current ?? config, draftRef.current);
         if (nextEnabled) {
-            const hostFilled = Boolean(current?.default_proxy_host?.trim());
-            const portValid = isValidProxyPort(current?.default_proxy_port);
+            const hostFilled = Boolean(current.default_proxy_host?.trim());
+            const portValid = isValidProxyPort(current.default_proxy_port);
             if (!hostFilled || !portValid) {
                 setBanner({ kind: 'simple', ok: false, text: t('proxyEnableNeedConfig') });
                 showToastMessage?.(t('proxyEnableNeedConfig'), 4000);
@@ -227,9 +278,7 @@ export const ProxySettingsPanel = ({
             patch.default_proxy_scope_agent = true;
             patch.default_proxy_scope_server = true;
         }
-        const nextConfig = buildConfig(current, patch);
-        configRef.current = nextConfig;
-        setConfig(nextConfig);
+        const nextConfig = applyDraftPatch(patch);
         const alreadyTested =
             nextEnabled && lastTestedSignatureRef.current === proxyTestSignature(nextConfig);
         const shouldAutoTest = nextEnabled && !alreadyTested;
@@ -241,7 +290,7 @@ export const ProxySettingsPanel = ({
         }
         const notifyMode = shouldAutoTest ? 'silent' : alreadyTested ? 'toast' : 'banner';
         void persistConfig(nextConfig, notifyMode).then((savedOK) => {
-            if (savedOK && shouldAutoTest && mountedRef.current && configRef.current?.default_proxy_enabled) {
+            if (savedOK && shouldAutoTest && mountedRef.current && draftRef.current.default_proxy_enabled) {
                 void testProxy(nextConfig);
             }
         });
@@ -276,8 +325,8 @@ export const ProxySettingsPanel = ({
                     saveTimerRef.current = null;
                     pendingDebounceConfigRef.current = null;
                 }
-                const current = configRef.current ?? config;
-                if (!current?.default_proxy_enabled) {
+                const current = buildConfig(configRef.current ?? config, draftRef.current);
+                if (!current.default_proxy_enabled) {
                     patch.default_proxy_enabled = true;
                     if (countActiveScopes(current) === 0) {
                         patch.default_proxy_scope_maclaw = true;
@@ -285,9 +334,7 @@ export const ProxySettingsPanel = ({
                         patch.default_proxy_scope_server = true;
                     }
                 }
-                const nextConfig = buildConfig(current, patch);
-                configRef.current = nextConfig;
-                setConfig(nextConfig);
+                const nextConfig = applyDraftPatch(patch);
                 const detectedAddress = formatProxyAddress(
                     patch.default_proxy_protocol,
                     patch.default_proxy_host,
@@ -320,7 +367,7 @@ export const ProxySettingsPanel = ({
     };
 
     const testProxy = async (targetConfig?: corelib.AppConfig | null) => {
-        const current = targetConfig ?? configRef.current ?? config;
+        const current = targetConfig ?? buildConfig(configRef.current ?? config, draftRef.current);
         if (!current || testOrDetectInflightRef.current) return;
         if (!current.default_proxy_host?.trim() || !isValidProxyPort(current.default_proxy_port)) {
             setBanner({ kind: 'simple', ok: false, text: t('proxyTestNeedConfig') });
@@ -440,14 +487,14 @@ export const ProxySettingsPanel = ({
 
             <div className="proxy-panel-sections" data-dimmed={!enabled ? 'true' : 'false'}>
                 <ProxySettingsFields
-                    config={config}
+                    config={effectiveConfig}
                     detecting={detecting}
                     onDetectSystemProxy={handleDetectSystemProxy}
                     t={t}
                     updateConfig={updateConfig}
                 />
                 <ProxyScopeSettings
-                    config={config}
+                    config={effectiveConfig}
                     t={t}
                     updateConfig={updateConfig}
                 />

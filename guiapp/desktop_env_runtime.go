@@ -1028,13 +1028,19 @@ func (s *desktopEnvService) handleStop(w http.ResponseWriter, r *http.Request) {
 		UserID   string `json:"user_id"`
 	}
 	_ = json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&in)
-	_, botID := desktop.SplitDesktopUser(in.UserID)
+	account, rawBotID := s.sessionIdentity(in.UserID, "", r.Header.Get("X-Bot-Id"))
 	released := false
-	if botID != "" {
-		_, released = s.releaseBot(botID)
+	if rawBotID != "" {
+		scoped := scopedBotID(s.deviceOf(r), account, rawBotID)
+		_, released = s.releaseBot(scoped)
+		if !released && scoped != rawBotID {
+			_, released = s.releaseBot(rawBotID)
+		}
+		log.Printf("[desktop-env] stop bot: raw_bot=%q scoped_bot=%q released=%t", rawBotID, scoped, released)
 	} else {
 		holds := s.releaseDevice(s.deviceOf(r))
 		released = len(holds) > 0
+		log.Printf("[desktop-env] stop device: released_holds=%d", len(holds))
 	}
 	writeDesktopJSON(w, map[string]any{
 		"container": "",
@@ -1094,13 +1100,26 @@ func (s *desktopEnvService) handleBotPrune(w http.ResponseWriter, r *http.Reques
 			keep[id] = struct{}{}
 		}
 	}
+	dev := s.deviceOf(r)
 	released := []string{}
-	for _, botID := range s.heldBotIDs() {
-		if _, ok := keep[botID]; ok {
+	var holds []desktopenv.Hold
+	if s != nil && s.lock != nil {
+		holds = s.lock.Holds()
+	}
+	for _, hold := range holds {
+		if !s.holdBelongsToDevice(hold, dev) {
 			continue
 		}
-		if _, ok := s.releaseBot(botID); ok {
-			released = append(released, botID)
+		raw := unscopedBotID(hold.BotID)
+		if _, ok := keep[hold.BotID]; ok {
+			continue
+		}
+		if _, ok := keep[raw]; ok {
+			continue
+		}
+		if _, ok := s.releaseBot(hold.BotID); ok {
+			released = append(released, raw)
+			log.Printf("[desktop-env] prune released bot: scoped_bot=%q raw_bot=%q", hold.BotID, raw)
 		}
 	}
 	writeDesktopJSON(w, map[string]any{"released": released})

@@ -438,12 +438,12 @@ func (a *App) GetProxyConfig() map[string]interface{} {
 		return map[string]interface{}{"enabled": false}
 	}
 	return map[string]interface{}{
-		"enabled":            cfg.DefaultProxyEnabled,
-		"protocol":           cfg.DefaultProxyProtocol,
-		"host":               cfg.DefaultProxyHost,
-		"port":               cfg.DefaultProxyPort,
-		"username":           cfg.DefaultProxyUsername,
-		"password":           cfg.DefaultProxyPassword,
+		"enabled":      cfg.DefaultProxyEnabled,
+		"protocol":     cfg.DefaultProxyProtocol,
+		"host":         cfg.DefaultProxyHost,
+		"port":         cfg.DefaultProxyPort,
+		"username":     cfg.DefaultProxyUsername,
+		"password":     cfg.DefaultProxyPassword,
 		"bypass":       cfg.DefaultProxyBypass,
 		"scope_maclaw": cfg.DefaultProxyScopeMaclaw,
 		"scope_agent":  cfg.DefaultProxyScopeAgent,
@@ -532,7 +532,6 @@ func formatProxyPatchSummary(patch map[string]interface{}) string {
 	}
 	return strings.Join(parts, " ")
 }
-
 
 type detectedProxyInfo struct {
 	Protocol string

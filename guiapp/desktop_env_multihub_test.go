@@ -386,4 +386,22 @@ func TestDesktopEnvScopedBotDoesNotBlockItselfAndTakeoverClearsBotActivity(t *te
 	if svc.botActivelyDriving(scoped1) {
 		t.Fatal("expected unnamed takeover_begin to clear holder botActivelyDriving immediately")
 	}
+
+	// 5. /v1/desktops/bot-prune with unscoped keep_bots must keep the scoped bot,
+	//    and /v1/desktops/stop must release the scoped bot and clear desktopScreenInputGate.
+	pruned := postDesktopJSONToken(t, dev.addr(), "tok-self", "/v1/desktops/bot-prune", map[string]any{
+		"keep_bots": []string{"bot_1"},
+	})
+	if rel, _ := pruned["released"].([]any); len(rel) != 0 {
+		t.Fatalf("prune should have kept scoped bot_1, got released=%#v", pruned["released"])
+	}
+	stopped := postDesktopJSONToken(t, dev.addr(), "tok-self", "/v1/desktops/stop", map[string]any{
+		"user_id": "u_hub_user::desk::bot_1",
+	})
+	if stopped["released"] != true {
+		t.Fatalf("stop should have released scoped bot_1, got %#v", stopped)
+	}
+	if occ := desktopScreenInputGate.snapshotOccupant(); occ != "" {
+		t.Fatalf("expected screen gate cleared after stop, still got %q", occ)
+	}
 }
