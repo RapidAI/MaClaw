@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { h264AudioURL, h264DropName, h264MapCode, h264PageParams, h264SocketURL, h264SurfacePoint, h264VideoMessage, h264WheelAccumulate, h264WheelFold } from './desktopH264';
+import { h264AudioURL, h264DropName, h264MapCode, h264PageParams, h264SocketURL, h264SurfacePoint, h264VideoMessage, h264WheelAccumulate, h264WheelFold, mrdpCanResizeDisplay, mrdpClipboardShouldSkip, mrdpIsHelloAck, mrdpSocketURL } from './desktopH264';
 
 describe('h264PageParams', () => {
     it('reads the player query off the page URL', () => {
@@ -35,6 +35,22 @@ describe('h264SocketURL', () => {
 
     it('keeps H.264 widths even', () => {
         expect(new URL(h264SocketURL(page, false, false, 801)).searchParams.get('w')).toBe('800');
+    });
+
+    it('appends proto=mrdp2 without altering existing stream params', () => {
+        const ws = mrdpSocketURL(page, false, true, 1280);
+        const u = new URL(ws);
+        expect(u.searchParams.get('proto')).toBe('mrdp2');
+        expect(u.searchParams.get('input')).toBe('1');
+        expect(u.searchParams.get('w')).toBe('1280');
+        expect(mrdpIsHelloAck({ proto: 'mrdp/2' })).toBe(true);
+        expect(mrdpIsHelloAck({ proto: 'maclaw-h264/1' })).toBe(false);
+        expect(mrdpClipboardShouldSkip('s1', 'h1', { origin_session_id: 's1' })).toBe(true);
+        expect(mrdpClipboardShouldSkip('s2', 'h1', { origin_session_id: 's1', content_sha256: 'h1' })).toBe(true);
+        expect(mrdpClipboardShouldSkip('s2', 'h1', { origin_session_id: 's1', content_sha256: 'h2' })).toBe(false);
+        expect(mrdpCanResizeDisplay('human_takeover', false)).toBe(true);
+        expect(mrdpCanResizeDisplay('human_takeover', true)).toBe(false);
+        expect(mrdpCanResizeDisplay('observer', false)).toBe(false);
     });
 });
 

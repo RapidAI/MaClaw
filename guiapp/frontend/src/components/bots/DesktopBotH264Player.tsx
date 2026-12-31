@@ -12,6 +12,8 @@ import {
     h264VideoMessage,
     h264WheelAccumulate,
     h264WheelFold,
+    mrdpIsHelloAck,
+    mrdpSocketURL,
 } from './desktopH264';
 
 // DesktopBotH264Player renders the desktop H.264 stream inside the app
@@ -339,7 +341,7 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
             // the effect; surface it as a player failure instead.
             let sockURL: string;
             try {
-                sockURL = h264SocketURL(url, useMSE, wantInput, streamW || undefined);
+                sockURL = mrdpSocketURL(url, useMSE, wantInput, streamW || undefined);
             } catch {
                 diag('fallback', { reason: 'bad-url' });
                 if (unsupportedRef.current && params.vnc) { unsupportedRef.current(params.vnc); return; }
@@ -439,8 +441,9 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
             socketLive = false;
             try { ws?.close(); } catch { /* already closing */ }
         };
-        const control = (m: { type?: string; input?: boolean; display_state?: string; state?: string; holder?: string; text?: string; image_base64?: string; name?: string; path?: string; code?: string; expected?: number; width?: number; height?: number; device_width?: number; device_height?: number; device_name?: string }) => {
+        const control = (m: { type?: string; proto?: string; input?: boolean; display_state?: string; state?: string; holder?: string; text?: string; image_base64?: string; name?: string; path?: string; code?: string; expected?: number; width?: number; height?: number; device_width?: number; device_height?: number; device_name?: string }) => {
             if (m.type === 'hello') {
+                diag('hello', { proto: mrdpIsHelloAck(m) ? 'mrdp/2' : 'maclaw-h264/1' });
                 helloRef.current?.({
                     width: m.width || 0,
                     height: m.height || 0,

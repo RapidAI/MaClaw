@@ -39,6 +39,7 @@ func Handler(svc *Service, token, stateDir string, proxyKeys *ProxyKeySource, eg
 	}
 	mux := http.NewServeMux()
 	mux.Handle("/mcp", mcpHandler(svc))
+	registerMRDPLeaseRoutes(mux, svc, authOK)
 	mux.Handle("GET /admin", admin)
 	mux.Handle("/admin/", admin)
 	mux.HandleFunc("GET /v1/health", func(w http.ResponseWriter, r *http.Request) {
@@ -57,6 +58,7 @@ func Handler(svc *Service, token, stateDir string, proxyKeys *ProxyKeySource, eg
 			"built_at":         info.BuiltAt,
 			"version_info":     info,
 			"isolation":        svc.IsolationStatus(),
+			"mrdp":             MRDPCapabilitiesSummary(),
 			// publish tells the Hub admin which address this desktop
 			// hands out for a picture, and whether the Hub can dial it.
 			"publish": svc.PublishStatus(),

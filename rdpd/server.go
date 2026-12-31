@@ -1,0 +1,203 @@
+package rdpd
+
+import (
+	"encoding/json"
+	"net/http"
+	"strings"
+	"sync"
+
+	"github.com/RapidAI/CodeClaw/corelib/mrdp"
+)
+
+// Server exposes maclaw-rdpd's multiplexed control & Bot RPC HTTP API.
+// Inside cloud containers it listens on internal port 6081; on physical hosts
+// it listens on a user-exclusive Unix socket (0600) or SID-scoped named pipe.
+type Server struct {
+	tokenDigest string
+	version     string
+	executorID  string
+	factory     func(DisplayContext) (*DisplayWorker, error)
+
+	mu      sync.Mutex
+	workers map[string]*DisplayWorker
+}
+
+// NewServer constructs a maclaw-rdpd HTTP server authenticated by a bearer token
+// whose SHA-256 digest is compared in constant time.
+func NewServer(token, version, executorID string, factory func(DisplayContext) (*DisplayWorker, error)) *Server {
+	return &Server{
+		tokenDigest: mrdp.TokenDigest(token),
+		version:     version,
+		executorID:  executorID,
+		factory:     factory,
+		workers:     map[string]*DisplayWorker{},
+	}
+}
+
+// RegisterWorker attaches a pre-built worker (used in tests and embedded mode).
+func (s *Server) RegisterWorker(displayID string, w *DisplayWorker) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.workers[displayID] = w
+}
+
+// Handler returns the authenticated HTTP mux for maclaw-rdpd.
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	auth := func(r *http.Request) bool {
+		if s.tokenDigest == "" {
+			return false
+		}
+		tok := strings.TrimPrefix(strings.TrimSpace(r.Header.Get("Authorization")), "Bearer ")
+		return mrdp.EqualTokenDigest(tok, s.tokenDigest)
+	}
+
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		if !auth(r) {
+			writeJSON(w, http.StatusUnauthorized, mrdp.ErrorPayload{Code: mrdp.ErrUnauthorized})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":           true,
+			"mrdp_version": 2,
+			"version":      s.version,
+			"executor_id":  s.executorID,
+		})
+	})
+
+	mux.HandleFunc("POST /v1/mrdp/observe", func(w http.ResponseWriter, r *http.Request) {
+		if !auth(r) {
+			writeJSON(w, http.StatusUnauthorized, mrdp.ErrorPayload{Code: mrdp.ErrUnauthorized})
+			return
+		}
+		var body struct {
+			DisplayID string              `json:"display_id"`
+			Request   mrdp.ObserveRequest `json:"request"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, mrdp.ErrorPayload{Code: mrdp.ErrDisplayUnavailable, Detail: err.Error()})
+			return
+		}
+		wk, err := s.worker(body.DisplayID)
+		if err != nil {
+			writeJSON(w, http.StatusNotFound, mrdp.ErrorPayload{Code: mrdp.ErrDisplayUnavailable, Detail: err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, wk.Observe(r.Context(), body.Request))
+	})
+
+	mux.HandleFunc("POST /v1/mrdp/act", func(w http.ResponseWriter, r *http.Request) {
+		if !auth(r) {
+			writeJSON(w, http.StatusUnauthorized, mrdp.ErrorPayload{Code: mrdp.ErrUnauthorized})
+			return
+		}
+		var body struct {
+			DisplayID string                   `json:"display_id"`
+			Request   mrdp.ActAndSettleRequest `json:"request"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, mrdp.ErrorPayload{Code: mrdp.ErrPreconditionFailed, Detail: err.Error()})
+			return
+		}
+		wk, err := s.worker(body.DisplayID)
+		if err != nil {
+			writeJSON(w, http.StatusNotFound, mrdp.ErrorPayload{Code: mrdp.ErrDisplayUnavailable, Detail: err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, wk.ActAndSettle(r.Context(), body.Request))
+	})
+
+	mux.HandleFunc("POST /v1/mrdp/resize", func(w http.ResponseWriter, r *http.Request) {
+		if !auth(r) {
+			writeJSON(w, http.StatusUnauthorized, mrdp.ErrorPayload{Code: mrdp.ErrUnauthorized})
+			return
+		}
+		var body struct {
+			DisplayID string             `json:"display_id"`
+			Request   mrdp.ResizeDisplay `json:"request"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, mrdp.ErrorPayload{Code: mrdp.ErrResizeRejected, Detail: err.Error()})
+			return
+		}
+		wk, err := s.worker(body.DisplayID)
+		if err != nil {
+			writeJSON(w, http.StatusNotFound, mrdp.ErrorPayload{Code: mrdp.ErrDisplayUnavailable})
+			return
+		}
+		epoch, code := wk.Resize(body.Request)
+		if code != "" {
+			writeJSON(w, http.StatusBadRequest, mrdp.ErrorPayload{Code: code})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "display_epoch": epoch})
+	})
+
+	mux.HandleFunc("POST /v1/mrdp/lease", func(w http.ResponseWriter, r *http.Request) {
+		if !auth(r) {
+			writeJSON(w, http.StatusUnauthorized, mrdp.ErrorPayload{Code: mrdp.ErrUnauthorized})
+			return
+		}
+		var body struct {
+			DisplayID string `json:"display_id"`
+			State     string `json:"state"`
+			Holder    string `json:"holder"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, mrdp.ErrorPayload{Code: mrdp.ErrScopeDenied})
+			return
+		}
+		wk, err := s.worker(body.DisplayID)
+		if err != nil {
+			writeJSON(w, http.StatusNotFound, mrdp.ErrorPayload{Code: mrdp.ErrDisplayUnavailable})
+			return
+		}
+		wk.SyncLease(body.State, body.Holder)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "state": body.State})
+	})
+
+	mux.HandleFunc("POST /v1/mrdp/handoff", func(w http.ResponseWriter, r *http.Request) {
+		if !auth(r) {
+			writeJSON(w, http.StatusUnauthorized, mrdp.ErrorPayload{Code: mrdp.ErrUnauthorized})
+			return
+		}
+		var body struct {
+			DisplayID string `json:"display_id"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, mrdp.ErrorPayload{Code: mrdp.ErrDisplayUnavailable})
+			return
+		}
+		wk, err := s.worker(body.DisplayID)
+		if err != nil {
+			writeJSON(w, http.StatusNotFound, mrdp.ErrorPayload{Code: mrdp.ErrDisplayUnavailable})
+			return
+		}
+		writeJSON(w, http.StatusOK, wk.HandoffSummary(r.Context()))
+	})
+
+	return mux
+}
+
+func (s *Server) worker(displayID string) (*DisplayWorker, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if wk, ok := s.workers[displayID]; ok {
+		return wk, nil
+	}
+	if s.factory == nil {
+		return nil, http.ErrServerClosed
+	}
+	wk, err := s.factory(DisplayContext{DisplayID: displayID, ExecutorID: s.executorID})
+	if err != nil {
+		return nil, err
+	}
+	s.workers[displayID] = wk
+	return wk, nil
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(v)
+}

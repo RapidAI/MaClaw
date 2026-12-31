@@ -66,4 +66,41 @@ else
     logger "${APP_NAME}: browser plugin script missing, skipping"
 fi
 
+# MRDP/2 desktop service helper (must remain inside .app bundle for TCC persistence).
+RDPD_BIN="${APP_PATH}/Contents/Helpers/maclaw-rdpd"
+if [ -x "$RDPD_BIN" ] && [ -n "$CURRENT_USER" ] && [ "$CURRENT_USER" != "root" ]; then
+    USER_HOME="$(dscl . -read "/Users/${CURRENT_USER}" NFSHomeDirectory 2>/dev/null | awk '{print $2}')"
+    if [ -n "$USER_HOME" ]; then
+        AGENT_DIR="${USER_HOME}/Library/LaunchAgents"
+        PLIST_PATH="${AGENT_DIR}/com.maclaw.rdpd.plist"
+        SOCK_PATH="${USER_HOME}/.maclaw/run/rdpd.sock"
+        USER_UID="$(id -u "$CURRENT_USER" 2>/dev/null || echo "")"
+        mkdir -p "$AGENT_DIR" "${USER_HOME}/.maclaw/run"
+        chmod 700 "${USER_HOME}/.maclaw/run"
+        cat > "$PLIST_PATH" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.maclaw.rdpd</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>${RDPD_BIN}</string>
+    <string>--listen-unix</string>
+    <string>${SOCK_PATH}</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ProcessType</key><string>Interactive</string>
+</dict>
+</plist>
+EOF
+        chown "$CURRENT_USER" "$PLIST_PATH" "${USER_HOME}/.maclaw/run"
+        if [ -n "$USER_UID" ]; then
+            launchctl bootout "gui/${USER_UID}/com.maclaw.rdpd" >/dev/null 2>&1 || true
+            launchctl bootstrap "gui/${USER_UID}" "$PLIST_PATH" >/dev/null 2>&1 || true
+        fi
+    fi
+fi
+
 exit 0

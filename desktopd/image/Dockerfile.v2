@@ -39,6 +39,15 @@ RUN set -eux; \
     apt-get update; apt-get install -y --no-install-recommends gcc libc6-dev; \
     gcc -O2 -shared -fPIC -o /src/libclose_range_shim.so /src/close_range_shim.c
 
+# MRDP/2 fcitx5 IME commit bridge (zero clipboard pollution for host IME TextCommit).
+FROM ${BASE_IMAGE} AS maclaw-ime
+ARG APT_MIRROR
+COPY fcitx5-maclaw-ime/maclaw_ime.cpp /src/maclaw_ime.cpp
+RUN set -eux; \
+    if [ -n "$APT_MIRROR" ]; then sed -i "s|deb.debian.org|${APT_MIRROR}|g" /etc/apt/sources.list.d/debian.sources; fi; \
+    apt-get update; apt-get install -y --no-install-recommends g++ pkg-config libfcitx5core-dev libfcitx5utils-dev; \
+    g++ -std=c++17 -O2 -shared -fPIC /src/maclaw_ime.cpp $(pkg-config --cflags Fcitx5Core Fcitx5Utils) -o /src/libmaclaw_ime.so
+
 FROM ${BASE_IMAGE}
 ARG APT_MIRROR
 ENV DEBIAN_FRONTEND=noninteractive \
@@ -57,7 +66,7 @@ RUN set -eux; \
     fi; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
-      xvfb fluxbox xdotool x11vnc novnc python3 python3-websockify chromium \
+      xvfb xserver-xorg-core xserver-xorg-video-dummy fluxbox xdotool x11vnc novnc python3 python3-websockify chromium \
       dbus-x11 xfce4-session xfwm4 xfce4-panel xfdesktop4 xfce4-settings xfconf \
       thunar xfce4-terminal xfce4-whiskermenu-plugin xfce4-taskmanager xfce4-notifyd \
       xfce4-appfinder zenity mousepad ristretto xarchiver galculator atril zip p7zip-full adwaita-icon-theme xdg-utils \
@@ -89,6 +98,9 @@ RUN set -eux; \
     rm -rf /var/lib/apt/lists/*
 
 COPY --from=shim /src/libclose_range_shim.so /usr/lib/x86_64-linux-gnu/libclose_range_shim.so
+COPY --from=maclaw-ime /src/libmaclaw_ime.so /usr/lib/x86_64-linux-gnu/fcitx5/libmaclaw_ime.so
+COPY fcitx5-maclaw-ime/maclaw-ime.conf /usr/share/fcitx5/addon/maclaw-ime.conf
+COPY xorg-dummy.conf /etc/maclaw/xorg-dummy.conf
 RUN echo /usr/lib/x86_64-linux-gnu/libclose_range_shim.so > /etc/ld.so.preload
 COPY fcitx5-profile /etc/xdg/fcitx5/profile
 # Clean desktop theme: xfwm4 (MaClaw-Frost, copied from Arc) + picom (xrender, shadows/fades) + bottom
@@ -229,4 +241,5 @@ ENV QT_ACCESSIBILITY=1 QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1
 ENV MACLAW_DESKTOP_GEOMETRY=1280x800x24
 USER root
 VOLUME ["/desktops"]
-EXPOSE 6080 19020
+# 6080: noVNC / maclaw-h264/1 gate; 6081: maclaw-rdpd (MRDP/2) internal bridge; 19020: CDP/file proxy.
+EXPOSE 6080 6081 19020

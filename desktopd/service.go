@@ -167,6 +167,11 @@ type Service struct {
 	// (modprobe/sysctl repair). main.go sets it for the real service; tests
 	// keep it false unless they point isolationEtcDir at a temp dir.
 	IsolationManageHostFiles bool
+	// MRDPLeases owns the host-side authoritative MRDP/2 lease state backed by
+	// SQLite. When nil, a process-default in-memory coordinator is used.
+	MRDPLeases *MRDPLeaseCoordinator
+	// MRDPWebRTC terminates all WebRTC sessions on a single host UDP port.
+	MRDPWebRTC *MRDPWebRTCGateway
 	// RedroidUsernsHost forces --userns=host for new redroid containers
 	// during a phase-3 userns-remap window. dockerd's daemon.json
 	// userns-remap value is also detected automatically; this switch lets

@@ -1,0 +1,25 @@
+# Reproducible Linux CGO build & test image for maclaw-rdpd (Go 1.27 + X11/XDamage/XShm/XFixes/XRandR/XTest + libx264).
+# Build from repository root:
+#   docker build -f desktopd/image/Dockerfile.rdpd-cgo -t maclaw-rdpd-cgo:dev .
+ARG GO_IMAGE=golang:1.27-bookworm
+ARG APT_MIRROR=
+FROM ${GO_IMAGE} AS builder
+ARG APT_MIRROR
+ENV DEBIAN_FRONTEND=noninteractive
+RUN set -eux; \
+    if [ -n "$APT_MIRROR" ]; then \
+      sed -i "s|deb.debian.org|${APT_MIRROR}|g" /etc/apt/sources.list.d/debian.sources; \
+    fi; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+      gcc pkg-config \
+      libx11-dev libxext-dev libxdamage-dev libxfixes-dev libxrandr-dev libxtst-dev libx264-dev \
+      xserver-xorg-core xserver-xorg-video-dummy x11-xserver-utils; \
+    rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY corelib/mrdp ./corelib/mrdp
+COPY rdpd ./rdpd
+COPY cmd/maclaw-rdpd ./cmd/maclaw-rdpd
+RUN CGO_ENABLED=1 go build -o /out/maclaw-rdpd ./cmd/maclaw-rdpd

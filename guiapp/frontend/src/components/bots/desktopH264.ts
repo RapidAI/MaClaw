@@ -55,6 +55,38 @@ export function h264SocketURL(pageURL: string, useMSE: boolean, wantInput: boole
     return u.toString();
 }
 
+// mrdpSocketURL appends ?proto=mrdp2 onto the existing /h264 WebSocket URL.
+// Legacy servers ignore the unknown query param and still reply with
+// hello {proto: "maclaw-h264/1"}, avoiding RFC 6455 Sec-WebSocket-Protocol
+// handshake errors in browsers.
+export function mrdpSocketURL(pageURL: string, useMSE: boolean, wantInput: boolean, widthOverride?: number): string {
+    const u = new URL(h264SocketURL(pageURL, useMSE, wantInput, widthOverride));
+    u.searchParams.set('proto', 'mrdp2');
+    return u.toString();
+}
+
+// mrdpIsHelloAck returns true when a decoded control payload negotiates MRDP/2.
+export function mrdpIsHelloAck(msg: { proto?: unknown } | null | undefined): boolean {
+    return !!msg && msg.proto === 'mrdp/2';
+}
+
+// mrdpClipboardShouldSkip prevents bidirectional clipboard echo loops.
+export function mrdpClipboardShouldSkip(
+    sessionID: string,
+    lastSHA256: string,
+    msg: { origin_session_id?: string; content_sha256?: string },
+): boolean {
+    if (sessionID && msg.origin_session_id === sessionID) return true;
+    if (lastSHA256 && msg.content_sha256 && msg.content_sha256 === lastSHA256) return true;
+    return false;
+}
+
+// mrdpCanResizeDisplay restricts dynamic XRandR desktop resizing to desktop
+// human-takeover sessions (observers and narrow mobile screens scale video only).
+export function mrdpCanResizeDisplay(role: string, isMobile: boolean): boolean {
+    return role === 'human_takeover' && !isMobile;
+}
+
 // h264AudioURL derives the sound-card stream from the player page URL: same
 // directory and the same query (the handoff token rides the path), http(s)
 // kept so a plain <audio> element can play the WebM/Opus stream the gate's
