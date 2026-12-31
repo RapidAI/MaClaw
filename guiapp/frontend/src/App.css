@@ -25469,46 +25469,75 @@ body.web-search-config--dragging { user-select: none; cursor: grabbing; }
     }
 }
 
-/* Cloud agent settings panel (settings → 云端智能体).
- * Sections, choice cards, instance rows, install dialog.
+/* Cloud agent settings panel (settings → 云端 Agent).
+ * Modern card rhythm, semantic permission tones, structured folder/model rows.
  * Tokens only; no !important; font-weight ladder 400/500/600/700.
  */
 
 .cloud-agent-settings {
     display: grid;
-    gap: 14px;
+    gap: 16px;
+    width: 100%;
+    min-width: 0;
 }
 
-/* --- Section header: icon tile + title + subtitle --- */
+/* --- Card shell & header --- */
+
+.cloud-agent-card {
+    display: grid;
+    gap: 16px;
+    padding: 18px 20px;
+    border: 1px solid var(--theme-border);
+    border-radius: var(--radius-lg);
+    background: var(--theme-surface);
+    box-shadow: var(--shadow-sm);
+    min-width: 0;
+}
+
+.cloud-agent-card-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 12px 16px;
+}
+
+.cloud-agent-head-action {
+    flex: none;
+    align-self: flex-start;
+}
 
 .cloud-agent-section-head {
     display: flex;
     align-items: flex-start;
-    gap: 10px;
+    gap: 12px;
+    flex: 1 1 280px;
+    min-width: 0;
 }
 
 .cloud-agent-section-icon {
     flex: none;
-    width: 32px;
-    height: 32px;
+    width: 34px;
+    height: 34px;
     display: grid;
     place-items: center;
-    border: 1px solid color-mix(in srgb, var(--theme-primary) 25%, var(--theme-border));
+    border: 1px solid color-mix(in srgb, var(--theme-primary) 20%, var(--theme-border));
     border-radius: var(--radius-md);
-    background: var(--theme-info-bg);
+    background: color-mix(in srgb, var(--theme-primary) 6%, var(--theme-surface));
     color: var(--theme-primary-strong);
 }
 
 .cloud-agent-section-head__text {
     display: grid;
-    gap: 3px;
+    gap: 4px;
     min-width: 0;
 }
 
 .cloud-agent-section-title {
     margin: 0;
-    font-size: 0.88rem;
-    font-weight: 700;
+    font-size: var(--font-size-lg);
+    font-weight: 600;
+    line-height: 1.35;
     color: var(--theme-text-primary);
 }
 
@@ -25519,7 +25548,95 @@ body.web-search-config--dragging { user-select: none; cursor: grabbing; }
     line-height: 1.55;
 }
 
-/* --- Connection mode choice cards --- */
+.cloud-agent-meta-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border: 1px solid var(--theme-border);
+    border-radius: var(--radius-pill);
+    background: var(--theme-surface-muted);
+    color: var(--theme-text-secondary);
+    font-size: var(--font-size-xs);
+    font-weight: 500;
+    white-space: nowrap;
+}
+
+/* --- Internal section grouping & subheaders --- */
+
+.cloud-agent-group {
+    display: grid;
+    gap: 16px;
+    min-width: 0;
+}
+
+.cloud-agent-subsection {
+    display: grid;
+    gap: 8px;
+    min-width: 0;
+}
+
+.cloud-agent-subhead {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+}
+
+.cloud-agent-subhead__left {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    min-width: 0;
+}
+
+.cloud-agent-sub-title {
+    margin: 0;
+    font-size: var(--font-size-md);
+    font-weight: 600;
+    line-height: 1.35;
+    color: var(--theme-text-primary);
+}
+
+.cloud-agent-count-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: var(--radius-pill);
+    background: var(--theme-surface-muted);
+    color: var(--theme-text-secondary);
+    font-size: var(--font-size-2xs);
+    font-weight: 600;
+    line-height: 1.4;
+}
+
+.cloud-agent-shared-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border: 1px solid color-mix(in srgb, var(--theme-link-color) 24%, var(--theme-border));
+    border-radius: var(--radius-pill);
+    background: color-mix(in srgb, var(--theme-link-color) 7%, var(--theme-surface));
+    color: var(--theme-link-color);
+    font-size: var(--font-size-2xs);
+    font-weight: 500;
+    line-height: 1.4;
+}
+
+.cloud-agent-divider {
+    height: 1px;
+    background: var(--theme-border-subtle);
+}
+
+.cloud-agent-btn-inline {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+/* --- Choice cards (connection mode & 3-tier access mode) --- */
 
 .cloud-agent-choice-grid {
     display: grid;
@@ -25527,11 +25644,15 @@ body.web-search-config--dragging { user-select: none; cursor: grabbing; }
     gap: 10px;
 }
 
+.cloud-agent-choice-grid--three {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
 .cloud-agent-choice {
     display: flex;
     align-items: flex-start;
     gap: 10px;
-    padding: 11px 12px;
+    padding: 12px 14px;
     border: 1px solid var(--theme-border);
     border-radius: var(--radius-md);
     background: var(--theme-surface-muted);
@@ -25539,21 +25660,52 @@ body.web-search-config--dragging { user-select: none; cursor: grabbing; }
     transition: border-color var(--transition-fast), background-color var(--transition-fast), box-shadow var(--transition-fast);
 }
 
-/* Hover hint on unselected cards only — hovering the selected card must not
-    dilute its solid primary border back to the 45% mix. */
+.cloud-agent-choice input {
+    margin: 2px 0 0;
+    accent-color: var(--theme-primary);
+    flex: none;
+}
+
 .cloud-agent-choice:not([data-active="true"]):hover {
-    border-color: color-mix(in srgb, var(--theme-primary) 45%, var(--theme-border));
+    background: var(--theme-surface);
+    border-color: color-mix(in srgb, var(--theme-primary) 35%, var(--theme-border));
 }
 
 .cloud-agent-choice[data-active="true"] {
     border-color: var(--theme-primary);
-    background: var(--theme-info-bg);
-    box-shadow: 0 0 0 1px var(--theme-primary);
+    background: color-mix(in srgb, var(--theme-primary) 5%, var(--theme-surface));
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--theme-primary) 55%, transparent);
 }
 
-.cloud-agent-choice input {
-    margin: 2px 0 0;
-    accent-color: var(--theme-primary);
+/* Semantic tones for Local & Intranet Access permission modes */
+.cloud-agent-choice[data-active="true"][data-tone="ask"] {
+    border-color: var(--theme-link-color);
+    background: color-mix(in srgb, var(--theme-link-color) 6%, var(--theme-surface));
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--theme-link-color) 35%, transparent);
+}
+
+.cloud-agent-choice[data-active="true"][data-tone="ask"] input {
+    accent-color: var(--theme-link-color);
+}
+
+.cloud-agent-choice[data-active="true"][data-tone="full"] {
+    border-color: var(--theme-warning);
+    background: var(--theme-warning-bg);
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--theme-warning) 35%, transparent);
+}
+
+.cloud-agent-choice[data-active="true"][data-tone="full"] input {
+    accent-color: var(--theme-warning);
+}
+
+.cloud-agent-choice[data-active="true"][data-tone="denied"] {
+    border-color: var(--theme-danger);
+    background: var(--theme-danger-bg);
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--theme-danger) 35%, transparent);
+}
+
+.cloud-agent-choice[data-active="true"][data-tone="denied"] input {
+    accent-color: var(--theme-danger);
 }
 
 .cloud-agent-choice__body {
@@ -25563,23 +25715,32 @@ body.web-search-config--dragging { user-select: none; cursor: grabbing; }
 }
 
 .cloud-agent-choice__title {
-    font-size: 0.8rem;
+    font-size: var(--font-size-md);
     font-weight: 600;
+    line-height: 1.35;
     color: var(--theme-text-primary);
 }
 
 .cloud-agent-choice__desc {
-    font-size: 0.72rem;
+    font-size: var(--font-size-xs);
     line-height: 1.5;
     color: var(--theme-text-muted);
 }
 
-.cloud-agent-choice:focus-within {
-    border-color: var(--theme-primary);
-    box-shadow: 0 0 0 2px var(--theme-primary-soft);
+.cloud-agent-choice:has(input:focus-visible) {
+    box-shadow: var(--focus-ring);
 }
 
-/* --- Node picker row with live status --- */
+/* --- Inset box for private node picker --- */
+
+.cloud-agent-inset-box {
+    display: grid;
+    gap: 10px;
+    padding: 12px 14px;
+    border: 1px solid var(--theme-border-subtle);
+    border-radius: var(--radius-md);
+    background: var(--theme-surface-muted);
+}
 
 .cloud-agent-node-picker {
     display: flex;
@@ -25593,7 +25754,122 @@ body.web-search-config--dragging { user-select: none; cursor: grabbing; }
     min-width: 0;
 }
 
-/* Installed srv-only node rows (update / delete). */
+/* --- Default model summary list --- */
+
+.cloud-agent-model-list {
+    display: grid;
+    gap: 8px;
+}
+
+.cloud-agent-model-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px 14px;
+    padding: 10px 14px;
+    border: 1px solid var(--theme-border-subtle);
+    border-radius: var(--radius-md);
+    background: var(--theme-surface-muted);
+}
+
+.cloud-agent-model-row__label {
+    font-size: var(--font-size-sm);
+    font-weight: 600;
+    color: var(--theme-text-primary);
+    min-width: 84px;
+}
+
+.cloud-agent-model-row__values {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    min-width: 0;
+}
+
+/* --- Allowed folders structured list --- */
+
+.cloud-agent-folder-list {
+    display: grid;
+    gap: 6px;
+    max-height: 260px;
+    overflow-y: auto;
+}
+
+.cloud-agent-folder-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 10px 8px 12px;
+    border: 1px solid var(--theme-border);
+    border-radius: var(--radius-md);
+    background: var(--theme-surface-muted);
+    min-width: 0;
+    transition: border-color var(--transition-fast), background-color var(--transition-fast);
+}
+
+.cloud-agent-folder-row:hover {
+    background: var(--theme-surface);
+    border-color: color-mix(in srgb, var(--theme-text-primary) 20%, var(--theme-border));
+}
+
+.cloud-agent-folder-row__icon {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    color: var(--theme-text-muted);
+}
+
+.cloud-agent-folder-row__path {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: var(--font-size-xs);
+    color: var(--theme-text-primary);
+}
+
+.cloud-agent-folder-row .cloud-agent-folder-row__remove {
+    flex: none;
+    padding: 4px 10px;
+    font-size: var(--font-size-xs);
+    min-height: 26px;
+}
+
+/* --- Allowed hosts monospace textarea --- */
+
+.cloud-agent-hosts-input,
+.cloud-agent-mono-input {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: var(--font-size-xs);
+    line-height: 1.6;
+}
+
+.cloud-agent-hosts-input {
+    resize: vertical;
+    min-height: 92px;
+    padding: 10px 12px;
+}
+
+/* --- Installed srv-only node rows (update / delete) --- */
+
+.cloud-agent-deploy-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.cloud-agent-deploy-count {
+    font-size: var(--font-size-xs);
+    font-weight: 500;
+    color: var(--theme-text-muted);
+}
+
 .cloud-agent-srv-list {
     display: grid;
     gap: 8px;
@@ -25603,30 +25879,36 @@ body.web-search-config--dragging { user-select: none; cursor: grabbing; }
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 10px;
-    padding: 9px 12px;
-    border: 1px solid var(--theme-border-subtle);
+    gap: 10px 14px;
+    padding: 11px 14px;
+    border: 1px solid var(--theme-border);
     border-radius: var(--radius-md);
     background: var(--theme-surface-muted);
+    transition: border-color var(--transition-fast), background-color var(--transition-fast);
+}
+
+.cloud-agent-srv-row:hover {
+    background: var(--theme-surface);
+    border-color: color-mix(in srgb, var(--theme-text-primary) 20%, var(--theme-border));
 }
 
 .cloud-agent-srv-row__meta {
     display: grid;
     gap: 3px;
-    min-width: 140px;
-    flex: 1 1 auto;
+    flex: 1 1 180px;
     min-width: 0;
 }
 
 .cloud-agent-srv-row__name {
-    font-size: 0.8rem;
+    font-size: var(--font-size-md);
     font-weight: 600;
     color: var(--theme-text-primary);
     overflow-wrap: anywhere;
 }
 
 .cloud-agent-srv-row__addr {
-    font-size: 0.72rem;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: var(--font-size-xs);
     color: var(--theme-text-muted);
     overflow-wrap: anywhere;
 }
@@ -25644,30 +25926,21 @@ body.web-search-config--dragging { user-select: none; cursor: grabbing; }
     width: 170px;
 }
 
-@media (max-width: 560px) {
-    .cloud-agent-srv-row__actions {
-        margin-left: 0;
-        justify-content: flex-start;
-    }
-
-    .cloud-agent-pw {
-        width: 100%;
-        flex: 1 1 140px;
-    }
-}
+/* --- Status pills & chips --- */
 
 .cloud-agent-status {
     display: inline-flex;
     align-items: center;
     gap: 6px;
     padding: 4px 10px;
-    border: 1px solid color-mix(in srgb, var(--theme-success) 35%, var(--theme-border));
-    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--theme-success) 32%, var(--theme-border));
+    border-radius: var(--radius-pill);
     background: var(--theme-success-bg);
     color: var(--theme-success);
-    font-size: 0.72rem;
+    font-size: var(--font-size-xs);
     font-weight: 600;
     white-space: nowrap;
+    flex: none;
 }
 
 .cloud-agent-status__dot {
@@ -25678,7 +25951,7 @@ body.web-search-config--dragging { user-select: none; cursor: grabbing; }
 }
 
 .cloud-agent-status[data-online="false"] {
-    border-color: color-mix(in srgb, var(--theme-danger) 35%, var(--theme-border));
+    border-color: color-mix(in srgb, var(--theme-danger) 32%, var(--theme-border));
     background: var(--theme-danger-bg);
     color: var(--theme-danger);
 }
@@ -25687,17 +25960,54 @@ body.web-search-config--dragging { user-select: none; cursor: grabbing; }
     background: var(--theme-danger);
 }
 
+.cloud-agent-chip {
+    display: inline-flex;
+    align-items: center;
+    max-width: 320px;
+    padding: 3px 10px;
+    border: 1px solid var(--theme-border);
+    border-radius: var(--radius-pill);
+    background: var(--theme-surface);
+    color: var(--theme-text-secondary);
+    font-size: var(--font-size-xs);
+    font-weight: 500;
+    line-height: 1.45;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.cloud-agent-chip--current {
+    border-color: color-mix(in srgb, var(--theme-link-color) 28%, var(--theme-border));
+    background: color-mix(in srgb, var(--theme-link-color) 8%, var(--theme-surface));
+    color: var(--theme-text-primary);
+    font-weight: 600;
+}
+
+.cloud-agent-dirty-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 3px 10px;
+    border: 1px solid color-mix(in srgb, var(--theme-warning) 30%, var(--theme-border));
+    border-radius: var(--radius-pill);
+    background: var(--theme-warning-bg);
+    color: var(--theme-warning);
+    font-size: var(--font-size-xs);
+    font-weight: 500;
+    white-space: nowrap;
+}
+
 /* --- Banners (error / ok / info) --- */
 
 .cloud-agent-banner {
     display: block;
     margin: 0;
-    padding: 9px 12px;
+    padding: 10px 12px;
     border: 1px solid var(--theme-border);
     border-radius: var(--radius-md);
     font-size: var(--font-size-sm);
     line-height: 1.55;
-    color: var(--theme-text-muted);
+    color: var(--theme-text-secondary);
     background: var(--theme-surface-muted);
 }
 
@@ -25714,104 +26024,33 @@ body.web-search-config--dragging { user-select: none; cursor: grabbing; }
 }
 
 .cloud-agent-banner--info {
-    border-color: color-mix(in srgb, var(--theme-primary) 22%, var(--theme-border));
-    background: var(--theme-info-bg);
-    color: var(--theme-primary-strong);
-}
-
-/* --- Instance model rows --- */
-
-.cloud-agent-instance-list {
-    display: grid;
-    gap: 8px;
-}
-
-.cloud-agent-instance {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 10px;
-    padding: 10px 12px;
-    border: 1px solid var(--theme-border-subtle);
-    border-radius: var(--radius-md);
-    background: var(--theme-surface-muted);
-}
-
-.cloud-agent-instance__meta {
-    display: grid;
-    gap: 5px;
-    min-width: 150px;
-    flex: 0 1 auto;
-}
-
-.cloud-agent-instance__name {
-    font-size: 0.8rem;
-    font-weight: 600;
+    border-color: color-mix(in srgb, var(--theme-link-color) 24%, var(--theme-border));
+    background: color-mix(in srgb, var(--theme-link-color) 6%, var(--theme-surface));
     color: var(--theme-text-primary);
-    overflow-wrap: anywhere;
 }
 
-.cloud-agent-instance__tags {
+/* --- Card footer & action rows --- */
+
+.cloud-agent-card-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px 12px;
+    padding-top: 12px;
+    border-top: 1px solid var(--theme-border-subtle);
+}
+
+.cloud-agent-actions {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 6px;
+    gap: 8px;
+    justify-content: flex-end;
 }
 
-.cloud-agent-chip {
-    display: inline-block;
-    max-width: 260px;
-    padding: 2px 8px;
-    border: 1px solid var(--theme-border);
-    border-radius: 999px;
-    background: var(--theme-surface);
-    color: var(--theme-text-muted);
-    font-size: 0.68rem;
-    font-weight: 500;
-    line-height: 1.5;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-}
-
-.cloud-agent-chip--current {
-    border-color: color-mix(in srgb, var(--theme-primary) 22%, var(--theme-border));
-    background: var(--theme-info-bg);
-    color: var(--theme-primary-strong);
-}
-
-/* Instance runtime status tones (running / provisioning / provision_failed). */
-.cloud-agent-chip--success {
-    border-color: color-mix(in srgb, var(--theme-success) 30%, var(--theme-border));
-    background: var(--theme-success-bg);
-    color: var(--theme-success);
-}
-
-.cloud-agent-chip--info {
-    border-color: color-mix(in srgb, var(--theme-primary) 22%, var(--theme-border));
-    background: var(--theme-info-bg);
-    color: var(--theme-primary-strong);
-}
-
-.cloud-agent-chip--danger {
-    border-color: color-mix(in srgb, var(--theme-danger) 30%, var(--theme-border));
-    background: var(--theme-danger-bg);
-    color: var(--theme-danger);
-}
-
-/* --- Private deployment entry row --- */
-
-.cloud-agent-deploy-row {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 10px;
-}
-
-.cloud-agent-deploy-count {
-    flex: 1 1 auto;
-    font-size: var(--font-size-sm);
-    color: var(--theme-text-muted);
+.cloud-agent-actions--start {
+    justify-content: flex-start;
 }
 
 /* --- Install dialog --- */
@@ -25824,6 +26063,7 @@ body.web-search-config--dragging { user-select: none; cursor: grabbing; }
     padding: 20px 22px;
     display: grid;
     gap: 14px;
+    border-radius: var(--radius-xl);
 }
 
 .cloud-agent-modal-head {
@@ -25835,9 +26075,16 @@ body.web-search-config--dragging { user-select: none; cursor: grabbing; }
     border-bottom: 1px solid var(--theme-border-subtle);
 }
 
+.cloud-agent-modal-head__title {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+}
+
 .cloud-agent-modal-head h3 {
     margin: 0;
-    font-size: 1rem;
+    font-size: var(--font-size-xl);
     font-weight: 700;
     color: var(--theme-text-primary);
 }
@@ -25852,18 +26099,32 @@ body.web-search-config--dragging { user-select: none; cursor: grabbing; }
     border: 1px solid var(--theme-border);
     border-radius: var(--radius-md);
     background: var(--theme-surface);
+    color: var(--theme-text-secondary);
     font-size: 1.1rem;
+    cursor: pointer;
+    transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.cloud-agent-install-modal .modal-close:hover {
+    background: var(--theme-surface-hover);
+    border-color: color-mix(in srgb, var(--theme-text-primary) 22%, var(--theme-border));
+    color: var(--theme-text-primary);
+}
+
+.cloud-agent-install-modal .modal-close:focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
 }
 
 .cloud-agent-install-form {
     display: grid;
     grid-template-columns: 1fr 1fr;
-    gap: 10px;
+    gap: 12px;
 }
 
 .cloud-agent-field {
     display: grid;
-    gap: 5px;
+    gap: 6px;
     align-content: start;
     min-width: 0;
 }
@@ -25875,25 +26136,21 @@ body.web-search-config--dragging { user-select: none; cursor: grabbing; }
 .cloud-agent-field label {
     font-size: var(--font-size-xs);
     font-weight: 600;
-    color: var(--theme-text-primary);
+    color: var(--theme-text-secondary);
 }
 
-/* --- Action rows --- */
-
-.cloud-agent-actions {
+.cloud-agent-modal-footer {
     display: flex;
     align-items: center;
-    flex-wrap: wrap;
-    gap: 10px;
     justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding-top: 12px;
+    border-top: 1px solid var(--theme-border-subtle);
 }
 
-.cloud-agent-actions--start {
-    justify-content: flex-start;
-}
+/* --- Inline progress spinner --- */
 
-/* Inline progress spinner for the install button while the install agent
- * runs on the server (deploying). */
 .cloud-agent-spinner {
     display: inline-block;
     width: 13px;
@@ -25912,9 +26169,31 @@ body.web-search-config--dragging { user-select: none; cursor: grabbing; }
     }
 }
 
+/* --- Responsive breakpoints --- */
+
+@media (max-width: 720px) {
+    .cloud-agent-choice-grid--three {
+        grid-template-columns: 1fr;
+    }
+}
+
 @media (max-width: 560px) {
+    .cloud-agent-card {
+        padding: 14px 16px;
+    }
+
     .cloud-agent-install-form {
         grid-template-columns: 1fr;
+    }
+
+    .cloud-agent-srv-row__actions {
+        margin-left: 0;
+        justify-content: flex-start;
+    }
+
+    .cloud-agent-pw {
+        width: 100%;
+        flex: 1 1 140px;
     }
 }
 

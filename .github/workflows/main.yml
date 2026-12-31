@@ -1397,6 +1397,10 @@ jobs:
             # The bundled VS Code extension and ACP client both require this helper.
             CGO_ENABLED=0 GOOS=darwin GOARCH=$ARCH \
               go build -ldflags "$LDFLAGS" -o "dist/maclaw-acp-bridge_${ARCH}_darwin" ./cmd/maclaw-acp-bridge/
+            # Bundled Gemini desktop ACP/MCP bridge: keep the macOS package's
+            # helper set aligned with the Windows installer.
+            CGO_ENABLED=0 GOOS=darwin GOARCH=$ARCH \
+              go build -ldflags "$LDFLAGS" -o "dist/gemini-desktop-acp_${ARCH}_darwin" ./cmd/gemini-desktop-acp/
           done
 
       - name: Build maclawsrv, datasrv & srvdemo (default brand only, darwin)
@@ -1454,8 +1458,10 @@ jobs:
             mkdir -p "$BUNDLE/Contents/MacOS" "$BUNDLE/Contents/Resources"
             cp "build/bin/${OUT_NAME}_${ARCH}" "$BUNDLE/Contents/MacOS/${OUT_NAME}"
             cp "dist/maclaw-acp-bridge_${ARCH}_darwin" "$BUNDLE/Contents/MacOS/maclaw-acp-bridge"
+            cp "dist/gemini-desktop-acp_${ARCH}_darwin" "$BUNDLE/Contents/MacOS/gemini-desktop-acp"
             chmod +x "$BUNDLE/Contents/MacOS/${OUT_NAME}"
             chmod +x "$BUNDLE/Contents/MacOS/maclaw-acp-bridge"
+            chmod +x "$BUNDLE/Contents/MacOS/gemini-desktop-acp"
             [ -f build/AppIcon.icns ] && cp build/AppIcon.icns "$BUNDLE/Contents/Resources/"
             cat > "$BUNDLE/Contents/Info.plist" <<PEOF
           <?xml version="1.0" encoding="UTF-8"?>
@@ -1487,24 +1493,32 @@ jobs:
             -output "$UBUNDLE/Contents/MacOS/${OUT_NAME}"
           lipo -create "dist/maclaw-acp-bridge_amd64_darwin" "dist/maclaw-acp-bridge_arm64_darwin" \
             -output "$UBUNDLE/Contents/MacOS/maclaw-acp-bridge"
+          lipo -create "dist/gemini-desktop-acp_amd64_darwin" "dist/gemini-desktop-acp_arm64_darwin" \
+            -output "$UBUNDLE/Contents/MacOS/gemini-desktop-acp"
           chmod +x "$UBUNDLE/Contents/MacOS/maclaw-acp-bridge"
+          chmod +x "$UBUNDLE/Contents/MacOS/gemini-desktop-acp"
           cp "dist/${OUT_NAME}_arm64.app/Contents/Info.plist" "$UBUNDLE/Contents/Info.plist"
           cp -R "dist/${OUT_NAME}_arm64.app/Contents/Resources/" "$UBUNDLE/Contents/Resources/"
 
-      - name: Verify VS Code ACP bridge payload (macOS)
+      - name: Verify ACP bridge payloads (macOS)
         run: |
           OUT_NAME="${BRAND_APP_NAME}"
           for ARCH in amd64 arm64; do
-            BRIDGE="dist/${OUT_NAME}_${ARCH}.app/Contents/MacOS/maclaw-acp-bridge"
-            test -x "$BRIDGE"
             if [ "$ARCH" = "amd64" ]; then EXPECTED_ARCH="x86_64"; else EXPECTED_ARCH="arm64"; fi
-            test "$(lipo -archs "$BRIDGE")" = "$EXPECTED_ARCH"
+            for NAME in maclaw-acp-bridge gemini-desktop-acp; do
+              BIN="dist/${OUT_NAME}_${ARCH}.app/Contents/MacOS/$NAME"
+              test -x "$BIN"
+              test "$(lipo -archs "$BIN")" = "$EXPECTED_ARCH"
+            done
           done
-          BRIDGE="dist/${OUT_NAME}.app/Contents/MacOS/maclaw-acp-bridge"
-          test -x "$BRIDGE"
-          ARCHS="$(lipo -archs "$BRIDGE")"
-          test "$ARCHS" = "x86_64 arm64" -o "$ARCHS" = "arm64 x86_64"
-          "$BRIDGE" --version
+          for NAME in maclaw-acp-bridge gemini-desktop-acp; do
+            BIN="dist/${OUT_NAME}.app/Contents/MacOS/$NAME"
+            test -x "$BIN"
+            ARCHS="$(lipo -archs "$BIN")"
+            test "$ARCHS" = "x86_64 arm64" -o "$ARCHS" = "arm64 x86_64"
+          done
+          "dist/${OUT_NAME}.app/Contents/MacOS/maclaw-acp-bridge" --version
+          "dist/${OUT_NAME}.app/Contents/MacOS/gemini-desktop-acp" -version
 
       - name: Check code signing availability
         id: check-signing
@@ -1570,13 +1584,14 @@ jobs:
             cp -R "$BUNDLE" "$TEMP_ROOT/Applications/${OUT_NAME}.app"
             BRIDGE="$TEMP_ROOT/Applications/${OUT_NAME}.app/Contents/MacOS/maclaw-acp-bridge"
             test -x "$BRIDGE"
+            test -x "$TEMP_ROOT/Applications/${OUT_NAME}.app/Contents/MacOS/gemini-desktop-acp"
             chmod +x "$SCRIPTS_DIR/preinstall" "$SCRIPTS_DIR/postinstall"
             pkgbuild --root "$TEMP_ROOT" --identifier "$IDENTIFIER" --version "$VERSION" \
               --install-location "/" --scripts "$SCRIPTS_DIR" "dist/${PKG_NAME}"
             rm -rf "$TEMP_ROOT"
           done
 
-      - name: Verify VS Code ACP bridge payload in macOS PKGs
+      - name: Verify ACP bridge payloads in macOS PKGs
         run: |
           set -euo pipefail
           OUT_NAME="${BRAND_APP_NAME}"
@@ -1588,28 +1603,30 @@ jobs:
             # `pkgutil --expand-full` on hosted macOS runners fully expands the
             # component payload, so inspect the installed filesystem directly.
             # This avoids coupling release checks to private Payload compression.
-            BRIDGE="$EXPANDED/Payload/Applications/${OUT_NAME}.app/Contents/MacOS/maclaw-acp-bridge"
-            if [ ! -x "$BRIDGE" ]; then
-              echo "ACP bridge missing from $PKG: $BRIDGE" >&2
-              find "$EXPANDED" -maxdepth 7 -print >&2
-              exit 1
-            fi
-            if [ "$ARCH" = "Universal" ]; then
-              EXPECTED_ARCHS="x86_64 arm64"
-              ACTUAL_ARCHS=$(lipo -archs "$BRIDGE")
-              if [ "$ACTUAL_ARCHS" != "$EXPECTED_ARCHS" ] && [ "$ACTUAL_ARCHS" != "arm64 x86_64" ]; then
-                echo "Unexpected universal bridge architectures: $ACTUAL_ARCHS" >&2
+            for NAME in maclaw-acp-bridge gemini-desktop-acp; do
+              BRIDGE="$EXPANDED/Payload/Applications/${OUT_NAME}.app/Contents/MacOS/$NAME"
+              if [ ! -x "$BRIDGE" ]; then
+                echo "ACP bridge missing from $PKG: $BRIDGE" >&2
+                find "$EXPANDED" -maxdepth 7 -print >&2
                 exit 1
               fi
-            else
-              [ "$ARCH" = "amd64" ] && EXPECTED_ARCH="x86_64" || EXPECTED_ARCH="arm64"
-              ACTUAL_ARCHS=$(lipo -archs "$BRIDGE")
-              if [ "$ACTUAL_ARCHS" != "$EXPECTED_ARCH" ]; then
-                echo "Unexpected $ARCH bridge architectures: $ACTUAL_ARCHS" >&2
-                exit 1
+              if [ "$ARCH" = "Universal" ]; then
+                EXPECTED_ARCHS="x86_64 arm64"
+                ACTUAL_ARCHS=$(lipo -archs "$BRIDGE")
+                if [ "$ACTUAL_ARCHS" != "$EXPECTED_ARCHS" ] && [ "$ACTUAL_ARCHS" != "arm64 x86_64" ]; then
+                  echo "Unexpected universal $NAME architectures: $ACTUAL_ARCHS" >&2
+                  exit 1
+                fi
+              else
+                [ "$ARCH" = "amd64" ] && EXPECTED_ARCH="x86_64" || EXPECTED_ARCH="arm64"
+                ACTUAL_ARCHS=$(lipo -archs "$BRIDGE")
+                if [ "$ACTUAL_ARCHS" != "$EXPECTED_ARCH" ]; then
+                  echo "Unexpected $ARCH $NAME architectures: $ACTUAL_ARCHS" >&2
+                  exit 1
+                fi
               fi
-            fi
-            echo "Verified ACP bridge in $PKG ($ACTUAL_ARCHS)"
+              echo "Verified $NAME in $PKG ($ACTUAL_ARCHS)"
+            done
           done
 
       - name: Create DataSrv PKGs (default brand only)
@@ -1767,6 +1784,8 @@ jobs:
             dist/maclaw-cli_arm64_darwin
             dist/maclaw-acp-bridge_amd64_darwin
             dist/maclaw-acp-bridge_arm64_darwin
+            dist/gemini-desktop-acp_amd64_darwin
+            dist/gemini-desktop-acp_arm64_darwin
             dist/maclawsrv-Universal.pkg
             dist/maclawsrv-amd64.pkg
             dist/maclawsrv-arm64.pkg
@@ -1951,6 +1970,12 @@ jobs:
           # Also copy to the generic name for AppImage packaging
           cp "build/bin/${OUT_NAME}_amd64_linux_${UBUNTU_LABEL}" "build/bin/${OUT_NAME}_amd64_linux"
           node scripts/verify-frontend-welcome.mjs --binary "build/bin/${OUT_NAME}_amd64_linux"
+          # Bundled Gemini desktop ACP/MCP bridge (pure Go). Shipped next to the
+          # GUI binary inside the AppImage so the app resolves it at runtime.
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
+            go build -ldflags "-s -w -X main.version=${VERSION}" \
+            -o "dist/gemini-desktop-acp_amd64_linux" ./cmd/gemini-desktop-acp/
+          dist/gemini-desktop-acp_amd64_linux -version
 
       - name: Build TUI & maclaw-tool & maclaw-cli (linux, pure Go 閳?only on newest runner)
         if: env.BUILD_PURE_GO == 'true'
@@ -2014,6 +2039,7 @@ jobs:
             --webkit-api "${WEBKIT_API}" \
             --webkit-soname "${WEBKIT_SONAME}" \
             --webkit-pkg "${WEBKIT_PKG}" \
+            --extra-binary "dist/gemini-desktop-acp_amd64_linux=gemini-desktop-acp" \
             --appdir "build/linux/AppDir_amd64" \
             --output "dist/${BRAND_APP_NAME}-x86_64-${UBUNTU_LABEL}.AppImage"
 
@@ -2032,6 +2058,7 @@ jobs:
           path: |
             dist/${{ env.BRAND_APP_NAME }}-x86_64-${{ env.UBUNTU_LABEL }}.AppImage
             dist/${{ env.BRAND_APP_NAME }}_amd64_linux_${{ env.UBUNTU_LABEL }}
+            dist/gemini-desktop-acp_amd64_linux
             build/linux/README.md
 
       - name: Upload Linux TUI & tool artifacts (newest runner only)
@@ -2218,6 +2245,12 @@ jobs:
             -o "build/bin/${OUT_NAME}_arm64_linux_${UBUNTU_LABEL}" ./cmd/maclaw-gui/
           cp "build/bin/${OUT_NAME}_arm64_linux_${UBUNTU_LABEL}" "build/bin/${OUT_NAME}_arm64_linux"
           node scripts/verify-frontend-welcome.mjs --binary "build/bin/${OUT_NAME}_arm64_linux"
+          # Bundled Gemini desktop ACP/MCP bridge (pure Go). Shipped next to the
+          # GUI binary inside the AppImage so the app resolves it at runtime.
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 \
+            go build -ldflags "-s -w -X main.version=${VERSION}" \
+            -o "dist/gemini-desktop-acp_arm64_linux" ./cmd/gemini-desktop-acp/
+          dist/gemini-desktop-acp_arm64_linux -version
 
       - name: Build srvdemo (default brand, newest runner only)
         if: matrix.brand == '' && env.BUILD_SRVDEMO == 'true'
@@ -2241,6 +2274,7 @@ jobs:
             --webkit-api "${WEBKIT_API}" \
             --webkit-soname "${WEBKIT_SONAME}" \
             --webkit-pkg "${WEBKIT_PKG}" \
+            --extra-binary "dist/gemini-desktop-acp_arm64_linux=gemini-desktop-acp" \
             --appdir "build/linux/AppDir_arm64" \
             --output "dist/${BRAND_APP_NAME}-aarch64-${UBUNTU_LABEL}.AppImage"
 
@@ -2259,6 +2293,7 @@ jobs:
           path: |
             dist/${{ env.BRAND_APP_NAME }}-aarch64-${{ env.UBUNTU_LABEL }}.AppImage
             dist/${{ env.BRAND_APP_NAME }}_arm64_linux_${{ env.UBUNTU_LABEL }}
+            dist/gemini-desktop-acp_arm64_linux
             build/linux/README.md
 
       - name: Upload Linux ARM64 srvdemo (default brand, newest runner only)

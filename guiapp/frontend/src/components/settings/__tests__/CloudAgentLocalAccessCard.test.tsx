@@ -63,4 +63,43 @@ describe('CloudAgentLocalAccessCard', () => {
         expect(sent.roots).toEqual([expect.objectContaining({ path: 'D:\\work' })]);
         expect(sent.net_allow).toEqual(['10.0.0.5:22']);
     });
+
+    it('tracks unsaved changes, folder additions/duplicates, and rule counts', async () => {
+        const showToast = vi.fn();
+        mocks.get.mockResolvedValue({ files: 'ask', network: 'ask', roots: [{ path: 'D:\\work' }], net_allow: ['10.0.0.5:22'], online: true });
+        mocks.pick.mockResolvedValueOnce('d:\\work\\').mockResolvedValueOnce('D:\\projects');
+        mocks.save.mockResolvedValue({
+            files: 'ask',
+            network: 'ask',
+            roots: [{ path: 'D:\\work' }, { path: 'D:\\projects', write: false }],
+            net_allow: ['10.0.0.5:22', '*.lan'],
+        });
+
+        render(<CloudAgentLocalAccessCard lang="zh-Hans" showToastMessage={showToast} />);
+        await waitFor(() => expect(mocks.get).toHaveBeenCalled());
+        expect(screen.getByText('1 个目录')).toBeTruthy();
+        expect(screen.getByText('1 条规则')).toBeTruthy();
+        expect(screen.queryByText('有未保存更改')).toBeNull();
+
+        // Duplicate folder selection (case/trailing-slash normalized) shows a toast and does not duplicate the row.
+        fireEvent.click(screen.getByRole('button', { name: '添加目录' }));
+        await waitFor(() => expect(showToast).toHaveBeenCalledWith('该目录已在允许列表中。'));
+        expect(screen.getByText('1 个目录')).toBeTruthy();
+
+        // Adding a new folder marks the card dirty and updates the count.
+        fireEvent.click(screen.getByRole('button', { name: '添加目录' }));
+        await waitFor(() => expect(screen.getByText('2 个目录')).toBeTruthy());
+        expect(screen.getByText('有未保存更改')).toBeTruthy();
+
+        // Adding a host rule updates the rule count.
+        const textarea = screen.getByRole('textbox', { name: '允许的主机' }) as HTMLTextAreaElement;
+        fireEvent.change(textarea, { target: { value: '10.0.0.5:22\n*.lan\n' } });
+        expect(screen.getByText('2 条规则')).toBeTruthy();
+
+        // Saving clears the unsaved indicator and preserves relay online status when omitted by save response.
+        fireEvent.click(screen.getByRole('button', { name: '保存访问设置' }));
+        await waitFor(() => expect(mocks.save).toHaveBeenCalled());
+        await waitFor(() => expect(screen.queryByText('有未保存更改')).toBeNull());
+        expect(screen.getByText('本地桥已连接')).toBeTruthy();
+    });
 });

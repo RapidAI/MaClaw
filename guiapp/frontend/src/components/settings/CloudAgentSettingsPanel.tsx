@@ -96,6 +96,12 @@ const ServerIcon = () => (
     </svg>
 );
 
+const PlusIcon = () => (
+    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M12 5v14M5 12h14" />
+    </svg>
+);
+
 export const CloudAgentSettingsPanel = ({ lang, showToastMessage }: CloudAgentSettingsPanelProps) => {
     const t = useCallback((en: string, zhHans: string, zhHant?: string) => textForLang(lang, en, zhHans, zhHant || zhHans), [lang]);
     const { showConfirm } = useDialog();
@@ -226,6 +232,17 @@ export const CloudAgentSettingsPanel = ({ lang, showToastMessage }: CloudAgentSe
         () => state.nodes.find((node) => node.node_id === nodeID) || null,
         [state.nodes, nodeID],
     );
+
+    const savedNode = useMemo(
+        () => state.nodes.find((node) => node.node_id === state.node_id) || null,
+        [state.nodes, state.node_id],
+    );
+
+    const connectionDirty = useMemo(() => {
+        if (loading) return false;
+        const currentTarget = choice === 'private' ? nodeID : '';
+        return currentTarget !== state.node_id;
+    }, [choice, nodeID, state.node_id, loading]);
 
     const save = async () => {
         const target = choice === 'private' ? nodeID : '';
@@ -387,20 +404,29 @@ export const CloudAgentSettingsPanel = ({ lang, showToastMessage }: CloudAgentSe
         ? [summary.provider_name, summary.model].filter(Boolean).join(' · ')
         : '';
 
+    const activeModeSummary = state.node_id
+        ? t('Active: ', '当前：') + (savedNode?.name || state.node_id)
+        : t('Active: Public default', '当前：公有默认');
+
     return (
         <div className="cloud-agent-settings">
-            <section className="im-settings-card">
-                <div className="cloud-agent-section-head">
-                    <span className="cloud-agent-section-icon"><CloudIcon /></span>
-                    <div className="cloud-agent-section-head__text">
-                        <h3 className="cloud-agent-section-title">{t('Cloud connection', '云端连接')}</h3>
-                        <p className="cloud-agent-section-sub">
-                            {t(
-                                'Choose which maclawsrv runs your cloud tasks. Public uses the system default from the Hub admin; private runs on a maclawsrv you installed yourself.',
-                                '选择云端任务跑在哪个 maclawsrv 上。公有使用系统缺省；私有使用你自己安装的 maclawsrv。',
-                            )}
-                        </p>
+            <section className="im-settings-card cloud-agent-card">
+                <div className="cloud-agent-card-head">
+                    <div className="cloud-agent-section-head">
+                        <span className="cloud-agent-section-icon"><CloudIcon /></span>
+                        <div className="cloud-agent-section-head__text">
+                            <h3 className="cloud-agent-section-title">{t('Cloud connection', '云端连接')}</h3>
+                            <p className="cloud-agent-section-sub">
+                                {t(
+                                    'Choose which maclawsrv runs your cloud tasks. Public uses the system default from the Hub admin; private runs on a maclawsrv you installed yourself.',
+                                    '选择云端任务跑在哪个 maclawsrv 上。公有使用系统缺省；私有使用你自己安装的 maclawsrv。',
+                                )}
+                            </p>
+                        </div>
                     </div>
+                    {!loading && (
+                        <span className="cloud-agent-meta-pill">{activeModeSummary}</span>
+                    )}
                 </div>
 
                 <div className="cloud-agent-choice-grid" role="radiogroup" aria-label={t('Cloud connection mode', '云端连接方式')}>
@@ -433,141 +459,168 @@ export const CloudAgentSettingsPanel = ({ lang, showToastMessage }: CloudAgentSe
                 </div>
 
                 {choice === 'private' && (
-                    <div className="cloud-agent-node-picker">
-                        <select
-                            className="form-input"
-                            value={nodeID}
-                            disabled={saving}
-                            onChange={(event) => setNodeID(event.target.value)}
-                        >
-                            <option value="">{t('Select a node…', '选择节点…')}</option>
-                            {state.nodes.map((node) => (
-                                <option key={node.node_id} value={node.node_id}>
-                                    {node.name || node.node_id}{node.address ? ' · ' + node.address : ''}{node.online ? '' : ' · ' + t('offline', '离线')}
-                                </option>
-                            ))}
-                        </select>
-                        {selectedNode && (
-                            <span className="cloud-agent-status" data-online={selectedNode.online}>
-                                <span className="cloud-agent-status__dot" />
-                                {selectedNode.online ? t('Online', '在线') : t('Offline', '离线')}
-                            </span>
+                    <div className="cloud-agent-inset-box">
+                        <div className="cloud-agent-node-picker">
+                            <select
+                                className="form-input"
+                                value={nodeID}
+                                disabled={saving}
+                                onChange={(event) => setNodeID(event.target.value)}
+                            >
+                                <option value="">{t('Select a node…', '选择节点…')}</option>
+                                {state.nodes.map((node) => (
+                                    <option key={node.node_id} value={node.node_id}>
+                                        {node.name || node.node_id}{node.address ? ' · ' + node.address : ''}{node.online ? '' : ' · ' + t('offline', '离线')}
+                                    </option>
+                                ))}
+                            </select>
+                            {selectedNode && (
+                                <span className="cloud-agent-status" data-online={selectedNode.online}>
+                                    <span className="cloud-agent-status__dot" />
+                                    {selectedNode.online ? t('Online', '在线') : t('Offline', '离线')}
+                                </span>
+                            )}
+                        </div>
+                        {selectedNode && !selectedNode.online && (
+                            <div role="status" className="cloud-agent-banner cloud-agent-banner--error">
+                                {t('This node is offline right now; cloud tasks will fail until its link comes back.', '这个节点当前离线，链路恢复前云端任务会执行失败。')}
+                            </div>
+                        )}
+                        {state.nodes.length === 0 && !loading && (
+                            <div className="cloud-agent-banner cloud-agent-banner--info">
+                                {t('No private maclawsrv yet. Install one below, then pick it here.', '还没有私有 maclawsrv，先在下方安装一个再回来选择。')}
+                            </div>
                         )}
                     </div>
                 )}
-                {choice === 'private' && selectedNode && !selectedNode.online && (
-                    <p role="status" className="cloud-agent-banner cloud-agent-banner--error">
-                        {t('This node is offline right now; cloud tasks will fail until its link comes back.', '这个节点当前离线，链路恢复前云端任务会执行失败。')}
-                    </p>
-                )}
-                {choice === 'private' && state.nodes.length === 0 && !loading && (
-                    <p className="cloud-agent-banner cloud-agent-banner--info">
-                        {t('No private maclawsrv yet. Install one below, then pick it here.', '还没有私有 maclawsrv，先在下方安装一个再回来选择。')}
-                    </p>
-                )}
 
-                <div className="cloud-agent-actions cloud-agent-actions--start">
-                    <button type="button" className="im-settings-button im-settings-button--accent" disabled={saving || loading} onClick={() => void save()}>
-                        {saving ? t('Saving…', '保存中…') : t('Save', '保存')}
-                    </button>
-                    <button type="button" className="im-settings-button" disabled={loading} onClick={() => void refresh()}>
-                        {t('Refresh', '刷新')}
-                    </button>
+                <div className="cloud-agent-card-footer">
+                    <div className="cloud-agent-actions cloud-agent-actions--start">
+                        <button type="button" className="im-settings-button im-settings-button--accent" disabled={saving || loading} onClick={() => void save()}>
+                            {saving ? t('Saving…', '保存中…') : t('Save', '保存')}
+                        </button>
+                        <button type="button" className="im-settings-button" disabled={loading || saving} onClick={() => void refresh()}>
+                            {t('Refresh', '刷新')}
+                        </button>
+                    </div>
+                    {connectionDirty && (
+                        <span className="cloud-agent-dirty-pill">{t('Unsaved changes', '有未保存更改')}</span>
+                    )}
                 </div>
-                {loadError && <p role="status" className="cloud-agent-banner cloud-agent-banner--error">{loadError}</p>}
+                {loadError && <div role="status" className="cloud-agent-banner cloud-agent-banner--error">{loadError}</div>}
             </section>
 
-            <section className="im-settings-card">
-                <div className="cloud-agent-section-head">
-                    <span className="cloud-agent-section-icon"><CpuIcon /></span>
-                    <div className="cloud-agent-section-head__text">
-                        <h3 className="cloud-agent-section-title">{t('Default model', '默认模型')}</h3>
-                        <p className="cloud-agent-section-sub">
-                            {t(
-                                'The default model for cloud tasks. Adjust it in 大模型配置 → 云端 Agent; saving applies it to every existing instance, and new instances pick it up automatically.',
-                                '云端任务的默认模型。在「大模型配置 → 云端 Agent」中调整；保存后应用到全部实例，新建实例自动使用。',
-                            )}
-                        </p>
+            <section className="im-settings-card cloud-agent-card">
+                <div className="cloud-agent-card-head">
+                    <div className="cloud-agent-section-head">
+                        <span className="cloud-agent-section-icon"><CpuIcon /></span>
+                        <div className="cloud-agent-section-head__text">
+                            <h3 className="cloud-agent-section-title">{t('Default model', '默认模型')}</h3>
+                            <p className="cloud-agent-section-sub">
+                                {t(
+                                    'The default model for cloud tasks. Adjust it in 大模型配置 → 云端 Agent; saving applies it to every existing instance, and new instances pick it up automatically.',
+                                    '云端任务的默认模型。在「大模型配置 → 云端 Agent」中调整；保存后应用到全部实例，新建实例自动使用。',
+                                )}
+                            </p>
+                        </div>
                     </div>
-                </div>
-
-                {cloudChatSummary ? (
-                    <div className="cloud-agent-actions cloud-agent-actions--start">
-                        <span className="cloud-agent-chip">{t('Cloud chat', '云端会话')}</span>
-                        <span className="cloud-agent-chip">{cloudModeLabel(cloudChatSummary)}</span>
-                        {cloudDetailLabel(cloudChatSummary) && <span className="cloud-agent-chip cloud-agent-chip--current">{cloudDetailLabel(cloudChatSummary)}</span>}
-                    </div>
-                ) : (
-                    !loading && (
-                        <p className="cloud-agent-banner cloud-agent-banner--info">
-                            {t('Could not read the current model setting.', '暂时无法读取当前模型设置。')}
-                        </p>
-                    )
-                )}
-                {cloudCodingSummary && (
-                    <div className="cloud-agent-actions cloud-agent-actions--start">
-                        <span className="cloud-agent-chip">{t('Cloud coding', '云端编程')}</span>
-                        <span className="cloud-agent-chip">{cloudModeLabel(cloudCodingSummary, t('Same as cloud chat', '与云端会话相同'))}</span>
-                        {cloudDetailLabel(cloudCodingSummary) && <span className="cloud-agent-chip cloud-agent-chip--current">{cloudDetailLabel(cloudCodingSummary)}</span>}
-                    </div>
-                )}
-                {cloudReviewSummary && cloudReviewSummary.inherit_assistant === false && (
-                    <div className="cloud-agent-actions cloud-agent-actions--start">
-                        <span className="cloud-agent-chip">{t('Review', '审查')}</span>
-                        <span className="cloud-agent-chip">{cloudModeLabel(cloudReviewSummary, t('Same as coding', '与编码相同'))}</span>
-                        {cloudDetailLabel(cloudReviewSummary) && <span className="cloud-agent-chip cloud-agent-chip--current">{cloudDetailLabel(cloudReviewSummary)}</span>}
-                    </div>
-                )}
-                {cloudChatSummary && (
-                    <div className="cloud-agent-actions">
+                    {cloudChatSummary && (
                         <button
                             type="button"
-                            className="im-settings-button im-settings-button--accent"
+                            className="im-settings-button im-settings-button--accent cloud-agent-head-action"
                             onClick={() => { openSettingsTab('llm'); }}
                         >
                             {t('Settings', '设置')}
                         </button>
+                    )}
+                </div>
+
+                {cloudChatSummary ? (
+                    <div className="cloud-agent-model-list">
+                        <div className="cloud-agent-model-row">
+                            <span className="cloud-agent-model-row__label">{t('Cloud chat', '云端会话')}</span>
+                            <div className="cloud-agent-model-row__values">
+                                <span className="cloud-agent-chip">{cloudModeLabel(cloudChatSummary)}</span>
+                                {cloudDetailLabel(cloudChatSummary) && (
+                                    <span className="cloud-agent-chip cloud-agent-chip--current">{cloudDetailLabel(cloudChatSummary)}</span>
+                                )}
+                            </div>
+                        </div>
+                        {cloudCodingSummary && (
+                            <div className="cloud-agent-model-row">
+                                <span className="cloud-agent-model-row__label">{t('Cloud coding', '云端编程')}</span>
+                                <div className="cloud-agent-model-row__values">
+                                    <span className="cloud-agent-chip">{cloudModeLabel(cloudCodingSummary, t('Same as cloud chat', '与云端会话相同'))}</span>
+                                    {cloudDetailLabel(cloudCodingSummary) && (
+                                        <span className="cloud-agent-chip cloud-agent-chip--current">{cloudDetailLabel(cloudCodingSummary)}</span>
+                                    )}
+                                </div>
+                            </div>
+                        )}
+                        {cloudReviewSummary && cloudReviewSummary.inherit_assistant === false && (
+                            <div className="cloud-agent-model-row">
+                                <span className="cloud-agent-model-row__label">{t('Review', '审查')}</span>
+                                <div className="cloud-agent-model-row__values">
+                                    <span className="cloud-agent-chip">{cloudModeLabel(cloudReviewSummary, t('Same as coding', '与编码相同'))}</span>
+                                    {cloudDetailLabel(cloudReviewSummary) && (
+                                        <span className="cloud-agent-chip cloud-agent-chip--current">{cloudDetailLabel(cloudReviewSummary)}</span>
+                                    )}
+                                </div>
+                            </div>
+                        )}
                     </div>
+                ) : (
+                    !loading && (
+                        <div className="cloud-agent-banner cloud-agent-banner--info">
+                            {t('Could not read the current model setting.', '暂时无法读取当前模型设置。')}
+                        </div>
+                    )
                 )}
             </section>
 
             <CloudAgentLocalAccessCard lang={lang} showToastMessage={showToastMessage} />
 
-            <section className="im-settings-card">
-                <div className="cloud-agent-section-head">
-                    <span className="cloud-agent-section-icon"><ServerIcon /></span>
-                    <div className="cloud-agent-section-head__text">
-                        <h3 className="cloud-agent-section-title">{t('Private cloud service', '私有云端服务')}</h3>
-                        <p className="cloud-agent-section-sub">
-                            {t(
-                                'Install your own maclawsrv on a Linux server over SSH — MaClawSrv only, no desktop (desktopd). The account must be root or able to sudo; use Check to verify before installing. The server registers on this Hub automatically when done.',
-                                '通过 SSH 把私有 maclawsrv 一键装到你的 Linux 服务器。只安装 MaClawSrv 和隧道，不部署桌面（desktopd）。账号需要是 root 或能 sudo，建议先用「检测」确认；装完会自动注册到当前连接的 Hub。',
-                            )}
-                        </p>
+            <section className="im-settings-card cloud-agent-card">
+                <div className="cloud-agent-card-head">
+                    <div className="cloud-agent-section-head">
+                        <span className="cloud-agent-section-icon"><ServerIcon /></span>
+                        <div className="cloud-agent-section-head__text">
+                            <h3 className="cloud-agent-section-title">{t('Private cloud service', '私有云端服务')}</h3>
+                            <p className="cloud-agent-section-sub">
+                                {t(
+                                    'Install your own maclawsrv on a Linux server over SSH — MaClawSrv only, no desktop (desktopd). The account must be root or able to sudo; use Check to verify before installing. The server registers on this Hub automatically when done.',
+                                    '通过 SSH 把私有 maclawsrv 一键装到你的 Linux 服务器。只安装 MaClawSrv 和隧道，不部署桌面（desktopd）。账号需要是 root 或能 sudo，建议先用「检测」确认；装完会自动注册到当前连接的 Hub。',
+                                )}
+                            </p>
+                        </div>
                     </div>
+                    {/* Always enabled: reopening mid-install is how the user
+                        gets back to the live progress in the dialog. */}
+                    <button
+                        type="button"
+                        className="im-settings-button im-settings-button--accent cloud-agent-btn-inline cloud-agent-head-action"
+                        onClick={() => setInstallOpen(true)}
+                    >
+                        <PlusIcon />
+                        <span>{t('Install private cloud service', '安装私有云端服务')}</span>
+                    </button>
                 </div>
-                <div className="cloud-agent-deploy-row">
-                    {!loading && (
+
+                {!loading && (
+                    <div className="cloud-agent-deploy-bar">
                         <span className="cloud-agent-deploy-count">
                             {t(
                                 state.nodes.length === 1 ? '1 private node installed.' : state.nodes.length + ' private nodes installed.',
                                 state.nodes.length === 1 ? '已安装 1 个私有节点。' : '已安装 ' + state.nodes.length + ' 个私有节点。',
                             )}
                         </span>
-                    )}
-                    {/* Always enabled: reopening mid-install is how the user
-                        gets back to the live progress in the dialog. */}
-                    <button
-                        type="button"
-                        className="im-settings-button im-settings-button--accent"
-                        onClick={() => setInstallOpen(true)}
-                    >
-                        {t('Install private cloud service', '安装私有云端服务')}
-                    </button>
-                </div>
-                {installNote && !installOpen && (
-                    <p role="status" className="cloud-agent-banner cloud-agent-banner--info">{installNote}</p>
+                    </div>
                 )}
+
+                {installNote && !installOpen && (
+                    <div role="status" className="cloud-agent-banner cloud-agent-banner--info">{installNote}</div>
+                )}
+
                 {srvNodes.length > 0 && (
                     <div className="cloud-agent-srv-list">
                         {srvNodes.map((node) => {
@@ -601,6 +654,16 @@ export const CloudAgentSettingsPanel = ({ lang, showToastMessage }: CloudAgentSe
                                                     autoComplete="new-password"
                                                     disabled={upgrading}
                                                     onChange={(event) => setUpgradePassword(event.target.value)}
+                                                    onKeyDown={(event) => {
+                                                        if (event.key === 'Enter' && upgradePassword && !upgrading) {
+                                                            event.preventDefault();
+                                                            void startUpgrade(node);
+                                                        } else if (event.key === 'Escape' && !upgrading) {
+                                                            event.preventDefault();
+                                                            setUpgradeTarget('');
+                                                            setUpgradePassword('');
+                                                        }
+                                                    }}
                                                 />
                                                 <button
                                                     type="button"
@@ -664,7 +727,10 @@ export const CloudAgentSettingsPanel = ({ lang, showToastMessage }: CloudAgentSe
                 >
                     <div ref={installDialogRef} className="modal-content cloud-agent-install-modal" role="dialog" aria-modal="true" aria-labelledby="cloud-agent-install-title">
                         <div className="cloud-agent-modal-head">
-                            <h3 id="cloud-agent-install-title">{t('Install private cloud service', '安装私有云端服务')}</h3>
+                            <div className="cloud-agent-modal-head__title">
+                                <span className="cloud-agent-section-icon"><ServerIcon /></span>
+                                <h3 id="cloud-agent-install-title">{t('Install private cloud service', '安装私有云端服务')}</h3>
+                            </div>
                             <button className="modal-close" onClick={() => setInstallOpen(false)} aria-label={t('Close', '关闭')}>&times;</button>
                         </div>
                         <p className="cloud-agent-section-sub">
@@ -678,7 +744,7 @@ export const CloudAgentSettingsPanel = ({ lang, showToastMessage }: CloudAgentSe
                                 <label htmlFor="cloud-agent-host">{t('Server IP or hostname', '服务器 IP 或主机名')}</label>
                                 <input
                                     id="cloud-agent-host"
-                                    className="form-input"
+                                    className="form-input cloud-agent-mono-input"
                                     placeholder={t('e.g. 203.0.113.10', '例如 203.0.113.10')}
                                     value={host}
                                     disabled={installBusy}
@@ -689,7 +755,7 @@ export const CloudAgentSettingsPanel = ({ lang, showToastMessage }: CloudAgentSe
                                 <label htmlFor="cloud-agent-port">{t('SSH port', 'SSH 端口')}</label>
                                 <input
                                     id="cloud-agent-port"
-                                    className="form-input"
+                                    className="form-input cloud-agent-mono-input"
                                     placeholder="22"
                                     value={port}
                                     disabled={installBusy}
@@ -700,7 +766,7 @@ export const CloudAgentSettingsPanel = ({ lang, showToastMessage }: CloudAgentSe
                                 <label htmlFor="cloud-agent-user">{t('SSH user', 'SSH 用户名')}</label>
                                 <input
                                     id="cloud-agent-user"
-                                    className="form-input"
+                                    className="form-input cloud-agent-mono-input"
                                     placeholder="root"
                                     value={user}
                                     disabled={installBusy}
@@ -717,18 +783,24 @@ export const CloudAgentSettingsPanel = ({ lang, showToastMessage }: CloudAgentSe
                                     value={password}
                                     disabled={installBusy}
                                     onChange={(event) => setInstallField(setPassword, event.target.value)}
+                                    onKeyDown={(event) => {
+                                        if (event.key === 'Enter' && installFormValid && !installBusy) {
+                                            event.preventDefault();
+                                            void install();
+                                        }
+                                    }}
                                 />
                             </div>
                         </div>
                         {probe && (
-                            <p role="status" className={probe.ok ? 'cloud-agent-banner cloud-agent-banner--ok' : 'cloud-agent-banner cloud-agent-banner--error'}>
+                            <div role="status" className={probe.ok ? 'cloud-agent-banner cloud-agent-banner--ok' : 'cloud-agent-banner cloud-agent-banner--error'}>
                                 {probe.message}
-                            </p>
+                            </div>
                         )}
                         {installNote && (
-                            <p role="status" className="cloud-agent-banner cloud-agent-banner--info">{installNote}</p>
+                            <div role="status" className="cloud-agent-banner cloud-agent-banner--info">{installNote}</div>
                         )}
-                        <div className="cloud-agent-actions">
+                        <div className="cloud-agent-modal-footer">
                             <button
                                 type="button"
                                 className="im-settings-button"

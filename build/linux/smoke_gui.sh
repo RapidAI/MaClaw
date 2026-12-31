@@ -122,6 +122,23 @@ if ! grep -a -q -F "././${WANT_FLAVOR}/" "$WEBKIT_LIB"; then
 fi
 echo "bundled WebKit library + ${WANT_FLAVOR} helpers (relocated): OK"
 
+echo "--- bundled gemini desktop bridge ---"
+GEMINI_BRIDGE="$ROOT/usr/bin/gemini-desktop-acp"
+if [ ! -x "$GEMINI_BRIDGE" ]; then
+  echo "FAIL: AppImage is missing gemini-desktop-acp in usr/bin" >&2
+  exit 1
+fi
+if ! GEMINI_VERSION="$("$GEMINI_BRIDGE" -version 2>"$WORKDIR/gemini-version.err")"; then
+  echo "FAIL: gemini-desktop-acp -version failed" >&2
+  cat "$WORKDIR/gemini-version.err" >&2
+  exit 1
+fi
+if [ -z "$GEMINI_VERSION" ]; then
+  echo "FAIL: gemini-desktop-acp -version produced no output" >&2
+  exit 1
+fi
+echo "gemini-desktop-acp -version: $GEMINI_VERSION"
+
 # Dynamic linker check using *only* bundled libs (plus the host glibc/GL).
 GUI_BIN=""
 is_elf() {
@@ -133,6 +150,11 @@ is_elf() {
   [ "$(od -An -N4 -t x1 "$f" 2>/dev/null | tr -d ' \n')" = "7f454c46" ]
 }
 for candidate in "$ROOT/usr/bin/"*; do
+  # Helper binaries bundled next to the GUI (e.g. gemini-desktop-acp) are not
+  # the GUI; the ldd check below must inspect the actual WebKit-linked binary.
+  case "$(basename "$candidate")" in
+    gemini-desktop-acp|maclaw-acp-bridge) continue ;;
+  esac
   if [ -x "$candidate" ] && is_elf "$candidate"; then
     GUI_BIN="$candidate"
     break

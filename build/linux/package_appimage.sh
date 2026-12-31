@@ -27,6 +27,7 @@ Optional:
   --webkit-api VER        6.0 | 4.1 | 4.0 (auto from linked binary)
   --webkit-soname NAME    libwebkitgtk-6.0.so.4
   --webkit-pkg DEB        libwebkitgtk-6.0-4
+  --extra-binary SRC=NAME Extra executable copied into usr/bin (repeatable)
   --output PATH           AppImage output path
   --appdir PATH           AppDir working directory
 EOF
@@ -44,6 +45,7 @@ WEBKIT_SONAME=""
 WEBKIT_PKG=""
 OUTPUT=""
 APP_DIR=""
+EXTRA_BINARIES=()
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -57,6 +59,7 @@ while [ $# -gt 0 ]; do
     --webkit-api) WEBKIT_API="${2:-}"; shift 2 ;;
     --webkit-soname) WEBKIT_SONAME="${2:-}"; shift 2 ;;
     --webkit-pkg) WEBKIT_PKG="${2:-}"; shift 2 ;;
+    --extra-binary) EXTRA_BINARIES+=("${2:-}"); shift 2 ;;
     --output) OUTPUT="${2:-}"; shift 2 ;;
     --appdir) APP_DIR="${2:-}"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
@@ -191,6 +194,32 @@ mkdir -p \
 
 cp "$BINARY" "$APP_DIR/usr/bin/$OUT_LOWER"
 chmod +x "$APP_DIR/usr/bin/$OUT_LOWER"
+
+# Helpers bundled next to the GUI binary (e.g. gemini-desktop-acp). The GUI
+# resolves them via os.Executable()'s directory, which inside the AppImage is
+# usr/bin, so they must land there under their runtime file name.
+for spec in "${EXTRA_BINARIES[@]}"; do
+  src="${spec%%=*}"
+  name="${spec#*=}"
+  if [ -z "$src" ]; then
+    echo "error: invalid --extra-binary value: $spec" >&2
+    exit 2
+  fi
+  if [ "$name" = "$spec" ]; then
+    name="$(basename "$src")"
+  fi
+  if [ -z "$name" ] || [ "$name" != "$(basename "$name")" ]; then
+    echo "error: invalid --extra-binary destination name: $name" >&2
+    exit 2
+  fi
+  if [ ! -f "$src" ]; then
+    echo "error: extra binary not found: $src" >&2
+    exit 1
+  fi
+  cp "$src" "$APP_DIR/usr/bin/$name"
+  chmod +x "$APP_DIR/usr/bin/$name"
+  echo "  bundled extra binary: $src -> usr/bin/$name"
+done
 
 if [ -f "$ICON" ]; then
   cp "$ICON" "$APP_DIR/${OUT_LOWER}.png"
