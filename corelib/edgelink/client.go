@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -24,7 +25,9 @@ var edgeProxy proxyutil.DynamicProxy
 
 // SetProxy updates the proxy used by EdgeLink WebSocket connections.
 func SetProxy(cfg proxyutil.Config) {
-	edgeProxy.Set(cfg)
+	if edgeProxy.Set(cfg) {
+		log.Printf("[proxy] edgelink updated: %s", edgeProxy.Get().Summary())
+	}
 }
 
 const (

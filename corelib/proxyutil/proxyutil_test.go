@@ -2,6 +2,7 @@ package proxyutil
 
 import (
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 )
@@ -162,5 +163,72 @@ func TestApplyToTransportSOCKS5UsesDialContext(t *testing.T) {
 	}
 	if tr.DialContext == nil || tr.Dial != nil || tr.Proxy != nil {
 		t.Fatalf("expected DialContext!=nil, Dial==nil, Proxy==nil; got DialContext=%v Dial=%v Proxy=%v", tr.DialContext != nil, tr.Dial != nil, tr.Proxy != nil)
+	}
+}
+
+func TestConfigSummaryRedactsCredentials(t *testing.T) {
+	if got := (Config{Enabled: false, Username: "alice", Password: "secret"}).Summary(); got != "enabled=false" {
+		t.Fatalf("disabled Summary = %q", got)
+	}
+	cfg := Config{
+		Enabled:  true,
+		Protocol: "SOCKS5H",
+		Host:     "127.0.0.1",
+		Port:     "1080",
+		Username: "alice",
+		Password: "secret-password",
+		Bypass:   "localhost;127.0.0.1",
+	}
+	summary := cfg.Summary()
+	if strings.Contains(summary, "alice") || strings.Contains(summary, "secret-password") {
+		t.Fatalf("Summary leaked credentials: %q", summary)
+	}
+	if !strings.Contains(summary, "auth=true") || !strings.Contains(summary, "protocol=socks5") || !strings.Contains(summary, "addr=127.0.0.1:1080") {
+		t.Fatalf("unexpected Summary: %q", summary)
+	}
+}
+
+func TestRedactedURLStripsUserinfo(t *testing.T) {
+	if got := RedactedURL(nil); got != "" {
+		t.Fatalf("RedactedURL(nil) = %q, want empty", got)
+	}
+	u, err := url.Parse("http://user:pass@127.0.0.1:7890")
+	if err != nil {
+		t.Fatalf("url.Parse: %v", err)
+	}
+	if got := RedactedURL(u); got != "http://127.0.0.1:7890" {
+		t.Fatalf("RedactedURL = %q, want http://127.0.0.1:7890", got)
+	}
+	if u.User == nil {
+		t.Fatal("RedactedURL mutated original URL")
+	}
+}
+
+func TestDynamicProxyResolveProxyDecisions(t *testing.T) {
+	t.Setenv("HTTP_PROXY", "")
+	t.Setenv("HTTPS_PROXY", "")
+	t.Setenv("http_proxy", "")
+	t.Setenv("https_proxy", "")
+	t.Setenv("ALL_PROXY", "")
+	t.Setenv("all_proxy", "")
+	t.Setenv("NO_PROXY", "")
+	t.Setenv("no_proxy", "")
+
+	var dp DynamicProxy
+	req, _ := http.NewRequest(http.MethodGet, "https://example.com/path", nil)
+	bypassReq, _ := http.NewRequest(http.MethodGet, "https://localhost:8080/health", nil)
+
+	// Disabled with no env -> direct
+	if u, via, err := dp.ResolveProxy(req); err != nil || via != "direct" || u != nil {
+		t.Fatalf("expected direct, got u=%v via=%q err=%v", u, via, err)
+	}
+
+	// Enabled -> configured / bypass
+	dp.Set(Config{Enabled: true, Protocol: "http", Host: "127.0.0.1", Port: "7890", Bypass: "localhost"})
+	if u, via, err := dp.ResolveProxy(req); err != nil || via != "configured" || u == nil || u.Host != "127.0.0.1:7890" {
+		t.Fatalf("expected configured, got u=%v via=%q err=%v", u, via, err)
+	}
+	if u, via, err := dp.ResolveProxy(bypassReq); err != nil || via != "bypass" || u != nil {
+		t.Fatalf("expected bypass, got u=%v via=%q err=%v", u, via, err)
 	}
 }

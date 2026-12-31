@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -24,7 +25,9 @@ var mcpPublicProxy proxyutil.DynamicProxy
 // servers. Ambient HTTP(S)_PROXY environment variables are never used, and
 // loopback / private / metadata hosts always bypass the proxy.
 func SetPublicProxy(cfg proxyutil.Config) {
-	mcpPublicProxy.Set(cfg)
+	if mcpPublicProxy.Set(cfg) {
+		log.Printf("[proxy] mcp.public updated: %s", mcpPublicProxy.Get().Summary())
+	}
 }
 
 func isLocalOrPrivateMCPHost(host string) bool {

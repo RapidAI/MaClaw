@@ -6,6 +6,7 @@ import { ProgrammingToolsSettingsPanel } from '../ProgrammingToolsSettingsPanel'
 
 const PatchConfigFieldsMock = vi.fn(async (patch: Record<string, unknown>) => new corelib.AppConfig(patch as never));
 const SaveLocalACPTargetsMock = vi.fn(async (targets: any[]) => ({ ok: true, path: 'C:/temp/local_acp_targets.json', targets }));
+const DiscoverLocalACPTargetsMock = vi.fn(async () => ({ ok: true, candidates: [] as any[] }));
 const ProbeLocalACPTargetMock = vi.fn(async () => ({ ok: true, protocol_version: 1 }));
 
 vi.mock('../../../../wailsjs/go/main/App', () => ({
@@ -20,7 +21,7 @@ vi.mock('../../../../wailsjs/go/main/App', () => ({
         ],
     })),
     SaveLocalACPTargets: (targets: any[]) => SaveLocalACPTargetsMock(targets),
-    DiscoverLocalACPTargets: vi.fn(async () => ({ ok: true, candidates: [] })),
+    DiscoverLocalACPTargets: () => DiscoverLocalACPTargetsMock(),
     ProbeLocalACPTarget: () => ProbeLocalACPTargetMock(),
     PatchConfigFields: (patch: Record<string, unknown>) => PatchConfigFieldsMock(patch),
     CodingKnowledgeStats: vi.fn(async () => ({})),
@@ -314,6 +315,209 @@ describe('ProgrammingToolsSettingsPanel external ACP agent', () => {
         fireEvent.change(screen.getByLabelText('认证参数（JSON）'), { target: { value: '{"methodId":"gemini-api-key"}' } });
 
         expect(PatchConfigFieldsMock).toHaveBeenCalledWith({ acp_agent_auth_params: '{"methodId":"gemini-api-key"}' });
+    });
+
+    it('lets the user enable installed Gemini Desktop ACP with one checkbox', async () => {
+        DiscoverLocalACPTargetsMock.mockResolvedValueOnce({
+            ok: true,
+            candidates: [
+                {
+                    id: 'gemini-desktop',
+                    name: 'Gemini 桌面端（任务模式）',
+                    kind: 'stdio',
+                    command: 'D:\\MaClaw\\gemini-desktop-acp.exe',
+                    args: ['-mode', 'task'],
+                    exists: true,
+                    detail: '复用 Gemini for Windows 已登录账号',
+                },
+                {
+                    id: 'gemini-desktop-chat',
+                    name: 'Gemini 桌面端（对话模式）',
+                    kind: 'stdio',
+                    command: 'D:\\MaClaw\\gemini-desktop-acp.exe',
+                    args: ['-mode', 'chat'],
+                    exists: true,
+                    detail: '复用 Gemini for Windows 已登录账号',
+                },
+            ],
+        });
+
+        render(
+            <ProgrammingToolsSettingsPanel
+                config={new corelib.AppConfig({})}
+                setConfig={vi.fn()}
+                lang="zh-Hans"
+            />,
+        );
+
+        const toggle = await screen.findByLabelText(/Gemini 桌面端 ACP/) as HTMLInputElement;
+        expect(toggle.checked).toBe(false);
+        expect(toggle.disabled).toBe(false);
+
+        fireEvent.click(toggle);
+
+        expect(PatchConfigFieldsMock).toHaveBeenCalledWith({
+            acp_client_enabled: true,
+            acp_agent_transport: 'stdio',
+            acp_agent_command: 'D:\\MaClaw\\gemini-desktop-acp.exe',
+            acp_agent_args: '-mode task',
+            acp_agent_env: '',
+            acp_agent_auth_method: '',
+            acp_agent_auth_token: '',
+            acp_agent_auth_params: '',
+        });
+    });
+
+    it('collapses manual stdio fields and allows switching task/chat mode when Gemini Desktop ACP is active', async () => {
+        DiscoverLocalACPTargetsMock.mockResolvedValueOnce({
+            ok: true,
+            candidates: [
+                {
+                    id: 'gemini-desktop',
+                    name: 'Gemini 桌面端（任务模式）',
+                    kind: 'stdio',
+                    command: 'D:\\MaClaw\\gemini-desktop-acp.exe',
+                    args: ['-mode', 'task'],
+                    exists: true,
+                },
+                {
+                    id: 'gemini-desktop-chat',
+                    name: 'Gemini 桌面端（对话模式）',
+                    kind: 'stdio',
+                    command: 'D:\\MaClaw\\gemini-desktop-acp.exe',
+                    args: ['-mode', 'chat'],
+                    exists: true,
+                },
+            ],
+        });
+
+        render(
+            <ProgrammingToolsSettingsPanel
+                config={new corelib.AppConfig({
+                    acp_client_enabled: true,
+                    acp_agent_transport: 'stdio',
+                    acp_agent_command: 'D:\\MaClaw\\gemini-desktop-acp.exe',
+                    acp_agent_args: '-mode task',
+                })}
+                setConfig={vi.fn()}
+                lang="zh-Hans"
+            />,
+        );
+
+        const toggle = await screen.findByLabelText(/Gemini 桌面端 ACP/) as HTMLInputElement;
+        expect(toggle.checked).toBe(true);
+        expect(screen.getByText('手动配置 / 高级选项')).toBeTruthy();
+
+        const chatRadio = screen.getByLabelText(/对话模式/) as HTMLInputElement;
+        fireEvent.click(chatRadio);
+
+        expect(PatchConfigFieldsMock).toHaveBeenCalledWith({
+            acp_client_enabled: true,
+            acp_agent_transport: 'stdio',
+            acp_agent_command: 'D:\\MaClaw\\gemini-desktop-acp.exe',
+            acp_agent_args: '-mode chat',
+            acp_agent_env: '',
+            acp_agent_auth_method: '',
+            acp_agent_auth_token: '',
+            acp_agent_auth_params: '',
+        });
+    });
+
+    it('disables the Gemini Desktop ACP checkbox when the bridge binary is missing', async () => {
+        DiscoverLocalACPTargetsMock.mockResolvedValueOnce({
+            ok: true,
+            candidates: [
+                {
+                    id: 'gemini-desktop',
+                    name: 'Gemini 桌面端（任务模式）',
+                    kind: 'stdio',
+                    command: '',
+                    args: ['-mode', 'task'],
+                    exists: false,
+                    detail: '未找到 gemini-desktop-acp.exe',
+                },
+            ],
+        });
+
+        render(
+            <ProgrammingToolsSettingsPanel
+                config={new corelib.AppConfig({})}
+                setConfig={vi.fn()}
+                lang="zh-Hans"
+            />,
+        );
+
+        const toggle = await screen.findByLabelText(/Gemini 桌面端 ACP/) as HTMLInputElement;
+        expect(toggle.disabled).toBe(true);
+        expect(screen.getByText('未找到 gemini-desktop-acp.exe')).toBeTruthy();
+    });
+
+    it('lets the user enable another installed local ACP bridge in one click', async () => {
+        DiscoverLocalACPTargetsMock.mockResolvedValueOnce({
+            ok: true,
+            candidates: [
+                {
+                    id: 'antigravity',
+                    name: 'Antigravity (agy acp)',
+                    kind: 'stdio',
+                    command: 'C:\\agy\\agy.exe',
+                    args: ['acp'],
+                    exists: true,
+                },
+            ],
+        });
+
+        render(
+            <ProgrammingToolsSettingsPanel
+                config={new corelib.AppConfig({})}
+                setConfig={vi.fn()}
+                lang="zh-Hans"
+            />,
+        );
+
+        const btn = await screen.findByRole('button', { name: 'Antigravity (agy acp)' });
+        fireEvent.click(btn);
+
+        expect(PatchConfigFieldsMock).toHaveBeenCalledWith({
+            acp_client_enabled: true,
+            acp_agent_transport: 'stdio',
+            acp_agent_command: 'C:\\agy\\agy.exe',
+            acp_agent_args: 'acp',
+        });
+    });
+
+    it('recognizes quoted Gemini Desktop paths and quoted chat mode arguments', async () => {
+        DiscoverLocalACPTargetsMock.mockResolvedValueOnce({
+            ok: true,
+            candidates: [
+                {
+                    id: 'gemini-desktop',
+                    name: 'Gemini 桌面端（任务模式）',
+                    kind: 'stdio',
+                    command: 'C:\\Program Files\\MaClaw\\gemini-desktop-acp.exe',
+                    args: ['-mode', 'task'],
+                    exists: true,
+                },
+            ],
+        });
+
+        render(
+            <ProgrammingToolsSettingsPanel
+                config={new corelib.AppConfig({
+                    acp_client_enabled: true,
+                    acp_agent_transport: 'stdio',
+                    acp_agent_command: '"C:\\Program Files\\MaClaw\\gemini-desktop-acp.exe"',
+                    acp_agent_args: '-mode "chat"',
+                })}
+                setConfig={vi.fn()}
+                lang="zh-Hans"
+            />,
+        );
+
+        const toggle = await screen.findByLabelText(/Gemini 桌面端 ACP/) as HTMLInputElement;
+        expect(toggle.checked).toBe(true);
+        expect((screen.getByLabelText(/对话模式/) as HTMLInputElement).checked).toBe(true);
+        expect(screen.getByText('手动配置 / 高级选项')).toBeTruthy();
     });
 });
 

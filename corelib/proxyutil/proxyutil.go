@@ -63,6 +63,35 @@ func (c Config) HostPort() string {
 	return net.JoinHostPort(c.Host, c.Port)
 }
 
+// Summary returns a redacted single-line description of c safe for logs.
+// Credentials (username/password) are never included.
+func (c Config) Summary() string {
+	if !c.Enabled {
+		return "enabled=false"
+	}
+	n := c.Normalized()
+	hp := n.HostPort()
+	if hp == "" {
+		hp = "<empty>"
+	}
+	hasAuth := n.Username != "" || n.Password != ""
+	bypass := n.Bypass
+	if bypass == "" {
+		bypass = "<none>"
+	}
+	return fmt.Sprintf("enabled=true protocol=%s addr=%s auth=%t bypass=%q", n.Protocol, hp, hasAuth, bypass)
+}
+
+// RedactedURL returns u without credentials so it is safe to log.
+func RedactedURL(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	cloned := *u
+	cloned.User = nil
+	return cloned.String()
+}
+
 // ProxyURL builds the full proxy URL string, e.g. "socks5://user:pass@host:port".
 // Returns "" if Host or Port is empty.
 func (c Config) ProxyURL() string {
@@ -326,8 +355,16 @@ func (d *DynamicProxy) Get() Config {
 // ProxyFunc resolves the proxy URL for req using the active config, falling back
 // to http.ProxyFromEnvironment when disabled.
 func (d *DynamicProxy) ProxyFunc(req *http.Request) (*url.URL, error) {
+	u, _, err := d.ResolveProxy(req)
+	return u, err
+}
+
+// ResolveProxy resolves the proxy URL for req using a single atomic snapshot
+// of the active config and reports the decision source:
+// "configured", "bypass", "env", or "direct" (or "" for a nil request/URL).
+func (d *DynamicProxy) ResolveProxy(req *http.Request) (*url.URL, string, error) {
 	if req == nil || req.URL == nil {
-		return nil, nil
+		return nil, "", nil
 	}
 	d.mu.RLock()
 	pc := d.cfg
@@ -335,11 +372,18 @@ func (d *DynamicProxy) ProxyFunc(req *http.Request) (*url.URL, error) {
 	d.mu.RUnlock()
 	if pc.Enabled && parsed != nil {
 		if pc.ShouldBypass(req.URL.Host) {
-			return nil, nil
+			return nil, "bypass", nil
 		}
-		return parsed, nil
+		return parsed, "configured", nil
 	}
-	return http.ProxyFromEnvironment(req)
+	u, err := http.ProxyFromEnvironment(req)
+	if err != nil {
+		return nil, "env", err
+	}
+	if u != nil {
+		return u, "env", nil
+	}
+	return nil, "direct", nil
 }
 
 // WebSocketProxyConfig returns the Proxy function and optional SOCKS5 NetDialContext

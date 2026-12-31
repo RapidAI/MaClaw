@@ -4,6 +4,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -19,7 +20,9 @@ var hubProxy proxyutil.DynamicProxy
 
 // SetHubProxy updates the proxy used by Hub HTTP clients created via NewHubHTTPClient.
 func SetHubProxy(cfg proxyutil.Config) {
-	hubProxy.Set(cfg)
+	if hubProxy.Set(cfg) {
+		log.Printf("[proxy] remote.hub updated: %s", hubProxy.Get().Summary())
+	}
 }
 
 // HubProxyFunc resolves the active Hub proxy (falling back to HTTP_PROXY/HTTPS_PROXY).

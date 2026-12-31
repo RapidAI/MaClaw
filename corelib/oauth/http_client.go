@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"strings"
@@ -57,6 +58,7 @@ func SetProxy(cfg proxyutil.Config) {
 	}
 	proxyCfg = cfg
 	proxyCfgMu.Unlock()
+	log.Printf("[proxy] oauth updated: %s", cfg.Summary())
 
 	next := newOAuthHTTPClient(cfg)
 	httpClientMu.Lock()

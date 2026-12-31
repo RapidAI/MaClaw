@@ -1,6 +1,7 @@
 package llm
 
 import (
+	"log"
 	"net/http"
 	"time"
 
@@ -12,7 +13,9 @@ var sharedLLMProxy proxyutil.DynamicProxy
 // SetProxy updates the proxy used by sharedLLMTransport (SharedHTTPClient and
 // NewSharedHTTPClient) and closes idle connections so changes take effect immediately.
 func SetProxy(cfg proxyutil.Config) {
-	sharedLLMProxy.Set(cfg)
+	if sharedLLMProxy.Set(cfg) {
+		log.Printf("[proxy] llm.shared_transport updated: %s", sharedLLMProxy.Get().Summary())
+	}
 	if sharedLLMTransport != nil {
 		sharedLLMTransport.CloseIdleConnections()
 	}

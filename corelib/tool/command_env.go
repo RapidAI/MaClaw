@@ -1,6 +1,7 @@
 package tool
 
 import (
+	"log"
 	"sync"
 
 	"github.com/RapidAI/CodeClaw/corelib/proxyutil"
@@ -35,7 +36,9 @@ func SetCommandEnvAugmenter(fn func(env []string) []string) {
 // shell subprocesses built via AugmentCommandEnv receive HTTP_PROXY /
 // HTTPS_PROXY / ALL_PROXY / NO_PROXY automatically.
 func SetProxyConfig(cfg proxyutil.Config) {
-	commandProxy.Set(cfg)
+	if commandProxy.Set(cfg) {
+		log.Printf("[proxy] tool.command_env updated: %s", commandProxy.Get().Summary())
+	}
 }
 
 // AugmentCommandEnv applies the installed augmenter and any active Agent-scope

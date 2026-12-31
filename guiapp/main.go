@@ -597,7 +597,10 @@ func isImportantLogLine(line string) bool {
 		// Embedding GPU/CPU execution-path lines are low volume (first call per
 		// init, <=1 summary per window while active, plus startup/restate lines)
 		// and are the only direct record of whether inference ran on the GPU.
-		"[qwen3-embed]", "[embedding-accel]", "qwen3: vulkan"}
+		"[qwen3-embed]", "[embedding-accel]", "qwen3: vulkan",
+		// Proxy config/route/probe diagnostics stay visible with log_detail off
+		// so operators can verify whether proxy settings actually took effect.
+		"[proxy]"}
 	for _, kw := range keywords {
 		if strings.Contains(lower, kw) {
 			return true

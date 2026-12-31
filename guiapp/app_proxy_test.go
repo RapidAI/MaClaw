@@ -554,3 +554,47 @@ func TestProxyConfigDualTargetHubCenterAndFallback(t *testing.T) {
 		t.Fatalf("expected hubcenter fallback ok=true, got %#v", hc2)
 	}
 }
+
+func TestIsImportantLogLineAllowsProxyDiagnostics(t *testing.T) {
+	if !isImportantLogLine("2026/12/31 10:00:00 [proxy] route scope=maclaw host=api.example.com via=configured proxy=http://127.0.0.1:7890") {
+		t.Fatal("expected [proxy] log line to bypass log_detail=off filter")
+	}
+}
+
+func TestFormatProxyPatchSummaryRedactsSecrets(t *testing.T) {
+	patch := map[string]interface{}{
+		"default_proxy_enabled":  true,
+		"default_proxy_host":     "127.0.0.1",
+		"default_proxy_port":     "7890",
+		"default_proxy_username": "alice",
+		"default_proxy_password": "secret-password",
+	}
+	got := formatProxyPatchSummary(patch)
+	if strings.Contains(got, "alice") || strings.Contains(got, "secret-password") {
+		t.Fatalf("formatProxyPatchSummary leaked secrets: %q", got)
+	}
+	if !strings.Contains(got, "enabled=true") || !strings.Contains(got, "username=***") || !strings.Contains(got, "password=***") {
+		t.Fatalf("unexpected formatProxyPatchSummary: %q", got)
+	}
+	if strings.Contains(got, "scope_maclaw") {
+		t.Fatalf("partial patch summary should omit untouched fields: %q", got)
+	}
+}
+
+func TestSummarizeProxyEnvVarsRedactsCredentials(t *testing.T) {
+	t.Setenv("HTTP_PROXY", "")
+	t.Setenv("ALL_PROXY", "")
+	t.Setenv("HTTPS_PROXY", "http://alice:secret-pass@127.0.0.1:7890")
+	t.Setenv("NO_PROXY", "localhost,127.0.0.1")
+
+	got := summarizeProxyEnvVars()
+	if strings.Contains(got, "alice") || strings.Contains(got, "secret-pass") {
+		t.Fatalf("summarizeProxyEnvVars leaked credentials: %q", got)
+	}
+	if !strings.Contains(got, "HTTPS_PROXY=http://127.0.0.1:7890") {
+		t.Fatalf("unexpected summarizeProxyEnvVars output: %q", got)
+	}
+	if strings.Count(got, "127.0.0.1:7890") != 1 {
+		t.Fatalf("expected case-insensitive duplicate env var to be collapsed: %q", got)
+	}
+}

@@ -2,6 +2,7 @@ package websearch
 
 import (
 	"crypto/tls"
+	"log"
 	"math/rand"
 	"net/http"
 	"net/http/cookiejar"
@@ -96,6 +97,7 @@ func SetProxy(cfg proxyutil.Config) {
 	proxyCfg = cfg
 	proxyCfgInit = true
 	proxyCfgMu.Unlock()
+	log.Printf("[proxy] websearch updated: %s", cfg.Summary())
 
 	prev := httpClient()
 

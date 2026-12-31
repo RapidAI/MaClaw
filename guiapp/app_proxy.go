@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -76,18 +77,103 @@ var (
 	maclawLLMProxy proxyutil.DynamicProxy
 	agentToolProxy proxyutil.DynamicProxy
 	serverNetProxy proxyutil.DynamicProxy
+
+	proxyRouteLogMu   sync.Mutex
+	proxyRouteLogSeen = make(map[string]string)
 )
 
-func setMaclawLLMProxy(pc proxyutil.Config) {
-	maclawLLMProxy.Set(pc)
+const maxProxyRouteLogEntries = 512
+
+func resetProxyRouteLogCache() {
+	proxyRouteLogMu.Lock()
+	clear(proxyRouteLogSeen)
+	proxyRouteLogMu.Unlock()
+}
+
+func logProxyRouteDecision(scope, host, via string, proxyURL *url.URL) {
+	host = strings.ToLower(strings.TrimSpace(host))
+	if host == "" {
+		return
+	}
+	proxyStr := proxyutil.RedactedURL(proxyURL)
+	if proxyStr == "" {
+		proxyStr = "<none>"
+	}
+	decision := via + "|" + proxyStr
+	key := scope + "|" + host
+
+	proxyRouteLogMu.Lock()
+	if prev, ok := proxyRouteLogSeen[key]; ok && prev == decision {
+		proxyRouteLogMu.Unlock()
+		return
+	}
+	if len(proxyRouteLogSeen) >= maxProxyRouteLogEntries {
+		clear(proxyRouteLogSeen)
+	}
+	proxyRouteLogSeen[key] = decision
+	proxyRouteLogMu.Unlock()
+
+	log.Printf("[proxy] route scope=%s host=%s via=%s proxy=%s", scope, host, via, proxyStr)
+}
+
+func resolveAndLogProxy(scope string, dp *proxyutil.DynamicProxy, req *http.Request) (*url.URL, error) {
+	if req == nil || req.URL == nil {
+		return nil, nil
+	}
+	host := req.URL.Host
+	u, via, err := dp.ResolveProxy(req)
+	if err != nil {
+		log.Printf("[proxy] route scope=%s host=%s via=%s err=%v", scope, host, via, err)
+		return nil, err
+	}
+	if via != "" {
+		logProxyRouteDecision(scope, host, via, u)
+	}
+	return u, nil
+}
+
+func summarizeProxyEnvVars() string {
+	keys := []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"}
+	parts := make([]string, 0, len(keys))
+	seen := make(map[string]string, len(keys))
+	for _, k := range keys {
+		raw := strings.TrimSpace(os.Getenv(k))
+		if raw == "" {
+			continue
+		}
+		var formatted string
+		if strings.EqualFold(k, "NO_PROXY") {
+			formatted = raw
+		} else if u, err := url.Parse(raw); err == nil && u.Scheme != "" && u.Host != "" {
+			formatted = proxyutil.RedactedURL(u)
+		} else if info, ok := parseSingleProxySpec(raw, "http"); ok {
+			formatted = info.Protocol + "://" + net.JoinHostPort(info.Host, info.Port)
+		} else {
+			formatted = "<set>"
+		}
+		upper := strings.ToUpper(k)
+		if prev, ok := seen[upper]; ok && prev == formatted {
+			continue
+		}
+		seen[upper] = formatted
+		parts = append(parts, k+"="+formatted)
+	}
+	if len(parts) == 0 {
+		return "<none>"
+	}
+	return strings.Join(parts, " ")
+}
+
+func setMaclawLLMProxy(pc proxyutil.Config) bool {
+	return maclawLLMProxy.Set(pc)
 }
 
 func currentMaclawLLMProxy() proxyutil.Config {
 	return maclawLLMProxy.Get()
 }
 
-func setAgentToolProxy(pc proxyutil.Config) {
-	agentToolProxy.Set(pc)
+func setAgentToolProxy(pc proxyutil.Config) bool {
+	return agentToolProxy.Set(pc)
 }
 
 func currentAgentToolProxy() proxyutil.Config {
@@ -102,12 +188,43 @@ func currentServerNetProxy() proxyutil.Config {
 	return serverNetProxy.Get()
 }
 
+func wsProxyConfigWithLog(scope string, dp *proxyutil.DynamicProxy) (
+	func(*http.Request) (*url.URL, error),
+	func(ctx context.Context, network, addr string) (net.Conn, error),
+) {
+	_, dialFn := dp.WebSocketProxyConfig()
+	if dialFn != nil {
+		pc := dp.Get()
+		log.Printf("[proxy] ws scope=%s mode=socks5_dialer %s", scope, pc.Summary())
+		var proxyURL *url.URL
+		if raw := pc.ProxyURL(); raw != "" {
+			proxyURL, _ = url.Parse(raw)
+		}
+		wrappedDial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if pc.ShouldBypass(addr) {
+				logProxyRouteDecision(scope+"-ws", addr, "bypass", nil)
+			} else {
+				logProxyRouteDecision(scope+"-ws", addr, "socks5", proxyURL)
+			}
+			conn, err := dialFn(ctx, network, addr)
+			if err != nil {
+				log.Printf("[proxy] ws scope=%s addr=%s dial failed: err=%s", scope, addr, redactProxySecrets(err.Error(), pc))
+			}
+			return conn, err
+		}
+		return nil, wrappedDial
+	}
+	return func(req *http.Request) (*url.URL, error) {
+		return resolveAndLogProxy(scope+"-ws", dp, req)
+	}, nil
+}
+
 // maclawWebSocketProxyConfig returns Proxy / SOCKS5 NetDialContext for LLM WebSockets.
 func maclawWebSocketProxyConfig() (
 	func(*http.Request) (*url.URL, error),
 	func(ctx context.Context, network, addr string) (net.Conn, error),
 ) {
-	return maclawLLMProxy.WebSocketProxyConfig()
+	return wsProxyConfigWithLog("maclaw", &maclawLLMProxy)
 }
 
 // serverWebSocketProxyConfig returns Proxy / SOCKS5 NetDialContext for Hub/Relay WebSockets.
@@ -115,7 +232,7 @@ func serverWebSocketProxyConfig() (
 	func(*http.Request) (*url.URL, error),
 	func(ctx context.Context, network, addr string) (net.Conn, error),
 ) {
-	return serverNetProxy.WebSocketProxyConfig()
+	return wsProxyConfigWithLog("server", &serverNetProxy)
 }
 
 // skillProxyUpstreamTransport is the shared outbound pool for skill-local
@@ -178,13 +295,13 @@ var serverSharedTransport = &http.Transport{
 // llmOrEnvProxy sends MaClaw-scope LLM HTTP through the saved proxy.
 // When that scope is off, it falls back to HTTP_PROXY/HTTPS_PROXY.
 func llmOrEnvProxy(req *http.Request) (*url.URL, error) {
-	return maclawLLMProxy.ProxyFunc(req)
+	return resolveAndLogProxy("maclaw", &maclawLLMProxy, req)
 }
 
 // serverOrEnvProxy sends Server-scope (Hub / HubCenter) HTTP through the saved proxy.
 // When that scope is off, it falls back to HTTP_PROXY/HTTPS_PROXY.
 func serverOrEnvProxy(req *http.Request) (*url.URL, error) {
-	return serverNetProxy.ProxyFunc(req)
+	return resolveAndLogProxy("server", &serverNetProxy, req)
 }
 
 // serverHTTPClient returns a pooled HTTP client backed by serverSharedTransport.
@@ -251,15 +368,20 @@ func (a *App) llmHTTPClient(timeout time.Duration) *http.Client {
 // MaClaw LLM / OAuth, Agent tools (web_search / web_fetch / public MCP / shell commands),
 // and Server connections (Hub / HubCenter / relays / updater).
 func (a *App) applyConfiguredProxies(cfg corelib.AppConfig) {
+	rawPC := proxyConfigFromApp(cfg)
+	if rawPC.Enabled && rawPC.HostPort() == "" {
+		log.Printf("[proxy] warn: default proxy enabled but host/port incomplete: %s", rawPC.Summary())
+	}
+
 	agentPC := agentProxyConfig(cfg)
-	setAgentToolProxy(agentPC)
+	agentChanged := setAgentToolProxy(agentPC)
 	websearch.SetProxy(agentPC)
 	mcp.SetPublicProxy(agentPC)
 	coretool.SetProxyConfig(agentPC)
 
 	maclawPC := maclawProxyConfig(cfg)
 	oauth.ApplyProxyFromAppConfig(cfg)
-	setMaclawLLMProxy(maclawPC)
+	maclawChanged := setMaclawLLMProxy(maclawPC)
 	llm.SetProxy(maclawPC)
 	skillProxyUpstreamTransport.CloseIdleConnections()
 	maclawLLMSharedTransport.CloseIdleConnections()
@@ -293,7 +415,18 @@ func (a *App) applyConfiguredProxies(cfg corelib.AppConfig) {
 	if mobileDigitalEmployeeHTTPClient != nil {
 		mobileDigitalEmployeeHTTPClient.CloseIdleConnections()
 	}
-	if serverChanged && a != nil && a.remoteSessions != nil && a.remoteSessions.hubClient != nil {
+	if agentChanged || maclawChanged || serverChanged {
+		resetProxyRouteLogCache()
+	}
+	reconnectingHub := serverChanged && a != nil && a.remoteSessions != nil && a.remoteSessions.hubClient != nil
+	log.Printf("[proxy] apply %s scopes=(maclaw=%t agent=%t server=%t) changed=(maclaw=%t agent=%t server=%t) hub_reconnect=%t env=%s",
+		rawPC.Summary(),
+		cfg.DefaultProxyScopeMaclaw, cfg.DefaultProxyScopeAgent, cfg.DefaultProxyScopeServer,
+		maclawChanged, agentChanged, serverChanged,
+		reconnectingHub,
+		summarizeProxyEnvVars(),
+	)
+	if reconnectingHub {
 		a.remoteSessions.hubClient.ReconnectForProxyChange()
 	}
 }
@@ -357,9 +490,47 @@ func (a *App) SaveProxyConfig(data map[string]interface{}) error {
 		patch["default_proxy_scope_server"] = v
 	}
 	if _, err := a.PatchConfigFields(patch); err != nil {
+		log.Printf("[proxy] save failed: err=%v", err)
 		return err
 	}
+	log.Printf("[proxy] save ok: %s", formatProxyPatchSummary(patch))
 	return nil
+}
+
+func formatProxyPatchSummary(patch map[string]interface{}) string {
+	order := []string{
+		"default_proxy_enabled",
+		"default_proxy_protocol",
+		"default_proxy_host",
+		"default_proxy_port",
+		"default_proxy_username",
+		"default_proxy_password",
+		"default_proxy_bypass",
+		"default_proxy_scope_maclaw",
+		"default_proxy_scope_agent",
+		"default_proxy_scope_server",
+	}
+	parts := make([]string, 0, len(patch))
+	for _, k := range order {
+		v, ok := patch[k]
+		if !ok {
+			continue
+		}
+		shortKey := strings.TrimPrefix(k, "default_proxy_")
+		if k == "default_proxy_password" || k == "default_proxy_username" {
+			if s, isStr := v.(string); isStr && s != "" {
+				parts = append(parts, shortKey+"=***")
+			} else {
+				parts = append(parts, shortKey+"=<empty>")
+			}
+			continue
+		}
+		parts = append(parts, fmt.Sprintf("%s=%v", shortKey, v))
+	}
+	if len(parts) == 0 {
+		return "<no-fields>"
+	}
+	return strings.Join(parts, " ")
 }
 
 
@@ -379,8 +550,11 @@ type detectedProxyInfo struct {
 func (a *App) DetectSystemProxy() map[string]interface{} {
 	info, ok := detectPlatformSystemProxy()
 	if !ok {
+		log.Printf("[proxy] detect system proxy: found=false env=%s", summarizeProxyEnvVars())
 		return map[string]interface{}{"found": false}
 	}
+	log.Printf("[proxy] detect system proxy: found=true source=%s protocol=%s addr=%s auth=%t bypass=%q",
+		info.Source, info.Protocol, net.JoinHostPort(info.Host, info.Port), info.Username != "" || info.Password != "", info.Bypass)
 	return map[string]interface{}{
 		"found":    true,
 		"protocol": info.Protocol,
@@ -824,6 +998,7 @@ func (a *App) TestProxyConfig(data map[string]interface{}) (map[string]interface
 		DisableKeepAlives:     true,
 	}
 	if err := proxyutil.ApplyToTransport(transport, probePC); err != nil {
+		log.Printf("[proxy] test setup failed: %s err=%v", probePC.Summary(), err)
 		return nil, err
 	}
 	defer transport.CloseIdleConnections()
@@ -842,6 +1017,7 @@ func (a *App) TestProxyConfig(data map[string]interface{}) (map[string]interface
 	defer cancel()
 
 	hubBases := a.hubCenterProbeURLsForProxyTest()
+	log.Printf("[proxy] test start: %s hub_bases=%d (bypass ignored)", pc.Summary(), len(hubBases))
 	var (
 		internetRes  map[string]interface{}
 		hubCenterRes map[string]interface{}
@@ -895,5 +1071,18 @@ func (a *App) TestProxyConfig(data map[string]interface{}) (map[string]interface
 	} else {
 		result["message"] = "代理连通性测试失败"
 	}
+	internetEgressIP, _ := internetRes["egress_ip"].(string)
+	internetMsg, _ := internetRes["message"].(string)
+	internetStatus, _ := internetRes["status"].(int)
+	internetLatency, _ := internetRes["latency_ms"].(int64)
+	hubTarget, _ := hubCenterRes["target"].(string)
+	hubMsg, _ := hubCenterRes["message"].(string)
+	hubStatus, _ := hubCenterRes["status"].(int)
+	hubLatency, _ := hubCenterRes["latency_ms"].(int64)
+	log.Printf("[proxy] test done: overall_ok=%t partial=%t internet=(ok=%t status=%d latency_ms=%d egress_ip=%q msg=%q) hubcenter=(ok=%t skipped=%t target=%q status=%d latency_ms=%d msg=%q)",
+		overallOK, partial,
+		internetOK, internetStatus, internetLatency, internetEgressIP, internetMsg,
+		hubCenterOK, hubCenterSkipped, hubTarget, hubStatus, hubLatency, hubMsg,
+	)
 	return result, nil
 }
