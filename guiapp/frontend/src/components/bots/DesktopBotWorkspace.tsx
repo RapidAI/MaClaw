@@ -12471,6 +12471,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                             key={selectedCollab.id}
                             thread={selectedCollab}
                             lang={lang}
+                            variant="workspace"
                             className="desktop-bot-collab-chat"
                             onMessageSent={(sentThread, sentText) => {
                                 const nowIso = new Date().toISOString();

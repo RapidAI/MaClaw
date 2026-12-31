@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useId, useRef, useState, type ClipboardEvent, type DragEvent, type ReactNode } from 'react';
 import { useSafeBackdropDismiss } from '../../../hooks/useSafeBackdropDismiss';
 import { useModalFocusTrap } from '../../../hooks/useModalFocusTrap';
 import { isChineseLang, intlLocale } from '../../../i18n/langSelect';
@@ -6,6 +6,7 @@ import { tailText } from '../../../i18n/mnTail';
 import { startVisibleInterval } from '../../../utils/visibleInterval';
 import { BotAvatar } from '../BotAvatar';
 import { defaultAppearance, hubAppearance, type BotAppearance } from '../botAppearance';
+import { formatChatTimeDivider, shouldShowChatTimeDivider } from '../chatTimeDivider';
 import {
     collabDisplayTitle,
     defaultBotCollabChatApi,
@@ -277,7 +278,7 @@ export function BotCollabChatDialog({
     );
 }
 
-export function BotCollabThreadChat({ thread, api = defaultBotCollabChatApi, pollMs = 4000, lang = 'zh-Hans', className = '', onMessageSent }: { thread: BotCollabThread; api?: BotCollabChatApi; pollMs?: number; lang?: string; className?: string; onMessageSent?: (thread: BotCollabThread, text: string) => void }) {
+export function BotCollabThreadChat({ thread, api = defaultBotCollabChatApi, pollMs = 4000, lang = 'zh-Hans', className = '', variant = 'dialog', onMessageSent }: { thread: BotCollabThread; api?: BotCollabChatApi; pollMs?: number; lang?: string; className?: string; variant?: 'dialog' | 'workspace'; onMessageSent?: (thread: BotCollabThread, text: string) => void }) {
     const [items, setItems] = useState<BotCollabMessage[]>([]);
     const [status, setStatus] = useState<BotCollabThreadStatus | null>(null);
     const [draft, setDraft] = useState('');
@@ -503,13 +504,164 @@ export function BotCollabThreadChat({ thread, api = defaultBotCollabChatApi, pol
     };
 
     const readOnly = thread.direction === 'incoming';
+    const isWorkspace = variant === 'workspace';
+    const displayBotName = collabDisplayTitle(thread) || thread.title || thread.botId;
     const botName = thread.title || thread.botId;
     const otherName = thread.direction === 'outgoing'
-        ? collabDisplayTitle(thread)
+        ? displayBotName
         : (thread.contact || tailText(lang, 'The other side', '对方'));
 
+    const renderFileChips = (it: BotCollabMessage) => (
+        it.files && it.files.length > 0 ? (
+            <div className="bot-collab-chat__files" data-testid={`bot-collab-chat-files-${it.id}`}>
+                {it.files.map((file, idx) => (
+                    api.downloadFile ? (
+                        <button
+                            key={`${file.name}-${idx}`}
+                            type="button"
+                            className="bot-collab-chat__file-chip"
+                            onClick={() => { void openFile(it, file); }}
+                            title={tailText(lang, `Download and open ${file.name}`, `下载并打开 ${file.name}`)}
+                        >
+                            <IconFile />
+                            <span>{file.name}</span>
+                            {file.size > 0 ? <small>{formatFileSize(file.size)}</small> : null}
+                        </button>
+                    ) : (
+                        <span key={`${file.name}-${idx}`} className="bot-collab-chat__file-chip">
+                            <IconFile />
+                            <span>{file.name}</span>
+                            {file.size > 0 ? <small>{formatFileSize(file.size)}</small> : null}
+                        </span>
+                    )
+                ))}
+            </div>
+        ) : null
+    );
+
+    const renderWorkspaceMessages = () => {
+        let lastDividerTimeMs = 0;
+        return items.map((it) => {
+            const tsMs = Date.parse(String(it.at || ''));
+            const validTs = Number.isFinite(tsMs) && tsMs > 0 ? tsMs : 0;
+            const showDivider = validTs > 0 && shouldShowChatTimeDivider(lastDividerTimeMs, validTs);
+            if (validTs > 0) lastDividerTimeMs = validTs;
+            const divider = showDivider ? (
+                <div key={`${it.id}:time`} className="desktop-bot-chat__time-divider" data-testid="bot-collab-time-divider" role="separator">
+                    <span>{formatChatTimeDivider(validTs, lang)}</span>
+                </div>
+            ) : null;
+            const fromInviteeBot = readOnly && it.role === 'user';
+            const me = !readOnly && it.role === 'user';
+            const roleClass = me ? 'user' : 'assistant';
+            if (readOnly) {
+                const name = fromInviteeBot ? displayBotName : otherName;
+                return (
+                    <Fragment key={it.id}>
+                        {divider}
+                        <div className="desktop-bot-chat__entry desktop-bot-chat__entry--assistant desktop-bot-collab-audit-entry" data-testid={`bot-collab-chat-msg-${it.id}`}>
+                            <div className="desktop-bot-collab-audit-sender">
+                                {fromInviteeBot ? (
+                                    <BotAvatar color={botLook.color} shape={botLook.shape} className="desktop-bot-collab-audit-avatar" />
+                                ) : (
+                                    <BotCollabMemberAvatar id="inviter" name={name} size={20} className="desktop-bot-collab-audit-avatar" />
+                                )}
+                                <span>{name}</span>
+                            </div>
+                            <div className="desktop-bot-chat__bubble desktop-bot-chat__bubble--assistant is-plain">
+                                {it.content}
+                                {renderFileChips(it)}
+                            </div>
+                        </div>
+                    </Fragment>
+                );
+            }
+            return (
+                <Fragment key={it.id}>
+                    {divider}
+                    <div
+                        className={`desktop-bot-chat__entry desktop-bot-chat__entry--${roleClass}`}
+                        data-message-role={roleClass}
+                        data-testid={`bot-collab-chat-msg-${it.id}`}
+                    >
+                        <div className={`desktop-bot-chat__bubble desktop-bot-chat__bubble--${roleClass} is-plain`}>
+                            {it.content}
+                            {renderFileChips(it)}
+                        </div>
+                    </div>
+                </Fragment>
+            );
+        });
+    };
+
+    const composerDropHandlers = {
+        onDragOver: (e: DragEvent) => { if (api.sendWithFiles && e.dataTransfer?.types?.includes('Files')) e.preventDefault(); },
+        onDrop: (e: DragEvent) => {
+            if (!api.sendWithFiles) return;
+            if (e.dataTransfer?.files?.length) {
+                e.preventDefault();
+                addFiles(e.dataTransfer.files);
+            }
+        },
+        onPaste: (e: ClipboardEvent) => {
+            if (!api.sendWithFiles) return;
+            if (e.clipboardData?.files?.length) {
+                e.preventDefault();
+                addFiles(e.clipboardData.files);
+            }
+        },
+    };
+
+    const attachControl = api.sendWithFiles ? (
+        <>
+            <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                hidden
+                data-testid="bot-collab-chat-file-input"
+                onChange={(e) => {
+                    addFiles(e.target.files);
+                    e.target.value = '';
+                }}
+            />
+            <button
+                type="button"
+                className={isWorkspace ? 'desktop-bot-materials__attach' : 'btn-secondary bot-collab-chat__attach'}
+                data-testid="bot-collab-chat-attach"
+                disabled={sending || pendingFiles.length >= COLLAB_MAX_FILES}
+                title={tailText(lang, 'Attach files (up to 3, 8MB each)', '添加附件（最多 3 个，单个不超过 8MB）')}
+                aria-label={tailText(lang, 'Attach files', '添加附件')}
+                onClick={() => fileInputRef.current?.click()}
+            >
+                <IconPaperclip />
+            </button>
+        </>
+    ) : null;
+
     return (
-        <div className={`bot-room-chat${className ? ` ${className}` : ''}`} data-testid="bot-collab-chat">
+        <div className={`${isWorkspace ? 'desktop-bot-collab-chat--workspace ' : ''}bot-room-chat${className ? ` ${className}` : ''}`} data-testid="bot-collab-chat">
+            {isWorkspace ? (
+                <div className="desktop-bot-chat__log" data-testid="bot-collab-chat-log" ref={logRef}
+                    onScroll={(e) => {
+                        const el = e.currentTarget;
+                        stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+                    }}>
+                    <div className="desktop-bot-chat__log-body">
+                        {loading && items.length === 0 ? (
+                            <p className="desktop-bot-chat__pick">{tailText(lang, 'Loading messages…', '正在读取协作消息…')}</p>
+                        ) : loadError && items.length === 0 ? (
+                            <p className="desktop-bot-chat__pick" role="alert" data-testid="bot-collab-chat-load-error">{loadError}</p>
+                        ) : items.length === 0 ? (
+                            <p className="desktop-bot-chat__pick">
+                                {readOnly
+                                    ? tailText(lang, 'No collaboration records yet. Messages between the inviter and this bot appear here for audit.', '暂无协作记录。对方发起协作指令后，这里仅展示交流历史供审计查看。')
+                                    : tailText(lang, 'No messages yet. Send one to start collaborating.', '还没有消息，发一条消息开始协作。')}
+                            </p>
+                        ) : renderWorkspaceMessages()}
+                    </div>
+                </div>
+            ) : (
             <div className="bot-room-chat__log" data-testid="bot-collab-chat-log" ref={logRef}
                 onScroll={(e) => {
                     const el = e.currentTarget;
@@ -547,50 +699,26 @@ export function BotCollabThreadChat({ thread, api = defaultBotCollabChatApi, pol
                                     {time ? <time>{time}</time> : null}
                                 </span>
                                 <span className="bot-room-chat__text">{it.content}</span>
-                                {it.files && it.files.length > 0 ? (
-                                    <div className="bot-collab-chat__files" data-testid={`bot-collab-chat-files-${it.id}`}>
-                                        {it.files.map((file, idx) => (
-                                            api.downloadFile ? (
-                                                <button
-                                                    key={`${file.name}-${idx}`}
-                                                    type="button"
-                                                    className="bot-collab-chat__file-chip"
-                                                    onClick={() => { void openFile(it, file); }}
-                                                    title={tailText(lang, `Download and open ${file.name}`, `下载并打开 ${file.name}`)}
-                                                >
-                                                    <IconFile />
-                                                    <span>{file.name}</span>
-                                                    {file.size > 0 ? <small>{formatFileSize(file.size)}</small> : null}
-                                                </button>
-                                            ) : (
-                                                <span key={`${file.name}-${idx}`} className="bot-collab-chat__file-chip">
-                                                    <IconFile />
-                                                    <span>{file.name}</span>
-                                                    {file.size > 0 ? <small>{formatFileSize(file.size)}</small> : null}
-                                                </span>
-                                            )
-                                        ))}
-                                    </div>
-                                ) : null}
+                                {renderFileChips(it)}
                             </div>
                         </div>
                     );
                 })}
             </div>
+            )}
             {status && (status.state === 'queued' || status.state === 'running') ? (
-                <div className="bot-collab-chat__working" data-testid="bot-collab-chat-working" role="status" aria-live="polite">
+                <div className={isWorkspace ? 'desktop-bot-chat__processing desktop-bot-collab-chat__processing' : 'bot-collab-chat__working'} data-testid="bot-collab-chat-working" role="status" aria-live="polite">
                     <BotAvatar color={botLook.color} shape={botLook.shape} className="bot-rooms__avatar" />
                     <span>
                         {(() => {
-                            const botName = thread.title || thread.botId;
                             if (thread.direction === 'incoming') {
                                 return status.state === 'running'
-                                    ? tailText(lang, `Your ${botName} is running ${otherName}'s command…`, `你的 ${botName} 正在执行 ${otherName} 的指令…`)
-                                    : tailText(lang, `Command received from ${otherName}, queued for ${botName}…`, `已收到 ${otherName} 的指令，等待 ${botName} 接单…`);
+                                    ? tailText(lang, `Your ${displayBotName} is running ${otherName}'s command…`, `你的 ${displayBotName} 正在执行 ${otherName} 的指令…`)
+                                    : tailText(lang, `Command received from ${otherName}, queued for ${displayBotName}…`, `已收到 ${otherName} 的指令，等待 ${displayBotName} 接单…`);
                             }
                             return status.state === 'running'
-                                ? tailText(lang, `${botName} is running your command…`, `${botName} 正在执行指令…`)
-                                : tailText(lang, `Queued for ${botName}…`, `已发送，等待 ${botName} 接单…`);
+                                ? tailText(lang, `${displayBotName} is running your command…`, `${displayBotName} 正在执行指令…`)
+                                : tailText(lang, `Queued for ${displayBotName}…`, `已发送，等待 ${displayBotName} 接单…`);
                         })()}
                     </span>
                 </div>
@@ -620,51 +748,14 @@ export function BotCollabThreadChat({ thread, api = defaultBotCollabChatApi, pol
                         </div>
                     ) : null}
                     <div
-                        className="bot-room-chat__form"
-                        onDragOver={(e) => { if (api.sendWithFiles && e.dataTransfer?.types?.includes('Files')) e.preventDefault(); }}
-                        onDrop={(e) => {
-                            if (!api.sendWithFiles) return;
-                            if (e.dataTransfer?.files?.length) {
-                                e.preventDefault();
-                                addFiles(e.dataTransfer.files);
-                            }
-                        }}
-                        onPaste={(e) => {
-                            if (!api.sendWithFiles) return;
-                            if (e.clipboardData?.files?.length) {
-                                e.preventDefault();
-                                addFiles(e.clipboardData.files);
-                            }
-                        }}
+                        className={isWorkspace ? 'desktop-bot-chat__form' : 'bot-room-chat__form'}
+                        {...composerDropHandlers}
                     >
-                        {api.sendWithFiles ? (
-                            <>
-                                <input
-                                    ref={fileInputRef}
-                                    type="file"
-                                    multiple
-                                    hidden
-                                    data-testid="bot-collab-chat-file-input"
-                                    onChange={(e) => {
-                                        addFiles(e.target.files);
-                                        e.target.value = '';
-                                    }}
-                                />
-                                <button
-                                    type="button"
-                                    className="btn-secondary bot-collab-chat__attach"
-                                    data-testid="bot-collab-chat-attach"
-                                    disabled={sending || pendingFiles.length >= COLLAB_MAX_FILES}
-                                    title={tailText(lang, 'Attach files (up to 3, 8MB each)', '添加附件（最多 3 个，单个不超过 8MB）')}
-                                    aria-label={tailText(lang, 'Attach files', '添加附件')}
-                                    onClick={() => fileInputRef.current?.click()}
-                                >
-                                    <IconPaperclip />
-                                </button>
-                            </>
-                        ) : null}
-                        <textarea ref={inputRef} data-testid="bot-collab-chat-input" rows={2} maxLength={16000} value={draft}
-                            placeholder={tailText(lang, 'Write a collaboration command or message…', '输入协作指令或消息…')}
+                        {attachControl}
+                        <textarea ref={inputRef} data-testid="bot-collab-chat-input" rows={isWorkspace ? 1 : 2} maxLength={16000} value={draft}
+                            placeholder={isWorkspace
+                                ? tailText(lang, `Message ${displayBotName}…`, `给 ${displayBotName} 发消息…`)
+                                : tailText(lang, 'Write a collaboration command or message…', '输入协作指令或消息…')}
                             onChange={(e) => { setDraft(e.target.value); autoGrow(); }}
                             onKeyDown={(e) => {
                                 if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -672,8 +763,14 @@ export function BotCollabThreadChat({ thread, api = defaultBotCollabChatApi, pol
                                     void send();
                                 }
                             }} />
-                        <button type="button" className="btn-primary bot-room-chat__send" data-testid="bot-collab-chat-send" disabled={sending || (!draft.trim() && pendingFiles.length === 0)} onClick={() => { void send(); }}>
-                            <IconSend />{tailText(lang, 'Send', '发送')}
+                        <button
+                            type="button"
+                            className={isWorkspace ? 'desktop-bot-chat__send' : 'btn-primary bot-room-chat__send'}
+                            data-testid="bot-collab-chat-send"
+                            disabled={sending || (!draft.trim() && pendingFiles.length === 0)}
+                            onClick={() => { void send(); }}
+                        >
+                            {isWorkspace ? tailText(lang, 'Send', '发送') : <><IconSend />{tailText(lang, 'Send', '发送')}</>}
                         </button>
                     </div>
                 </>

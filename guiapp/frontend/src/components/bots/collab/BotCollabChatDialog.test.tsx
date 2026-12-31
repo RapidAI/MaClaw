@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import { BotCollabChatDialog } from './BotCollabChatDialog';
+import { BotCollabChatDialog, BotCollabThreadChat } from './BotCollabChatDialog';
 import {
     BOT_COLLAB_GROUP_PREVIEW_LIMIT,
     collabDisplayTitle,
@@ -95,14 +95,15 @@ describe('BotCollabChatDialog', () => {
         expect(input.value).toBe('第二条');
     });
 
-    it('opens the target thread directly and replies as the invitee', async () => {
+    it('opens the target incoming thread in read-only audit mode without a composer', async () => {
         const api = fakeApi();
         render(<BotCollabChatDialog api={api} initialTarget={{ pseudoId: incoming.id }} pollMs={60000} onClose={() => {}} lang="zh" />);
         await waitFor(() => expect(screen.getByTestId('bot-collab-chat')).toBeTruthy());
         await waitFor(() => expect(screen.getByText('来自对方的协作消息')).toBeTruthy());
-        fireEvent.change(screen.getByTestId('bot-collab-chat-input'), { target: { value: '收到' } });
-        fireEvent.click(screen.getByTestId('bot-collab-chat-send'));
-        await waitFor(() => expect(api.send).toHaveBeenCalledWith('inv2', 'bot_a', 'incoming', '收到', expect.any(String)));
+        expect(screen.getByTestId('bot-collab-chat-readonly')).toBeTruthy();
+        expect(screen.queryByTestId('bot-collab-chat-input')).toBeNull();
+        expect(screen.queryByTestId('bot-collab-chat-send')).toBeNull();
+        expect(api.send).not.toHaveBeenCalled();
     });
 
     it('shows a load error instead of an empty thread when messages fail', async () => {
@@ -194,6 +195,49 @@ describe('BotCollabChatDialog', () => {
         expect(fileBtn).toBeTruthy();
         fireEvent.click(fileBtn!);
         await waitFor(() => expect(downloadFile).toHaveBeenCalledWith('inv1', 'bot_b', 'note_1', 'report.pdf'));
+    });
+
+    it('matches local bot chat layout in workspace variant for outgoing threads', async () => {
+        const api: BotCollabChatApi = {
+            threads: vi.fn(async () => [outgoing]),
+            messages: vi.fn(async () => ({
+                entries: [
+                    { id: 'c1', seq: 1, role: 'assistant', content: '协作回复', at: '2026-12-31T10:00:00Z' },
+                    { id: 'c2', seq: 2, role: 'user', content: '我的提问', at: '2026-12-31T10:01:00Z' },
+                ],
+                next: 2,
+            })),
+            send: vi.fn(async () => undefined),
+        };
+        const { container } = render(<BotCollabThreadChat thread={outgoing} api={api} pollMs={60000} lang="zh" variant="workspace" />);
+        expect(await screen.findByText('协作回复')).toBeTruthy();
+        expect(screen.getByText('我的提问')).toBeTruthy();
+        // Local-bot bubbles and time divider
+        expect(container.querySelector('.desktop-bot-chat__bubble--assistant')).toBeTruthy();
+        expect(container.querySelector('.desktop-bot-chat__bubble--user')).toBeTruthy();
+        expect(container.querySelector('[data-testid="bot-collab-time-divider"]')).toBeTruthy();
+        // No per-message avatars or sender meta rows in outgoing workspace chat
+        expect(container.querySelector('.bot-rooms__avatar')).toBeNull();
+        expect(container.querySelector('.bot-room-chat__meta')).toBeNull();
+        // Local-bot composer & send button
+        expect(container.querySelector('.desktop-bot-chat__form')).toBeTruthy();
+        expect(container.querySelector('.desktop-bot-chat__send')).toBeTruthy();
+        expect((screen.getByTestId('bot-collab-chat-input') as HTMLTextAreaElement).placeholder).toBe('给 检索助手 发消息…');
+    });
+
+    it('keeps sender label in workspace audit view for incoming threads while using local bot bubbles', async () => {
+        const api: BotCollabChatApi = {
+            threads: vi.fn(async () => [incoming]),
+            messages: vi.fn(async () => ({
+                entries: [{ id: 'c1', seq: 1, role: 'assistant', content: '审计消息', at: '2026-12-31T10:00:00Z' }],
+                next: 1,
+            })),
+            send: vi.fn(async () => undefined),
+        };
+        const { container } = render(<BotCollabThreadChat thread={incoming} api={api} pollMs={60000} lang="zh" variant="workspace" />);
+        expect(await screen.findByText('审计消息')).toBeTruthy();
+        expect(container.querySelector('.desktop-bot-chat__bubble--assistant')).toBeTruthy();
+        expect(container.querySelector('.desktop-bot-collab-audit-sender')).toBeTruthy();
     });
 });
 

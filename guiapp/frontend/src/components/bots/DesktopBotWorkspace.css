@@ -10339,6 +10339,84 @@ button.desktop-bot-feed__file { cursor: pointer; }
     gap: 0;
 }
 
+.desktop-bot-collab-chat--workspace .desktop-bot-chat__log {
+    overscroll-behavior: contain;
+}
+
+.desktop-bot-collab-chat--workspace .desktop-bot-collab-audit-entry {
+    gap: 4px;
+}
+
+.desktop-bot-collab-audit-sender {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--theme-text-secondary, #546479);
+}
+
+.desktop-bot-collab-audit-avatar {
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    font-size: 10px;
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: #fff;
+}
+
+.desktop-bot-collab-chat__processing {
+    margin: 6px var(--desktop-bot-gutter, 8%) 0;
+}
+
+.desktop-bot-collab-chat__processing .bot-rooms__avatar {
+    width: 20px;
+    height: 20px;
+    flex: 0 0 auto;
+}
+
+.desktop-bot-collab-chat--workspace .desktop-bot-chat__form {
+    align-items: flex-end;
+}
+
+.desktop-bot-collab-chat--workspace .desktop-bot-materials__attach {
+    align-self: flex-end;
+    margin-bottom: 5px;
+}
+
+.desktop-bot-collab-chat--workspace .bot-collab-chat__files {
+    margin-top: 10px;
+}
+
+.desktop-bot-collab-chat--workspace .bot-collab-chat__file-chip {
+    max-width: 100%;
+    padding: 6px 10px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--theme-border, #d9e1ec);
+    background: var(--theme-page-bg, #f4f7fb);
+    color: inherit;
+    font-size: 13px;
+}
+
+.desktop-bot-collab-chat--workspace .bot-collab-chat__file-chip > span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.desktop-bot-collab-chat--workspace .bot-collab-chat__file-chip > small {
+    flex: none;
+}
+
+.desktop-bot-collab-chat--workspace .bot-collab-chat__file-chip:hover {
+    border-color: color-mix(in srgb, var(--mc-accent, #2f6fbc) 42%, var(--theme-border, #d9e1ec));
+    background: color-mix(in srgb, var(--mc-accent, #2f6fbc) 8%, var(--theme-page-bg, #f4f7fb));
+}
+
 .desktop-bot-collab-chat .bot-room-chat__log {
     flex: 1 1 auto;
     min-height: 0;
