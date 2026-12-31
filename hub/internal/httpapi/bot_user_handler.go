@@ -1438,6 +1438,9 @@ func desktopWatchBody(r *http.Request, svc *botmgmt.Service, tenantID, userID, b
 		body["scan_reason"] = reason
 		body["scan_direction"] = direction
 	}
+	if viewers := svc.ActiveCollabDesktopViewers(tenantID, botID); len(viewers) > 0 {
+		body["active_collab_desktops"] = viewers
+	}
 	pictureUser := userID
 	if desktopUser := svc.DesktopUserForBot(tenantID, userID, botID); desktopUser != "" {
 		pictureUser = desktopUser

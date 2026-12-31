@@ -326,6 +326,16 @@ type DesktopBotInfo struct {
 // for a redroid screen, which answers running with no URL at all — the GUI
 // then polls DesktopBotDesktopFrame for pictures. Code is a typed Hub error
 // code such as DESKTOP_ASLEEP; the message text is not a signal.
+// BotCollabDesktopViewer is one collaborator currently viewing or taking over
+// this bot's desktop, surfaced in DesktopBotWatch for the owner's live banner.
+type BotCollabDesktopViewer struct {
+	ViewerContact string `json:"viewer_contact"`
+	ViewerUserID  string `json:"viewer_user_id"`
+	Mode          string `json:"mode"` // "takeover" | "view"
+	CollabID      string `json:"collab_id"`
+	Since         string `json:"since"`
+}
+
 type DesktopBotWatch struct {
 	NovncURL        string `json:"novnc_url"`
 	DirectURL       string `json:"direct_url,omitempty"`
@@ -335,13 +345,14 @@ type DesktopBotWatch struct {
 	// AttentionID names the pending attention request the holder has to
 	// answer. The watch endpoint already returns it; the struct just lost
 	// the field in a merge, so the literal below stopped compiling.
-	AttentionID   string `json:"attention_id,omitempty"`
-	ScanReason    string `json:"scan_reason,omitempty"`
-	ScanDirection string `json:"scan_direction,omitempty"`
-	DesktopMode   string `json:"desktop_mode,omitempty"`
-	DesktopState  string `json:"desktop_state,omitempty"`
-	DesktopType   string `json:"desktop_type,omitempty"`
-	Code          string `json:"code,omitempty"`
+	AttentionID          string                   `json:"attention_id,omitempty"`
+	ScanReason           string                   `json:"scan_reason,omitempty"`
+	ScanDirection        string                   `json:"scan_direction,omitempty"`
+	DesktopMode          string                   `json:"desktop_mode,omitempty"`
+	DesktopState         string                   `json:"desktop_state,omitempty"`
+	DesktopType          string                   `json:"desktop_type,omitempty"`
+	Code                 string                   `json:"code,omitempty"`
+	ActiveCollabDesktops []BotCollabDesktopViewer `json:"active_collab_desktops,omitempty"`
 }
 
 // desktopCodedError is a Hub failure that carried a code field. Callers

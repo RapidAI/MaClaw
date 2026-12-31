@@ -421,6 +421,12 @@ func (r *systemRepo) BotManagementRepository() store.BotManagementRepository {
 	return NewBotManagementRepository(r.db, r.readDB)
 }
 
+// CollabDesktopRepository returns the SQLite repository for per-bot
+// collaboration desktop grants and append-only audit logs.
+func (r *systemRepo) CollabDesktopRepository() store.CollabDesktopRepository {
+	return NewCollabDesktopRepository(r.db, r.readDB)
+}
+
 func (r *systemRepo) Get(ctx context.Context, key string) (string, error) {
 	row := r.readDB.QueryRowContext(ctx, `SELECT value_json FROM system_settings WHERE key = ?`, key)
 	var value string

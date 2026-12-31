@@ -1,19 +1,149 @@
 package botmgmt
 
 import (
+	"bufio"
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
 	"path"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/desktop"
 )
+
+// handoffConnTracker tracks every active upgraded net.Conn and streaming
+// response body served under one collaboration handoff ticket. Calling
+// CloseAll() closes every tracked closer immediately so Go's ReverseProxy
+// io.Copy terminates in <1ms for both direct containers and viaNode tunnels.
+type handoffConnTracker struct {
+	mu     sync.Mutex
+	closed bool
+	conns  map[io.Closer]struct{}
+}
+
+func newHandoffConnTracker() *handoffConnTracker {
+	return &handoffConnTracker{conns: make(map[io.Closer]struct{})}
+}
+
+func (t *handoffConnTracker) IsClosed() bool {
+	if t == nil {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.closed
+}
+
+func (t *handoffConnTracker) Track(c io.Closer) (untrack func(), ok bool) {
+	if t == nil || c == nil {
+		return func() {}, true
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.closed {
+		return func() {}, false
+	}
+	if t.conns == nil {
+		t.conns = make(map[io.Closer]struct{})
+	}
+	t.conns[c] = struct{}{}
+	return func() {
+		t.mu.Lock()
+		delete(t.conns, c)
+		t.mu.Unlock()
+	}, true
+}
+
+func (t *handoffConnTracker) CloseAll() {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	if t.closed {
+		t.mu.Unlock()
+		return
+	}
+	t.closed = true
+	closers := make([]io.Closer, 0, len(t.conns))
+	for c := range t.conns {
+		closers = append(closers, c)
+	}
+	t.conns = nil
+	t.mu.Unlock()
+	for _, c := range closers {
+		_ = c.Close()
+	}
+}
+
+type trackedConn struct {
+	net.Conn
+	untrack func()
+	once    sync.Once
+}
+
+func (c *trackedConn) Close() error {
+	c.once.Do(func() {
+		if c.untrack != nil {
+			c.untrack()
+		}
+	})
+	return c.Conn.Close()
+}
+
+type trackedReadCloser struct {
+	io.ReadCloser
+	untrack func()
+	once    sync.Once
+}
+
+func (r *trackedReadCloser) Close() error {
+	r.once.Do(func() {
+		if r.untrack != nil {
+			r.untrack()
+		}
+	})
+	return r.ReadCloser.Close()
+}
+
+type trackingResponseWriter struct {
+	http.ResponseWriter
+	tracker *handoffConnTracker
+}
+
+func (w *trackingResponseWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
+func (w *trackingResponseWriter) Flush() {
+	if fl, ok := w.ResponseWriter.(http.Flusher); ok {
+		fl.Flush()
+	}
+}
+
+func (w *trackingResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	hj, ok := w.ResponseWriter.(http.Hijacker)
+	if !ok {
+		return nil, nil, fmt.Errorf("response writer does not support hijack")
+	}
+	conn, brw, err := hj.Hijack()
+	if err != nil {
+		return nil, nil, err
+	}
+	untrack, ok := w.tracker.Track(conn)
+	if !ok {
+		_ = conn.Close()
+		return nil, nil, fmt.Errorf("collab desktop handoff revoked")
+	}
+	return &trackedConn{Conn: conn, untrack: untrack}, brw, nil
+}
 
 type handoffView struct {
 	origin string
@@ -30,6 +160,19 @@ type handoffView struct {
 	// restart changes the gate bearer but the browser still holds this token,
 	// so a later live address can retarget the same view.
 	desktopKey string
+
+	// Collaboration-scoped desktop fields. Empty collabID means this is an
+	// owner handoff token (original 2h behavior, completely isolated from
+	// collaborator token reuse).
+	tenantID      string
+	collabID      string
+	guestBotID    string
+	viewerUserID  string
+	viewerContact string
+	readOnly      bool
+	issuedAt      time.Time
+	maxUntil      time.Time
+	tracker       *handoffConnTracker
 }
 
 // gateDesktopHandoff hides the Docker host's noVNC port behind Hub.
@@ -64,7 +207,14 @@ func (s *Service) gateDesktopHandoff(raw, desktopKey string) string {
 	token := ""
 	for key, view := range s.handoff {
 		if !now.Before(view.until) {
+			if view.tracker != nil {
+				view.tracker.CloseAll()
+			}
 			delete(s.handoff, key)
+			continue
+		}
+		// Never reuse a collaboration token for an owner session (or vice versa).
+		if view.collabID != "" {
 			continue
 		}
 		// Reuse an existing live token for the exact same upstream target so
@@ -92,6 +242,164 @@ func (s *Service) gateDesktopHandoff(raw, desktopKey string) string {
 	}
 	socketPath := "api/v1/desktop-handoff/" + token + "/websockify"
 	return "/api/v1/desktop-handoff/" + token + "/vnc.html?autoconnect=1&resize=scale&reconnect=1&reconnect_delay=1000&path=" + url.QueryEscape(socketPath)
+}
+
+// gateCollabDesktopHandoff mints or reuses a collaboration-scoped handoff
+// token strictly isolated from owner tokens and separated by readOnly mode
+// (T_view vs T_ctrl).
+func (s *Service) gateCollabDesktopHandoff(raw, desktopKey, tenantID, collabID, guestBotID, viewerUserID, viewerContact string, readOnly bool, ttl, maxTTL time.Duration) (gatedURL, token string, mintedNew bool) {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+		return "", "", false
+	}
+	if !HandoffOriginDialable(parsed.Host) {
+		log.Printf("[botmgmt] collab desktop handoff refused undialable origin %q", parsed.Host)
+		return "", "", false
+	}
+	bearer := ""
+	if parsed.User != nil {
+		bearer, _ = parsed.User.Password()
+	}
+	base, ok := handoffBase(parsed.Path)
+	if !ok {
+		return "", "", false
+	}
+	origin := parsed.Scheme + "://" + parsed.Host
+	now := s.now()
+	if ttl <= 0 {
+		ttl = 30 * time.Minute
+	}
+	if maxTTL < ttl {
+		maxTTL = ttl
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.handoff == nil {
+		s.handoff = map[string]handoffView{}
+	}
+	for key, view := range s.handoff {
+		if !now.Before(view.until) || (view.tracker != nil && view.tracker.IsClosed()) {
+			if view.tracker != nil {
+				view.tracker.CloseAll()
+			}
+			delete(s.handoff, key)
+			continue
+		}
+		if token == "" &&
+			view.tenantID == tenantID &&
+			view.collabID == collabID &&
+			view.guestBotID == guestBotID &&
+			view.viewerUserID == viewerUserID &&
+			view.readOnly == readOnly &&
+			view.origin == origin &&
+			view.base == base &&
+			view.bearer == bearer &&
+			view.desktopKey == desktopKey {
+			token = key
+			nextUntil := now.Add(ttl)
+			if !view.maxUntil.IsZero() && nextUntil.After(view.maxUntil) {
+				nextUntil = view.maxUntil
+			}
+			if nextUntil.After(view.until) {
+				view.until = nextUntil
+				s.handoff[key] = view
+			}
+		}
+	}
+	if token == "" {
+		var buf [32]byte
+		if _, err := rand.Read(buf[:]); err != nil {
+			return "", "", false
+		}
+		token = hex.EncodeToString(buf[:])
+		s.handoff[token] = handoffView{
+			origin:        origin,
+			base:          base,
+			until:         now.Add(ttl),
+			bearer:        bearer,
+			desktopKey:    desktopKey,
+			tenantID:      tenantID,
+			collabID:      collabID,
+			guestBotID:    guestBotID,
+			viewerUserID:  viewerUserID,
+			viewerContact: viewerContact,
+			readOnly:      readOnly,
+			issuedAt:      now,
+			maxUntil:      now.Add(maxTTL),
+			tracker:       newHandoffConnTracker(),
+		}
+		mintedNew = true
+	}
+	page := handoffPageName(parsed.Path)
+	if page != "vnc.html" {
+		if readOnly {
+			return "/api/v1/desktop-handoff/" + token + "/" + page + "?view_only=1", token, mintedNew
+		}
+		return "/api/v1/desktop-handoff/" + token + "/" + page + "?view_only=0", token, mintedNew
+	}
+	if readOnly {
+		// Fail-closed read-only: use native H.264 stream page with view_only=1
+		// (websockify upgrades are refused at the proxy for readOnly tickets).
+		return "/api/v1/desktop-handoff/" + token + "/h264.html?view_only=1", token, mintedNew
+	}
+	socketPath := "api/v1/desktop-handoff/" + token + "/websockify"
+	return "/api/v1/desktop-handoff/" + token + "/vnc.html?autoconnect=1&resize=scale&reconnect=1&reconnect_delay=1000&path=" + url.QueryEscape(socketPath), token, mintedNew
+}
+
+// revokeCollabHandoffsLocked closes and deletes matching collaboration handoff
+// tokens. When controlOnly is true, only readOnly==false (T_ctrl) tokens are
+// revoked so read-only viewers (T_view) smoothly stay connected.
+// Callers hold s.mu.
+func (s *Service) revokeCollabHandoffsLocked(tenantID, collabID, guestBotID string, controlOnly bool) int {
+	revoked := 0
+	for tok, view := range s.handoff {
+		if view.collabID == "" {
+			continue
+		}
+		if tenantID != "" && view.tenantID != "" && view.tenantID != tenantID {
+			continue
+		}
+		if collabID != "" && view.collabID != collabID {
+			continue
+		}
+		if guestBotID != "" && view.guestBotID != guestBotID {
+			continue
+		}
+		if controlOnly && view.readOnly {
+			continue
+		}
+		if view.tracker != nil {
+			view.tracker.CloseAll()
+		}
+		delete(s.handoff, tok)
+		revoked++
+	}
+	return revoked
+}
+
+// extendCollabControlHandoffLocked advances T_ctrl.until on heartbeat without
+// exceeding view.maxUntil. Callers hold s.mu.
+func (s *Service) extendCollabControlHandoffLocked(tenantID, collabID, guestBotID, viewerUserID string, newUntil time.Time) {
+	for tok, view := range s.handoff {
+		if view.collabID != collabID || view.guestBotID != guestBotID || view.viewerUserID != viewerUserID || view.readOnly {
+			continue
+		}
+		if tenantID != "" && view.tenantID != "" && view.tenantID != tenantID {
+			continue
+		}
+		if view.tracker != nil && view.tracker.IsClosed() {
+			delete(s.handoff, tok)
+			continue
+		}
+		target := newUntil
+		if !view.maxUntil.IsZero() && target.After(view.maxUntil) {
+			target = view.maxUntil
+		}
+		if target.After(view.until) {
+			view.until = target
+			s.handoff[tok] = view
+		}
+	}
 }
 
 // refreshDesktopHandoff retargets tokens already handed to the browser when
@@ -128,10 +436,15 @@ func (s *Service) refreshDesktopHandoff(desktopKey, raw string) {
 		if view.desktopKey != desktopKey {
 			continue
 		}
-		if !now.Before(view.until) {
+		if !now.Before(view.until) || (view.tracker != nil && view.tracker.IsClosed()) {
+			if view.tracker != nil {
+				view.tracker.CloseAll()
+			}
 			delete(s.handoff, token)
 			continue
 		}
+		// Preserve collabID/guestBotID/viewerUserID/readOnly/tracker and NEVER
+		// extend view.until on refresh.
 		view.origin = origin
 		view.base = base
 		view.bearer = bearer
@@ -146,7 +459,13 @@ func (s *Service) refreshDesktopHandoff(desktopKey, raw string) {
 // never remints.
 func (s *Service) handoffTokenAliveLocked(token string) bool {
 	view, ok := s.handoff[token]
-	return ok && s.now().Before(view.until)
+	if !ok || !s.now().Before(view.until) {
+		return false
+	}
+	if view.tracker != nil && view.tracker.IsClosed() {
+		return false
+	}
+	return true
 }
 
 // HandoffOriginDialable is the dial check a published desktop origin must
@@ -168,7 +487,7 @@ func (s *Service) handoffOrigin(token string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	view, ok := s.handoff[token]
-	if !ok || !s.now().Before(view.until) {
+	if !ok || !s.now().Before(view.until) || (view.tracker != nil && view.tracker.IsClosed()) {
 		delete(s.handoff, token)
 		return ""
 	}
@@ -183,7 +502,10 @@ func (s *Service) handoffViewFor(token string) (handoffView, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	view, ok := s.handoff[token]
-	if !ok || !s.now().Before(view.until) {
+	if !ok || !s.now().Before(view.until) || (view.tracker != nil && view.tracker.IsClosed()) {
+		if ok && view.tracker != nil {
+			view.tracker.CloseAll()
+		}
 		delete(s.handoff, token)
 		return handoffView{}, false
 	}
@@ -243,7 +565,7 @@ func validHandoffToken(token string) bool {
 	return true
 }
 
-// ProxyDesktopHandoff serves noVNC through Hub for one issued token.
+// ProxyDesktopHandoff serves noVNC / H.264 / host viewer through Hub for one issued token.
 func (s *Service) ProxyDesktopHandoff(w http.ResponseWriter, r *http.Request, token, rest string) {
 	rest = strings.TrimPrefix(rest, "/")
 	if rest == "" || strings.Contains(rest, "..") || strings.Contains(rest, "\\") {
@@ -254,6 +576,27 @@ func (s *Service) ProxyDesktopHandoff(w http.ResponseWriter, r *http.Request, to
 	if !ok {
 		http.NotFound(w, r)
 		return
+	}
+	if view.collabID != "" {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+	}
+	if view.readOnly {
+		// Fail-closed protocol-level read-only enforcement:
+		// 1. Strict HTTP method allowlist (GET / HEAD only).
+		// 2. Refuse websockify upgrades outright (no RFB write-frame bypass).
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"code":"COLLAB_VIEW_ONLY","error":"read-only collaboration desktop ticket"}`))
+			return
+		}
+		if strings.EqualFold(path.Base(rest), "websockify") {
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"code":"COLLAB_VIEW_ONLY","error":"websockify is forbidden on read-only collaboration ticket"}`))
+			return
+		}
 	}
 	target, err := url.Parse(view.origin)
 	if err != nil {
@@ -275,13 +618,28 @@ func (s *Service) ProxyDesktopHandoff(w http.ResponseWriter, r *http.Request, to
 			return
 		}
 	}
+	rewrittenQuery := r.URL.RawQuery
+	if view.readOnly {
+		q := r.URL.Query()
+		q.Del("input")
+		q.Set("view_only", "1")
+		rewrittenQuery = q.Encode()
+	}
+	outW := w
+	if view.tracker != nil {
+		if view.tracker.IsClosed() {
+			http.NotFound(w, r)
+			return
+		}
+		outW = &trackingResponseWriter{ResponseWriter: w, tracker: view.tracker}
+	}
 	proxy := &httputil.ReverseProxy{
 		Transport: transport,
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(target)
 			pr.Out.URL.Path = upstreamPath
 			pr.Out.URL.RawPath = ""
-			pr.Out.URL.RawQuery = r.URL.RawQuery
+			pr.Out.URL.RawQuery = rewrittenQuery
 			pr.Out.Host = target.Host
 			if viaNode {
 				// The node runs on someone else's machine. Hub cookies
@@ -298,15 +656,38 @@ func (s *Service) ProxyDesktopHandoff(w http.ResponseWriter, r *http.Request, to
 		ModifyResponse: func(resp *http.Response) error {
 			// A desktop whose supervisor predates the H.264 player (or
 			// has it off without the redirect) answers h264.html with
-			// websockify's 404. Send the person to the noVNC page the
-			// GUI named in ?vnc= instead of a blank frame.
+			// websockify's 404.
 			if resp.StatusCode == http.StatusNotFound && path.Base(rest) == "h264.html" {
-				if location := h264FallbackLocation(r.URL.Query().Get("vnc")); location != "" {
+				if view.readOnly {
+					// Do not redirect read-only collab viewers to vnc.html
+					// (which would loop against blocked websockify).
+					_ = resp.Body.Close()
+					msg := `{"code":"DESKTOP_READONLY_STREAM_UNSUPPORTED","error":"该桌面容器版本过旧，暂不支持只读观看"}`
+					resp.StatusCode = http.StatusNotImplemented
+					resp.Status = "501 Not Implemented"
+					resp.Header.Set("Content-Type", "application/json; charset=utf-8")
+					resp.Header.Set("Cache-Control", "no-store")
+					resp.Header.Del("Location")
+					resp.Body = io.NopCloser(strings.NewReader(msg))
+					resp.ContentLength = int64(len(msg))
+				} else if location := h264FallbackLocation(r.URL.Query().Get("vnc")); location != "" {
 					resp.StatusCode = http.StatusFound
 					resp.Status = "302 Found"
 					resp.Header.Set("Location", location)
 					resp.Header.Set("Cache-Control", "no-store")
 				}
+			}
+			if view.collabID != "" {
+				resp.Header.Set("Cache-Control", "no-store")
+				resp.Header.Set("Referrer-Policy", "no-referrer")
+			}
+			if view.tracker != nil && resp.Body != nil {
+				untrack, ok := view.tracker.Track(resp.Body)
+				if !ok {
+					_ = resp.Body.Close()
+					return fmt.Errorf("collab desktop handoff revoked")
+				}
+				resp.Body = &trackedReadCloser{ReadCloser: resp.Body, untrack: untrack}
 			}
 			resp.Header.Del("X-Frame-Options")
 			resp.Header.Set("Content-Security-Policy", "frame-ancestors *")
@@ -317,7 +698,7 @@ func (s *Service) ProxyDesktopHandoff(w http.ResponseWriter, r *http.Request, to
 			_ = err
 		},
 	}
-	proxy.ServeHTTP(w, r)
+	proxy.ServeHTTP(outW, r)
 }
 
 // ParseHandoffPath splits a gated noVNC URL into the token and the upstream path.

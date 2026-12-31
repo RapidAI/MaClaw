@@ -2056,6 +2056,32 @@ func RunMigrations(db *sql.DB) error {
 )`,
 		`CREATE INDEX IF NOT EXISTS github_repo_maint_deliveries_machine
     ON github_repo_maint_deliveries(machine_id, status, created_at)`,
+		`CREATE TABLE IF NOT EXISTS collab_bot_desktop_grants (
+    tenant_id     TEXT NOT NULL,
+    collab_id     TEXT NOT NULL,
+    guest_bot_id  TEXT NOT NULL,
+    owner_user_id TEXT NOT NULL,
+    access_level  TEXT NOT NULL,
+    updated_at    INTEGER NOT NULL,
+    PRIMARY KEY (tenant_id, collab_id, guest_bot_id)
+)`,
+		`CREATE INDEX IF NOT EXISTS idx_collab_bot_desktop_grants_bot
+    ON collab_bot_desktop_grants (tenant_id, guest_bot_id)`,
+		`CREATE TABLE IF NOT EXISTS collab_desktop_audit_logs (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    tenant_id       TEXT NOT NULL,
+    collab_id       TEXT NOT NULL,
+    guest_bot_id    TEXT NOT NULL,
+    owner_user_id   TEXT NOT NULL,
+    viewer_user_id  TEXT NOT NULL,
+    action          TEXT NOT NULL,
+    desktop_kind    TEXT NOT NULL,
+    result          TEXT NOT NULL,
+    reason          TEXT NOT NULL DEFAULT '',
+    created_at      INTEGER NOT NULL
+)`,
+		`CREATE INDEX IF NOT EXISTS idx_collab_desktop_audit_collab
+    ON collab_desktop_audit_logs (tenant_id, collab_id, guest_bot_id, created_at DESC)`,
 		`ALTER TABLE capability_versions ADD COLUMN approved_permissions TEXT NOT NULL DEFAULT '[]'`,
 		`ALTER TABLE capability_versions ADD COLUMN package_zip BLOB`,
 		`INSERT OR IGNORE INTO capability_version_packages(tenant_id, version_id, package_zip, updated_at) SELECT tenant_id, id, package_zip, updated_at FROM capability_versions WHERE package_zip IS NOT NULL AND length(package_zip) > 0`,

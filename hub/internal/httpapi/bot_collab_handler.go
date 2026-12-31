@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -273,6 +274,28 @@ func BotCollabHandler(svc *botmgmt.Service, ident botAuthenticator, idSvc *auth.
 					writeBotFileError(w, ferr, 0)
 					return
 				}
+				// Serve the collaboration-authorized file bytes inline (up to
+				// 24 MiB) because /api/v1/bot-files/{id} enforces owner-only
+				// machine auth and refuses cross-user collaboration downloads.
+				const maxInlineCollabFile = 24 << 20
+				if m.Size > 0 && m.Size <= maxInlineCollabFile {
+					if fh, oerr := botFiles.Open(m); oerr == nil {
+						raw, rerr := io.ReadAll(io.LimitReader(fh, maxInlineCollabFile+1))
+						_ = fh.Close()
+						if rerr == nil && int64(len(raw)) <= maxInlineCollabFile {
+							writeJSON(w, http.StatusOK, map[string]any{
+								"ok":     true,
+								"ref":    m.ID,
+								"name":   m.Name,
+								"mime":   m.MIME,
+								"size":   len(raw),
+								"sha256": m.SHA256,
+								"data":   base64.StdEncoding.EncodeToString(raw),
+							})
+							return
+						}
+					}
+				}
 				writeJSON(w, http.StatusOK, botFileInfo(m))
 				return
 			}
@@ -327,9 +350,10 @@ func BotCollabHandler(svc *botmgmt.Service, ident botAuthenticator, idSvc *auth.
 			})
 		case r.Method == http.MethodPost && tail == "respond":
 			var in struct {
-				Action      string   `json:"action"`
-				BotIDs      []string `json:"bot_ids"`
-				Permissions []string `json:"permissions"`
+				Action        string                            `json:"action"`
+				BotIDs        []string                          `json:"bot_ids"`
+				Permissions   []string                          `json:"permissions"`
+				DesktopGrants []botmgmt.CollabDesktopGrantInput `json:"desktop_grants"`
 			}
 			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10)).Decode(&in); err != nil {
 				writeError(w, http.StatusBadRequest, "INVALID_BOT_COLLAB", "invalid collaboration response")
@@ -346,6 +370,18 @@ func BotCollabHandler(svc *botmgmt.Service, ident botAuthenticator, idSvc *auth.
 			if err != nil {
 				writeBotCollabError(w, r, principal, err)
 				return
+			}
+			// Atomic per-bot desktop grants supplied during accept/update.
+			if inv.Status == botmgmt.CollabAccepted && len(in.DesktopGrants) > 0 {
+				for _, g := range in.DesktopGrants {
+					if gerr := svc.SetCollabBotDesktopGrant(r.Context(), tenantID, userID, inv.ID, g.BotID, g.AccessLevel, g.ConfirmHostRisk); gerr != nil {
+						writeBotCollabError(w, r, principal, gerr)
+						return
+					}
+					if inv.IsCrossHub() {
+						_ = emitCrossHubCollabDesktopGrantSync(r.Context(), tenantID, inv, g.BotID, g.AccessLevel)
+					}
+				}
 			}
 			if inv.IsCrossHub() {
 				if strings.EqualFold(in.Action, "accept") || strings.EqualFold(in.Action, "update") || strings.EqualFold(in.Action, botmgmt.CollabAccepted) {
@@ -596,6 +632,16 @@ func writeBotCollabError(w http.ResponseWriter, r *http.Request, principal *auth
 	switch {
 	case errors.Is(err, botmgmt.ErrCollabIsolation):
 		writeError(w, http.StatusForbidden, "COLLAB_ISOLATION", "被邀请的 MBot 只能在本协作内通信，不能转发给未被邀请的 MBot")
+	case errors.Is(err, botmgmt.ErrCollabDesktopForbidden):
+		writeError(w, http.StatusForbidden, "COLLAB_DESKTOP_FORBIDDEN", botmgmt.ErrCollabDesktopForbidden.Error())
+	case errors.Is(err, botmgmt.ErrCollabSharedDesktopForbidden):
+		writeError(w, http.StatusForbidden, "COLLAB_SHARED_DESKTOP_FORBIDDEN", botmgmt.ErrCollabSharedDesktopForbidden.Error())
+	case errors.Is(err, botmgmt.ErrCollabNoDesktop):
+		writeError(w, http.StatusBadRequest, "COLLAB_NO_DESKTOP", botmgmt.ErrCollabNoDesktop.Error())
+	case errors.Is(err, botmgmt.ErrCollabHostTakeoverConfirmRequired):
+		writeError(w, http.StatusBadRequest, "HOST_TAKEOVER_CONFIRM_REQUIRED", botmgmt.ErrCollabHostTakeoverConfirmRequired.Error())
+	case errors.Is(err, botmgmt.ErrCollabTakeoverBusy):
+		writeError(w, http.StatusConflict, "DESKTOP_TAKEOVER_BUSY", err.Error())
 	case errors.Is(err, botmgmt.ErrNotFound):
 		writeError(w, http.StatusNotFound, "COLLAB_INVITE_NOT_FOUND", "collaboration invitation not found")
 	case errors.Is(err, botmgmt.ErrNoSuchBot):

@@ -13,6 +13,9 @@ export type BotCollabThread = {
     shape?: string;
     crossHub?: boolean;
     permissions?: string[];
+    desktopAccessLevel?: "none" | "view" | "takeover";
+    desktopMode?: string;
+    desktopKind?: string;
     lastMessage: string;
     lastActivityAt: string;
 };
@@ -106,6 +109,9 @@ function readThread(raw: unknown): BotCollabThread | null {
         permissions: Array.isArray(row.permissions ?? row.Permissions)
             ? ((row.permissions ?? row.Permissions) as unknown[]).map((p: unknown) => String(p).trim()).filter(Boolean)
             : undefined,
+        desktopAccessLevel: (textOf(row.desktop_access_level ?? row.DesktopAccessLevel) || undefined) as "none" | "view" | "takeover" | undefined,
+        desktopMode: textOf(row.desktop_mode ?? row.DesktopMode) || undefined,
+        desktopKind: textOf(row.desktop_kind ?? row.DesktopKind) || undefined,
         lastMessage: textOf(row.last_message ?? row.LastMessage),
         lastActivityAt: textOf(row.last_activity_at ?? row.LastActivityAt),
     };

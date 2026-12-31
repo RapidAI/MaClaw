@@ -278,6 +278,8 @@ import { BotFilePreview } from './BotFilePreview';
 import { useSafeBackdropDismiss } from '../../hooks/useSafeBackdropDismiss';
 import { useBotCollab } from './collab/useBotCollab';
 import { BotCollabStatus } from './collab/BotCollabStatus';
+import { BotCollabDesktopPanel } from './collab/BotCollabDesktopPanel';
+import { ownerDisconnectBotCollabDesktops, type ActiveCollabDesktopViewer } from './collab/botCollabDesktop';
 import { BotSaidInline, DesktopBotProcessChip, saidFileIsImage } from './collab/BotSaidInline';
 import { BotRoomsDialog } from './collab/BotRoomsDialog';
 import {
@@ -4534,6 +4536,11 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
     const [collabThreads, setCollabThreads] = useState<BotCollabThread[]>([]);
     const [selectedCollabId, setSelectedCollabId] = useState('');
     const [collabPanelOpen, setCollabPanelOpen] = useState(false);
+    const [collabPanelTab, setCollabPanelTab] = useState<'details' | 'computer'>('details');
+    const [collabViewersByBot, setCollabViewersByBot] = useState<Record<string, ActiveCollabDesktopViewer[]>>({});
+    useEffect(() => {
+        setCollabPanelTab('details');
+    }, [selectedCollabId]);
     const [expandedCollabGroups, setExpandedCollabGroups] = useState<Record<string, boolean>>({});
     const collabGroups = useMemo(() => groupBotCollabThreads(collabThreads), [collabThreads]);
     const selectedCollab = collabThreads.find(thread => thread.id === selectedCollabId) || null;
@@ -6753,6 +6760,14 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                 if (panel !== 'auto' && panel !== 'user') return;
                 let userControl = view?.user_control === true;
                 let reason = String(view?.attention_reason || '');
+                const collabViewers = Array.isArray((view as { active_collab_desktops?: ActiveCollabDesktopViewer[] } | null)?.active_collab_desktops)
+                    ? ((view as { active_collab_desktops?: ActiveCollabDesktopViewer[] }).active_collab_desktops || [])
+                    : [];
+                setCollabViewersByBot(prev => {
+                    const existing = prev[botId] || [];
+                    if (existing.length === 0 && collabViewers.length === 0) return prev;
+                    return { ...prev, [botId]: collabViewers };
+                });
                 const scanReason = String(view?.scan_reason || '').trim();
                 const scanDirection = String(view?.scan_direction || '').trim();
                 if (scanReason && (scanDirection === 'to_android' || scanDirection === 'to_gui')) {
@@ -13070,6 +13085,11 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                     selectedCollab.direction === 'incoming' ? collabReadOnlyLabel(lang) : '',
                 ].filter(Boolean).join(' · ');
                 const relatedAssignments = (collab.assignments || []).filter(item => item.target_bot === selectedCollab.botId);
+                const showCollabComputerTab =
+                    selectedCollab.direction === 'incoming' ||
+                    selectedCollab.desktopAccessLevel === 'view' ||
+                    selectedCollab.desktopAccessLevel === 'takeover';
+                const activeCollabTab = showCollabComputerTab ? collabPanelTab : 'details';
                 return (
                     <aside className="desktop-bot-panel desktop-bot-collab-detail" data-testid="desktop-bot-collab-panel" aria-label={collabTitle}>
                         <div className="desktop-bot-panel__toolbar">
@@ -13096,6 +13116,41 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                                     : localizeText(lang, 'Shared collaboration bot · Replies stay inside this collaboration', '已共享的协作机器人 · 回复仅在当前协作内传递', '已共用的協作機器人 · 回覆僅在當前協作內傳遞')}
                             </p>
                         </div>
+                        {showCollabComputerTab ? (
+                            <div className="desktop-bot-panel__tabs" role="tablist" data-testid="desktop-bot-collab-tabs">
+                                <button
+                                    type="button"
+                                    role="tab"
+                                    aria-selected={activeCollabTab === 'details'}
+                                    data-testid="desktop-bot-collab-tab-details"
+                                    onClick={() => setCollabPanelTab('details')}
+                                >
+                                    {text.details}
+                                </button>
+                                <button
+                                    type="button"
+                                    role="tab"
+                                    aria-selected={activeCollabTab === 'computer'}
+                                    data-testid="desktop-bot-collab-tab-computer"
+                                    onClick={() => setCollabPanelTab('computer')}
+                                >
+                                    {localizeText(lang, 'Computer', '电脑', '電腦')}
+                                </button>
+                            </div>
+                        ) : null}
+                        {activeCollabTab === 'computer' ? (
+                            <div className="desktop-bot-panel__details" data-testid="desktop-bot-collab-computer">
+                                <BotCollabDesktopPanel
+                                    thread={selectedCollab}
+                                    lang={lang}
+                                    onGrantChanged={nextLevel => {
+                                        setCollabThreads(prev =>
+                                            prev.map(t => (t.id === selectedCollab.id ? { ...t, desktopAccessLevel: nextLevel } : t)),
+                                        );
+                                    }}
+                                />
+                            </div>
+                        ) : (
                         <div className="desktop-bot-panel__details" data-testid="desktop-bot-collab-details">
                             <dl className="desktop-bot-collab-detail__list">
                                 <div className="desktop-bot-collab-detail__row">
@@ -13143,6 +13198,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                                 )}
                             </div>
                         </div>
+                        )}
                     </aside>
                 );
             })() : selected && showDesktop ? (
@@ -13155,6 +13211,52 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                         <h2>{selected.title}</h2>
                         <p className="desktop-bot-panel__description">{botDescriptionOf(selected, text)}</p>
                     </div>
+                    {(collabViewersByBot[selected.id] || []).length > 0 ? (() => {
+                        const viewers = collabViewersByBot[selected.id] || [];
+                        const first = viewers[0];
+                        const actionLabel = first.mode === 'takeover' ? '正在接管' : '正在观看';
+                        const extra = viewers.length > 1 ? `（另有 ${viewers.length - 1} 人观看）` : '';
+                        return (
+                            <div
+                                data-testid="owner-collab-desktop-banner"
+                                style={{
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'space-between',
+                                    gap: 8,
+                                    margin: '0 16px 8px',
+                                    padding: '8px 12px',
+                                    borderRadius: 8,
+                                    background: '#161b22',
+                                    color: '#f0f6fc',
+                                    fontSize: 12,
+                                }}
+                            >
+                                <span>{`${first.viewer_contact || first.viewer_user_id} ${actionLabel} ${selected.title} 桌面${extra}`}</span>
+                                <button
+                                    type="button"
+                                    data-testid="owner-collab-desktop-disconnect"
+                                    style={{
+                                        background: '#da3633',
+                                        color: '#fff',
+                                        border: 'none',
+                                        borderRadius: 6,
+                                        padding: '4px 10px',
+                                        fontSize: 12,
+                                        cursor: 'pointer',
+                                        flexShrink: 0,
+                                    }}
+                                    onClick={() => {
+                                        void ownerDisconnectBotCollabDesktops(selected.id)
+                                            .then(() => setCollabViewersByBot(prev => ({ ...prev, [selected.id]: [] })))
+                                            .catch(() => {});
+                                    }}
+                                >
+                                    立即断开
+                                </button>
+                            </div>
+                        );
+                    })() : null}
                     <div className="desktop-bot-panel__tabs" role="tablist">
                         <button type="button" role="tab" id="desktop-bot-tab-details" aria-selected={panelSection === 'details'} aria-controls="desktop-bot-details" data-testid="desktop-bot-tab-details" onClick={() => setSectionByBot(prev => prev[selected.id] === 'details' ? prev : { ...prev, [selected.id]: 'details' })}>{text.details}</button>
                         <button type="button" role="tab" id="desktop-bot-tab-schedules" aria-selected={panelSection === 'schedules'} aria-controls="desktop-bot-schedules" data-testid="desktop-bot-tab-schedules" onClick={() => setSectionByBot(prev => prev[selected.id] === 'schedules' ? prev : { ...prev, [selected.id]: 'schedules' })}>{text.schedules}</button>

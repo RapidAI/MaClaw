@@ -44,9 +44,10 @@ type CollabInvite struct {
 	ToContact    string   `json:"to_contact"`
 	ToHubID      string   `json:"to_hub_id,omitempty"`
 	Status       string   `json:"status"`
-	Permissions  []string `json:"permissions,omitempty"` // ["send"] or ["send","delegate"]
-	SharedBotIDs []string `json:"shared_bot_ids,omitempty"`
-	CreatedAt    string   `json:"created_at"`
+	Permissions   []string          `json:"permissions,omitempty"` // ["send"] or ["send","delegate"]
+	SharedBotIDs  []string          `json:"shared_bot_ids,omitempty"`
+	DesktopGrants map[string]string `json:"desktop_grants,omitempty"`
+	CreatedAt     string            `json:"created_at"`
 	UpdatedAt    string   `json:"updated_at"`
 }
 
@@ -69,22 +70,26 @@ type CollabBot struct {
 	InviteID    string `json:"invite_id"`
 	OwnerUserID string `json:"owner_user_id"`
 	Contact     string `json:"contact"`
-	Color       string `json:"color,omitempty"`
-	Shape       string `json:"shape,omitempty"`
+	Color              string `json:"color,omitempty"`
+	Shape              string `json:"shape,omitempty"`
+	DesktopAccessLevel string `json:"desktop_access_level,omitempty"`
+	DesktopMode        string `json:"desktop_mode,omitempty"`
+	DesktopKind        string `json:"desktop_kind,omitempty"`
 }
 
 // CollabEntry is one invitation row from either side's point of view.
 type CollabEntry struct {
-	InviteID    string      `json:"invite_id"`
-	UserID      string      `json:"user_id"`
-	Contact     string      `json:"contact"`
-	Direction   string      `json:"direction"` // outgoing | incoming
-	Status      string      `json:"status"`
-	CrossHub    bool        `json:"cross_hub,omitempty"`
-	Permissions []string    `json:"permissions,omitempty"`
-	CreatedAt   string      `json:"created_at"`
-	UpdatedAt   string      `json:"updated_at"`
-	Bots        []CollabBot `json:"bots,omitempty"`
+	InviteID      string            `json:"invite_id"`
+	UserID        string            `json:"user_id"`
+	Contact       string            `json:"contact"`
+	Direction     string            `json:"direction"` // outgoing | incoming
+	Status        string            `json:"status"`
+	CrossHub      bool              `json:"cross_hub,omitempty"`
+	Permissions   []string          `json:"permissions,omitempty"`
+	DesktopGrants map[string]string `json:"desktop_grants,omitempty"`
+	CreatedAt     string            `json:"created_at"`
+	UpdatedAt     string            `json:"updated_at"`
+	Bots          []CollabBot       `json:"bots,omitempty"`
 }
 
 // CollabOverview is everything the inviter/invitee UI needs.
@@ -627,9 +632,46 @@ func (s *Service) ListCollabs(ctx context.Context, tenantID, userID string) (Col
 	sort.SliceStable(reads, func(i, j int) bool {
 		return reads[i].UpdatedAt > reads[j].UpdatedAt
 	})
+	// Batch-load all per-bot desktop grants for this user's collaborations (zero N+1).
+	collabIDs := make([]string, 0, len(reads))
+	for _, inv := range reads {
+		if inv != nil && inv.ID != "" {
+			collabIDs = append(collabIDs, inv.ID)
+		}
+	}
+	grantsByCollab := map[string]map[string]string{}
+	if repo := s.collabDesktopRepo(); repo != nil && len(collabIDs) > 0 {
+		if rows, gerr := repo.ListGrantsByCollabs(ctx, tenantID, collabIDs); gerr == nil {
+			for _, row := range rows {
+				if grantsByCollab[row.CollabID] == nil {
+					grantsByCollab[row.CollabID] = map[string]string{}
+				}
+				grantsByCollab[row.CollabID][row.GuestBotID] = row.AccessLevel
+			}
+		}
+	}
+	enrichCollabBots := func(invID string, bots []CollabBot) []CollabBot {
+		gmap := grantsByCollab[invID]
+		for i := range bots {
+			lvl := CollabDesktopAccessNone
+			if gmap != nil && gmap[bots[i].BotID] != "" {
+				lvl = gmap[bots[i].BotID]
+			}
+			bots[i].DesktopAccessLevel = lvl
+			if b, ok := collabBotRecord(rec, bots[i].BotID); ok {
+				bots[i].DesktopMode = withDesktopModeView(b).DesktopMode
+				bots[i].DesktopKind = collabDesktopKindOf(b)
+			}
+		}
+		return bots
+	}
 	for _, inv := range reads {
 		if inv == nil {
 			continue
+		}
+		invCopy := *inv
+		if gm := grantsByCollab[inv.ID]; len(gm) > 0 {
+			invCopy.DesktopGrants = gm
 		}
 		switch userID {
 		case inv.FromUserID:
@@ -637,27 +679,29 @@ func (s *Service) ListCollabs(ctx context.Context, tenantID, userID string) (Col
 				InviteID: inv.ID, UserID: inv.ToUserID, Contact: inv.ToContact,
 				Direction: "outgoing", Status: inv.Status,
 				CrossHub: inv.IsCrossHub(), Permissions: inv.Permissions,
-				CreatedAt: inv.CreatedAt, UpdatedAt: inv.UpdatedAt,
+				DesktopGrants: invCopy.DesktopGrants,
+				CreatedAt:     inv.CreatedAt, UpdatedAt: inv.UpdatedAt,
 			}
 			if inv.Status == CollabAccepted {
 				if inv.IsCrossHub() {
 					if remoteBots := lookupRemoteCollabBots(ctx, inv.ID); len(remoteBots) > 0 {
-						entry.Bots = remoteBots
+						entry.Bots = enrichCollabBots(inv.ID, remoteBots)
 					} else {
-						entry.Bots = collabGuestBots(rec, inv)
+						entry.Bots = enrichCollabBots(inv.ID, collabGuestBots(rec, inv))
 					}
 				} else {
-					entry.Bots = collabGuestBots(rec, inv)
+					entry.Bots = enrichCollabBots(inv.ID, collabGuestBots(rec, inv))
 				}
 			}
 			out.Entries = append(out.Entries, entry)
-			out.Invites = append(out.Invites, *inv)
+			out.Invites = append(out.Invites, invCopy)
 		case inv.ToUserID:
 			entry := CollabEntry{
 				InviteID: inv.ID, UserID: inv.FromUserID, Contact: inv.FromContact,
 				Direction: "incoming", Status: inv.Status,
 				CrossHub: inv.IsCrossHub(), Permissions: inv.Permissions,
-				CreatedAt: inv.CreatedAt, UpdatedAt: inv.UpdatedAt,
+				DesktopGrants: invCopy.DesktopGrants,
+				CreatedAt:     inv.CreatedAt, UpdatedAt: inv.UpdatedAt,
 			}
 			if inv.Status == CollabAccepted {
 				for _, id := range inv.SharedBotIDs {
@@ -674,12 +718,13 @@ func (s *Service) ListCollabs(ctx context.Context, tenantID, userID string) (Col
 						Shape: strings.TrimSpace(b.Shape),
 					})
 				}
+				entry.Bots = enrichCollabBots(inv.ID, entry.Bots)
 			}
 			if inv.Status == CollabPending {
 				out.IncomingPending++
 			}
 			out.Entries = append(out.Entries, entry)
-			out.Invites = append(out.Invites, *inv)
+			out.Invites = append(out.Invites, invCopy)
 		}
 	}
 	out.RecentMessages = collabRecentMessages(rec, userID, 20)
@@ -945,7 +990,14 @@ func (s *Service) RespondCollabInvite(ctx context.Context, tenantID, userID, inv
 		return CollabInvite{}, ErrInvalidInput
 	}
 	refreshInviter := ""
+	var removedBots []string
+	removedCollabID := ""
 	defer func() {
+		if removedCollabID != "" {
+			for _, rid := range removedBots {
+				s.ClearCollabDesktopGrantForBotInCollab(ctx, tenantID, removedCollabID, rid, "bot_unshared")
+			}
+		}
 		if refreshInviter != "" {
 			s.refreshBotTeamMetadataNow(tenantID, refreshInviter)
 		}
@@ -985,9 +1037,17 @@ func (s *Service) RespondCollabInvite(ctx context.Context, tenantID, userID, inv
 		if len(shared) == 0 {
 			return CollabInvite{}, ErrInvalidInput
 		}
+		for _, prevID := range inv.SharedBotIDs {
+			if !seen[prevID] {
+				removedBots = append(removedBots, prevID)
+			}
+		}
 		inv.SharedBotIDs = shared
 		inv.Status = CollabAccepted
 		refreshInviter = strings.TrimSpace(inv.FromUserID)
+		if len(removedBots) > 0 {
+			removedCollabID = inv.ID
+		}
 	case "reject", CollabRejected:
 		if inv.Status != CollabPending {
 			return *inv, nil
@@ -1019,7 +1079,11 @@ func (s *Service) DeleteCollabInvite(ctx context.Context, tenantID, userID, invi
 	}
 	userID, inviteID = strings.TrimSpace(userID), strings.TrimSpace(inviteID)
 	refreshInviter := ""
+	deletedCollabID := ""
 	defer func() {
+		if deletedCollabID != "" {
+			s.ClearCollabDesktopGrantsForCollab(ctx, tenantID, deletedCollabID, "collab_deleted")
+		}
 		if refreshInviter != "" {
 			s.refreshBotTeamMetadataNow(tenantID, refreshInviter)
 		}
@@ -1040,6 +1104,7 @@ func (s *Service) DeleteCollabInvite(ctx context.Context, tenantID, userID, invi
 		if inv.ID == inviteID && (inv.FromUserID == userID || inv.ToUserID == userID) {
 			removed = true
 			victim = inv
+			deletedCollabID = inv.ID
 			continue
 		}
 		out = append(out, inv)

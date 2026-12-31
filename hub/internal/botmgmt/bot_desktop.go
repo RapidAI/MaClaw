@@ -294,6 +294,9 @@ func (s *Service) setBotDesktopMode(ctx context.Context, tenantID, botID, mode s
 	}
 	bot := rec.Bots[index]
 	s.mu.Unlock()
+	if !botIsolated(bot) {
+		s.ClearCollabDesktopGrantsForBot(ctx, tenantID, bot.ID, "desktop_mode_changed")
+	}
 	// The instance metadata is what a scheduled turn reads. Push it after
 	// the lock so a slow MaClawSrv does not stall every other bot.
 	if err := s.syncBotDesktopMetadata(ctx, tenantID, bot.ID); err != nil {

@@ -448,7 +448,16 @@ type Service struct {
 	// ownerLLMTenants are the tenants a reconcile pass looks at.
 	ownerLLMTenants map[string]bool
 	handoff         map[string]handoffView
-	desktopView     map[string]desktopWatch
+	// CollabDesktopRepo optionally overrides the SQLite CollabDesktopRepository
+	// resolved from SystemSettingsRepository.
+	CollabDesktopRepo store.CollabDesktopRepository
+	// OnCollabDesktopEvent notifies the HTTP/notification layer when a
+	// collaborator starts/ends takeover, gets preempted, or is disconnected.
+	OnCollabDesktopEvent func(ctx context.Context, ev CollabDesktopEvent)
+	collabTakeovers      map[string]*ActiveDesktopTakeover // key: tenant|botID
+	collabDesktopSweep   sync.Once
+	collabDesktopMemRepo *memCollabDesktopRepo
+	desktopView          map[string]desktopWatch
 	// desktopHeld maps a user to the bot that handed the desktop over.
 	// A later failed message, or another bot finishing, must not stop it.
 	desktopHeld map[string]string
@@ -924,6 +933,7 @@ func (s *Service) removeBot(ctx context.Context, tenantID, botID string, force b
 	var teamOwner string
 	defer func() {
 		if teamOwner != "" {
+			s.ClearCollabDesktopGrantsForBot(ctx, tenantID, botID, "bot_deleted")
 			s.refreshBotTeamMetadataNow(tenantID, teamOwner)
 		}
 	}()

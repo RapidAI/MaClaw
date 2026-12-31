@@ -90,6 +90,8 @@ func PostBotDesktopControlHandler(svc *botmgmt.Service, identity botAuthenticato
 			writeJSON(w, http.StatusOK, map[string]any{"input_granted": false})
 			return
 		}
+		// Owner always preempts any collaborator holding takeover on this bot.
+		svc.PreemptCollabDesktopTakeover(r.Context(), principal.TenantID, botID, principal.UserID)
 		granted, err := svc.ClaimDesktopControl(r.Context(), principal.TenantID, principal.UserID, botID, principal.MachineID)
 		if err != nil {
 			writeBotUserError(w, r, principal, err, "")
@@ -571,6 +573,8 @@ func PostBotDesktopInputHandler(pool *desktoppool.Pool, bots *botmgmt.Service, i
 			return
 		}
 		botID := r.PathValue("id")
+		// Owner Android touch input always preempts any collaborator holding takeover.
+		bots.PreemptCollabDesktopTakeover(r.Context(), principal.TenantID, botID, principal.UserID)
 		desktopUser, kind, orientation, err := bots.DesktopUserForScreenView(r.Context(), principal.TenantID, principal.UserID, botID)
 		if err != nil {
 			writeBotUserError(w, r, principal, err, "")

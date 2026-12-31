@@ -277,3 +277,66 @@ func (n *botCollabNotifier) notifyResult(ctx context.Context, inv botmgmt.Collab
 		log.Printf("[bot-collab] publish result notification %s: %v", created.ID, err)
 	}
 }
+
+// notifyDesktopEvent pushes a real-time bell/WebSocket notice when a
+// collaborator begins desktop takeover, is preempted by the owner, or is
+// disconnected.
+func (n *botCollabNotifier) notifyDesktopEvent(ctx context.Context, ev botmgmt.CollabDesktopEvent) {
+	if n == nil || n.svc == nil || ev.OwnerUserID == "" || ev.Action == "" {
+		return
+	}
+	viewer := strings.TrimSpace(ev.ViewerContact)
+	if viewer == "" {
+		viewer = strings.TrimSpace(ev.ViewerUserID)
+	}
+	if viewer == "" {
+		viewer = "协作方"
+	}
+	botLabel := strings.TrimSpace(ev.BotName)
+	if botLabel == "" {
+		botLabel = strings.TrimSpace(ev.GuestBotID)
+	}
+	var targetUser, title, content string
+	switch ev.Action {
+	case "takeover_begin":
+		targetUser = ev.OwnerUserID
+		title = "协作方正在接管桌面"
+		content = viewer + " 正在接管你的 " + botLabel + " 桌面；你可以随时在电脑页抢回控制权或一键断开。"
+	case "owner_preempted":
+		targetUser = ev.ViewerUserID
+		title = "桌面控制权已被主人收回"
+		content = botLabel + " 的主人已收回桌面控制权，你已自动切换为只读观看。"
+	case "owner_disconnect":
+		targetUser = ev.ViewerUserID
+		title = "协作桌面连接已断开"
+		content = botLabel + " 的主人已断开你的协作桌面连接。"
+	default:
+		return
+	}
+	if targetUser == "" {
+		return
+	}
+	sourceID := ev.CollabID + ":" + ev.GuestBotID + ":" + ev.Action + ":" + targetUser
+	if existing, err := n.svc.FindBySource(ctx, "bot_collab_desktop", sourceID); err == nil && existing != nil {
+		_ = n.svc.RevokeNotification(ctx, existing.ID)
+		_ = n.svc.DeleteNotification(ctx, existing.ID)
+	}
+	created, err := n.svc.CreateNotification(ctx, notification.CreateRequest{
+		Title:        title,
+		Content:      content,
+		Category:     notification.CategoryCustom,
+		Priority:     notification.PriorityImportant,
+		AudienceType: notification.AudienceUser,
+		AudienceIDs:  []string{targetUser},
+		CreatedBy:    "bot-collab",
+		Source:       "bot_collab_desktop",
+		SourceID:     sourceID,
+	})
+	if err != nil {
+		log.Printf("[bot-collab] create desktop notification %s: %v", sourceID, err)
+		return
+	}
+	if err := n.svc.PublishNotification(ctx, created.ID); err != nil {
+		log.Printf("[bot-collab] publish desktop notification %s: %v", sourceID, err)
+	}
+}

@@ -50,10 +50,13 @@ type BotCollabThread struct {
 	Direction      string `json:"direction"`
 	Contact        string `json:"contact"`
 	Title          string `json:"title"`
-	Color          string `json:"color,omitempty"`
-	Shape          string `json:"shape,omitempty"`
-	LastMessage    string `json:"last_message,omitempty"`
-	LastActivityAt string `json:"last_activity_at,omitempty"`
+	Color              string `json:"color,omitempty"`
+	Shape              string `json:"shape,omitempty"`
+	DesktopAccessLevel string `json:"desktop_access_level,omitempty"`
+	DesktopMode        string `json:"desktop_mode,omitempty"`
+	DesktopKind        string `json:"desktop_kind,omitempty"`
+	LastMessage        string `json:"last_message,omitempty"`
+	LastActivityAt     string `json:"last_activity_at,omitempty"`
 }
 
 // BotCollabFile is one file attachment on a collaboration message.
@@ -656,8 +659,11 @@ func parseBotCollabFriends(body []byte) ([]BotCollabFriendEntry, error) {
 				Name     string `json:"name"`
 				Alias    string `json:"alias"`
 				PseudoID string `json:"pseudo_id"`
-				Color    string `json:"color"`
-				Shape    string `json:"shape"`
+				Color              string `json:"color"`
+				Shape              string `json:"shape"`
+				DesktopAccessLevel string `json:"desktop_access_level"`
+				DesktopMode        string `json:"desktop_mode"`
+				DesktopKind        string `json:"desktop_kind"`
 			} `json:"bots"`
 		} `json:"entries"`
 		Invites []struct {
@@ -767,8 +773,11 @@ func parseBotCollabThreads(body []byte) ([]BotCollabThread, error) {
 				Alias    string `json:"alias"`
 				PseudoID string `json:"pseudo_id"`
 				Contact  string `json:"contact"`
-				Color    string `json:"color"`
-				Shape    string `json:"shape"`
+				Color              string `json:"color"`
+				Shape              string `json:"shape"`
+				DesktopAccessLevel string `json:"desktop_access_level"`
+				DesktopMode        string `json:"desktop_mode"`
+				DesktopKind        string `json:"desktop_kind"`
 			} `json:"bots"`
 		} `json:"entries"`
 		RecentMessages []struct {
@@ -830,9 +839,12 @@ func parseBotCollabThreads(body []byte) ([]BotCollabThread, error) {
 			thread := BotCollabThread{
 				ID: id, InviteID: inviteID, BotID: botID, Direction: direction,
 				Contact: contact, Title: title,
-				Color:          strings.TrimSpace(bot.Color),
-				Shape:          strings.TrimSpace(bot.Shape),
-				LastActivityAt: entryActivity,
+				Color:              strings.TrimSpace(bot.Color),
+				Shape:              strings.TrimSpace(bot.Shape),
+				DesktopAccessLevel: strings.TrimSpace(bot.DesktopAccessLevel),
+				DesktopMode:        strings.TrimSpace(bot.DesktopMode),
+				DesktopKind:        strings.TrimSpace(bot.DesktopKind),
+				LastActivityAt:     entryActivity,
 			}
 			if msg, ok := latest[id]; ok {
 				thread.LastMessage = msg.preview
