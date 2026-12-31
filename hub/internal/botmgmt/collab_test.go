@@ -1285,3 +1285,106 @@ func TestCollabWakeMissingSrvFailsFast(t *testing.T) {
 		t.Fatalf("expected collab thread to contain %q, got %+v", collabWakeNodeMissingLine, msgs)
 	}
 }
+
+func TestCollabReplyBridgesSameRunDeliveredPDFFiles(t *testing.T) {
+	ctx := context.Background()
+	svc := collabFixture(t)
+	inv, err := svc.CreateCollabInvite(ctx, "tenant-a", "alice", "alice@example.com", "bob", "bob@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.RespondCollabInvite(ctx, "tenant-a", "bob", inv.ID, "accept", []string{"bot_b1"}); err != nil {
+		t.Fatal(err)
+	}
+	wakeNote, err := svc.SendCollabMessage(ctx, "tenant-a", "alice", inv.ID, "bot_a1", "bot_b1", "查询北京天气并生成pdf", "c-pdf-1")
+	if err != nil {
+		t.Fatalf("SendCollabMessage: %v", err)
+	}
+
+	// Simulate bot_generate_pdf delivering the PDF via say (target="human")
+	// during the same collaboration wake run.
+	const runID = "run-pdf-collab-1"
+	const instID = "inst_b1"
+	svc.mu.Lock()
+	rec, err := svc.loadForUser(ctx, "tenant-a", "bob")
+	if err != nil {
+		svc.mu.Unlock()
+		t.Fatal(err)
+	}
+	for i := range rec.CrossNotes {
+		if rec.CrossNotes[i].ID == wakeNote.ID {
+			rec.CrossNotes[i].WakeRunID = runID
+		}
+	}
+	rec.CrossNotes = append(rec.CrossNotes, BotCrossNote{
+		ID:        "note_pdf_say",
+		Owner:     "bob",
+		From:      "bot_b1",
+		Target:    "human",
+		Kind:      "say",
+		Text:      "文件：北京天气报告.pdf（203 KB）",
+		Key:       instID + "|" + runID + ":777bd930",
+		CreatedAt: svc.now().UTC().Format("2006-01-02T15:04:05Z"),
+		Files: []BotMailFile{{
+			Name: "北京天气报告.pdf",
+			MIME: "application/pdf",
+			Size: 208231,
+			SHA:  "fe87f626b36326f94fee9035f5d1a52d88a51c143afc1b380161e7bd6c04143b",
+			Ref:  "bf_pdf_ref_1",
+		}},
+	})
+	if err := svc.save(ctx, "tenant-a", rec); err != nil {
+		svc.mu.Unlock()
+		t.Fatal(err)
+	}
+	svc.mu.Unlock()
+
+	// Path A: guest bot replies via notify_main (collabCrossTalkLocked) without
+	// explicitly passing files; the same-run PDF must be bridged onto the reply.
+	svc.mu.Lock()
+	rec, err = svc.loadForUser(ctx, "tenant-a", "bob")
+	if err != nil {
+		svc.mu.Unlock()
+		t.Fatal(err)
+	}
+	replyNote, changed, _, handled, cerr := collabCrossTalkLocked(&rec, svc.now(), "bob", "bot_b1", BotCrossNote{
+		CollabID: inv.ID,
+		ReplyTo:  wakeNote.ID,
+		Target:   "bot_a1",
+		Text:     "北京天气已查好，PDF 已生成。",
+		Key:      instID + "|" + runID + ":e7433af7",
+	}, "report", true, true)
+	if cerr != nil || !handled || !changed {
+		svc.mu.Unlock()
+		t.Fatalf("collabCrossTalkLocked: changed=%v handled=%v err=%v", changed, handled, cerr)
+	}
+	if err := svc.save(ctx, "tenant-a", rec); err != nil {
+		svc.mu.Unlock()
+		t.Fatal(err)
+	}
+	svc.mu.Unlock()
+
+	if len(replyNote.Files) != 1 || replyNote.Files[0].Name != "北京天气报告.pdf" || replyNote.Files[0].Ref != "bf_pdf_ref_1" {
+		t.Fatalf("expected bridged PDF file on collab reply, got %+v", replyNote.Files)
+	}
+	// Verify inviter (alice) sees the PDF attachment in ListCollabMessages AND
+	// ReadCollabMailFileWithOwner resolves the Ref under bob's owner namespace.
+	msgs, err := svc.ListCollabMessages(ctx, "tenant-a", "alice", inv.ID, "bot_b1")
+	if err != nil {
+		t.Fatalf("ListCollabMessages: %v", err)
+	}
+	gotReplyIdx := -1
+	for i := range msgs {
+		if msgs[i].NoteID == replyNote.ID {
+			gotReplyIdx = i
+			break
+		}
+	}
+	if gotReplyIdx < 0 || len(msgs[gotReplyIdx].Files) != 1 || msgs[gotReplyIdx].Files[0].Name != "北京天气报告.pdf" {
+		t.Fatalf("inviter did not see bridged PDF in collab messages: %+v", msgs)
+	}
+	f, _, owner, err := svc.ReadCollabMailFileWithOwner(ctx, "tenant-a", "alice", inv.ID, "bot_b1", replyNote.ID, "北京天气报告.pdf")
+	if err != nil || f.Ref != "bf_pdf_ref_1" || owner != "bob" {
+		t.Fatalf("ReadCollabMailFileWithOwner: f=%+v owner=%q err=%v", f, owner, err)
+	}
+}

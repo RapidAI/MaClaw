@@ -490,9 +490,14 @@ func collabCrossTalkLocked(rec *record, now time.Time, userID, fromBotID string,
 				return BotCrossNote{}, false, "", true, ErrInvalidInput
 			}
 			fromLabel := collabBotName(*rec, fromBotID) + "#" + firstNonEmptyString(inv.ToContact, inv.ToUserID)
+			runID := collabRunIDFromKey(in.Key)
+			if runID == "" {
+				runID = collabWakeRunIDForReply(*rec, userID, fromBotID, inv.ID, in.ReplyTo)
+			}
+			files, arts := collabRunDeliveredFilesLocked(*rec, userID, fromBotID, runID, in.Files, in.Artifacts)
 			meta := collabNoteMeta{
-				files:     in.Files,
-				artifacts: in.Artifacts,
+				files:     files,
+				artifacts: arts,
 				state:     in.State,
 				parentID:  in.ParentID,
 				rootID:    in.RootID,
@@ -1854,6 +1859,7 @@ func (s *Service) reportCollabWakeRunEnd(tenantID, userID, botID, runID, status 
 	srcID := src.ID
 	invCopy := *inv
 	fromLabel := collabBotName(rec, botID) + "#" + firstNonEmptyString(inv.ToContact, inv.ToUserID)
+	mailFiles, arts = collabRunDeliveredFilesLocked(rec, userID, botID, runID, mailFiles, arts)
 	_, changed, wake := appendCollabNoteLocked(&rec, inv, userID, botID, targetBot, fromLabel, text, "", "collab-run-"+runID, srcID, s.now(), collabNoteMeta{
 		files:     mailFiles,
 		artifacts: arts,
@@ -1929,4 +1935,95 @@ func collabNoteDeliverable(rec record, n BotCrossNote) bool {
 		inviterBot = strings.TrimSpace(n.Target)
 	}
 	return inviterBot != "" && botOwned(rec.Bots, inv.FromUserID, inviterBot)
+}
+
+// collabRunIDFromKey extracts the run ID from a MaClawSrv cross-note key such
+// as "<instanceID>|<runID>:<hash>" or "collab-run-<runID>".
+func collabRunIDFromKey(key string) string {
+	k := strings.TrimSpace(key)
+	if k == "" {
+		return ""
+	}
+	if strings.HasPrefix(k, "collab-run-") {
+		return strings.TrimSpace(strings.TrimPrefix(k, "collab-run-"))
+	}
+	if _, afterPipe, ok := strings.Cut(k, "|"); ok {
+		if runID, _, hasColon := strings.Cut(afterPipe, ":"); hasColon {
+			return strings.TrimSpace(runID)
+		}
+		return strings.TrimSpace(afterPipe)
+	}
+	return ""
+}
+
+// collabWakeRunIDForReply looks up the WakeRunID of the collaboration wake
+// note that a guest bot is replying to.
+func collabWakeRunIDForReply(rec record, ownerUserID, botID, collabID, replyTo string) string {
+	replyTo = strings.TrimSpace(replyTo)
+	for i := len(rec.CrossNotes) - 1; i >= 0; i-- {
+		n := rec.CrossNotes[i]
+		if n.Owner != ownerUserID || n.Target != botID || n.CollabID != collabID || n.Topic != "collab" {
+			continue
+		}
+		if replyTo != "" && n.ID != replyTo {
+			continue
+		}
+		if rid := strings.TrimSpace(n.WakeRunID); rid != "" {
+			return rid
+		}
+	}
+	return ""
+}
+
+// collabRunDeliveredFilesLocked bridges files delivered via say (e.g.
+// bot_generate_pdf or desktop action=deliver) during the same collaboration
+// wake runID onto the collaboration reply note, so the inviter sees and can
+// download generated PDFs/files directly in the collaboration chat.
+func collabRunDeliveredFilesLocked(rec record, ownerUserID, botID, runID string, existing []BotMailFile, existingArts []string) ([]BotMailFile, []string) {
+	files := append([]BotMailFile(nil), existing...)
+	arts := append([]string(nil), existingArts...)
+	runID = strings.TrimSpace(runID)
+	if runID == "" {
+		return files, arts
+	}
+	seenFile := make(map[string]bool, len(files))
+	fileKey := func(f BotMailFile) string {
+		if ref := strings.TrimSpace(f.Ref); ref != "" {
+			return "ref:" + ref
+		}
+		if sha := strings.TrimSpace(f.SHA); sha != "" {
+			return "sha:" + sha
+		}
+		return "name:" + strings.TrimSpace(f.Name)
+	}
+	for _, f := range files {
+		seenFile[fileKey(f)] = true
+	}
+	seenArt := make(map[string]bool, len(arts))
+	for _, a := range arts {
+		seenArt[strings.TrimSpace(a)] = true
+	}
+	for _, n := range rec.CrossNotes {
+		if n.Owner != ownerUserID || n.From != botID || n.Target != "human" || n.Kind != "say" || len(n.Files) == 0 {
+			continue
+		}
+		if collabRunIDFromKey(n.Key) != runID {
+			continue
+		}
+		for _, f := range n.Files {
+			fk := fileKey(f)
+			if fk == "name:" || seenFile[fk] {
+				continue
+			}
+			if len(files) < mailFilesPerNote {
+				files = append(files, f)
+				seenFile[fk] = true
+			}
+			if name := strings.TrimSpace(f.Name); name != "" && !seenArt[name] && len(arts) < 10 {
+				arts = append(arts, name)
+				seenArt[name] = true
+			}
+		}
+	}
+	return files, arts
 }
