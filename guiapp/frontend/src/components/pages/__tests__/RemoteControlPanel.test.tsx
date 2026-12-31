@@ -10,7 +10,7 @@ vi.mock('../../../../wailsjs/runtime', () => ({
 describe('RemoteControlPanel', () => {
     const invite = vi.fn().mockResolvedValue({});
     const revoke = vi.fn().mockResolvedValue(undefined);
-    const accept = vi.fn().mockResolvedValue(undefined);
+    const acceptWithPerm = vi.fn().mockResolvedValue(undefined);
     const reject = vi.fn().mockResolvedValue(undefined);
     const ignore = vi.fn().mockResolvedValue(undefined);
     const listState = vi.fn<[], Promise<RemoteControlState>>();
@@ -30,7 +30,7 @@ describe('RemoteControlPanel', () => {
                     ListRemoteControlState: listState,
                     InviteRemoteControl: invite,
                     RevokeRemoteControl: revoke,
-                    AcceptRemoteControlInvite: accept,
+                    AcceptRemoteControlInviteWithPermission: acceptWithPerm,
                     RejectRemoteControlInvite: reject,
                     IgnoreRemoteControlInvite: ignore,
                 },
@@ -38,7 +38,7 @@ describe('RemoteControlPanel', () => {
         };
     });
 
-    it('sends an invite with peer username (email/phone) and lists/revokes incoming controllers', async () => {
+    it('supports view/control accept modes, revoking controllers, and windowed/fullscreen remote viewport', async () => {
         render(<RemoteControlPanel lang="zh-Hans" onBack={() => undefined} />);
 
         await waitFor(() => {
@@ -46,7 +46,7 @@ describe('RemoteControlPanel', () => {
         });
         expect(screen.getByText('controller@example.com')).toBeTruthy();
 
-        // Invite peer by phone/email
+        // Invite peer by email/phone
         fireEvent.change(screen.getByTestId('remote-control-account-input'), { target: { value: 'peer@example.com' } });
         fireEvent.click(screen.getByTestId('remote-control-invite-submit'));
         await waitFor(() => {
@@ -59,10 +59,14 @@ describe('RemoteControlPanel', () => {
             expect(revoke).toHaveBeenCalledWith('g-in');
         });
 
-        // Approve / reject / ignore incoming invite
+        // Approve as view-only vs full control, reject, ignore
+        fireEvent.click(screen.getByTestId('remote-invite-accept-view-g-inv'));
+        await waitFor(() => {
+            expect(acceptWithPerm).toHaveBeenCalledWith('g-inv', 'view');
+        });
         fireEvent.click(screen.getByTestId('remote-invite-accept-g-inv'));
         await waitFor(() => {
-            expect(accept).toHaveBeenCalledWith('g-inv');
+            expect(acceptWithPerm).toHaveBeenCalledWith('g-inv', 'operate');
         });
         fireEvent.click(screen.getByTestId('remote-invite-reject-g-inv'));
         await waitFor(() => {
@@ -72,5 +76,25 @@ describe('RemoteControlPanel', () => {
         await waitFor(() => {
             expect(ignore).toHaveBeenCalledWith('g-inv');
         });
+
+        // Open remote desktop in windowed mode -> toggle fullscreen -> Escape restores window -> close
+        fireEvent.click(screen.getByTestId('remote-open-peer-g-out'));
+        const viewport = screen.getByTestId('remote-desktop-viewport');
+        expect(viewport.getAttribute('data-fullscreen')).toBe('false');
+        expect(viewport.getAttribute('data-mode')).toBe('operate');
+
+        fireEvent.click(screen.getByTestId('remote-desktop-fullscreen-toggle'));
+        expect(viewport.getAttribute('data-fullscreen')).toBe('true');
+
+        fireEvent.keyDown(window, { key: 'Escape' });
+        expect(viewport.getAttribute('data-fullscreen')).toBe('false');
+
+        fireEvent.click(screen.getByTestId('remote-desktop-fullscreen-toggle'));
+        expect(viewport.getAttribute('data-fullscreen')).toBe('true');
+        fireEvent.click(screen.getByTestId('remote-desktop-fullscreen-toggle'));
+        expect(viewport.getAttribute('data-fullscreen')).toBe('false');
+
+        fireEvent.click(screen.getByTestId('remote-desktop-close'));
+        expect(screen.queryByTestId('remote-desktop-viewport')).toBeNull();
     });
 });

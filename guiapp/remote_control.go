@@ -227,7 +227,17 @@ func (a *App) InviteRemoteControl(account, permission string) (RemoteControlGran
 
 // AcceptRemoteControlInvite binds the invitation to this desktop.
 func (a *App) AcceptRemoteControlInvite(grantID string) error {
-	return a.remoteControlJSON(http.MethodPost, "/api/remote-control/grants/"+strings.TrimSpace(grantID)+"/accept", map[string]string{}, nil)
+	return a.AcceptRemoteControlInviteWithPermission(grantID, "")
+}
+
+// AcceptRemoteControlInviteWithPermission binds the invitation to this desktop
+// using the permission chosen by the controlled user ("view" or "operate").
+func (a *App) AcceptRemoteControlInviteWithPermission(grantID, permission string) error {
+	body := map[string]string{}
+	if p := strings.TrimSpace(permission); p == "view" || p == "operate" {
+		body["permission"] = p
+	}
+	return a.remoteControlJSON(http.MethodPost, "/api/remote-control/grants/"+strings.TrimSpace(grantID)+"/accept", body, nil)
 }
 
 // RejectRemoteControlInvite declines an invitation and tells the inviter.

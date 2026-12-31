@@ -356,12 +356,22 @@ func (h remoteControlHandler) accept(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	grantID := r.PathValue("id")
+	var reqBody struct {
+		Permission string `json:"permission"`
+	}
+	if r.Body != nil {
+		_ = json.NewDecoder(r.Body).Decode(&reqBody)
+	}
+	chosenPerm := strings.TrimSpace(reqBody.Permission)
 	federated, federatedErr := h.svc.FederatedGrantForTarget(r.Context(), principal.UserID, grantID)
 	alreadyActive := federatedErr == nil && federated.Status == remotecontrol.StatusActive
 	// An ignored invite must not reach the controller's Hub: relaying the
 	// accept first and failing the local accept below would mark the remote
 	// copy active while this one stays pending — a ghost grant.
 	if federatedErr == nil && ((federated.Status == remotecontrol.StatusPending && !federated.TargetIgnored) || alreadyActive) {
+		if chosenPerm == remotecontrol.PermView || chosenPerm == remotecontrol.PermOperate {
+			federated.Permission = chosenPerm
+		}
 		if federated.Status == remotecontrol.StatusPending {
 			machine, owned := (remoteControlMachines{devices: h.devices}).BelongsTo(r.Context(), principal.UserID, machineID)
 			if !owned {
@@ -396,7 +406,7 @@ func (h remoteControlHandler) accept(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	grant, err := h.svc.Accept(r.Context(), principal.TenantID, principal.UserID, machineID, grantID)
+	grant, err := h.svc.AcceptWithPermission(r.Context(), principal.TenantID, principal.UserID, machineID, grantID, chosenPerm)
 	if err != nil {
 		writeRemoteControlError(w, err)
 		return

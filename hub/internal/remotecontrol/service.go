@@ -473,6 +473,12 @@ func (s *Service) Invite(ctx context.Context, tenantID, userID, controllerMachin
 
 // Accept binds the invitation to the desktop that answered it.
 func (s *Service) Accept(ctx context.Context, tenantID, userID, machineID, grantID string) (Grant, error) {
+	return s.AcceptWithPermission(ctx, tenantID, userID, machineID, grantID, "")
+}
+
+// AcceptWithPermission binds a pending invitation to machineID and optionally
+// overrides its granted permission ("view" or "operate") chosen by the target user.
+func (s *Service) AcceptWithPermission(ctx context.Context, tenantID, userID, machineID, grantID, permission string) (Grant, error) {
 	grant, err := s.pendingForTarget(ctx, tenantID, userID, grantID)
 	if err != nil {
 		current, loadErr := s.load(ctx, grantID)
@@ -481,6 +487,12 @@ func (s *Service) Accept(ctx context.Context, tenantID, userID, machineID, grant
 			return current, nil
 		}
 		return Grant{}, err
+	}
+	if perm := strings.TrimSpace(permission); perm != "" {
+		if perm != PermView && perm != PermOperate {
+			return Grant{}, ErrInvalid
+		}
+		grant.Permission = perm
 	}
 	machine, err := s.requireOwnMachine(ctx, userID, machineID)
 	if err != nil {

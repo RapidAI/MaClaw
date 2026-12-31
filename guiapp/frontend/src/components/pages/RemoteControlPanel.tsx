@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { EventsOn } from '../../../wailsjs/runtime';
 import { tailText } from '../../i18n/mnTail';
+import { RemoteDesktopViewport } from './RemoteDesktopViewport';
 
 type RemotePermission = 'view' | 'operate';
 
@@ -28,6 +29,7 @@ type RemoteControlApp = {
     ListRemoteControlState?: () => Promise<RemoteControlState>;
     InviteRemoteControl?: (account: string, permission: string) => Promise<RemoteControlGrant>;
     AcceptRemoteControlInvite?: (grantID: string) => Promise<void>;
+    AcceptRemoteControlInviteWithPermission?: (grantID: string, permission: string) => Promise<void>;
     RejectRemoteControlInvite?: (grantID: string) => Promise<void>;
     IgnoreRemoteControlInvite?: (grantID: string) => Promise<void>;
     RevokeRemoteControl?: (grantID: string) => Promise<void>;
@@ -78,6 +80,7 @@ export function RemoteControlPanel({ lang, onBack }: { lang: string; onBack: () 
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
     const [notice, setNotice] = useState('');
+    const [activeRemote, setActiveRemote] = useState<RemoteControlGrant | null>(null);
 
     const refresh = useCallback(async () => {
         const list = remoteApp()?.ListRemoteControlState;
@@ -140,19 +143,26 @@ export function RemoteControlPanel({ lang, onBack }: { lang: string; onBack: () 
         await runAction(() => revoke(grantID), tailText(lang, 'Control permission removed', '已删除控制权限'));
     };
 
-    const handleDecision = async (grantID: string, decision: 'accept' | 'reject' | 'ignore') => {
+    const handleDecision = async (grantID: string, decision: 'accept' | 'reject' | 'ignore', acceptMode?: RemotePermission) => {
         const app = remoteApp();
-        const fn = decision === 'accept'
-            ? app?.AcceptRemoteControlInvite
-            : decision === 'reject'
-                ? app?.RejectRemoteControlInvite
-                : app?.IgnoreRemoteControlInvite;
+        if (decision === 'accept') {
+            const withPerm = app?.AcceptRemoteControlInviteWithPermission;
+            const plain = app?.AcceptRemoteControlInvite;
+            if (!withPerm && !plain) return;
+            const modeLabel = acceptMode === 'view'
+                ? tailText(lang, 'view only', '仅查看')
+                : tailText(lang, 'full control', '全功能控制');
+            await runAction(
+                () => (withPerm ? withPerm(grantID, acceptMode || 'operate') : plain!(grantID)),
+                tailText(lang, `Approved (${modeLabel})`, `已通过（${modeLabel}）`),
+            );
+            return;
+        }
+        const fn = decision === 'reject' ? app?.RejectRemoteControlInvite : app?.IgnoreRemoteControlInvite;
         if (!fn) return;
-        const okMsg = decision === 'accept'
-            ? tailText(lang, 'Approved remote control request', '已通过远程控制请求')
-            : decision === 'reject'
-                ? tailText(lang, 'Rejected remote control request', '已拒绝远程控制请求')
-                : tailText(lang, 'Ignored remote control request', '已忽略远程控制请求');
+        const okMsg = decision === 'reject'
+            ? tailText(lang, 'Rejected remote control request', '已拒绝远程控制请求')
+            : tailText(lang, 'Ignored remote control request', '已忽略远程控制请求');
         await runAction(() => fn(grantID), okMsg);
     };
 
@@ -262,9 +272,12 @@ export function RemoteControlPanel({ lang, onBack }: { lang: string; onBack: () 
                                     <strong>{peerLabel(g)}</strong>
                                     <span style={{ opacity: 0.7, marginLeft: 8 }}>· {permText(lang, g.permission)}</span>
                                 </div>
-                                <div style={{ display: 'flex', gap: 8 }}>
-                                    <button type="button" data-testid={`remote-invite-accept-${g.id}`} disabled={busy} onClick={() => void handleDecision(g.id, 'accept')}>
-                                        {tailText(lang, 'Approve', '通过')}
+                                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                                    <button type="button" data-testid={`remote-invite-accept-view-${g.id}`} disabled={busy} onClick={() => void handleDecision(g.id, 'accept', 'view')}>
+                                        {tailText(lang, 'Approve (View)', '通过（仅查看）')}
+                                    </button>
+                                    <button type="button" data-testid={`remote-invite-accept-${g.id}`} disabled={busy} onClick={() => void handleDecision(g.id, 'accept', 'operate')}>
+                                        {tailText(lang, 'Approve (Control)', '通过（全功能控制）')}
                                     </button>
                                     <button type="button" data-testid={`remote-invite-reject-${g.id}`} disabled={busy} onClick={() => void handleDecision(g.id, 'reject')}>
                                         {tailText(lang, 'Reject', '拒绝')}
@@ -293,9 +306,14 @@ export function RemoteControlPanel({ lang, onBack }: { lang: string; onBack: () 
                                     <span style={{ opacity: 0.7, marginLeft: 8 }}>· {permText(lang, g.permission)}</span>
                                     <span style={{ opacity: 0.7, marginLeft: 8 }}>· {g.online ? tailText(lang, 'Online', '在线') : tailText(lang, 'Offline', '离线')}</span>
                                 </div>
-                                <button type="button" disabled={busy} onClick={() => void handleRevoke(g.id)}>
-                                    {tailText(lang, 'Remove', '移除')}
-                                </button>
+                                <div style={{ display: 'flex', gap: 8 }}>
+                                    <button type="button" data-testid={`remote-open-peer-${g.id}`} disabled={busy} onClick={() => setActiveRemote(g)}>
+                                        {tailText(lang, 'Open remote desktop', '打开远控')}
+                                    </button>
+                                    <button type="button" disabled={busy} onClick={() => void handleRevoke(g.id)}>
+                                        {tailText(lang, 'Remove', '移除')}
+                                    </button>
+                                </div>
                             </li>
                         ))}
                     </ul>
@@ -320,6 +338,14 @@ export function RemoteControlPanel({ lang, onBack }: { lang: string; onBack: () 
                         ))}
                     </ul>
                 </section>
+            ) : null}
+
+            {activeRemote ? (
+                <RemoteDesktopViewport
+                    lang={lang}
+                    grant={activeRemote}
+                    onClose={() => setActiveRemote(null)}
+                />
             ) : null}
         </div>
     );
