@@ -54,6 +54,7 @@ import { DEFAULT_EXPERT_ICON, expertDefinitionFromInstallResult, expertPageForIn
 import { VirtualRepositoryWorkspace } from './VirtualRepositoryWorkspace';
 import { MCPServerPanel } from './MCPServerPanel';
 import { DesktopEnvPanel } from './DesktopEnvPanel';
+import { RemoteControlPanel } from './RemoteControlPanel';
 import { GitHubRepoMaintWorkspace } from './GitHubRepoMaintWorkspace';
 import { tailText } from '../../i18n/mnTail'
 
@@ -73,7 +74,7 @@ function formatUtilitiesDateTime(raw: string): string {
     return Number.isNaN(d.getTime()) ? String(d) : utilitiesDateTimeFormatter.format(d);
 }
 
-type View = 'home' | 'survey-list' | 'survey-edit' | 'survey-results' | 'virtual-repository' | 'browser-extension' | 'hub-deploy' | 'bot-node' | 'mcp-server' | 'desktop-env' | 'github-repo-maint';
+type View = 'home' | 'survey-list' | 'survey-edit' | 'survey-results' | 'virtual-repository' | 'browser-extension' | 'hub-deploy' | 'bot-node' | 'mcp-server' | 'desktop-env' | 'remote-control' | 'github-repo-maint';
 
 type HubDeployRow = {
     id: string;
@@ -1512,6 +1513,8 @@ export const UtilitiesPage = ({
         mcpServerCard: tailText(lang ?? "", 'MCP server', 'MCP服务器'),
         desktopEnvCard: tailText(lang ?? "", 'Desktop environment', '桌面环境服务'),
         desktopEnvDesc: tailText(lang ?? "", 'Register this computer with Hub so a bot can watch the screen and take the pointer', '把这台电脑注册到 Hub，让 Bot 在电脑区看到画面并接管键鼠'),
+        remoteControlCard: tailText(lang ?? "", 'Remote control', '远程控制'),
+        remoteControlDesc: tailText(lang ?? "", 'Invite a peer by email or phone number to remotely control desktops after confirmation, and manage or revoke incoming controllers', '添加对端 username（邮箱或手机号），对方通过通知确认后可远程控制，并可查看或删除控制本机的对端权限'),
         mcpServerDesc: tailText(lang ?? "", 'Let Cursor, Claude, and Codex create tasks on this computer and read the results', '让 Cursor、Claude、Codex 在这台电脑上创建任务并取回结果'),
         botNodeCard: tailText(lang ?? "", 'MBot and MaClawSrv install', 'MBot及MaClawSrv安装'),
         botNodeDesc: tailText(lang ?? "", 'Install desktopd and an MBot node, optionally MaClawSrv, and register them into a tenant on the Hub you name', '安装 desktopd 与 MBot 节点，可选 MaClawSrv，用注册码注册到指定 Hub 的租户'),
@@ -3413,6 +3416,10 @@ export const UtilitiesPage = ({
         return <DesktopEnvPanel lang={lang ?? ''} onBack={() => setView('home')} />;
     }
 
+    if (view === 'remote-control') {
+        return <RemoteControlPanel lang={lang ?? ''} onBack={() => setView('home')} />;
+    }
+
     if (view === 'home') {
         const toolCards: Array<{
             key: string;
@@ -3439,6 +3446,14 @@ export const UtilitiesPage = ({
                 desc: t.desktopEnvDesc,
                 cta: t.open,
                 onClick: () => setView('desktop-env'),
+            },
+            {
+                key: 'remote-control',
+                icon: 'desktop',
+                title: t.remoteControlCard,
+                desc: t.remoteControlDesc,
+                cta: t.open,
+                onClick: () => setView('remote-control'),
             },
             {
                 key: 'hub-deploy',
