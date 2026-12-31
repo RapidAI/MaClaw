@@ -2115,7 +2115,8 @@ def ensure_mrdp_daemon(env=None, log=None):
             if sock.connect_ex(("127.0.0.1", 6081)) == 0:
                 return None
         import mrdp_watchdog
-        return mrdp_watchdog.start_once(path="/usr/bin/maclaw-rdpd", port=6081, env=env)
+        executor_id = os.environ.get("MACLAW_EXECUTOR_ID") or os.environ.get("HOSTNAME") or ""
+        return mrdp_watchdog.start_once(path="/usr/bin/maclaw-rdpd", port=6081, executor_id=executor_id, env=env)
     except Exception as exc:
         if log is not None:
             try:

@@ -48,6 +48,9 @@ func requestOrigin(r *http.Request) string {
 // BuildRemoteControlStreamURL issues a short-lived (5m) MRDP/2 DataGrantTicket
 // bound to the active grant's permission ("view" -> view_only=1, "operate" -> view_only=0).
 func BuildRemoteControlStreamURL(secret []byte, origin string, grant remotecontrol.Grant, now time.Time) (map[string]any, error) {
+	if strings.TrimSpace(grant.TargetMachineID) == "" {
+		return nil, remotecontrol.ErrInvalid
+	}
 	viewOnly := grant.Permission != remotecontrol.PermOperate
 	role := mrdp.RoleObserver
 	viewFlag := "1"
