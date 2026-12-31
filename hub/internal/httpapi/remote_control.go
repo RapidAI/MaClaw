@@ -156,6 +156,7 @@ func registerRemoteControl(mux *http.ServeMux, db *sql.DB, identity *auth.Identi
 	// written by this Hub into the controlled task directory.
 	mux.HandleFunc("POST /api/remote-control/grants/{id}/attach", PostRemoteControlAttachmentHandler(svc, uploads, identity))
 	mux.HandleFunc("GET /api/remote-control/grants/{id}/stream", h.accountStream)
+	mux.HandleFunc("GET /api/remote-control/grants/{id}/stream-url", h.streamURL)
 	mux.HandleFunc("POST /api/remote-control/federation/grants/{id}/op", h.federationOp)
 	mux.HandleFunc("POST /api/remote-control/federation/grants/{id}/stream", h.federationStream)
 
