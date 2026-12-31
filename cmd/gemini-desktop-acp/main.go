@@ -1,4 +1,5 @@
-// gemini-desktop-acp forwards prompts to the Gemini for Windows desktop app
+// gemini-desktop-acp forwards prompts to the Gemini desktop app (Windows UIA on
+// Windows, Accessibility API on macOS)
 // (Gemini.exe) so callers reuse the desktop app's signed-in account, quota and
 // task abilities (chat/task mode, connected folder) without an API key.
 //

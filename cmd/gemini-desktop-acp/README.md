@@ -1,6 +1,6 @@
 # gemini-desktop-acp
 
-把本机 **Gemini for Windows 桌面端**（Gemini.exe，使用其已登录账号与额度，不需要 API Key）封装成可供其它程序调用的 stdio 子进程。同一个可执行文件同时支持 **ACP**（默认，供 MaClaw 等 Agent 客户端）和 **MCP**（`-mcp`，供 bot / 其它 MCP 客户端），两者共享同一套内存任务队列：
+把本机 **Gemini 桌面端**（Windows 的 `Gemini.exe` / macOS 的 `Gemini.app`，使用其已登录账号与额度，不需要 API Key）封装成可供其它程序调用的 stdio 子进程。同一个可执行文件同时支持 **ACP**（默认，供 MaClaw 等 Agent 客户端）和 **MCP**（`-mcp`，供 bot / 其它 MCP 客户端），两者共享同一套内存任务队列：
 
 - 递交的任务进入进程内队列，由**单个** Gemini 窗口按提交顺序**串行**执行（跨进程用 Windows 命名互斥量 `Local\MaClaw.GeminiDesktopACP.Turn` 串行化，`-lock-wait` 控制等待上限）。
 - 任务状态**只保存在内存**（不落盘）：按 taskId 查询、列表、等待、取消；最近 200 条终态任务保留，队列容量 64。
@@ -111,5 +111,5 @@ macOS 版本通过系统 Accessibility API（CoreFoundation / ApplicationService
 - **选择文件夹**：添加新文件夹时自动在原生打开面板里发送 `Cmd+Shift+G`、粘贴路径、两次回车确认。
 - **调试日志**（全部输出到 stderr，不会打印 prompt/回复正文）：
   - `GEMINI_DESKTOP_ACP_DEBUG=1`：打印候选 pid/窗口、每次状态字段、激活策略与失败摘要；
-  - `GEMINI_DESKTOP_ACP_DEBUG=2`：在上面基础上额外 dump 完整 AX 控件树（role/subrole/title/desc/help/value/id/bounds/state），用于适配 Gemini 桌面端实际控件名。
+  - `GEMINI_DESKTOP_ACP_DEBUG=2`：在上面基础上额外 dump 完整 AX 控件树（role/subrole/title/desc/help/value/id/bounds/state；输入框/正文文本只显示长度，不输出正文），用于适配 Gemini 桌面端实际控件名。
   - 建议先跑：`GEMINI_DESKTOP_ACP_DEBUG=2 gemini-desktop-acp -doctor` 观察窗口是否被找到、控件名是否匹配。

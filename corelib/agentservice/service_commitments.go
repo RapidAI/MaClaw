@@ -1134,7 +1134,7 @@ func (s *Service) syncCommitmentOpenQuestion(db *SQLiteStore, lease WorkerLease,
 				// Never leave a waiting/user_input card with an empty question:
 				// otherwise the UI shows "需要你回复" above a plain report statement
 				// and the person has no idea what to answer.
-				question = commitmentActionablePromptForOutcome(run.Metadata[TaskOutcomeKey])
+				question = commitmentActionablePromptForOutcome(c, run.Metadata[TaskOutcomeKey])
 			}
 			if question == "" {
 				return
@@ -1253,21 +1253,67 @@ func (s *Service) askQuestionOfRun(run *Run) string {
 	return ""
 }
 
+func commitmentWaitSubject(c Commitment) string {
+	if title := strings.TrimSpace(commitmentWaitTitle(c)); title != "" &&
+		!strings.HasPrefix(title, "这一轮是例行检查") &&
+		!strings.HasPrefix(title, "主人在群聊里说了话") &&
+		!strings.HasPrefix(title, "你的 Hub 信箱里") &&
+		!strings.HasPrefix(title, "转发主人通知") {
+		return "「" + title + "」"
+	}
+	return "这项任务"
+}
+
+const (
+	legacyOutcomePromptPartial     = "这项任务只完成了一部分，需要我继续处理剩余部分，还是先到这里就行？"
+	legacyOutcomePromptUnverified  = "这项任务的结果还没完全核实，需要我再检查一遍，还是这样就可以了？"
+	legacyOutcomePromptBlocked     = "这一步遇到阻碍停下来了，需要我换种方式重试，还是先停止？"
+	legacyOutcomePromptUnconfirmed = "这一步还没确认提交成功，需要我重新检查并补发，还是先不管？"
+)
+
 // commitmentActionablePromptForOutcome supplies a clear, actionable question
 // derived purely from the structured TaskOutcome enum when a run parks in
 // waiting/user_input without having asked an explicit question.
-func commitmentActionablePromptForOutcome(taskOutcome string) string {
+func commitmentActionablePromptForOutcome(c Commitment, taskOutcome string) string {
+	subject := commitmentWaitSubject(c)
 	switch strings.TrimSpace(taskOutcome) {
 	case TaskOutcomePartial:
-		return "这项任务只完成了一部分，需要我继续处理剩余部分，还是先到这里就行？"
+		return subject + "只完成了一部分，需要我继续处理剩余部分，还是先到这里就行？"
 	case TaskOutcomeUnverified:
-		return "这项任务的结果还没完全核实，需要我再检查一遍，还是这样就可以了？"
+		return subject + "的结果还没完全核实，需要我再检查一遍，还是这样就可以了？"
 	case TaskOutcomeBlocked:
-		return "这一步遇到阻碍停下来了，需要我换种方式重试，还是先停止？"
+		if subject == "这项任务" {
+			return legacyOutcomePromptBlocked
+		}
+		return subject + "遇到阻碍停下来了，需要我换种方式重试，还是先停止？"
 	case TaskOutcomeNotSubmitted, TaskOutcomeUnconfirmed:
-		return "这一步还没确认提交成功，需要我重新检查并补发，还是先不管？"
+		if subject == "这项任务" {
+			return legacyOutcomePromptUnconfirmed
+		}
+		return subject + "还没确认提交成功，需要我重新检查并补发，还是先不管？"
 	default:
 		return ""
+	}
+}
+
+// qualifyGenericCommitmentPrompt upgrades legacy anonymous host-generated
+// open_question rows already stored in SQLite so reminders name the task.
+func qualifyGenericCommitmentPrompt(c Commitment, body string) string {
+	subject := commitmentWaitSubject(c)
+	if subject == "这项任务" {
+		return body
+	}
+	switch strings.TrimSpace(body) {
+	case legacyOutcomePromptPartial:
+		return subject + "只完成了一部分，需要我继续处理剩余部分，还是先到这里就行？"
+	case legacyOutcomePromptUnverified:
+		return subject + "的结果还没完全核实，需要我再检查一遍，还是这样就可以了？"
+	case legacyOutcomePromptBlocked:
+		return subject + "遇到阻碍停下来了，需要我换种方式重试，还是先停止？"
+	case legacyOutcomePromptUnconfirmed:
+		return subject + "还没确认提交成功，需要我重新检查并补发，还是先不管？"
+	default:
+		return body
 	}
 }
 
@@ -3319,17 +3365,18 @@ func (s *Service) executeUserInputReminder(ctx context.Context, db *SQLiteStore,
 			reminderOptions = proj.PendingAsk.Options
 		}
 	}
-	body := strings.TrimSpace(c.OpenQuestion)
+	body := qualifyGenericCommitmentPrompt(c, strings.TrimSpace(c.OpenQuestion))
 	if body == "" && c.WaitReason == CommitmentWaitManualReview {
 		// When a commitment paused for manual_review with no OpenQuestion
 		// (e.g. rate limit, timeout, or restart interruption), any PendingAsk
 		// lingering in the session belongs to an older unrelated turn — never
 		// append stale option labels onto a blocker reminder.
 		reminderOptions = nil
+		subject := commitmentWaitSubject(c)
 		if blocker := humanizeManualReviewBlocker(c.Blocker); blocker != "" {
-			body = "这项任务暂时停住了（" + blocker + "）。回复「继续」我就接着做，不需要的话直接说取消。"
+			body = subject + "暂时停住了（" + blocker + "）。回复「继续」我就接着做，不需要的话直接说取消。"
 		} else {
-			body = "这项任务暂时停住了，需要你确认一下：回复「继续」我就接着做，不需要的话直接说取消。"
+			body = subject + "暂时停住了，需要你确认一下：回复「继续」我就接着做，不需要的话直接说取消。"
 		}
 	}
 	if body == "" && c.WaitReason == CommitmentWaitUserInput && !hasPendingAsk {

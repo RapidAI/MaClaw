@@ -158,8 +158,6 @@ func loadAXFramework() error {
 			{cf, "CFBooleanGetValue", &cfBooleanGetValue},
 			{cf, "CFNumberGetValue", &cfNumberGetValue},
 			{ax, "AXUIElementCreateApplication", &axUIElementCreateApplication},
-			{ax, "AXUIElementCreateSystemWide", &axUIElementCreateSystemWide},
-			{ax, "AXUIElementGetPid", &axUIElementGetPid},
 			{ax, "AXUIElementCopyAttributeValue", &axUIElementCopyAttributeValue},
 			{ax, "AXUIElementSetAttributeValue", &axUIElementSetAttributeValue},
 			{ax, "AXUIElementPerformAction", &axUIElementPerformAction},
@@ -185,6 +183,10 @@ func loadAXFramework() error {
 		if cfBooleanTrue == 0 || cfBooleanFalse == 0 {
 			axLoadErr = fmt.Errorf("kCFBooleanTrue/kCFBooleanFalse 不可用")
 		}
+		// Optional: system-wide focused application (used for open-panel
+		// detection). Missing these must not disable the whole driver.
+		_ = bindSymbol(ax, "AXUIElementCreateSystemWide", &axUIElementCreateSystemWide)
+		_ = bindSymbol(ax, "AXUIElementGetPid", &axUIElementGetPid)
 		// Optional: prompt for Accessibility permission on the first check.
 		if serr := bindSymbol(ax, "AXIsProcessTrustedWithOptions", &axIsProcessTrustedWithOptions); serr == nil {
 			if err := bindSymbol(cf, "CFDictionaryCreate", &cfDictionaryCreate); err == nil {
@@ -310,7 +312,9 @@ func axAttr(name string) uintptr {
 		return ref
 	}
 	ref := cfStringCreateWithCString(0, name, cfStringEncodingUTF8)
-	axAttrCache[name] = ref
+	if ref != 0 {
+		axAttrCache[name] = ref
+	}
 	return ref
 }
 
@@ -714,6 +718,7 @@ func axReadTree(root uintptr, maxDepth, maxNodes int) (*axNode, axWalkStats) {
 		case "AXButton", "AXPopUpButton", "AXMenuButton", "AXComboBox", "AXCheckBox", "AXRadioButton", "AXTab", "AXDisclosureTriangle":
 			n.title = axStringAttr(el, "AXTitle")
 			n.desc = axStringAttr(el, "AXDescription")
+			n.help = axStringAttr(el, "AXHelp")
 			if v, ok := axValueAttr(el, "AXValue"); ok {
 				n.value = v
 			}
@@ -733,6 +738,7 @@ func axReadTree(root uintptr, maxDepth, maxNodes int) (*axNode, axWalkStats) {
 		case "AXLink":
 			n.title = axStringAttr(el, "AXTitle")
 			n.desc = axStringAttr(el, "AXDescription")
+			n.help = axStringAttr(el, "AXHelp")
 			if v, ok := axValueAttr(el, "AXValue"); ok {
 				n.value = v
 			}
@@ -743,6 +749,7 @@ func axReadTree(root uintptr, maxDepth, maxNodes int) (*axNode, axWalkStats) {
 		case "AXMenuItem":
 			n.title = axStringAttr(el, "AXTitle")
 			n.desc = axStringAttr(el, "AXDescription")
+			n.help = axStringAttr(el, "AXHelp")
 			if v, ok := axValueAttr(el, "AXValue"); ok {
 				n.value = v
 			}

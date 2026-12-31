@@ -73,7 +73,7 @@ func launchGeminiDesktop(exeHint string) error {
 	if app == "" {
 		return fmt.Errorf("未找到 Gemini 桌面端应用（可用 -gemini-exe 或 GEMINI_DESKTOP_APP 指定 Gemini.app 路径）")
 	}
-	cmd := exec.Command("open", "-a", app)
+	cmd := exec.Command("/usr/bin/open", "-a", app)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		msg := strings.TrimSpace(string(out))
 		if msg != "" {
@@ -88,19 +88,17 @@ func launchGeminiDesktop(exeHint string) error {
 // waitForGeminiWindow polls the driver until the Gemini window appears.
 func waitForGeminiWindow(ctx context.Context, d UIDriver, timeout time.Duration) (UIStatus, error) {
 	deadline := time.Now().Add(timeout)
-	var lastErr error
 	for {
 		st, err := d.Status(ctx)
 		if err == nil && st.Found {
 			return st, nil
 		}
 		if err != nil {
-			lastErr = err
+			// Driver Status errors (permission denied, AX framework failure,
+			// cancelled context) will not resolve by waiting.
+			return UIStatus{}, err
 		}
 		if time.Now().After(deadline) {
-			if lastErr != nil {
-				return UIStatus{}, lastErr
-			}
 			return UIStatus{}, fmt.Errorf("等待 Gemini 桌面端窗口超时")
 		}
 		select {

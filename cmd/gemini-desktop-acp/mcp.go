@@ -18,7 +18,7 @@ import (
 
 // MCP (Model Context Protocol) stdio server over the same TaskManager: any
 // external program that speaks MCP (a bot, an agent host, an editor) can drive
-// the Gemini for Windows desktop app through gemini_start_task /
+// the Gemini desktop app through gemini_start_task /
 // gemini_task_status / gemini_prompt and friends.
 const (
 	mcpProtocol20250618 = "2025-06-18"
@@ -251,7 +251,7 @@ func (s *MCPServer) onInitialize(raw json.RawMessage) any {
 			"title":   "Gemini Desktop (Windows)",
 			"version": version,
 		},
-		"instructions": "通过本机已登录的 Gemini for Windows 桌面端执行任务（共享其账号与额度，不需要 API Key）。" +
+		"instructions": "通过本机已登录的 Gemini 桌面端（Windows / macOS）执行任务（共享其账号与额度，不需要 API Key）。" +
 			"所有任务在同一个 Gemini 窗口中排队、串行执行：" +
 			"gemini_start_task 异步提交任务并返回 taskId，用 gemini_task_status / gemini_task_wait / gemini_task_list 查询，gemini_task_cancel 取消；" +
 			"gemini_prompt 一次性同步提交并等待回答；gemini_desktop_status 查看桌面端窗口与队列状态；" +
@@ -573,7 +573,7 @@ func mcpToolDefinitions() []map[string]any {
 		{
 			"name":  "gemini_start_task",
 			"title": "发起 Gemini 任务（异步）",
-			"description": "在 Gemini for Windows 桌面端提交一个任务并立即返回 taskId（不等待执行）。" +
+			"description": "在 Gemini 桌面端提交一个任务并立即返回 taskId（不等待执行）。" +
 				"任务进入本进程的内存队列，由单个 Gemini 窗口按提交顺序串行执行。" +
 				"用 gemini_task_status 查询状态与结果，gemini_task_wait 等待完成，gemini_task_list 查看队列，gemini_task_cancel 取消。" +
 				"返回 JSON 快照：taskId, status(queued/running/succeeded/failed/cancelled), stage, mode, folder, model, promptPreview, createdAt, startedAt, finishedAt, elapsedMs, queuePosition, result, error。",
@@ -647,7 +647,7 @@ func mcpToolDefinitions() []map[string]any {
 		{
 			"name":        "gemini_desktop_status",
 			"title":       "查看 Gemini 桌面端状态",
-			"description": "返回 Gemini for Windows 窗口的 UI 自动化状态（窗口是否存在、是否最小化、是否正在生成、输入框/复制按钮等）以及本服务的任务队列统计。",
+			"description": "返回 Gemini 桌面端窗口的 UI 自动化状态（窗口是否存在、是否最小化、是否正在生成、输入框/复制按钮等）以及本服务的任务队列统计。",
 			"inputSchema": objectSchema(map[string]any{}),
 			"annotations": map[string]any{"readOnlyHint": true, "openWorldHint": false},
 		},

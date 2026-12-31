@@ -879,4 +879,19 @@ func TestSyncCommitmentOpenQuestionSuppliesActionablePromptForPartialWithoutAsk(
 	if strings.TrimSpace(got.OpenQuestion) == "" {
 		t.Fatalf("expected actionable prompt for partial waiting/user_input without explicit ask, got empty")
 	}
+	if !strings.Contains(got.OpenQuestion, "「"+c.Title+"」") {
+		t.Fatalf("expected actionable prompt to name the task title %q, got %q", c.Title, got.OpenQuestion)
+	}
+}
+
+func TestQualifyGenericCommitmentPromptNamesLegacyTask(t *testing.T) {
+	c := Commitment{Title: "diamond-dream-v1.0.1-release"}
+	got := qualifyGenericCommitmentPrompt(c, legacyOutcomePromptUnverified)
+	want := "「diamond-dream-v1.0.1-release」的结果还没完全核实，需要我再检查一遍，还是这样就可以了？"
+	if got != want {
+		t.Fatalf("qualifyGenericCommitmentPrompt = %q, want %q", got, want)
+	}
+	if same := qualifyGenericCommitmentPrompt(c, "现在推送吗？"); same != "现在推送吗？" {
+		t.Fatalf("explicit question must remain untouched, got %q", same)
+	}
 }

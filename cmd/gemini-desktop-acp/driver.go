@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-// UIStatus is the sidecar "status" snapshot of the Gemini for Windows window.
+// UIStatus is the driver "status" snapshot of the Gemini desktop window.
 // Every flag mirrors UI Automation control or pattern state.
 type UIStatus struct {
 	Found          bool   `json:"found"`

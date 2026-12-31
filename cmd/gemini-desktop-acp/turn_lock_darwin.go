@@ -17,8 +17,6 @@ import (
 // turn, so only one of them writes into the shared desktop window at a time.
 const defaultTurnLockName = "maclaw-gemini-desktop-acp-turn"
 
-const turnLockFileBase = "maclaw-gemini-desktop-acp.turn.lock"
-
 // acquireTurnLock blocks on an exclusive flock until it is owned or ctx ends.
 // The returned function releases the lock. A short polling slice keeps ctx
 // cancellation responsive.
@@ -29,7 +27,10 @@ func acquireTurnLock(ctx context.Context, name string) (func(), error) {
 	if name == "" {
 		return func() {}, nil
 	}
-	lockPath := filepath.Join(os.TempDir(), turnLockFileBase)
+	// A fixed per-user path under /tmp keeps the lock shared even when GUI and
+	// CLI processes disagree on $TMPDIR (macOS per-app temporary directories).
+	lockName := fmt.Sprintf("maclaw-gemini-desktop-acp.%d.turn.lock", os.Getuid())
+	lockPath := filepath.Join("/tmp", lockName)
 	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o666)
 	if err != nil {
 		return nil, fmt.Errorf("打开 Gemini 回合锁文件失败: %w", err)
