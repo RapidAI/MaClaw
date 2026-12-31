@@ -255,6 +255,18 @@ func (a *App) RevokeRemoteControl(grantID string) error {
 	return a.remoteControlJSON(http.MethodPost, "/api/remote-control/grants/"+strings.TrimSpace(grantID)+"/revoke", map[string]string{}, nil)
 }
 
+// GetRemoteControlStreamURL fetches the direct/handoff desktop stream URL for an active grant.
+func (a *App) GetRemoteControlStreamURL(grantID string) (string, error) {
+	var payload struct {
+		URL string `json:"url"`
+	}
+	err := a.remoteControlJSON(http.MethodGet, "/api/remote-control/grants/"+strings.TrimSpace(grantID)+"/stream-url", nil, &payload)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(payload.URL), nil
+}
+
 // RemoteControlOp runs one task operation on the authorized desktop.
 func (a *App) RemoteControlOp(grantID, op, body string) (string, error) {
 	return a.RemoteControlOpContext(context.Background(), grantID, op, body)

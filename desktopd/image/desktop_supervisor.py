@@ -2098,6 +2098,34 @@ def log_event(event, **fields):
         pass
 
 
+def ensure_mrdp_daemon(env=None, log=None):
+    """Best-effort launch of /usr/bin/maclaw-rdpd inside containers.
+
+    Skips silently when the binary is absent (legacy images) or when the
+    5-crash circuit breaker tripped (/tmp/mrdp_degraded).
+    """
+    try:
+        if os.path.exists("/tmp/mrdp_degraded"):
+            return None
+        if not (os.path.isfile("/usr/bin/maclaw-rdpd") and os.access("/usr/bin/maclaw-rdpd", os.X_OK)):
+            return None
+        import socket
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.settimeout(0.2)
+            if sock.connect_ex(("127.0.0.1", 6081)) == 0:
+                return None
+        import mrdp_watchdog
+        return mrdp_watchdog.start_once(path="/usr/bin/maclaw-rdpd", port=6081, env=env)
+    except Exception as exc:
+        if log is not None:
+            try:
+                log.write(("mrdp_watchdog skip: %s\n" % exc).encode("utf-8", "replace"))
+                log.flush()
+            except OSError:
+                pass
+        return None
+
+
 def start_desktop(key, display):
     log_event("display_start", key=key, display=display, kind="owner")
     home = ROOT / key
@@ -2179,6 +2207,7 @@ def start_desktop(key, display):
     proxy = None
     if token and not (display == DISPLAY_MIN and pid_alive(pids.get("proxy"))):
         proxy = spawn([sys.executable, __file__, "gate", str(proxy_port(display)), str(chrome_port), token], env, log)
+    ensure_mrdp_daemon(env, log)
     pids["chromium"] = browser_pid(profile)
     if proxy is not None:
         pids["proxy"] = proxy.pid

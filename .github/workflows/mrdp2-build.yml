@@ -38,6 +38,14 @@ jobs:
           GOOS=linux GOARCH=amd64 go build -o /tmp/maclaw-rdpd-linux ./cmd/maclaw-rdpd
           GOOS=darwin GOARCH=amd64 go build -o /tmp/maclaw-rdpd-darwin ./cmd/maclaw-rdpd
           GOOS=windows GOARCH=amd64 go build -o /tmp/maclaw-rdpd.exe ./cmd/maclaw-rdpd
+      - name: Upload maclaw-rdpd binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: maclaw-rdpd-binaries
+          path: |
+            /tmp/maclaw-rdpd-linux
+            /tmp/maclaw-rdpd-darwin
+            /tmp/maclaw-rdpd.exe
 
   linux-cgo-build:
     runs-on: ubuntu-latest
