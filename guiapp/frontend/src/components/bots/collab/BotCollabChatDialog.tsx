@@ -126,6 +126,10 @@ export function collabDirectionLabel(direction: BotCollabThread['direction'], la
         : tailText(lang, 'Invited me', '邀请我的');
 }
 
+export function collabReadOnlyLabel(lang: string): string {
+    return tailText(lang, 'Read-only / Audit', '只读/审计');
+}
+
 /** 友好用户 collaboration conversations: thread list plus one thread chat. */
 export function BotCollabChatDialog({
     initialTarget = null,
@@ -192,7 +196,7 @@ export function BotCollabChatDialog({
     const { onKeyDown } = useModalFocusTrap(dialogRef, { onEscape: handleEscape });
     const title = open ? open.title : tailText(lang, 'Collaboration chats', '协作会话');
     const subtitle = open
-        ? [open.contact, collabDirectionLabel(open.direction, lang)].filter(Boolean).join(' · ')
+        ? [open.contact, collabDirectionLabel(open.direction, lang), open.direction === 'incoming' ? collabReadOnlyLabel(lang) : ''].filter(Boolean).join(' · ')
         : threads.length
             ? tailText(lang, `${threads.length} collaboration chat${threads.length > 1 ? 's' : ''}`, `${threads.length} 个协作会话`)
             : '';
@@ -244,7 +248,14 @@ export function BotCollabChatDialog({
                                                 />
                                             </span>
                                             <span className="bot-rooms__meta">
-                                                <strong className="bot-rooms__name">{thread.title}</strong>
+                                                <strong className="bot-rooms__name">
+                                                    {thread.title}
+                                                    {thread.direction === 'incoming' ? (
+                                                        <em className="desktop-bot-workspace__collab-dir is-readonly" data-testid={`bot-collab-readonly-badge-${thread.id}`}>
+                                                            {collabReadOnlyLabel(lang)}
+                                                        </em>
+                                                    ) : null}
+                                                </strong>
                                                 <small className="bot-rooms__members-line">
                                                     {thread.lastMessage ? `${detail} · ${thread.lastMessage}` : detail}
                                                 </small>
@@ -435,6 +446,7 @@ export function BotCollabThreadChat({ thread, api = defaultBotCollabChatApi, pol
     };
 
     const send = async () => {
+        if (thread.direction === 'incoming') return;
         const text = draft.trim();
         const filesToSend = pendingFiles.slice(0, COLLAB_MAX_FILES);
         if ((!text && filesToSend.length === 0) || sendingRef.current) return;
@@ -490,6 +502,8 @@ export function BotCollabThreadChat({ thread, api = defaultBotCollabChatApi, pol
         }
     };
 
+    const readOnly = thread.direction === 'incoming';
+    const botName = thread.title || thread.botId;
     const otherName = thread.direction === 'outgoing'
         ? collabDisplayTitle(thread)
         : (thread.contact || tailText(lang, 'The other side', '对方'));
@@ -506,18 +520,26 @@ export function BotCollabThreadChat({ thread, api = defaultBotCollabChatApi, pol
                 ) : loadError && items.length === 0 ? (
                     <p className="bot-room-chat__log-empty" role="alert" data-testid="bot-collab-chat-load-error">{loadError}</p>
                 ) : items.length === 0 ? (
-                    <p className="bot-room-chat__log-empty">{tailText(lang, 'No messages yet. Send one to start collaborating.', '还没有消息，发一条消息开始协作。')}</p>
+                    <p className="bot-room-chat__log-empty">
+                        {readOnly
+                            ? tailText(lang, 'No collaboration records yet. Messages between the inviter and this bot appear here for audit.', '暂无协作记录。对方发起协作指令后，这里仅展示交流历史供审计查看。')
+                            : tailText(lang, 'No messages yet. Send one to start collaborating.', '还没有消息，发一条消息开始协作。')}
+                    </p>
                 ) : null}
                 {items.map((it) => {
-                    const me = it.role === 'user';
-                    const name = me ? tailText(lang, 'Me', '我') : otherName;
+                    const fromInviteeBot = readOnly && it.role === 'user';
+                    const me = !readOnly && it.role === 'user';
+                    const name = readOnly
+                        ? (fromInviteeBot ? botName : otherName)
+                        : (me ? tailText(lang, 'Me', '我') : otherName);
+                    const showBotAvatar = readOnly ? fromInviteeBot : !me;
                     const time = clockText(it.at, lang);
                     return (
                         <div key={it.id} className={`bot-room-chat__msg${me ? ' is-me' : ''}`} data-testid={`bot-collab-chat-msg-${it.id}`}>
-                            {me ? (
-                                <BotCollabMemberAvatar id="human" name={name} />
-                            ) : (
+                            {showBotAvatar ? (
                                 <BotAvatar color={botLook.color} shape={botLook.shape} className="bot-rooms__avatar" />
+                            ) : (
+                                <BotCollabMemberAvatar id={me ? 'human' : 'inviter'} name={name} />
                             )}
                             <div className="bot-room-chat__bubble">
                                 <span className="bot-room-chat__meta">
@@ -559,87 +581,103 @@ export function BotCollabThreadChat({ thread, api = defaultBotCollabChatApi, pol
                 <div className="bot-collab-chat__working" data-testid="bot-collab-chat-working" role="status" aria-live="polite">
                     <BotAvatar color={botLook.color} shape={botLook.shape} className="bot-rooms__avatar" />
                     <span>
-                        {status.state === 'running'
-                            ? tailText(lang, `${otherName} is running your command…`, `${otherName} 正在执行指令…`)
-                            : tailText(lang, `Queued for ${otherName}…`, `已发送，等待 ${otherName} 接单…`)}
+                        {(() => {
+                            const botName = thread.title || thread.botId;
+                            if (thread.direction === 'incoming') {
+                                return status.state === 'running'
+                                    ? tailText(lang, `Your ${botName} is running ${otherName}'s command…`, `你的 ${botName} 正在执行 ${otherName} 的指令…`)
+                                    : tailText(lang, `Command received from ${otherName}, queued for ${botName}…`, `已收到 ${otherName} 的指令，等待 ${botName} 接单…`);
+                            }
+                            return status.state === 'running'
+                                ? tailText(lang, `${botName} is running your command…`, `${botName} 正在执行指令…`)
+                                : tailText(lang, `Queued for ${botName}…`, `已发送，等待 ${botName} 接单…`);
+                        })()}
                     </span>
                 </div>
             ) : null}
-            {pendingFiles.length > 0 ? (
-                <div className="bot-collab-chat__pending-files" data-testid="bot-collab-chat-pending-files">
-                    {pendingFiles.map((file, idx) => (
-                        <span key={`${file.name}-${idx}`} className="bot-collab-chat__pending-chip">
-                            <IconFile />
-                            <span>{file.name}</span>
-                            <button
-                                type="button"
-                                className="bot-collab-chat__pending-remove"
-                                aria-label={tailText(lang, `Remove ${file.name}`, `移除 ${file.name}`)}
-                                onClick={() => removePendingFile(idx)}
-                            >
-                                ×
-                            </button>
-                        </span>
-                    ))}
+            {readOnly ? (
+                <div className="bot-collab-chat__readonly" data-testid="bot-collab-chat-readonly" role="note">
+                    {tailText(lang, `Read-only audit view: showing collaboration history between ${otherName} and ${botName}.`, `只读审计视图：仅展示 ${otherName} 与 ${botName} 的协作记录。`)}
                 </div>
-            ) : null}
-            <div
-                className="bot-room-chat__form"
-                onDragOver={(e) => { if (api.sendWithFiles && e.dataTransfer?.types?.includes('Files')) e.preventDefault(); }}
-                onDrop={(e) => {
-                    if (!api.sendWithFiles) return;
-                    if (e.dataTransfer?.files?.length) {
-                        e.preventDefault();
-                        addFiles(e.dataTransfer.files);
-                    }
-                }}
-                onPaste={(e) => {
-                    if (!api.sendWithFiles) return;
-                    if (e.clipboardData?.files?.length) {
-                        e.preventDefault();
-                        addFiles(e.clipboardData.files);
-                    }
-                }}
-            >
-                {api.sendWithFiles ? (
-                    <>
-                        <input
-                            ref={fileInputRef}
-                            type="file"
-                            multiple
-                            hidden
-                            data-testid="bot-collab-chat-file-input"
-                            onChange={(e) => {
-                                addFiles(e.target.files);
-                                e.target.value = '';
-                            }}
-                        />
-                        <button
-                            type="button"
-                            className="btn-secondary bot-collab-chat__attach"
-                            data-testid="bot-collab-chat-attach"
-                            disabled={sending || pendingFiles.length >= COLLAB_MAX_FILES}
-                            title={tailText(lang, 'Attach files (up to 3, 8MB each)', '添加附件（最多 3 个，单个不超过 8MB）')}
-                            aria-label={tailText(lang, 'Attach files', '添加附件')}
-                            onClick={() => fileInputRef.current?.click()}
-                        >
-                            <IconPaperclip />
+            ) : (
+                <>
+                    {pendingFiles.length > 0 ? (
+                        <div className="bot-collab-chat__pending-files" data-testid="bot-collab-chat-pending-files">
+                            {pendingFiles.map((file, idx) => (
+                                <span key={`${file.name}-${idx}`} className="bot-collab-chat__pending-chip">
+                                    <IconFile />
+                                    <span>{file.name}</span>
+                                    <button
+                                        type="button"
+                                        className="bot-collab-chat__pending-remove"
+                                        aria-label={tailText(lang, `Remove ${file.name}`, `移除 ${file.name}`)}
+                                        onClick={() => removePendingFile(idx)}
+                                    >
+                                        ×
+                                    </button>
+                                </span>
+                            ))}
+                        </div>
+                    ) : null}
+                    <div
+                        className="bot-room-chat__form"
+                        onDragOver={(e) => { if (api.sendWithFiles && e.dataTransfer?.types?.includes('Files')) e.preventDefault(); }}
+                        onDrop={(e) => {
+                            if (!api.sendWithFiles) return;
+                            if (e.dataTransfer?.files?.length) {
+                                e.preventDefault();
+                                addFiles(e.dataTransfer.files);
+                            }
+                        }}
+                        onPaste={(e) => {
+                            if (!api.sendWithFiles) return;
+                            if (e.clipboardData?.files?.length) {
+                                e.preventDefault();
+                                addFiles(e.clipboardData.files);
+                            }
+                        }}
+                    >
+                        {api.sendWithFiles ? (
+                            <>
+                                <input
+                                    ref={fileInputRef}
+                                    type="file"
+                                    multiple
+                                    hidden
+                                    data-testid="bot-collab-chat-file-input"
+                                    onChange={(e) => {
+                                        addFiles(e.target.files);
+                                        e.target.value = '';
+                                    }}
+                                />
+                                <button
+                                    type="button"
+                                    className="btn-secondary bot-collab-chat__attach"
+                                    data-testid="bot-collab-chat-attach"
+                                    disabled={sending || pendingFiles.length >= COLLAB_MAX_FILES}
+                                    title={tailText(lang, 'Attach files (up to 3, 8MB each)', '添加附件（最多 3 个，单个不超过 8MB）')}
+                                    aria-label={tailText(lang, 'Attach files', '添加附件')}
+                                    onClick={() => fileInputRef.current?.click()}
+                                >
+                                    <IconPaperclip />
+                                </button>
+                            </>
+                        ) : null}
+                        <textarea ref={inputRef} data-testid="bot-collab-chat-input" rows={2} maxLength={16000} value={draft}
+                            placeholder={tailText(lang, 'Write a collaboration command or message…', '输入协作指令或消息…')}
+                            onChange={(e) => { setDraft(e.target.value); autoGrow(); }}
+                            onKeyDown={(e) => {
+                                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                                    e.preventDefault();
+                                    void send();
+                                }
+                            }} />
+                        <button type="button" className="btn-primary bot-room-chat__send" data-testid="bot-collab-chat-send" disabled={sending || (!draft.trim() && pendingFiles.length === 0)} onClick={() => { void send(); }}>
+                            <IconSend />{tailText(lang, 'Send', '发送')}
                         </button>
-                    </>
-                ) : null}
-                <textarea ref={inputRef} data-testid="bot-collab-chat-input" rows={2} maxLength={16000} value={draft}
-                    placeholder={tailText(lang, 'Write a collaboration command or message…', '输入协作指令或消息…')}
-                    onChange={(e) => { setDraft(e.target.value); autoGrow(); }}
-                    onKeyDown={(e) => {
-                        if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                            e.preventDefault();
-                            void send();
-                        }
-                    }} />
-                <button type="button" className="btn-primary bot-room-chat__send" data-testid="bot-collab-chat-send" disabled={sending || (!draft.trim() && pendingFiles.length === 0)} onClick={() => { void send(); }}>
-                    <IconSend />{tailText(lang, 'Send', '发送')}
-                </button>
-            </div>
+                    </div>
+                </>
+            )}
             {notice ? <p className="custom-dialog__notice" role="alert">{notice}</p> : null}
         </div>
     );

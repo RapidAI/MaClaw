@@ -582,6 +582,10 @@ func (s *Service) drainDesktopQueue(tenantID, userID, botID string) {
 		}
 		s.foldItemIntoContinuation(tenantID, userID, botID, item)
 		if err := s.dispatchQueuedItem(tenantID, userID, botID, item); err != nil {
+			if strings.HasPrefix(strings.TrimSpace(item.ClientMessageID), "xcollab-") && isNonRetryableCollabWakeErr(err) {
+				s.giveUpQueuedCollabItem(tenantID, userID, botID, item, err)
+				continue
+			}
 			if err == ErrDesktopMemory {
 				s.markItemMemoryWait(item)
 			}
@@ -602,7 +606,35 @@ func nodeWaitKept(item *desktopQueueItem, err error) bool {
 	if item == nil || item.WaitKind != desktopQueueWaitNode || err == nil {
 		return false
 	}
-	return errors.Is(err, ErrSrv) && strings.Contains(err.Error(), "还没有 srv")
+	return isNodeMissingSrvErr(err)
+}
+
+// giveUpQueuedCollabItem records a terminal gave_up state for a queued xcollab-
+// message that failed with a non-retryable error (such as a deleted node
+// binding) and posts an explicit failure line back to the collaboration thread
+// so neither side stays stuck in an infinite retry loop.
+func (s *Service) giveUpQueuedCollabItem(tenantID, userID, botID string, item *desktopQueueItem, cause error) {
+	if s == nil || item == nil {
+		return
+	}
+	outcome := collabWakeUnstartedText(cause)
+	key := desktopQueueKey(tenantID, userID, botID)
+	s.mu.Lock()
+	item.State = "gave_up"
+	item.Outcome = outcome
+	item.Secrets = nil
+	if s.desktopQueues == nil {
+		s.desktopQueues = make(map[string][]*desktopQueueItem)
+	}
+	s.desktopQueues[key] = append(s.desktopQueues[key], item)
+	s.persistDesktopState(tenantID)
+	s.mu.Unlock()
+	s.noteCollabWakeCouldNotStart(tenantID, userID, dispatchJob{
+		kind:    "wake",
+		botID:   botID,
+		noteIDs: queueNoteIDs(item),
+		key:     strings.TrimSpace(item.ClientMessageID),
+	}, cause)
 }
 
 // expireNodeQueue marks node-parked messages that have waited out the

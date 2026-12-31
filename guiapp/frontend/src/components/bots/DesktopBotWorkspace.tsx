@@ -291,6 +291,7 @@ import {
     BotCollabThreadChat,
     collabBotLook,
     collabDirectionLabel,
+    collabReadOnlyLabel,
 } from './collab/BotCollabChatDialog';
 import { applyBotProcessLines, applyBotStatusLine, applyRunScopedText, desktopBotProcessLinesOf, placeChatSays, saidForChat, shownDesktopBotActivity, type BotProcessBucket } from './collab/botCollab';
 import { useSaidUnread } from './collab/useSaidUnread';
@@ -12342,6 +12343,11 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                                                             <em className={'desktop-bot-workspace__collab-dir' + (thread.direction === 'incoming' ? ' is-incoming' : '')}>
                                                                 {dirLabel}
                                                             </em>
+                                                            {thread.direction === 'incoming' ? (
+                                                                <em className="desktop-bot-workspace__collab-dir is-readonly" data-testid={`desktop-bot-collab-readonly-${thread.id}`}>
+                                                                    {collabReadOnlyLabel(lang)}
+                                                                </em>
+                                                            ) : null}
                                                         </span>
                                                         <span>{subtitle}</span>
                                                     </span>
@@ -12451,8 +12457,8 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                                     <strong>{collabDisplayTitle(selectedCollab)}</strong>
                                     <span className="desktop-bot-chat__status desktop-bot-collab-pane__meta" data-testid="desktop-bot-collab-meta">
                                         <i aria-hidden="true" />
-                                        <span className="desktop-bot-collab-pane__meta-text" title={[selectedCollab.contact, collabDirectionLabel(selectedCollab.direction, lang)].filter(Boolean).join(' · ')}>
-                                            {[selectedCollab.contact, collabDirectionLabel(selectedCollab.direction, lang)].filter(Boolean).join(' · ')}
+                                        <span className="desktop-bot-collab-pane__meta-text" title={[selectedCollab.contact, collabDirectionLabel(selectedCollab.direction, lang), selectedCollab.direction === 'incoming' ? collabReadOnlyLabel(lang) : ''].filter(Boolean).join(' · ')}>
+                                            {[selectedCollab.contact, collabDirectionLabel(selectedCollab.direction, lang), selectedCollab.direction === 'incoming' ? collabReadOnlyLabel(lang) : ''].filter(Boolean).join(' · ')}
                                         </span>
                                     </span>
                                 </span>
@@ -13058,7 +13064,10 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
             </section>
             {selectedCollab && collabPanelOpen ? (() => {
                 const collabTitle = collabDisplayTitle(selectedCollab);
-                const dirLabel = collabDirectionLabel(selectedCollab.direction, lang);
+                const dirLabel = [
+                    collabDirectionLabel(selectedCollab.direction, lang),
+                    selectedCollab.direction === 'incoming' ? collabReadOnlyLabel(lang) : '',
+                ].filter(Boolean).join(' · ');
                 const relatedAssignments = (collab.assignments || []).filter(item => item.target_bot === selectedCollab.botId);
                 return (
                     <aside className="desktop-bot-panel desktop-bot-collab-detail" data-testid="desktop-bot-collab-panel" aria-label={collabTitle}>

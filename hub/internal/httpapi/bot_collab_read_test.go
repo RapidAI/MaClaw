@@ -520,3 +520,57 @@ func TestBotCollabReinviteClearsReplacedResultNotification(t *testing.T) {
 		t.Fatalf("alice entries after reverse invite = %+v", overview.Entries)
 	}
 }
+
+func TestCollabInviteePostMessageReadOnly(t *testing.T) {
+	mem := &botSettingsMem{}
+	mem.value = `{"bots":[` +
+		`{"id":"bot_a1","name":"AliceBot","owner_user_id":"alice","instance_id":"inst_a1","created_at":"2026-01-01T00:00:00Z"},` +
+		`{"id":"bot_b1","name":"BobBot","owner_user_id":"bob","instance_id":"inst_b1","created_at":"2026-01-02T00:00:00Z"}]` + `}`
+	svc := botmgmt.NewService(mem)
+	ctx := context.Background()
+	inv, err := svc.CreateCollabInvite(ctx, "tenant-a", "alice", "alice@example.com", "bob", "bob@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.RespondCollabInvite(ctx, "tenant-a", "bob", inv.ID, "accept", []string{"bot_b1"}); err != nil {
+		t.Fatal(err)
+	}
+	authn := fakeVEMachineAuth{token: "machine-token", principals: map[string]*auth.MachinePrincipal{
+		"machine-alice": {TenantID: "tenant-a", UserID: "alice", MachineID: "machine-alice"},
+		"machine-bob":   {TenantID: "tenant-a", UserID: "bob", MachineID: "machine-bob"},
+	}}
+	handler := BotCollabHandler(svc, authn, nil)
+
+	// Invitee (bob) cannot send into an accepted collab thread.
+	bobReq := httptest.NewRequest(http.MethodPost, "/api/v1/bot-collab/invites/"+inv.ID+"/messages",
+		strings.NewReader(`{"from_bot_id":"bot_b1","text":"hi from bob"}`))
+	bobReq.Header.Set("Authorization", "Bearer machine-token")
+	bobReq.Header.Set("X-Machine-ID", "machine-bob")
+	bobRec := httptest.NewRecorder()
+	handler.ServeHTTP(bobRec, bobReq)
+	if bobRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for invitee send, got status=%d body=%s", bobRec.Code, bobRec.Body.String())
+	}
+	if !strings.Contains(bobRec.Body.String(), "COLLAB_READ_ONLY") {
+		t.Fatalf("expected COLLAB_READ_ONLY error code, got body=%s", bobRec.Body.String())
+	}
+
+	// Inviter (alice) can still send normally.
+	aliceReq := httptest.NewRequest(http.MethodPost, "/api/v1/bot-collab/invites/"+inv.ID+"/messages",
+		strings.NewReader(`{"from_bot_id":"bot_a1","bot_id":"bot_b1","text":"hi from alice"}`))
+	aliceReq.Header.Set("Authorization", "Bearer machine-token")
+	aliceReq.Header.Set("X-Machine-ID", "machine-alice")
+	aliceRec := httptest.NewRecorder()
+	handler.ServeHTTP(aliceRec, aliceReq)
+	if aliceRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for inviter send, got status=%d body=%s", aliceRec.Code, aliceRec.Body.String())
+	}
+
+	msgs, err := svc.ListCollabMessages(ctx, "tenant-a", "alice", inv.ID, "bot_b1")
+	if err != nil {
+		t.Fatalf("ListCollabMessages: %v", err)
+	}
+	if len(msgs) != 1 || !strings.Contains(msgs[0].Content, "hi from alice") {
+		t.Fatalf("unexpected collab messages: %+v", msgs)
+	}
+}

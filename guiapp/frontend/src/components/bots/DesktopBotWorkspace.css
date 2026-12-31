@@ -10160,6 +10160,16 @@ button.desktop-bot-feed__file { cursor: pointer; }
     background: rgba(16, 185, 129, 0.18);
 }
 
+.desktop-bot-workspace__collab-dir.is-readonly {
+    color: #b45309;
+    background: rgba(245, 158, 11, 0.14);
+}
+
+[data-ai-theme='dark'] .desktop-bot-workspace__collab-dir.is-readonly {
+    color: #fcd34d;
+    background: rgba(245, 158, 11, 0.22);
+}
+
 .desktop-bot-workspace__collab-toggle-row {
     display: flex;
     justify-content: center;
@@ -10423,6 +10433,21 @@ button.desktop-bot-feed__file { cursor: pointer; }
     width: 20px;
     height: 20px;
     flex: none;
+}
+
+.bot-collab-chat__readonly {
+    margin: 8px 0 4px;
+    padding: 10px 14px;
+    border-radius: 10px;
+    border: 1px solid var(--theme-border, rgba(15, 23, 42, 0.12));
+    background: var(--theme-bg-subtle, rgba(15, 23, 42, 0.03));
+    color: var(--theme-text-muted, #667085);
+    font-size: 12.5px;
+    text-align: center;
+}
+
+.desktop-bot-collab-chat .bot-collab-chat__readonly {
+    margin: 8px var(--desktop-bot-gutter, 8%) 12px;
 }
 
 .bot-collab-chat__pending-files {

@@ -1639,13 +1639,27 @@ func (s *Service) ReadCollabMailFileWithOwner(ctx context.Context, tenantID, use
 const (
 	collabWakeUnstartedLine     = "这次没能启动协作机器人回答，请稍后再试一次。"
 	collabWakeNodeOfflineLine   = "对方协作机器人所在的节点当前离线，暂时无法回答，请稍后再试。"
+	collabWakeNodeMissingLine   = "对方协作机器人绑定的节点不可用（缺少 srv），暂时无法回答，请联系对方重新绑定节点或切回云端。"
 	collabWakeEnvUnavailable    = "对方协作机器人的运行环境尚未就绪，暂时无法回答，请稍后再试。"
 	collabWakeNotConfiguredLine = "对方协作机器人尚未配置模型服务，暂时无法回答。"
 	collabWakeTimeoutLine       = "对方协作机器人响应超时，请稍后再试。"
 )
 
+func isNodeMissingSrvErr(cause error) bool {
+	return cause != nil && errors.Is(cause, ErrSrv) && strings.Contains(cause.Error(), "还没有 srv")
+}
+
+func isNonRetryableCollabWakeErr(cause error) bool {
+	return isNodeMissingSrvErr(cause) ||
+		errors.Is(cause, ErrBotComputerUnavailable) ||
+		errors.Is(cause, ErrCloudDesktopUnassigned) ||
+		errors.Is(cause, ErrNotConfigured)
+}
+
 func collabWakeUnstartedText(cause error) string {
 	switch {
+	case isNodeMissingSrvErr(cause):
+		return collabWakeNodeMissingLine
 	case errors.Is(cause, ErrNodeOffline):
 		return collabWakeNodeOfflineLine
 	case errors.Is(cause, ErrBotComputerUnavailable), errors.Is(cause, ErrCloudDesktopUnassigned):

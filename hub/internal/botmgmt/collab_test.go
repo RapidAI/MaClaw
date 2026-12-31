@@ -1230,3 +1230,58 @@ func TestCollabWakeReplyNoUpdateStaysSilent(t *testing.T) {
 		t.Fatalf("expected NO_UPDATE on reply wake to stay silent, got msgs=%+v err=%v", msgs, err)
 	}
 }
+
+func TestCollabWakeMissingSrvFailsFast(t *testing.T) {
+	ctx := context.Background()
+	missingSrvErr := errors.Join(ErrSrv, errors.New("这个节点还没有 srv"))
+	if !isNodeMissingSrvErr(missingSrvErr) {
+		t.Fatalf("expected isNodeMissingSrvErr to match missing srv error")
+	}
+	if !isNonRetryableCollabWakeErr(missingSrvErr) {
+		t.Fatalf("expected missing srv error to be non-retryable for collab wake")
+	}
+	if got := collabWakeUnstartedText(missingSrvErr); got != collabWakeNodeMissingLine {
+		t.Fatalf("expected %q, got %q", collabWakeNodeMissingLine, got)
+	}
+	if isNonRetryableCollabWakeErr(ErrNodeOffline) {
+		t.Fatalf("expected temporary ErrNodeOffline to remain retryable")
+	}
+
+	svc := collabFixture(t)
+	inv, err := svc.CreateCollabInvite(ctx, "tenant-a", "alice", "alice@example.com", "bob", "bob@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.RespondCollabInvite(ctx, "tenant-a", "bob", inv.ID, "accept", []string{"bot_b1"}); err != nil {
+		t.Fatal(err)
+	}
+	note, err := svc.SendCollabMessage(ctx, "tenant-a", "alice", inv.ID, "bot_a1", "bot_b1", "你好呀", "c-miss-srv")
+	if err != nil {
+		t.Fatalf("SendCollabMessage: %v", err)
+	}
+
+	item := &desktopQueueItem{
+		ClientMessageID: "xcollab-" + note.ID,
+		Content:         "你好呀",
+		NoteIDs:         []string{note.ID},
+		State:           "queued",
+	}
+	svc.giveUpQueuedCollabItem("tenant-a", "bob", "bot_b1", item, missingSrvErr)
+	if item.State != "gave_up" || item.Outcome != collabWakeNodeMissingLine {
+		t.Fatalf("unexpected queue item state=%q outcome=%q", item.State, item.Outcome)
+	}
+	msgs, err := svc.ListCollabMessages(ctx, "tenant-a", "alice", inv.ID, "bot_b1")
+	if err != nil {
+		t.Fatalf("ListCollabMessages: %v", err)
+	}
+	found := false
+	for _, m := range msgs {
+		if strings.Contains(m.Content, collabWakeNodeMissingLine) {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected collab thread to contain %q, got %+v", collabWakeNodeMissingLine, msgs)
+	}
+}

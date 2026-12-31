@@ -633,6 +633,10 @@ func (s *Service) runDispatchJob(tenantID, userID string, job dispatchJob) (bool
 			s.reportCollabWakeRunEnd(tenantID, userID, job.botID, runID, "succeeded", adm.Reply, nil)
 		}
 		if err != nil && strings.TrimSpace(adm.RunID) == "" && (isRoomWake || isCollabWake) {
+			if isCollabWake && isNonRetryableCollabWakeErr(err) {
+				s.noteCollabWakeCouldNotStart(tenantID, userID, job, err)
+				return false, false
+			}
 			if s.roomWakeAdmitAgain(job) {
 				s.undoDispatchMark(tenantID, userID, job)
 				return false, true

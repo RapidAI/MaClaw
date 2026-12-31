@@ -408,6 +408,15 @@ func BotCollabHandler(svc *botmgmt.Service, ident botAuthenticator, idSvc *auth.
 			if strings.TrimSpace(text) == "" {
 				text = in.Content
 			}
+			// Collaboration is one-way from the inviter (or the inviter's bots)
+			// to the invitee's shared bot. The invitee human only views the
+			// thread for audit; the shared bot itself replies via internal
+			// wake/notify paths. Reject invitee sends before persisting files.
+			curInv, gerr := svc.GetCollabInvite(r.Context(), tenantID, inviteID)
+			if gerr == nil && curInv.Status == botmgmt.CollabAccepted && curInv.ToUserID == userID {
+				writeError(w, http.StatusForbidden, "COLLAB_READ_ONLY", "invited collaborator view is read-only; only the inviter can send commands")
+				return
+			}
 			// Authorize the caller and bots BEFORE persisting any uploaded
 			// attachment bytes to disk, so unauthorized callers cannot leave
 			// orphan files behind.
@@ -438,7 +447,7 @@ func BotCollabHandler(svc *botmgmt.Service, ident botAuthenticator, idSvc *auth.
 				}
 				mailFiles = append(mailFiles, stored)
 			}
-			if curInv, gerr := svc.GetCollabInvite(r.Context(), tenantID, inviteID); gerr == nil && curInv.IsCrossHub() {
+			if gerr == nil && curInv.IsCrossHub() {
 				note, cerr := emitCrossHubCollabMessage(r.Context(), svc, tenantID, curInv, userID, in.FromBotID, in.BotID, text, in.ClientMessageID, mailFiles...)
 				if cerr != nil {
 					writeBotCollabError(w, r, principal, cerr)

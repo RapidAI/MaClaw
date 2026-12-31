@@ -170,8 +170,8 @@ func (s *Service) ApplyInboundCrossHubRespond(ctx context.Context, tenantID, inv
 		}
 		inv.Status = CollabAccepted
 		inv.Permissions = strings.Split(eff, ",")
-		if len(sharedBotIDs) > 0 {
-			inv.SharedBotIDs = sharedBotIDs
+		if cleaned := cleanSharedBotIDs(sharedBotIDs); len(cleaned) > 0 {
+			inv.SharedBotIDs = cleaned
 		}
 	case "reject", "rejected":
 		inv.Status = CollabRejected
@@ -187,6 +187,23 @@ func (s *Service) ApplyInboundCrossHubRespond(ctx context.Context, tenantID, inv
 		return CollabInvite{}, err
 	}
 	return *inv, nil
+}
+
+func cleanSharedBotIDs(ids []string) []string {
+	if len(ids) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(ids))
+	out := make([]string, 0, len(ids))
+	for _, raw := range ids {
+		id := strings.TrimSpace(raw)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	return out
 }
 
 // ApplyInboundCrossHubBotUpdated updates shared bot list and/or permissions on an
@@ -216,10 +233,12 @@ func (s *Service) ApplyInboundCrossHubBotUpdated(ctx context.Context, tenantID, 
 		}
 		inv.Permissions = normPerms
 	}
-	if fromInvitee && len(sharedBotIDs) > 0 {
-		inv.SharedBotIDs = sharedBotIDs
-		if inv.FromUserID != "" {
-			sweepDeadRoomMembers(&rec, inv.FromUserID)
+	if fromInvitee {
+		if cleaned := cleanSharedBotIDs(sharedBotIDs); len(cleaned) > 0 {
+			inv.SharedBotIDs = cleaned
+			if inv.FromUserID != "" {
+				sweepDeadRoomMembers(&rec, inv.FromUserID)
+			}
 		}
 	}
 	inv.UpdatedAt = s.now().UTC().Format(time.RFC3339)
