@@ -165,6 +165,7 @@ export const ProxySettingsFields = ({
                                 inputMode="numeric"
                                 className="form-input"
                                 data-invalid={portInvalid ? 'true' : 'false'}
+                                aria-invalid={portInvalid || undefined}
                                 spellCheck={false}
                                 placeholder={t('proxyPortPlaceholder')}
                                 value={rawPort}

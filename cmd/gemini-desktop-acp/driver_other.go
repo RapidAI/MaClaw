@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !windows && !darwin
 
 package main
 
@@ -13,7 +13,7 @@ func newUIDriver(_ Config) (UIDriver, error) {
 	return unsupportedDriver{}, nil
 }
 
-var errUnsupported = errors.New("Gemini 桌面端 UI 自动化仅支持 Windows")
+var errUnsupported = errors.New("Gemini 桌面端 UI 自动化仅支持 Windows 与 macOS")
 
 func (unsupportedDriver) Status(context.Context) (UIStatus, error) { return UIStatus{}, nil }
 func (unsupportedDriver) RestoreNoActivate(context.Context) (bool, error) {

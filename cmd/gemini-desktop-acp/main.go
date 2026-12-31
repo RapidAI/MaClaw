@@ -52,7 +52,7 @@ func run(args []string) int {
 	minimizeAfter := fs.Bool("minimize-after-turn", true, "re-minimize the Gemini window after a turn if it was minimized before")
 	launch := fs.Bool("launch", true, "start Gemini desktop when its window is not found")
 	lockWait := fs.Duration("lock-wait", 10*time.Minute, "how long to wait while another process is driving the Gemini window")
-	geminiExe := fs.String("gemini-exe", "", "path to Gemini.exe (default: %LOCALAPPDATA%\\Google\\Gemini\\app-*\\Gemini.exe or GEMINI_DESKTOP_EXE)")
+	geminiExe := fs.String("gemini-exe", "", "path to Gemini desktop executable/app (default auto-detect; Windows: %LOCALAPPDATA%\\Google\\Gemini\\app-*\\Gemini.exe; macOS: /Applications/Gemini.app or GEMINI_DESKTOP_APP)")
 	if len(args) == 0 {
 		printHelp(stdout, fs)
 		return 0

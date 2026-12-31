@@ -356,7 +356,7 @@ func (m *TaskManager) DesktopNewChat(ctx context.Context) error {
 		return fmt.Errorf("读取 Gemini 桌面端窗口失败：%w", err)
 	}
 	if !st.Found {
-		return errors.New("未找到 Gemini 桌面端窗口：请先启动 Gemini for Windows 并保持登录")
+		return errors.New("未找到 Gemini 桌面端窗口：请先启动 Gemini 桌面端并保持登录")
 	}
 	if st.Busy {
 		return errNewChatWindowBusy

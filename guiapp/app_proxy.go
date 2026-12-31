@@ -710,9 +710,9 @@ func normalizeWindowsProxyOverride(raw string) string {
 	return strings.Join(out, ";")
 }
 
-// proxyProbeURL is Google's connectivity check: small response, typically
-// unreachable from mainland networks without a working outbound proxy.
-var proxyProbeURL = "https://www.google.com/generate_204"
+// proxyProbeURL is the external connectivity check target. We use Bing
+// instead of Google so connectivity tests work reliably from mainland China.
+var proxyProbeURL = "https://www.bing.com/"
 
 // proxyTraceURL reports the egress IP through the same proxied client.
 var proxyTraceURL = "https://1.1.1.1/cdn-cgi/trace"
@@ -975,14 +975,11 @@ func probeInternetViaProxy(ctx context.Context, client *http.Client, pc proxyuti
 }
 
 // TestProxyConfig concurrently probes both HubCenter reachability and an
-// overseas HTTPS endpoint through the form's proxy settings (they do not have
-// to be saved first). Bypass is cleared during the test so probes always
+// external HTTPS endpoint (Bing) through the form's proxy settings (they do not
+// have to be saved first). Bypass is cleared during the test so probes always
 // exercise the proxy rather than silently succeeding via direct connection.
 func (a *App) TestProxyConfig(data map[string]interface{}) (map[string]interface{}, error) {
 	pc := proxyConfigFromForm(data)
-	if !pc.Enabled {
-		return nil, fmt.Errorf("请先启用代理")
-	}
 	if pc.Host == "" || pc.Port == "" {
 		return nil, fmt.Errorf("请填写代理主机和端口")
 	}
@@ -990,6 +987,7 @@ func (a *App) TestProxyConfig(data map[string]interface{}) (map[string]interface
 		return nil, err
 	}
 	probePC := pc
+	probePC.Enabled = true
 	probePC.Bypass = ""
 
 	transport := &http.Transport{

@@ -99,3 +99,17 @@ ACP 的 `session/prompt` 与 `gemini/task_*` 共用同一个任务队列，因�
 - Windows 10/11，已安装并登录 **Gemini for Windows** 桌面端（默认自动查找 `%LOCALAPPDATA%\Google\Gemini\app-*\Gemini.exe`）。
 - 首次运行会用系统自带的 .NET Framework `csc.exe` 把内嵌的 UI 自动化 sidecar 编译到 `%LOCALAPPDATA%\maclaw-gemini-desktop-acp\`（可用 `GEMINI_DESKTOP_ACP_CACHE_DIR` 覆盖），之后复用缓存。
 - 任务模式（`mode=task`）必须能确定工作目录：单次请求的 `folder` > 启动参数 `-folder`；目录必须存在，否则任务失败并说明原因。对话模式（`mode=chat`）不需要目录。
+
+## macOS（Accessibility API，无 cgo）
+
+macOS 版本通过系统 Accessibility API（CoreFoundation / ApplicationServices，经 `purego` 动态绑定，CGO_ENABLED=0）驱动 **Gemini for macOS** 桌面端，与外层 ACP/MCP 协议、任务队列、跨进程文件锁完全共用。
+
+- **辅助功能授权**：需要在「系统设置 → 隐私与安全性 → 辅助功能」里勾选 `gemini-desktop-acp`（或启动它的 `MaClaw.app`；在终端里直接运行时勾选终端）；未授权时 `-doctor` / 任务会明确报错，首次检查还会触发系统授权提示。
+- **应用查找**：默认查找 `/Applications/Gemini.app`，可用 `-gemini-exe` / `GEMINI_DESKTOP_APP` 指定 `.app` 路径；进程已由外部启动时可用 `GEMINI_DESKTOP_PID` 指定 pid（默认通过 `ps` 找名为 Gemini 的主进程，跳过 Helper）。
+- **控件识别**：与 Windows 侧同样的 Gemini 网页控件名（中文/English）匹配 AX 属性（AXTitle / AXDescription / AXHelp / AXIdentifier / AXValue）；状态（busy/send/copy 数/输入框/模式开关/文件夹/模型）全部来自 AX 属性与结构。点击优先 AXPress，失败回退 CGEvent 鼠标点击。
+- **输入框写入**：优先 `AXValue`，读回不一致时自动降级为「聚焦输入框 → Cmd+A → 剪贴板粘贴 Cmd+V」，并保存/恢复用户原剪贴板。
+- **选择文件夹**：添加新文件夹时自动在原生打开面板里发送 `Cmd+Shift+G`、粘贴路径、两次回车确认。
+- **调试日志**（全部输出到 stderr，不会打印 prompt/回复正文）：
+  - `GEMINI_DESKTOP_ACP_DEBUG=1`：打印候选 pid/窗口、每次状态字段、激活策略与失败摘要；
+  - `GEMINI_DESKTOP_ACP_DEBUG=2`：在上面基础上额外 dump 完整 AX 控件树（role/subrole/title/desc/help/value/id/bounds/state），用于适配 Gemini 桌面端实际控件名。
+  - 建议先跑：`GEMINI_DESKTOP_ACP_DEBUG=2 gemini-desktop-acp -doctor` 观察窗口是否被找到、控件名是否匹配。

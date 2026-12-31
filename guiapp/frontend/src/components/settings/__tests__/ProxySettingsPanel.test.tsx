@@ -18,7 +18,7 @@ vi.mock('../../../../wailsjs/go/main/App', () => ({
     SaveProxyConfig: vi.fn(async () => undefined),
     TestProxyConfig: vi.fn(async () => ({
         ok: true,
-        status: 204,
+        status: 200,
         latency_ms: 42,
         egress_ip: '203.0.113.9',
         hubcenter: {
@@ -29,7 +29,7 @@ vi.mock('../../../../wailsjs/go/main/App', () => ({
         },
         internet: {
             ok: true,
-            status: 204,
+            status: 200,
             latency_ms: 42,
             egress_ip: '203.0.113.9',
         },
@@ -64,7 +64,7 @@ function renderHarness(
 }
 
 describe('ProxySettingsPanel', () => {
-    it('saves proxy settings with all 3 default scopes and shows a toast', async () => {
+    it('auto-saves proxy settings with all 3 default scopes when toggling on after filling host and port', async () => {
         const showToastMessage = vi.fn();
         renderHarness(
             new corelib.AppConfig({
@@ -76,14 +76,14 @@ describe('ProxySettingsPanel', () => {
             showToastMessage,
         );
 
-        fireEvent.click(screen.getByLabelText('proxyEnabled'));
+        expect(screen.queryByText('Save')).toBeNull();
         fireEvent.change(screen.getByPlaceholderText('proxyHostPlaceholder'), {
             target: { value: 'proxy.example.com' },
         });
         fireEvent.change(screen.getByPlaceholderText('proxyPortPlaceholder'), {
             target: { value: '1080' },
         });
-        fireEvent.click(screen.getByText('Save'));
+        fireEvent.click(screen.getByLabelText('proxyEnabled'));
 
         await waitFor(() =>
             expect(SaveProxyConfig).toHaveBeenCalledWith(
@@ -98,16 +98,37 @@ describe('ProxySettingsPanel', () => {
                 }),
             ),
         );
-        expect((await screen.findByRole('status')).textContent).toContain('saved');
-        expect(showToastMessage).toHaveBeenCalledWith('saved');
+        expect((await screen.findByRole('status')).textContent).toContain('proxyTestOK');
+        expect(TestProxyConfig).toHaveBeenCalledTimes(1);
     });
 
-    it('shows a save failure banner when Wails returns a string error', async () => {
+    it('blocks enabling and prompts user when host or port is missing', () => {
+        const showToastMessage = vi.fn();
+        renderHarness(
+            new corelib.AppConfig({
+                default_proxy_enabled: false,
+                default_proxy_protocol: 'http',
+                default_proxy_host: '',
+                default_proxy_port: '',
+            } as any),
+            showToastMessage,
+        );
+
+        const toggle = screen.getByLabelText('proxyEnabled') as HTMLInputElement;
+        fireEvent.click(toggle);
+
+        expect(toggle.checked).toBe(false);
+        expect(SaveProxyConfig).not.toHaveBeenCalled();
+        expect(screen.getByRole('status').textContent).toContain('proxyEnableNeedConfig');
+        expect(showToastMessage).toHaveBeenCalledWith('proxyEnableNeedConfig', 4000);
+    });
+
+    it('shows a save failure banner when auto-saving returns a string error', async () => {
         const showToastMessage = vi.fn();
         vi.mocked(SaveProxyConfig).mockRejectedValueOnce('disk full');
         renderHarness(
             new corelib.AppConfig({
-                default_proxy_enabled: true,
+                default_proxy_enabled: false,
                 default_proxy_protocol: 'http',
                 default_proxy_host: '127.0.0.1',
                 default_proxy_port: '7890',
@@ -115,7 +136,7 @@ describe('ProxySettingsPanel', () => {
             showToastMessage,
         );
 
-        fireEvent.click(screen.getByText('Save'));
+        fireEvent.click(screen.getByLabelText('proxyEnabled'));
 
         expect((await screen.findByRole('status')).textContent).toContain('disk full');
         expect(showToastMessage).toHaveBeenCalledWith('proxySaveFailed: disk full', 5000);
@@ -176,7 +197,7 @@ describe('ProxySettingsPanel', () => {
         expect(status.textContent).toContain('proxyTestUnreachable');
     });
 
-    it('checks all 3 scopes when enabling proxy with no scopes selected', () => {
+    it('checks all 3 scopes when enabling proxy with no scopes selected', async () => {
         renderHarness(
             new corelib.AppConfig({
                 default_proxy_enabled: false,
@@ -191,6 +212,7 @@ describe('ProxySettingsPanel', () => {
         expect((screen.getByLabelText('proxyScopeAgent') as HTMLInputElement).checked).toBe(true);
         expect((screen.getByLabelText('proxyScopeServer') as HTMLInputElement).checked).toBe(true);
         expect(screen.queryByLabelText('proxyScopeCodingTools')).toBeNull();
+        expect((await screen.findByRole('status')).textContent).toContain('proxyTestOK');
     });
 
     it('shows warning when proxy is enabled with 0 scopes selected via clear button', () => {
@@ -228,7 +250,7 @@ describe('ProxySettingsPanel', () => {
         expect(screen.getByRole('radio', { name: 'SOCKS5' }).getAttribute('aria-checked')).toBe('true');
     });
 
-    it('detects system proxy and populates fields', async () => {
+    it('detects system proxy, populates fields, and auto-saves', async () => {
         renderHarness(
             new corelib.AppConfig({
                 default_proxy_enabled: false,
@@ -244,9 +266,18 @@ describe('ProxySettingsPanel', () => {
         expect((screen.getByPlaceholderText('proxyHostPlaceholder') as HTMLInputElement).value).toBe('127.0.0.1');
         expect((screen.getByPlaceholderText('proxyPortPlaceholder') as HTMLInputElement).value).toBe('7890');
         expect((screen.getByLabelText('proxyEnabled') as HTMLInputElement).checked).toBe(true);
+        await waitFor(() =>
+            expect(SaveProxyConfig).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    enabled: true,
+                    host: '127.0.0.1',
+                    port: '7890',
+                }),
+            ),
+        );
     });
 
-    it('disables test and save when the port is invalid', () => {
+    it('disables test when the port is invalid', () => {
         renderHarness(
             new corelib.AppConfig({
                 default_proxy_enabled: true,
@@ -257,10 +288,9 @@ describe('ProxySettingsPanel', () => {
         );
 
         expect((screen.getByText('proxyTest') as HTMLButtonElement).disabled).toBe(true);
-        expect((screen.getByText('Save') as HTMLButtonElement).disabled).toBe(true);
     });
 
-    it('blocks save while a proxy test is in flight', async () => {
+    it('disables the test button while a proxy test is in flight', async () => {
         let finish: (value: { ok: boolean; status: number; latency_ms: number }) => void = () => undefined;
         vi.mocked(TestProxyConfig).mockImplementationOnce(
             () =>
@@ -280,14 +310,11 @@ describe('ProxySettingsPanel', () => {
         fireEvent.click(screen.getByText('proxyTest'));
         const testingBtn = await screen.findByText('proxyTesting');
         expect((testingBtn as HTMLButtonElement).disabled).toBe(true);
-        expect((screen.getByText('Save') as HTMLButtonElement).disabled).toBe(true);
-        fireEvent.click(screen.getByText('Save'));
-        expect(SaveProxyConfig).not.toHaveBeenCalled();
-        finish({ ok: true, status: 204, latency_ms: 1 });
-        await waitFor(() => expect((screen.getByText('Save') as HTMLButtonElement).disabled).toBe(false));
+        finish({ ok: true, status: 200, latency_ms: 1 });
+        await waitFor(() => expect((screen.getByText('proxyTest') as HTMLButtonElement).disabled).toBe(false));
     });
 
-    it('brackets IPv6 hosts in hero display and preserves detected credentials', async () => {
+    it('brackets IPv6 hosts in status and auto-saves detected credentials', async () => {
         vi.mocked(DetectSystemProxy).mockResolvedValueOnce({
             found: true,
             source: 'env',
@@ -313,7 +340,6 @@ describe('ProxySettingsPanel', () => {
         expect((await screen.findByRole('status')).textContent).toContain('socks5:' + '//[::1]:1080');
         expect((screen.getByLabelText('proxyUsername') as HTMLInputElement).value).toBe('alice');
 
-        fireEvent.click(screen.getByText('Save'));
         await waitFor(() =>
             expect(SaveProxyConfig).toHaveBeenCalledWith(
                 expect.objectContaining({
@@ -325,5 +351,98 @@ describe('ProxySettingsPanel', () => {
                 }),
             ),
         );
+    });
+
+    it('allows testing a filled proxy server even when the master switch is off', async () => {
+        renderHarness(
+            new corelib.AppConfig({
+                default_proxy_enabled: false,
+                default_proxy_protocol: 'http',
+                default_proxy_host: '127.0.0.1',
+                default_proxy_port: '7890',
+            } as any),
+        );
+
+        const testBtn = screen.getByText('proxyTest') as HTMLButtonElement;
+        expect(testBtn.disabled).toBe(false);
+
+        fireEvent.click(testBtn);
+        await waitFor(() =>
+            expect(TestProxyConfig).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    enabled: true,
+                    host: '127.0.0.1',
+                    port: '7890',
+                }),
+            ),
+        );
+    });
+
+    it('does not re-run TestProxyConfig on enable if the same config was already tested', async () => {
+        renderHarness(
+            new corelib.AppConfig({
+                default_proxy_enabled: false,
+                default_proxy_protocol: 'http',
+                default_proxy_host: '127.0.0.1',
+                default_proxy_port: '7890',
+            } as any),
+        );
+
+        fireEvent.click(screen.getByText('proxyTest'));
+        expect((await screen.findByRole('status')).textContent).toContain('proxyTestOK');
+        expect(TestProxyConfig).toHaveBeenCalledTimes(1);
+
+        fireEvent.click(screen.getByLabelText('proxyEnabled'));
+        await waitFor(() => expect(SaveProxyConfig).toHaveBeenCalledTimes(1));
+        expect(TestProxyConfig).toHaveBeenCalledTimes(1);
+        expect(screen.getByRole('status').textContent).toContain('proxyTestHubCenter');
+    });
+
+    it('ignores stale test results when host changes while test is in flight', async () => {
+        let finish: (value: { ok: boolean; status: number; latency_ms: number }) => void = () => undefined;
+        vi.mocked(TestProxyConfig).mockImplementationOnce(
+            () =>
+                new Promise((resolve) => {
+                    finish = resolve;
+                }),
+        );
+        renderHarness(
+            new corelib.AppConfig({
+                default_proxy_enabled: false,
+                default_proxy_protocol: 'http',
+                default_proxy_host: '127.0.0.1',
+                default_proxy_port: '7890',
+            } as any),
+        );
+
+        fireEvent.click(screen.getByText('proxyTest'));
+        await screen.findByText('proxyTesting');
+        fireEvent.change(screen.getByPlaceholderText('proxyHostPlaceholder'), {
+            target: { value: '127.0.0.2' },
+        });
+        finish({ ok: true, status: 200, latency_ms: 15 });
+        await waitFor(() => expect((screen.getByText('proxyTest') as HTMLButtonElement).disabled).toBe(false));
+        expect(screen.queryByRole('status')).toBeNull();
+    });
+
+    it('keeps the connectivity result visible when toggling a scope checkbox', async () => {
+        renderHarness(
+            new corelib.AppConfig({
+                default_proxy_enabled: true,
+                default_proxy_protocol: 'http',
+                default_proxy_host: '127.0.0.1',
+                default_proxy_port: '7890',
+                default_proxy_scope_maclaw: true,
+                default_proxy_scope_agent: true,
+                default_proxy_scope_server: true,
+            } as any),
+        );
+
+        fireEvent.click(screen.getByText('proxyTest'));
+        expect((await screen.findByRole('status')).textContent).toContain('proxyTestHubCenter');
+
+        fireEvent.click(screen.getByLabelText('proxyScopeServer'));
+        expect(screen.getByRole('status').textContent).toContain('proxyTestHubCenter');
+        expect(screen.getByRole('status').textContent).toContain('proxyTestInternet');
     });
 });

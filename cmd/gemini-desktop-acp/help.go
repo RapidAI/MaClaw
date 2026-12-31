@@ -18,7 +18,7 @@ func printHelp(w io.Writer, fs *flag.FlagSet) {
 	fmt.Fprintf(w, helpTemplate, version, flags.String())
 }
 
-const helpTemplate = `gemini-desktop-acp %s — 通过本机 Gemini for Windows 桌面端（已登录账号与额度，无需 API Key）执行任务的 stdio 后端
+const helpTemplate = `gemini-desktop-acp %s — 通过本机 Gemini 桌面端（Windows / macOS 已登录账号与额度，无需 API Key）执行任务的 stdio 后端
 
 用法：
   gemini-desktop-acp                    直接运行：显示本帮助
@@ -84,9 +84,9 @@ const helpTemplate = `gemini-desktop-acp %s — 通过本机 Gemini for Windows 
 
 说明：
   - 任务状态只保存在本进程内存（不落盘），进程退出即丢失；队列容量 64，保留最近 200 条终态任务。
-  - 同一个 Gemini 窗口按提交顺序串行执行；跨进程用命名互斥量 Local\MaClaw.GeminiDesktopACP.Turn 串行，-lock-wait 控制等待上限。
+  - 同一个 Gemini 窗口按提交顺序串行执行；跨进程串行：Windows 用命名互斥量 Local\MaClaw.GeminiDesktopACP.Turn，macOS 用临时目录文件 flock，-lock-wait 控制等待上限。
   - 任务取消、超时或发送后异常退出时会自动点击停止按钮；Gemini 被手动停止且未产生回复时任务会尽快失败，不会干等到超时。
   - 任务模式（mode=task）需要工作目录：请求的 folder（ACP 即 session/new 的 cwd）优先，否则用启动参数 -folder；对话模式（mode=chat）不需要。
-  - stdout 仅输出协议 NDJSON（ACP 或 MCP），所有日志输出到 stderr。
+  - stdout 仅输出协议 NDJSON（ACP 或 MCP），所有日志输出到 stderr；macOS 可设 GEMINI_DESKTOP_ACP_DEBUG=1/2 输出 AX 状态与控件树日志（macOS 需在「系统设置 → 隐私与安全性 → 辅助功能」勾选本程序或启动它的 MaClaw）。
   - 完整文档：cmd/gemini-desktop-acp/README.md
 `

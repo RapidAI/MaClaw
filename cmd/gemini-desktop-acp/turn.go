@@ -85,7 +85,7 @@ func (m *TaskManager) runTurn(ctx context.Context, in TurnInput, progress func(s
 				return "", fmt.Errorf("读取 Gemini 桌面端窗口失败：%w", err)
 			}
 		} else {
-			return "", errors.New("未找到 Gemini 桌面端窗口：请先启动 Gemini for Windows 并保持登录")
+			return "", errors.New("未找到 Gemini 桌面端窗口：请先启动 Gemini 桌面端并保持登录")
 		}
 	}
 

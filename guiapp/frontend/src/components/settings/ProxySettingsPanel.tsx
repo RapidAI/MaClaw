@@ -1,7 +1,6 @@
-import { Dispatch, SetStateAction, useEffect, useRef, useState } from 'react';
+import { Dispatch, SetStateAction, useCallback, useEffect, useRef, useState } from 'react';
 import { DetectSystemProxy, SaveProxyConfig, TestProxyConfig } from '../../../wailsjs/go/main/App';
 import { corelib } from '../../../wailsjs/go/models';
-import { localizeText } from '../../i18n';
 import { ProxyScopeSettings } from './ProxyScopeSettings';
 import { ProxySettingsFields } from './ProxySettingsFields';
 import {
@@ -48,15 +47,22 @@ type ProxyStatusBanner =
           internet?: ProbeTargetResult;
       };
 
-const textForLang = localizeText;
+const AUTO_SAVE_DEBOUNCE_MS = 400;
 
-const serializeProxyConfig = (cfg: corelib.AppConfig | null): string =>
-    cfg ? JSON.stringify(proxyFormPayload(cfg)) : '';
+const proxyTestSignature = (cfg: corelib.AppConfig | null): string => {
+    if (!cfg) return '';
+    return [
+        (cfg.default_proxy_protocol || 'http').trim().toLowerCase(),
+        (cfg.default_proxy_host || '').trim(),
+        (cfg.default_proxy_port || '').trim(),
+        (cfg.default_proxy_username || '').trim(),
+        cfg.default_proxy_password || '',
+    ].join('|');
+};
 
 export const ProxySettingsPanel = ({
     config,
     setConfig,
-    lang,
     t,
     showToastMessage,
 }: ProxySettingsPanelProps) => {
@@ -64,31 +70,125 @@ export const ProxySettingsPanel = ({
     const [testing, setTesting] = useState(false);
     const [detecting, setDetecting] = useState(false);
     const [banner, setBanner] = useState<ProxyStatusBanner | null>(null);
-    const [savedSnapshot, setSavedSnapshot] = useState<string>(() => serializeProxyConfig(config));
-    const inflight = useRef(false);
+    const configRef = useRef<corelib.AppConfig | null>(config);
+    const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const pendingDebounceConfigRef = useRef<corelib.AppConfig | null>(null);
+    const saveChainRef = useRef<Promise<unknown>>(Promise.resolve());
+    const activeSavesRef = useRef(0);
+    const testOrDetectInflightRef = useRef(false);
+    const testRequestIdRef = useRef(0);
+    const lastTestedSignatureRef = useRef<string | null>(null);
+    const mountedRef = useRef(true);
 
     useEffect(() => {
-        if (!savedSnapshot && config) {
-            setSavedSnapshot(serializeProxyConfig(config));
-        }
-    }, [config, savedSnapshot]);
+        configRef.current = config;
+    }, [config]);
+
+    const persistConfig = useCallback(
+        (target: corelib.AppConfig, notifyMode: 'banner' | 'toast' | 'silent' = 'silent'): Promise<boolean> => {
+            const runSave = async (): Promise<boolean> => {
+                activeSavesRef.current += 1;
+                if (mountedRef.current) setSaving(true);
+                let ok = false;
+                try {
+                    await SaveProxyConfig(proxyFormPayload(target));
+                    ok = true;
+                    if (mountedRef.current) {
+                        if (notifyMode === 'banner') {
+                            setBanner({ kind: 'simple', ok: true, text: t('saved') });
+                            showToastMessage?.(t('saved'));
+                        } else if (notifyMode === 'toast') {
+                            showToastMessage?.(t('saved'));
+                        }
+                    }
+                } catch (err) {
+                    const message = errorText(err) || t('proxySaveFailed');
+                    const text = `${t('proxySaveFailed')}: ${message}`;
+                    if (mountedRef.current) {
+                        setBanner({ kind: 'simple', ok: false, text });
+                    }
+                    showToastMessage?.(text, 5000);
+                } finally {
+                    activeSavesRef.current = Math.max(0, activeSavesRef.current - 1);
+                    if (mountedRef.current && activeSavesRef.current === 0) {
+                        setSaving(false);
+                    }
+                }
+                return ok;
+            };
+            const chained = saveChainRef.current.then(runSave, runSave);
+            saveChainRef.current = chained;
+            return chained;
+        },
+        [showToastMessage, t],
+    );
+
+    useEffect(() => {
+        mountedRef.current = true;
+        return () => {
+            mountedRef.current = false;
+            if (saveTimerRef.current) {
+                clearTimeout(saveTimerRef.current);
+                saveTimerRef.current = null;
+                const pending = pendingDebounceConfigRef.current;
+                pendingDebounceConfigRef.current = null;
+                if (pending) {
+                    void persistConfig(pending, 'silent');
+                }
+            }
+        };
+    }, [persistConfig]);
+
+    const scheduleAutoSave = useCallback(
+        (nextConfig: corelib.AppConfig) => {
+            if (saveTimerRef.current) {
+                clearTimeout(saveTimerRef.current);
+                saveTimerRef.current = null;
+                pendingDebounceConfigRef.current = null;
+            }
+            const hasValidServer = Boolean(
+                nextConfig.default_proxy_host?.trim() && isValidProxyPort(nextConfig.default_proxy_port),
+            );
+            if (!nextConfig.default_proxy_enabled || !hasValidServer) {
+                return;
+            }
+            pendingDebounceConfigRef.current = nextConfig;
+            saveTimerRef.current = setTimeout(() => {
+                saveTimerRef.current = null;
+                pendingDebounceConfigRef.current = null;
+                void persistConfig(nextConfig, 'silent');
+            }, AUTO_SAVE_DEBOUNCE_MS);
+        },
+        [persistConfig],
+    );
 
     const updateConfig = (patch: Record<string, any>) => {
-        setBanner(null);
-        setConfig(buildConfig(config, patch));
+        const affectsConnection = Object.keys(patch).some((key) =>
+            key === 'default_proxy_protocol' ||
+            key === 'default_proxy_host' ||
+            key === 'default_proxy_port' ||
+            key === 'default_proxy_username' ||
+            key === 'default_proxy_password',
+        );
+        if (affectsConnection) {
+            testRequestIdRef.current += 1;
+            setBanner(null);
+            lastTestedSignatureRef.current = null;
+        }
+        setConfig((prev) => {
+            const next = buildConfig(prev, patch);
+            configRef.current = next;
+            scheduleAutoSave(next);
+            return next;
+        });
     };
 
-    const busy = saving || testing || detecting;
     const enabled = Boolean(config?.default_proxy_enabled);
     const activeScopes = countActiveScopes(config);
+    const rawHost = config?.default_proxy_host || '';
     const rawPort = config?.default_proxy_port || '';
-    const portInvalid = rawPort.trim().length > 0 && !isValidProxyPort(rawPort);
-    const canTest = Boolean(
-        enabled &&
-            config?.default_proxy_host?.trim() &&
-            isValidProxyPort(rawPort),
-    );
-    const isDirty = Boolean(config && savedSnapshot && serializeProxyConfig(config) !== savedSnapshot);
+    const hasValidServer = Boolean(rawHost.trim() && isValidProxyPort(rawPort));
+    const canTest = hasValidServer;
 
     const hostDisplay = formatProxyAddress(
         config?.default_proxy_protocol,
@@ -104,18 +204,54 @@ export const ProxySettingsPanel = ({
         : t('proxyHeroDisabledDesc');
 
     const handleToggleEnabled = (nextEnabled: boolean) => {
+        if (saveTimerRef.current) {
+            clearTimeout(saveTimerRef.current);
+            saveTimerRef.current = null;
+            pendingDebounceConfigRef.current = null;
+        }
+        const current = configRef.current ?? config;
+        if (nextEnabled) {
+            const hostFilled = Boolean(current?.default_proxy_host?.trim());
+            const portValid = isValidProxyPort(current?.default_proxy_port);
+            if (!hostFilled || !portValid) {
+                setBanner({ kind: 'simple', ok: false, text: t('proxyEnableNeedConfig') });
+                showToastMessage?.(t('proxyEnableNeedConfig'), 4000);
+                const focusTargetId = !hostFilled ? 'proxy-host-input' : 'proxy-port-input';
+                document.getElementById(focusTargetId)?.focus();
+                return;
+            }
+        }
         const patch: Record<string, any> = { default_proxy_enabled: nextEnabled };
-        if (nextEnabled && countActiveScopes(config) === 0) {
+        if (nextEnabled && countActiveScopes(current) === 0) {
             patch.default_proxy_scope_maclaw = true;
             patch.default_proxy_scope_agent = true;
             patch.default_proxy_scope_server = true;
         }
-        updateConfig(patch);
+        const nextConfig = buildConfig(current, patch);
+        configRef.current = nextConfig;
+        setConfig(nextConfig);
+        const alreadyTested =
+            nextEnabled && lastTestedSignatureRef.current === proxyTestSignature(nextConfig);
+        const shouldAutoTest = nextEnabled && !alreadyTested;
+        if (!nextEnabled) {
+            testRequestIdRef.current += 1;
+        }
+        if (!alreadyTested) {
+            setBanner(null);
+        }
+        const notifyMode = shouldAutoTest ? 'silent' : alreadyTested ? 'toast' : 'banner';
+        void persistConfig(nextConfig, notifyMode).then((savedOK) => {
+            if (savedOK && shouldAutoTest && mountedRef.current && configRef.current?.default_proxy_enabled) {
+                void testProxy(nextConfig);
+            }
+        });
     };
 
     const handleDetectSystemProxy = async () => {
-        if (inflight.current) return;
-        inflight.current = true;
+        if (testOrDetectInflightRef.current) return;
+        testOrDetectInflightRef.current = true;
+        testRequestIdRef.current += 1;
+        lastTestedSignatureRef.current = null;
         setDetecting(true);
         setBanner(null);
         try {
@@ -135,25 +271,37 @@ export const ProxySettingsPanel = ({
                 if (typeof res.bypass === 'string' && res.bypass.trim()) {
                     patch.default_proxy_bypass = res.bypass.trim();
                 }
-                if (!enabled) {
+                if (saveTimerRef.current) {
+                    clearTimeout(saveTimerRef.current);
+                    saveTimerRef.current = null;
+                    pendingDebounceConfigRef.current = null;
+                }
+                const current = configRef.current ?? config;
+                if (!current?.default_proxy_enabled) {
                     patch.default_proxy_enabled = true;
-                    if (countActiveScopes(config) === 0) {
+                    if (countActiveScopes(current) === 0) {
                         patch.default_proxy_scope_maclaw = true;
                         patch.default_proxy_scope_agent = true;
                         patch.default_proxy_scope_server = true;
                     }
                 }
-                updateConfig(patch);
-                setBanner({
-                    kind: 'simple',
-                    ok: true,
-                    text: `${t('proxyDetectFound')}: ${formatProxyAddress(
-                        patch.default_proxy_protocol,
-                        patch.default_proxy_host,
-                        patch.default_proxy_port,
-                    )}`,
-                });
-            } else {
+                const nextConfig = buildConfig(current, patch);
+                configRef.current = nextConfig;
+                setConfig(nextConfig);
+                const detectedAddress = formatProxyAddress(
+                    patch.default_proxy_protocol,
+                    patch.default_proxy_host,
+                    patch.default_proxy_port,
+                );
+                const savedOK = await persistConfig(nextConfig, 'silent');
+                if (savedOK && mountedRef.current) {
+                    setBanner({
+                        kind: 'simple',
+                        ok: true,
+                        text: `${t('proxyDetectFound')}: ${detectedAddress}`,
+                    });
+                }
+            } else if (mountedRef.current) {
                 setBanner({
                     kind: 'simple',
                     ok: false,
@@ -162,44 +310,29 @@ export const ProxySettingsPanel = ({
             }
         } catch (err) {
             const message = errorText(err) || t('proxyDetectNotFound');
-            setBanner({ kind: 'simple', ok: false, text: message });
+            if (mountedRef.current) {
+                setBanner({ kind: 'simple', ok: false, text: message });
+            }
         } finally {
-            inflight.current = false;
-            setDetecting(false);
+            testOrDetectInflightRef.current = false;
+            if (mountedRef.current) setDetecting(false);
         }
     };
 
-    const saveProxy = async () => {
-        if (!config || inflight.current) return;
-        inflight.current = true;
-        setSaving(true);
-        try {
-            await SaveProxyConfig(proxyFormPayload(config));
-            setSavedSnapshot(serializeProxyConfig(config));
-            setBanner({ kind: 'simple', ok: true, text: t('saved') });
-            showToastMessage?.(t('saved'));
-        } catch (err) {
-            const message = errorText(err) || t('proxySaveFailed');
-            const text = `${t('proxySaveFailed')}: ${message}`;
-            setBanner({ kind: 'simple', ok: false, text });
-            showToastMessage?.(text, 5000);
-        } finally {
-            inflight.current = false;
-            setSaving(false);
-        }
-    };
-
-    const testProxy = async () => {
-        if (!config || inflight.current) return;
-        if (!canTest) {
+    const testProxy = async (targetConfig?: corelib.AppConfig | null) => {
+        const current = targetConfig ?? configRef.current ?? config;
+        if (!current || testOrDetectInflightRef.current) return;
+        if (!current.default_proxy_host?.trim() || !isValidProxyPort(current.default_proxy_port)) {
             setBanner({ kind: 'simple', ok: false, text: t('proxyTestNeedConfig') });
             return;
         }
-        inflight.current = true;
+        testOrDetectInflightRef.current = true;
+        const reqId = ++testRequestIdRef.current;
+        const testedSig = proxyTestSignature(current);
         setTesting(true);
         setBanner(null);
         try {
-            const result = await TestProxyConfig(proxyFormPayload(config));
+            const result = await TestProxyConfig({ ...proxyFormPayload(current), enabled: true });
             const hubcenter =
                 result && typeof result.hubcenter === 'object' && result.hubcenter
                     ? (result.hubcenter as ProbeTargetResult)
@@ -209,6 +342,8 @@ export const ProxySettingsPanel = ({
                     ? (result.internet as ProbeTargetResult)
                     : undefined;
 
+            if (!mountedRef.current || reqId !== testRequestIdRef.current) return;
+            lastTestedSignatureRef.current = testedSig;
             if (hubcenter || internet) {
                 const overallOK = Boolean(result?.ok);
                 const isPartial = Boolean(
@@ -253,10 +388,12 @@ export const ProxySettingsPanel = ({
             }
         } catch (err) {
             const message = errorText(err) || t('proxyTestFailed');
-            setBanner({ kind: 'simple', ok: false, text: `${t('proxyTestFailed')}: ${message}` });
+            if (mountedRef.current && reqId === testRequestIdRef.current) {
+                setBanner({ kind: 'simple', ok: false, text: `${t('proxyTestFailed')}: ${message}` });
+            }
         } finally {
-            inflight.current = false;
-            setTesting(false);
+            testOrDetectInflightRef.current = false;
+            if (mountedRef.current) setTesting(false);
         }
     };
 
@@ -278,7 +415,7 @@ export const ProxySettingsPanel = ({
     return (
         <div className="settings-panel proxy-settings-panel">
             <div className="proxy-hero-card" data-enabled={enabled ? 'true' : 'false'}>
-                <div className="proxy-hero-card__info">
+                <label htmlFor="proxy-enabled-toggle" className="proxy-hero-card__info">
                     <div className="proxy-hero-card__title-row">
                         <span
                             className="proxy-status-dot"
@@ -288,9 +425,10 @@ export const ProxySettingsPanel = ({
                         <span className="proxy-hero-card__title">{t('proxyEnabled')}</span>
                     </div>
                     <div className="proxy-hero-card__subtitle">{heroSummary}</div>
-                </div>
+                </label>
                 <label className="proxy-settings-switch">
                     <input
+                        id="proxy-enabled-toggle"
                         type="checkbox"
                         aria-label={t('proxyEnabled')}
                         checked={enabled}
@@ -376,34 +514,21 @@ export const ProxySettingsPanel = ({
 
             <div className="proxy-action-bar">
                 <div className="proxy-action-bar__status">
-                    {isDirty ? (
-                        <span className="proxy-dirty-indicator">{t('proxyUnsavedChanges')}</span>
-                    ) : (
-                        <span className="proxy-settings-hint">{t('proxyTestHint')}</span>
-                    )}
+                    <span className="proxy-settings-hint">
+                        {saving ? t('saving') : t('proxyTestHint')}
+                    </span>
                 </div>
                 <div className="proxy-settings-actions">
                     <button
                         type="button"
-                        className="btn-secondary"
-                        disabled={busy || !canTest}
+                        className="btn-primary"
+                        disabled={testing || detecting || !canTest}
                         aria-busy={testing}
                         onClick={() => {
                             void testProxy();
                         }}
                     >
                         {testing ? t('proxyTesting') : t('proxyTest')}
-                    </button>
-                    <button
-                        type="button"
-                        className="btn-primary"
-                        disabled={busy || !config || portInvalid}
-                        aria-busy={saving}
-                        onClick={() => {
-                            void saveProxy();
-                        }}
-                    >
-                        {saving ? t('saving') : textForLang(lang, 'Save', '\u4fdd\u5b58', '\u4fdd\u5b58')}
                     </button>
                 </div>
             </div>

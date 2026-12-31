@@ -36,6 +36,8 @@
     gap: 4px;
     min-width: 0;
     flex: 1 1 auto;
+    cursor: pointer;
+    user-select: none;
 }
 
 .proxy-settings-panel .proxy-hero-card__title-row {
@@ -80,6 +82,18 @@
 
 .proxy-settings-panel .proxy-settings-switch {
     flex: 0 0 auto;
+    position: relative;
+    z-index: 1;
+    cursor: pointer;
+    user-select: none;
+}
+
+.proxy-settings-panel .proxy-settings-switch input {
+    z-index: 2;
+}
+
+.proxy-settings-panel .proxy-settings-switch span {
+    pointer-events: none;
 }
 
 /* ===== 分节卡片容器 ===== */
@@ -390,7 +404,7 @@
 }
 
 .proxy-settings-panel .proxy-password-wrap .form-input {
-    padding-right: 54px;
+    padding-right: 68px;
 }
 
 .proxy-settings-panel .proxy-password-toggle {
@@ -688,24 +702,6 @@
     min-width: 0;
 }
 
-.proxy-settings-panel .proxy-dirty-indicator {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    color: var(--theme-warning);
-    font-size: var(--font-size-xs);
-    font-weight: 600;
-}
-
-.proxy-settings-panel .proxy-dirty-indicator::before {
-    content: "";
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: var(--theme-warning);
-    flex: 0 0 auto;
-}
-
 .proxy-settings-panel .proxy-settings-actions {
     display: flex;
     align-items: center;
@@ -713,7 +709,6 @@
     flex: 0 0 auto;
 }
 
-.proxy-settings-panel .proxy-settings-actions .btn-secondary,
 .proxy-settings-panel .proxy-settings-actions .btn-primary {
     min-width: 88px;
     height: var(--control-h-lg);

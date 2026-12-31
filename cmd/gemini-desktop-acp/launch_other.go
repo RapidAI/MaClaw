@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !windows && !darwin
 
 package main
 
@@ -9,9 +9,9 @@ import (
 )
 
 func launchGeminiDesktop(string) error {
-	return errors.New("Gemini 桌面端仅支持 Windows")
+	return errors.New("Gemini 桌面端仅支持 Windows 与 macOS")
 }
 
 func waitForGeminiWindow(context.Context, UIDriver, time.Duration) (UIStatus, error) {
-	return UIStatus{}, errors.New("Gemini 桌面端仅支持 Windows")
+	return UIStatus{}, errors.New("Gemini 桌面端仅支持 Windows 与 macOS")
 }

@@ -168,8 +168,12 @@ func TestProxyConfigProbesThroughFormProxy(t *testing.T) {
 		t.Fatalf("egress_ip = %v, want 203.0.113.9", result["egress_ip"])
 	}
 
-	if _, err := app.TestProxyConfig(map[string]interface{}{"enabled": false, "host": host, "port": port}); err == nil {
-		t.Fatal("disabled proxy should fail validation")
+	disabledRes, err := app.TestProxyConfig(map[string]interface{}{"enabled": false, "protocol": "http", "host": host, "port": port})
+	if err != nil {
+		t.Fatalf("disabled proxy with valid host/port should still probe: %v", err)
+	}
+	if ok, _ := disabledRes["ok"].(bool); !ok {
+		t.Fatalf("disabledRes = %#v, want ok", disabledRes)
 	}
 	if _, err := app.TestProxyConfig(map[string]interface{}{"enabled": true, "host": "", "port": port}); err == nil {
 		t.Fatal("missing host should fail validation")
