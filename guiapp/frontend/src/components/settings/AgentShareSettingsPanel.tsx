@@ -6,6 +6,7 @@ import { useDialog } from '../CustomDialog';
 import { providerNameForModelFetch } from '../remote/providerLogos';
 import {
     clearAgentShareUsageHistory,
+    createSelfAgentShare,
     deleteAgentShareGrant,
     exportAgentShareUsageHistoryCSV,
     getAgentShareModelUsage,
@@ -111,6 +112,12 @@ function formatPeerLabel(name?: string, contact?: string): string {
     const c = (contact || '').trim();
     if (n && c && n.toLowerCase() !== c.toLowerCase()) return `${n} (${c})`;
     return n || c || '-';
+}
+
+function isSelfAgentShareRelation(rel: { consumer_machine_id?: string; provider_machine_id?: string }): boolean {
+    const c = (rel.consumer_machine_id || '').trim();
+    const p = (rel.provider_machine_id || '').trim();
+    return Boolean(c && p && c === p);
 }
 
 function formatPeerShortName(name?: string, contact?: string): string {
@@ -320,6 +327,7 @@ export function AgentShareSettingsPanel({ lang, showToastMessage }: Props) {
 
     // Outgoing Agent Share request modal state (allows requesting peer models right from this panel)
     const [requestModalOpen, setRequestModalOpen] = useState(false);
+    const [requestTargetMode, setRequestTargetMode] = useState<'peer' | 'self'>('peer');
     const [requestContact, setRequestContact] = useState('');
     const [requestNote, setRequestNote] = useState('');
     const [requestSubmitting, setRequestSubmitting] = useState(false);
@@ -440,9 +448,17 @@ export function AgentShareSettingsPanel({ lang, showToastMessage }: Props) {
         }
     }, [detailExporting, showToastMessage, t]);
 
+    const displayPeerLabel = useCallback(
+        (rel: { consumer_name?: string; consumer_contact?: string; consumer_machine_id?: string; provider_machine_id?: string }) =>
+            isSelfAgentShareRelation(rel)
+                ? t('This Machine (Self)', '本机 (Self)', '本機 (Self)')
+                : formatPeerLabel(rel.consumer_name, rel.consumer_contact),
+        [t],
+    );
+
     const handleClearDetailUsage = useCallback(async (item: AgentShareProviderItem) => {
         if (detailClearing) return;
-        const peer = formatPeerLabel(item.relation.consumer_name, item.relation.consumer_contact);
+        const peer = displayPeerLabel(item.relation);
         const ok = await showConfirm(
             t(
                 `Clear all usage history records for ${peer}? This also resets their 5h/daily/monthly used token counters and cannot be undone.`,
@@ -467,17 +483,22 @@ export function AgentShareSettingsPanel({ lang, showToastMessage }: Props) {
         }
     }, [detailClearing, openUsageDetail, showConfirm, showToastMessage, t]);
 
+    const closeRequestModal = useCallback(() => {
+        setRequestModalOpen(false);
+        setRequestTargetMode('peer');
+    }, []);
+
     useEffect(() => {
         if (!detailItem && !requestModalOpen) return;
         const onKey = (ev: KeyboardEvent) => {
             if (ev.key === 'Escape') {
-                if (requestModalOpen) setRequestModalOpen(false);
+                if (requestModalOpen) closeRequestModal();
                 else if (detailItem) setDetailItem(null);
             }
         };
         window.addEventListener('keydown', onKey);
         return () => window.removeEventListener('keydown', onKey);
-    }, [detailItem, requestModalOpen]);
+    }, [closeRequestModal, detailItem, requestModalOpen]);
 
     const loadAll = useCallback(async () => {
         if (eventReloadTimerRef.current !== null) {
@@ -863,14 +884,49 @@ export function AgentShareSettingsPanel({ lang, showToastMessage }: Props) {
 
     const handleSubmitRequest = async (ev: React.FormEvent) => {
         ev.preventDefault();
+        if (requestSubmitting) return;
+        if (requestTargetMode === 'self') {
+            setRequestSubmitting(true);
+            try {
+                const created = await createSelfAgentShare(requestNote.trim());
+                setRequestModalOpen(false);
+                setRequestContact('');
+                setRequestNote('');
+                setRequestTargetMode('peer');
+                await loadAll();
+                if (created?.id) {
+                    setSelectedShareId(created.id);
+                }
+                showToastMessage?.(
+                    created?.status === 'paused'
+                        ? t(
+                              'A self Agent Share already exists (currently paused). Resume it on the right.',
+                              '已存在本机 Agent Share（当前已暂停），可在右侧点击恢复。',
+                              '已存在本機 Agent Share（目前暫停中），可在右側點擊恢復。',
+                          )
+                        : t(
+                              'Self Agent Share is active. Bind your intranet model on the right for Cloud Agent / MBot.',
+                              '已直接生成并启用本机 Agent Share，请在右侧绑定内网模型供云端 Agent / MBot 使用。',
+                              '已直接產生並啟用本機 Agent Share，請在右側綁定內網模型供雲端 Agent / MBot 使用。',
+                          ),
+                    4500,
+                );
+            } catch (err: any) {
+                showToastMessage?.(err?.message || String(err), 4000);
+            } finally {
+                setRequestSubmitting(false);
+            }
+            return;
+        }
         const contact = requestContact.trim();
-        if (!contact || requestSubmitting) return;
+        if (!contact) return;
         setRequestSubmitting(true);
         try {
             await requestAgentShare(contact, requestNote.trim());
             setRequestModalOpen(false);
             setRequestContact('');
             setRequestNote('');
+            setRequestTargetMode('peer');
             showToastMessage?.(
                 t(
                     'Agent Share request sent. Once approved, the peer will appear in LLM Config.',
@@ -985,7 +1041,7 @@ export function AgentShareSettingsPanel({ lang, showToastMessage }: Props) {
     };
 
     const handleDelete = async (item: AgentShareProviderItem) => {
-        const peer = formatPeerLabel(item.relation.consumer_name, item.relation.consumer_contact);
+        const peer = displayPeerLabel(item.relation);
         const ok = await showConfirm(
             t(
                 `Delete Agent Share for ${peer}? The peer will be notified that Agent Share is disabled and the provider will be removed from their list.`,
@@ -1117,7 +1173,9 @@ export function AgentShareSettingsPanel({ lang, showToastMessage }: Props) {
         const isAccepted = rel.status === 'active' || rel.status === 'paused';
         const isBusy = busyId === shareId;
         const isDirty = Boolean(dirtyMap[shareId]);
-        const peerLabel = formatPeerLabel(rel.consumer_name, rel.consumer_contact);
+        const peerLabel = isSelfAgentShareRelation(rel)
+            ? t('This Machine (Self)', '本机 (Self)', '本機 (Self)')
+            : formatPeerLabel(rel.consumer_name, rel.consumer_contact);
         const peerTodayTokens = (item.usage || []).reduce((acc, u) => acc + (u.used_daily_tokens || 0), 0);
         const peer5hTokens = (item.usage || []).reduce((acc, u) => acc + (u.used_5h_tokens || 0), 0);
 
@@ -1991,8 +2049,17 @@ export function AgentShareSettingsPanel({ lang, showToastMessage }: Props) {
                                             </span>
                                             <span className="as-peer-row__body">
                                                 <span className="as-peer-row__top">
-                                                    <span className="as-peer-row__name" title={formatPeerLabel(rel.consumer_name, rel.consumer_contact)}>
-                                                        {shortName}
+                                                    <span
+                                                        className="as-peer-row__name"
+                                                        title={
+                                                            isSelfAgentShareRelation(rel)
+                                                                ? t('This Machine (Self)', '本机 (Self)', '本機 (Self)')
+                                                                : formatPeerLabel(rel.consumer_name, rel.consumer_contact)
+                                                        }
+                                                    >
+                                                        {isSelfAgentShareRelation(rel)
+                                                            ? t('This Machine (Self)', '本机 (Self)', '本機 (Self)')
+                                                            : shortName}
                                                     </span>
                                                     <span className="as-peer-row__indicators">
                                                         {isDirty && <span className="as-dirty-dot" title={t('Unsaved changes', '有未保存更改', '有未儲存變更')} />}
@@ -2074,7 +2141,7 @@ export function AgentShareSettingsPanel({ lang, showToastMessage }: Props) {
                                 type="button"
                                 className="as-btn as-btn--ghost as-btn--icon"
                                 disabled={requestSubmitting}
-                                onClick={() => setRequestModalOpen(false)}
+                                onClick={closeRequestModal}
                                 aria-label={t('Close', '关闭', '關閉')}
                             >
                                 <CloseIcon />
@@ -2082,20 +2149,47 @@ export function AgentShareSettingsPanel({ lang, showToastMessage }: Props) {
                         </div>
                         <div className="as-modal__body">
                             <div className="as-field">
-                                <label htmlFor="as-req-contact" className="as-field__label">
-                                    {t('Peer Email or Phone', '对方邮箱或手机号', '對方電子郵件或手機號碼')}
-                                </label>
-                                <input
-                                    id="as-req-contact"
-                                    type="text"
-                                    className="as-field__control"
-                                    autoFocus
-                                    required
-                                    value={requestContact}
-                                    onChange={(e) => setRequestContact(e.target.value)}
-                                    placeholder={t('e.g. alice@example.com or 13800138000', '例如 alice@example.com 或手机号', '例如 alice@example.com 或手機號碼')}
-                                />
+                                <span className="as-field__label">
+                                    {t('Target', '共享目标', '共享目標')}
+                                </span>
+                                <div className="as-segmented" role="radiogroup" aria-label={t('Target', '共享目标', '共享目標')}>
+                                    <button
+                                        type="button"
+                                        role="radio"
+                                        aria-checked={requestTargetMode === 'peer'}
+                                        className={`as-segmented__btn${requestTargetMode === 'peer' ? ' as-segmented__btn--active' : ''}`}
+                                        onClick={() => setRequestTargetMode('peer')}
+                                    >
+                                        {t('Other User', '其他用户', '其他使用者')}
+                                    </button>
+                                    <button
+                                        type="button"
+                                        role="radio"
+                                        aria-checked={requestTargetMode === 'self'}
+                                        className={`as-segmented__btn${requestTargetMode === 'self' ? ' as-segmented__btn--active' : ''}`}
+                                        onClick={() => setRequestTargetMode('self')}
+                                    >
+                                        {t('This Machine (Self)', '本机（免审批）', '本機（免審批）')}
+                                    </button>
+                                </div>
                             </div>
+                            {requestTargetMode === 'peer' ? (
+                                <div className="as-field">
+                                    <label htmlFor="as-req-contact" className="as-field__label">
+                                        {t('Peer Email or Phone', '对方邮箱或手机号', '對方電子郵件或手機號碼')}
+                                    </label>
+                                    <input
+                                        id="as-req-contact"
+                                        type="text"
+                                        className="as-field__control"
+                                        autoFocus
+                                        required
+                                        value={requestContact}
+                                        onChange={(e) => setRequestContact(e.target.value)}
+                                        placeholder={t('e.g. alice@example.com or 13800138000', '例如 alice@example.com 或手机号', '例如 alice@example.com 或手機號碼')}
+                                    />
+                                </div>
+                            ) : null}
                             <div className="as-field">
                                 <label htmlFor="as-req-note" className="as-field__label">
                                     <span>{t('Note (Optional)', '申请备注（可选）', '申請備註（可選）')}</span>
@@ -2107,15 +2201,25 @@ export function AgentShareSettingsPanel({ lang, showToastMessage }: Props) {
                                     maxLength={200}
                                     value={requestNote}
                                     onChange={(e) => setRequestNote(e.target.value)}
-                                    placeholder={t('Briefly introduce yourself or intended usage...', '简单说明用途，方便对方快速确认...', '簡單說明用途，方便對方快速確認...')}
+                                    placeholder={
+                                        requestTargetMode === 'self'
+                                            ? t('e.g. Bridge intranet API for Cloud Agent / MBot', '例如：将内网 API 桥接给云端 Agent / MBot 使用', '例如：將內網 API 橋接給雲端 Agent / MBot 使用')
+                                            : t('Briefly introduce yourself or intended usage...', '简单说明用途，方便对方快速确认...', '簡單說明用途，方便對方快速確認...')
+                                    }
                                 />
                             </div>
                             <p className="as-form-help">
-                                {t(
-                                    'The peer will receive an instant notification. Once accepted, their shared models will appear automatically under Settings → LLM Config.',
-                                    '对方会收到实时通知；接受后，对方共享的模型将自动同步到你的「设置 → 大模型配置」中。',
-                                    '對方會收到即時通知；接受後，對方共享的模型將自動同步到你的「設定 → 大模型配置」中。',
-                                )}
+                                {requestTargetMode === 'self'
+                                    ? t(
+                                          'Creates an already-approved Agent Share on this machine without sending a request. Bind your intranet model on the right, then pick it in Cloud Agent or MBot model settings.',
+                                          '无需审批或通知，直接在本机生成已批准的 Agent Share 项。创建后在右侧绑定内网模型，即可在「云端 Agent / MBot 模型设置」中选用。',
+                                          '無需審批或通知，直接在本機產生已批准的 Agent Share 項。建立後在右側綁定內網模型，即可在「雲端 Agent / MBot 模型設定」中選用。',
+                                      )
+                                    : t(
+                                          'The peer will receive an instant notification. Once accepted, their shared models will appear automatically under Settings → LLM Config.',
+                                          '对方会收到实时通知；接受后，对方共享的模型将自动同步到你的「设置 → 大模型配置」中。',
+                                          '對方會收到即時通知；接受後，對方共享的模型將自動同步到你的「設定 → 大模型配置」中。',
+                                      )}
                             </p>
                         </div>
                         <div className="as-modal__footer">
@@ -2123,18 +2227,20 @@ export function AgentShareSettingsPanel({ lang, showToastMessage }: Props) {
                                 type="button"
                                 className="as-btn"
                                 disabled={requestSubmitting}
-                                onClick={() => setRequestModalOpen(false)}
+                                onClick={closeRequestModal}
                             >
                                 {t('Cancel', '取消', '取消')}
                             </button>
                             <button
                                 type="submit"
                                 className="as-btn as-btn--primary"
-                                disabled={requestSubmitting || !requestContact.trim()}
+                                disabled={requestSubmitting || (requestTargetMode === 'peer' && !requestContact.trim())}
                             >
                                 {requestSubmitting
-                                    ? t('Sending...', '发送中...', '發送中...')
-                                    : t('Send Request', '发送申请', '發送申請')}
+                                    ? t('Sending...', '处理中...', '處理中...')
+                                    : requestTargetMode === 'self'
+                                      ? t('Create Self Share', '创建本机共享', '建立本機共享')
+                                      : t('Send Request', '发送申请', '發送申請')}
                             </button>
                         </div>
                     </form>
@@ -2154,7 +2260,7 @@ export function AgentShareSettingsPanel({ lang, showToastMessage }: Props) {
                         <div className="as-modal__header">
                             <div className="as-modal__title-group">
                                 <h4 id="as-detail-modal-title" className="as-modal__title">
-                                    {formatPeerLabel(activeDetailItem.relation.consumer_name, activeDetailItem.relation.consumer_contact)}
+                                    {displayPeerLabel(activeDetailItem.relation)}
                                 </h4>
                                 {renderStatusBadge(activeDetailItem.relation.status)}
                             </div>

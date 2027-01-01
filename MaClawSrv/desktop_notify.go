@@ -400,8 +400,9 @@ func desktopDelegateBrief(args map[string]any, order string) string {
 func desktopDelegate(ctx context.Context, request agentruntime.TurnRequest, args map[string]any) (string, error) {
 	text := strings.TrimSpace(firstNonEmptyString(desktopArg(args, "message"), desktopArg(args, "text")))
 	target := strings.TrimSpace(desktopArg(args, "target"))
-	if text == "" || target == "" {
-		return "", fmt.Errorf("delegate needs target (a teammate bot's name or id) and message (the task)")
+	reqs, hasReqs := args["requirements"].(map[string]any)
+	if text == "" || (target == "" && (!hasReqs || len(reqs) == 0)) {
+		return "", fmt.Errorf("delegate needs target (a teammate bot's name or id) or requirements, and message (the task)")
 	}
 	if r := []rune(text); len(r) > desktopNotifyTextMax {
 		text = string(r[:desktopNotifyTextMax])
@@ -434,6 +435,10 @@ func desktopDelegate(ctx context.Context, request agentruntime.TurnRequest, args
 			}
 		}
 	}
+	keyTarget := target
+	if keyTarget == "" && hasReqs {
+		keyTarget = "auto-match"
+	}
 	body := map[string]any{
 		"tenant_id":   strings.TrimSpace(inst.Metadata["hub_tenant_id"]),
 		"user_id":     user,
@@ -442,7 +447,16 @@ func desktopDelegate(ctx context.Context, request agentruntime.TurnRequest, args
 		"text":        text,
 		"brief":       brief,
 		"order":       text,
-		"key":         desktopMessageKey(runKey, "delegate", target, text+"|"+strings.Join(artifacts, ",")),
+		"key":         desktopMessageKey(runKey, "delegate", keyTarget, text+"|"+strings.Join(artifacts, ",")),
+	}
+	if hasReqs && len(reqs) > 0 {
+		body["requirements"] = reqs
+	}
+	if v := strings.TrimSpace(request.Scope.RunID); v != "" {
+		body["parent_run_id"] = v
+	}
+	if v := strings.TrimSpace(desktopArg(args, "root_id")); v != "" {
+		body["root_id"] = v
 	}
 	if len(artifacts) > 0 {
 		body["artifacts"] = artifacts
@@ -514,13 +528,26 @@ func desktopDelegate(ctx context.Context, request agentruntime.TurnRequest, args
 	// No order id and no key=value text: papers 2026-10-30 the main bot still
 	// quoted "DELEGATED to=... order=note_..." as 工具原样返回. The id lives in
 	// the mailbox and the feed; this turn only needs who took the task.
+	resolvedTarget := target
+	if resolvedTarget == "" {
+		if tn, _ := out["target_name"].(string); strings.TrimSpace(tn) != "" {
+			resolvedTarget = strings.TrimSpace(tn)
+		} else if t, _ := out["target"].(string); strings.TrimSpace(t) != "" {
+			resolvedTarget = strings.TrimSpace(t)
+		}
+	}
 	if !desktopWakeTurn(request) {
 		// The turn's reply becomes one sentence naming who has it
 		// (desktopReplyAfterDelegation at finish).
 		content, _ := desktopTurnMessage(request)
-		desktopNoteDelegated(runKey, target, content)
+		desktopNoteDelegated(runKey, resolvedTarget, content)
 	}
-	return fmt.Sprintf("%s has the task. Its result reaches the person by itself.", target), nil
+	if level, _ := out["match_level"].(string); level == "compatible" {
+		if sub, _ := out["substitution"].(string); strings.TrimSpace(sub) != "" {
+			return fmt.Sprintf("%s has the task (compatible match: %s). Its result reaches the person by itself.", resolvedTarget, strings.TrimSpace(sub)), nil
+		}
+	}
+	return fmt.Sprintf("%s has the task. Its result reaches the person by itself.", resolvedTarget), nil
 }
 
 const (

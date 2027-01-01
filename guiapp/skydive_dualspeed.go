@@ -378,28 +378,29 @@ func skydiveDualSpeedDoctorNote(a *App) string {
 // skydiveMaybeRescueParseFallback runs one in-place slow rescue call when a
 // fast beat's model reply failed to parse, reusing the beat's fresh
 // observation and preserving its source authority (e.g. voice type/key).
-// Slow beats never recurse.
-func skydiveMaybeRescueParseFallback(beat *skydiveBeat, ctx context.Context, a *App, source string, routeMode skydiveSpeedMode, observed, image string, visionW, visionH int, buildPrompt func(skydiveSpeedMode) string, calls []skydiveToolCall, err error) ([]skydiveToolCall, skydiveSpeedMode, context.Context, error) {
+// Because parse_fallback is strictly in-place for this beat, it does not arm
+// global slowRescueArmed (preventing a cancelled call from leaking a stale
+// rescue onto an unrelated later diff-wake). Slow beats never recurse.
+func skydiveMaybeRescueParseFallback(beat *skydiveBeat, ctx context.Context, a *App, source string, routeMode skydiveSpeedMode, observed, image string, visionW, visionH int, buildPrompt func(skydiveSpeedMode) string, calls []skydiveToolCall, err error) ([]skydiveToolCall, skydiveSpeedMode, context.Context, string, error) {
 	if err != nil || routeMode != skydiveSpeedFast || source == skydiveSourcePartial {
-		return calls, routeMode, ctx, err
+		return calls, routeMode, ctx, "", err
 	}
 	if !skydiveContextParseFailed(ctx) || observed == "" || !skydiveCanArmSlowRescue() {
-		return calls, routeMode, ctx, err
+		return calls, routeMode, ctx, "", err
 	}
 	if beat != nil && !beat.commitAllowed() {
-		return calls, routeMode, ctx, err
+		return calls, routeMode, ctx, "", err
 	}
 	if ctx != nil {
 		if dl, hasDL := ctx.Deadline(); hasDL && time.Until(dl) < skydiveParseFallbackMinRemaining {
-			return calls, routeMode, ctx, err
+			return calls, routeMode, ctx, "", err
 		}
 	}
-	skydiveArmSlowRescue(skydiveRescueParseFallback)
 	if beat != nil {
 		beat.routeMode = skydiveSpeedSlow
 	}
 	slowCtx := skydiveContextWithRoute(ctx, skydiveSpeedSlow, skydiveRescueParseFallback)
 	slowPrompt := buildPrompt(skydiveSpeedSlow)
 	slowCalls, slowErr := skydiveCallModel(beat, slowCtx, a, source, slowPrompt, skydiveUntrustedObserve(observed), image, visionW, visionH)
-	return slowCalls, skydiveSpeedSlow, slowCtx, slowErr
+	return slowCalls, skydiveSpeedSlow, slowCtx, slowPrompt, slowErr
 }

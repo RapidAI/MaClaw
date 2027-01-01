@@ -138,6 +138,13 @@ type BotCrossNote struct {
 	// AnsweredBy is set only on a room say's response: the bots that had
 	// already spoken since the person last wrote. Never stored.
 	AnsweredBy []string `json:"answered_by,omitempty"`
+	// Capability-matched delegation metadata (collab_match.go).
+	Requirements      *CollabRequirements `json:"requirements,omitempty"`
+	ParentRunID       string              `json:"parent_run_id,omitempty"`
+	TargetName        string              `json:"target_name,omitempty"`
+	MatchLevel        string              `json:"match_level,omitempty"`
+	Substitution      string              `json:"substitution,omitempty"`
+	MatchAlternatives []MatchedCandidate  `json:"match_alternatives,omitempty"`
 }
 
 // keyedNote is the stored note this sender already filed under key.

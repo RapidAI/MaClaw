@@ -427,6 +427,12 @@ func (r *systemRepo) CollabDesktopRepository() store.CollabDesktopRepository {
 	return NewCollabDesktopRepository(r.db, r.readDB)
 }
 
+// BotCollabMatchRepository returns the SQLite repository for MBot capability
+// profiles, capability tags, delegation matches/chains, and RFP offers.
+func (r *systemRepo) BotCollabMatchRepository() store.BotCollabMatchRepository {
+	return NewBotCollabMatchRepository(r.db, r.readDB)
+}
+
 func (r *systemRepo) Get(ctx context.Context, key string) (string, error) {
 	row := r.readDB.QueryRowContext(ctx, `SELECT value_json FROM system_settings WHERE key = ?`, key)
 	var value string

@@ -27,6 +27,10 @@ func TestIntakeAckIsSettledBeforeTheRoutingFields(t *testing.T) {
 		if !strings.Contains(tc.system, "Settle this sentence before") {
 			t.Fatalf("the %s prompt does not ask for the sentence to be settled first:\n%s", tc.name, tc.system)
 		}
+		instr := strings.Index(tc.system, "- instruction:")
+		if instr < 0 || instr > ack {
+			t.Fatalf("the %s prompt must resolve instruction before ack so brief contextual replies are grounded in the work order", tc.name)
+		}
 	}
 }
 

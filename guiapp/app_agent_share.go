@@ -300,6 +300,43 @@ func (a *App) RequestAgentShare(contact, note string) (AgentShareRelationDTO, er
 	return resp.Relation, nil
 }
 
+// CreateSelfAgentShare creates (or reuses) an already-approved same-instance Agent Share
+// without waiting for approval, so Cloud Agent and MBot can immediately reach intranet APIs
+// through this machine's Hub/localrelay tunnel.
+func (a *App) CreateSelfAgentShare(note string) (AgentShareRelationDTO, error) {
+	var resp struct {
+		OK       bool                  `json:"ok"`
+		Relation AgentShareRelationDTO `json:"relation"`
+	}
+	if err := a.agentShareHubRequest(context.Background(), http.MethodPost, "/api/v1/agent-share/self", map[string]string{
+		"note": strings.TrimSpace(note),
+	}, &resp); err != nil {
+		return AgentShareRelationDTO{}, err
+	}
+	if strings.TrimSpace(resp.Relation.ID) == "" {
+		return AgentShareRelationDTO{}, errors.New("Hub 返回了空的本机 Agent Share 记录")
+	}
+	if st, _, err := a.ensureAgentShareRuntime(); err == nil {
+		status := resp.Relation.Status
+		if status == "" {
+			status = agentshare.GrantStatusActive
+		}
+		_ = st.UpsertGrant(context.Background(), agentshare.LocalGrant{
+			ShareID:        resp.Relation.ID,
+			ConsumerUserID: resp.Relation.ConsumerUserID,
+			ConsumerLabel:  "本机 (Self)",
+			Status:         status,
+		})
+		invalidateActiveAgentShareGrantsCache()
+	}
+	a.startLocalRelay()
+	nudgeLocalRelay()
+	_ = a.upsertConsumerAgentShareProvider(resp.Relation)
+	a.emitEvent("llm-profiles-changed", map[string]any{"source": "agentshare", "share_id": resp.Relation.ID})
+	a.emitEvent("agentshare:updated", resp.Relation)
+	return resp.Relation, nil
+}
+
 // CancelOrRemoveAgentShareConsumer cancels a pending request or unbinds an active/paused AgentShare provider.
 func (a *App) CancelOrRemoveAgentShareConsumer(shareID string) error {
 	shareID = strings.TrimSpace(shareID)
@@ -365,12 +402,10 @@ func (a *App) syncAgentShareConsumersOnce() error {
 	remoteByID := make(map[string]AgentShareRelationDTO, len(resp.Items))
 	for _, item := range resp.Items {
 		// Multi-instance isolation for same-account sharing:
-		// never treat this instance's own outgoing share as a consumed provider.
-		if localMachineID != "" && item.ProviderMachineID != "" && item.ProviderMachineID == localMachineID {
-			continue
-		}
-		if localMachineID != "" && item.ConsumerUserID != "" && item.ConsumerUserID == item.ProviderUserID &&
-			item.ConsumerMachineID != "" && item.ConsumerMachineID != localMachineID {
+		// skip shares owned by this instance ONLY when requested by a different machine.
+		// Self-share (consumer_machine_id == provider_machine_id == localMachineID) is allowed
+		// so Cloud Agent / MBot can reach intranet APIs via this machine's public Hub tunnel.
+		if shouldSkipAsConsumer(localMachineID, item) {
 			continue
 		}
 		remoteByID[item.ID] = item
@@ -456,12 +491,25 @@ func (a *App) ListAgentShareProviderItems(statusFilter string) ([]AgentShareProv
 	if err != nil {
 		return nil, err
 	}
+	localMachineID := ""
+	if cfg, cfgErr := a.LoadConfig(); cfgErr == nil {
+		localMachineID = strings.TrimSpace(cfg.RemoteMachineID)
+	}
 	ctx := context.Background()
 	filter := strings.ToLower(strings.TrimSpace(statusFilter))
 	isFullSync := filter == "" || filter == "all"
 	liveIDs := make(map[string]bool, len(resp.Items))
 	out := make([]AgentShareProviderItemDTO, 0, len(resp.Items))
 	for _, rel := range resp.Items {
+		// Hide another machine's self-share from this machine's provider list and never
+		// materialize a local SQLite grant for a share pinned to a different machine.
+		foreignPinnedProvider := localMachineID != "" && rel.ProviderMachineID != "" && rel.ProviderMachineID != localMachineID
+		if foreignPinnedProvider && isSelfAgentShare(rel) {
+			if cur, _ := st.GetGrant(ctx, rel.ID); cur != nil {
+				_ = st.DeleteGrant(ctx, rel.ID)
+			}
+			continue
+		}
 		if rel.Status == "revoked" {
 			// Ensure provider-side instance/models are cleared even if the WS revoke event was missed while offline,
 			// using GetGrant's negative cache to avoid redundant SQLite DELETE transactions on every UI refresh.
@@ -474,20 +522,16 @@ func (a *App) ListAgentShareProviderItems(statusFilter string) ([]AgentShareProv
 			if cur, _ := st.GetGrant(ctx, rel.ID); cur != nil {
 				_ = st.DeleteGrant(ctx, rel.ID)
 			}
-		} else {
+		} else if !foreignPinnedProvider {
 			liveIDs[rel.ID] = true
 		}
 		var rules []agentshare.ModelRule
 		var usages []agentshare.UsageSnapshot
-		if rel.Status == "active" || rel.Status == "paused" {
-			label := rel.ConsumerName
-			if label == "" {
-				label = rel.ConsumerContact
-			}
+		if (rel.Status == "active" || rel.Status == "paused") && !foreignPinnedProvider {
 			_ = st.EnsureGrant(ctx, agentshare.LocalGrant{
 				ShareID:        rel.ID,
 				ConsumerUserID: rel.ConsumerUserID,
-				ConsumerLabel:  label,
+				ConsumerLabel:  resolveAgentShareLocalConsumerLabel(rel),
 				Status:         rel.Status,
 			})
 			rules, _ = st.ListGrantModels(ctx, rel.ID)
@@ -527,14 +571,10 @@ func (a *App) RespondAgentShareRequest(shareID, action string) error {
 	}
 	if action == "accept" {
 		if st, _, err := a.ensureAgentShareRuntime(); err == nil {
-			label := resp.Relation.ConsumerName
-			if label == "" {
-				label = resp.Relation.ConsumerContact
-			}
 			_ = st.UpsertGrant(context.Background(), agentshare.LocalGrant{
 				ShareID:        resp.Relation.ID,
 				ConsumerUserID: resp.Relation.ConsumerUserID,
-				ConsumerLabel:  label,
+				ConsumerLabel:  resolveAgentShareLocalConsumerLabel(resp.Relation),
 				Status:         agentshare.GrantStatusActive,
 			})
 			invalidateActiveAgentShareGrantsCache()
@@ -934,14 +974,10 @@ func (a *App) handleAgentShareStatusChanged(payload json.RawMessage) {
 				_ = st.DeleteGrant(context.Background(), ev.ShareID)
 				invalidateActiveAgentShareGrantsCache()
 			case "active", "paused":
-				label := ev.ConsumerName
-				if label == "" {
-					label = ev.ConsumerContact
-				}
 				_ = st.EnsureGrant(context.Background(), agentshare.LocalGrant{
 					ShareID:        ev.ShareID,
 					ConsumerUserID: ev.ConsumerUserID,
-					ConsumerLabel:  label,
+					ConsumerLabel:  resolveAgentShareLocalConsumerLabel(rel),
 					Status:         ev.Status,
 				})
 				invalidateActiveAgentShareGrantsCache()
@@ -950,12 +986,9 @@ func (a *App) handleAgentShareStatusChanged(payload json.RawMessage) {
 		a.emitEvent("agentshare:updated", ev)
 		return
 	}
-	// Consumer side: skip events meant for a different instance of the same account.
-	if localMachineID != "" && ev.ProviderMachineID != "" && ev.ProviderMachineID == localMachineID {
-		return
-	}
-	if localMachineID != "" && ev.ConsumerUserID != "" && ev.ConsumerUserID == ev.ProviderUserID &&
-		ev.ConsumerMachineID != "" && ev.ConsumerMachineID != localMachineID {
+	// Consumer side: skip events meant for a different instance of the same account,
+	// while allowing same-instance self-share (consumer_machine_id == provider_machine_id == localMachineID).
+	if shouldSkipAsConsumer(localMachineID, rel) {
 		return
 	}
 	// Consumer side (or legacy event without explicit role): update local MaclawLLMProvider list.
@@ -1014,14 +1047,14 @@ func (a *App) upsertConsumerAgentShareProvider(rel AgentShareRelationDTO) error 
 			}
 		}
 		if !found {
-			// Only skip when this instance itself is the provider (multi-instance isolation).
+			// Skip only when this instance is the provider for a DIFFERENT consumer machine.
+			// Same-instance self-share is allowed so Cloud Agent / MBot can call intranet APIs via Hub.
 			localMachineID := strings.TrimSpace(cfg.RemoteMachineID)
-			isOwnProvider := localMachineID != "" && rel.ProviderMachineID != "" && rel.ProviderMachineID == localMachineID
-			if !isOwnProvider {
+			if !shouldSkipAsConsumer(localMachineID, rel) {
 				cfg.MaclawLLMProviders = append(cfg.MaclawLLMProviders, buildAgentShareProvider(rel, hubURL))
 				log.Printf("[agent-share] upsertConsumerAgentShareProvider: appended id=%s status=%s total_providers=%d", rel.ID, rel.Status, len(cfg.MaclawLLMProviders))
 			} else {
-				log.Printf("[agent-share] upsertConsumerAgentShareProvider: skipped own provider id=%s local_machine=%s", rel.ID, localMachineID)
+				log.Printf("[agent-share] upsertConsumerAgentShareProvider: skipped foreign-consumer provider id=%s local_machine=%s", rel.ID, localMachineID)
 			}
 		} else {
 			log.Printf("[agent-share] upsertConsumerAgentShareProvider: updated id=%s status=%s", rel.ID, rel.Status)
@@ -1129,7 +1162,48 @@ func resolveAgentShareRelayBaseURL(providerHubURL, consumerHubURL string) string
 	return fallback + "/api/v1/agent-share/v1"
 }
 
-func buildAgentShareProvider(rel AgentShareRelationDTO, hubURL string) corelib.MaclawLLMProvider {
+// isSelfAgentShare reports whether a relation is a same-instance loopback share
+// (used to bridge an intranet API through Hub/localrelay for Cloud Agent and MBot).
+func isSelfAgentShare(rel AgentShareRelationDTO) bool {
+	consumerMID := strings.TrimSpace(rel.ConsumerMachineID)
+	providerMID := strings.TrimSpace(rel.ProviderMachineID)
+	return consumerMID != "" && providerMID != "" && consumerMID == providerMID
+}
+
+// shouldSkipAsConsumer reports whether localMachineID must ignore rel on the consumer side.
+// Cross-instance same-account shares are skipped on the provider machine (to preserve multi-instance
+// isolation), while same-instance self-shares are kept on BOTH provider and consumer sides.
+func shouldSkipAsConsumer(localMachineID string, rel AgentShareRelationDTO) bool {
+	localMachineID = strings.TrimSpace(localMachineID)
+	if localMachineID == "" {
+		return false
+	}
+	consumerMID := strings.TrimSpace(rel.ConsumerMachineID)
+	providerMID := strings.TrimSpace(rel.ProviderMachineID)
+	isSameAccount := rel.ConsumerUserID != "" && rel.ConsumerUserID == rel.ProviderUserID
+	if isSameAccount && consumerMID != "" && consumerMID != localMachineID {
+		return true
+	}
+	if providerMID != "" && providerMID == localMachineID {
+		return !isSameAccount || consumerMID == "" || consumerMID != localMachineID
+	}
+	return false
+}
+
+func resolveAgentShareLocalConsumerLabel(rel AgentShareRelationDTO) string {
+	if isSelfAgentShare(rel) {
+		return "本机 (Self)"
+	}
+	if label := strings.TrimSpace(rel.ConsumerName); label != "" {
+		return label
+	}
+	return strings.TrimSpace(rel.ConsumerContact)
+}
+
+func resolveAgentSharePeerLabel(rel AgentShareRelationDTO) string {
+	if isSelfAgentShare(rel) {
+		return "本机 (Self)"
+	}
 	peerLabel := strings.TrimSpace(rel.ProviderName)
 	if peerLabel == "" {
 		peerLabel = strings.TrimSpace(rel.ProviderContact)
@@ -1137,6 +1211,11 @@ func buildAgentShareProvider(rel AgentShareRelationDTO, hubURL string) corelib.M
 	if peerLabel == "" {
 		peerLabel = rel.ID
 	}
+	return peerLabel
+}
+
+func buildAgentShareProvider(rel AgentShareRelationDTO, hubURL string) corelib.MaclawLLMProvider {
+	peerLabel := resolveAgentSharePeerLabel(rel)
 	p := corelib.MaclawLLMProvider{
 		ID:                   "agentshare:" + rel.ID,
 		Name:                 "AgentShare - " + peerLabel,
@@ -1167,7 +1246,10 @@ func mergeAgentShareProvider(existing corelib.MaclawLLMProvider, rel AgentShareR
 	if strings.TrimSpace(rel.Token) != "" {
 		existing.Key = strings.TrimSpace(rel.Token)
 	}
-	if strings.TrimSpace(rel.ProviderName) != "" {
+	if isSelfAgentShare(rel) {
+		existing.AgentSharePeerLabel = "本机 (Self)"
+		existing.Name = "AgentShare - 本机 (Self)"
+	} else if strings.TrimSpace(rel.ProviderName) != "" {
 		existing.AgentSharePeerLabel = strings.TrimSpace(rel.ProviderName)
 	} else if strings.TrimSpace(rel.ProviderContact) != "" {
 		existing.AgentSharePeerLabel = strings.TrimSpace(rel.ProviderContact)

@@ -91,3 +91,99 @@ func TestCrossHubAgentShareDirectProviderHubURL(t *testing.T) {
 		t.Fatalf("same-hub URL = %q, want consumer hub URL", same.URL)
 	}
 }
+
+func TestSelfAgentShareConsumerRoutingAndLabel(t *testing.T) {
+	cases := []struct {
+		name           string
+		localMachineID string
+		rel            AgentShareRelationDTO
+		wantSkip       bool
+	}{
+		{
+			name:           "self-share kept on owning machine",
+			localMachineID: "m-office",
+			rel: AgentShareRelationDTO{
+				ConsumerUserID:    "u-alice",
+				ProviderUserID:    "u-alice",
+				ConsumerMachineID: "m-office",
+				ProviderMachineID: "m-office",
+			},
+			wantSkip: false,
+		},
+		{
+			name:           "self-share skipped on another machine of same account",
+			localMachineID: "m-home",
+			rel: AgentShareRelationDTO{
+				ConsumerUserID:    "u-alice",
+				ProviderUserID:    "u-alice",
+				ConsumerMachineID: "m-office",
+				ProviderMachineID: "m-office",
+			},
+			wantSkip: true,
+		},
+		{
+			name:           "cross-instance share skipped on provider machine",
+			localMachineID: "m-office",
+			rel: AgentShareRelationDTO{
+				ConsumerUserID:    "u-alice",
+				ProviderUserID:    "u-alice",
+				ConsumerMachineID: "m-home",
+				ProviderMachineID: "m-office",
+			},
+			wantSkip: true,
+		},
+		{
+			name:           "cross-instance share kept on consumer machine",
+			localMachineID: "m-home",
+			rel: AgentShareRelationDTO{
+				ConsumerUserID:    "u-alice",
+				ProviderUserID:    "u-alice",
+				ConsumerMachineID: "m-home",
+				ProviderMachineID: "m-office",
+			},
+			wantSkip: false,
+		},
+		{
+			name:           "legacy provider-only match without consumer machine skipped",
+			localMachineID: "m-office",
+			rel: AgentShareRelationDTO{
+				ConsumerUserID:    "u-bob",
+				ProviderUserID:    "u-alice",
+				ProviderMachineID: "m-office",
+			},
+			wantSkip: true,
+		},
+	}
+	for _, tc := range cases {
+		if got := shouldSkipAsConsumer(tc.localMachineID, tc.rel); got != tc.wantSkip {
+			t.Fatalf("%s: shouldSkipAsConsumer(%q, %+v) = %v, want %v", tc.name, tc.localMachineID, tc.rel, got, tc.wantSkip)
+		}
+	}
+
+	selfRel := AgentShareRelationDTO{
+		ID:                "as_self",
+		ConsumerUserID:    "u-alice",
+		ProviderUserID:    "u-alice",
+		ConsumerMachineID: "m-office",
+		ProviderMachineID: "m-office",
+		ProviderName:      "alice@example.com",
+		Status:            "active",
+		Token:             "maclaw_as_self_tok",
+	}
+	built := buildAgentShareProvider(selfRel, "https://hub.example.com")
+	if built.Name != "AgentShare - 本机 (Self)" || built.AgentSharePeerLabel != "本机 (Self)" {
+		t.Fatalf("unexpected self-share built label: name=%q peer=%q", built.Name, built.AgentSharePeerLabel)
+	}
+	if built.URL != "https://hub.example.com/api/v1/agent-share/v1" || !built.ConnectionTestPassed {
+		t.Fatalf("unexpected self-share built provider: %+v", built)
+	}
+
+	merged := mergeAgentShareProvider(corelib.MaclawLLMProvider{
+		ID:                  "agentshare:as_self",
+		Name:                "AgentShare - alice@example.com",
+		AgentSharePeerLabel: "alice@example.com",
+	}, selfRel, "https://hub.example.com", false)
+	if merged.Name != "AgentShare - 本机 (Self)" || merged.AgentSharePeerLabel != "本机 (Self)" {
+		t.Fatalf("unexpected self-share merged label: name=%q peer=%q", merged.Name, merged.AgentSharePeerLabel)
+	}
+}

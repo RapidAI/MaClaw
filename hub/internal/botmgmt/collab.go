@@ -149,6 +149,8 @@ func collabGuestBots(rec record, inv *CollabInvite) []CollabBot {
 			Contact:     inv.ToContact,
 			Color:       strings.TrimSpace(b.Color),
 			Shape:       strings.TrimSpace(b.Shape),
+			DesktopMode: strings.TrimSpace(b.DesktopMode),
+			DesktopKind: strings.TrimSpace(b.DesktopType),
 		})
 	}
 	return out
@@ -1083,6 +1085,9 @@ func (s *Service) DeleteCollabInvite(ctx context.Context, tenantID, userID, invi
 	defer func() {
 		if deletedCollabID != "" {
 			s.ClearCollabDesktopGrantsForCollab(ctx, tenantID, deletedCollabID, "collab_deleted")
+			if repo := s.collabMatchRepo(); repo != nil {
+				_ = repo.DeleteCapabilityProfilesForCollab(ctx, tenantID, deletedCollabID)
+			}
 		}
 		if refreshInviter != "" {
 			s.refreshBotTeamMetadataNow(tenantID, refreshInviter)

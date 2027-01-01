@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib"
-	"github.com/RapidAI/CodeClaw/corelib/oauth"
+	"github.com/RapidAI/CodeClaw/corelib/agent"
 )
 
 // expiringOAuthRow is an OAuth provider row inside the refresh margin, the
@@ -23,7 +23,7 @@ func expiringOAuthRow(name string, expiresAt int64) corelib.MaclawLLMProvider {
 }
 
 func TestRefreshExpiringOAuthProviderTokensRefreshesExpiringRow(t *testing.T) {
-	defer func() { refreshProviderTokenForTurn = oauth.RefreshProviderTokenForTurn }()
+	defer func() { refreshProviderTokenForTurn = refreshAllOAuthProviderToken }()
 	now := time.Now().Unix()
 	cfg := corelib.AppConfig{
 		MaclawLLMProviders: []corelib.MaclawLLMProvider{
@@ -68,7 +68,7 @@ func TestRefreshExpiringOAuthProviderTokensRefreshesExpiringRow(t *testing.T) {
 }
 
 func TestRefreshExpiringOAuthProviderTokensKeepsTurnOnFailedRefresh(t *testing.T) {
-	defer func() { refreshProviderTokenForTurn = oauth.RefreshProviderTokenForTurn }()
+	defer func() { refreshProviderTokenForTurn = refreshAllOAuthProviderToken }()
 	cfg := corelib.AppConfig{
 		MaclawLLMProviders: []corelib.MaclawLLMProvider{
 			expiringOAuthRow("xAI-Grok", time.Now().Unix()+60),
@@ -99,7 +99,7 @@ func TestRefreshExpiringOAuthProviderTokensKeepsTurnOnFailedRefresh(t *testing.T
 // store so the persisted grant survives the same merge the hub's own writes
 // go through.
 func TestRefreshTurnOAuthTokensPersistsGrant(t *testing.T) {
-	defer func() { refreshProviderTokenForTurn = oauth.RefreshProviderTokenForTurn }()
+	defer func() { refreshProviderTokenForTurn = refreshAllOAuthProviderToken }()
 	ctx := context.Background()
 	store, err := NewSQLiteStore(filepath.Join(t.TempDir(), "service.db"))
 	if err != nil {
@@ -159,7 +159,7 @@ func TestRefreshTurnOAuthTokensPersistsGrant(t *testing.T) {
 // grant would turn every decision into the local fallback until the desktop
 // re-pushed.
 func TestControlPlaneLLMConfigRefreshesExpiringGrant(t *testing.T) {
-	defer func() { refreshProviderTokenForTurn = oauth.RefreshProviderTokenForTurn }()
+	defer func() { refreshProviderTokenForTurn = refreshAllOAuthProviderToken }()
 	ctx := context.Background()
 	store, err := NewSQLiteStore(filepath.Join(t.TempDir(), "service.db"))
 	if err != nil {
@@ -199,5 +199,235 @@ func TestControlPlaneLLMConfigRefreshesExpiringGrant(t *testing.T) {
 	}
 	if resolved.Key != "fresh-access" {
 		t.Fatalf("control-plane config key = %q, want the refreshed token", resolved.Key)
+	}
+}
+
+func TestCoreAgentCallbacksRefreshLLMAuthAdoptsStoreRotation(t *testing.T) {
+	var _ agent.LLMAuthRefresh = (*coreAgentCallbacks)(nil)
+
+	ctx := context.Background()
+	store, err := NewSQLiteStore(filepath.Join(t.TempDir(), "service.db"))
+	if err != nil {
+		t.Fatalf("NewSQLiteStore: %v", err)
+	}
+	exec := &CoreAgentExecutor{}
+	svc, err := NewService(Config{DataRoot: t.TempDir(), TokenSecret: "01234567890123456789012345678901", TokenTTL: time.Hour}, store, exec)
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	defer svc.Close()
+	exec.SetService(svc)
+
+	tenant, err := svc.CreateTenant(ctx, CreateTenantInput{Name: "Tenant"})
+	if err != nil {
+		t.Fatalf("CreateTenant: %v", err)
+	}
+	user, err := svc.CreateUser(ctx, CreateUserInput{TenantID: tenant.ID, Name: "User"})
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	p := Principal{TenantID: tenant.ID, UserID: user.ID}
+	initialCfg := corelib.AppConfig{
+		MaclawLLMProviders: []corelib.MaclawLLMProvider{{
+			Name: "MiniMax Code", URL: "https://api.minimax.example/anthropic", Key: "old-access-token",
+			Model: "DeepSeek-Flash", Protocol: "anthropic", AuthType: "oauth",
+			RefreshToken: "minimax-refresh", TokenExpiresAt: time.Now().Unix() + 3600,
+		}},
+		MaclawLLMCurrentProvider: "MiniMax Code",
+	}
+	if _, err := svc.UpdateUserConfig(ctx, p, initialCfg); err != nil {
+		t.Fatalf("UpdateUserConfig initial: %v", err)
+	}
+
+	// Simulate an in-flight long-running turn holding the old access token.
+	cb := &coreAgentCallbacks{
+		executor:  exec,
+		principal: p,
+		llmCfg: corelib.MaclawLLMConfig{
+			ProviderName: "MiniMax Code",
+			URL:          "https://api.minimax.example/anthropic",
+			Key:          "old-access-token",
+			Model:        "DeepSeek-Flash",
+			Protocol:     "anthropic",
+			AuthType:     "oauth",
+		},
+	}
+
+	// Desktop client rotates MiniMax Code token and pushes the fresh pair to maclawsrv.
+	rotatedCfg := initialCfg
+	rotatedCfg.MaclawLLMProviders = []corelib.MaclawLLMProvider{{
+		Name: "MiniMax Code", URL: "https://api.minimax.example/anthropic", Key: "desktop-pushed-fresh-token",
+		Model: "DeepSeek-Flash", Protocol: "anthropic", AuthType: "oauth",
+		RefreshToken: "minimax-refresh-2", TokenExpiresAt: time.Now().Unix() + 28800,
+	}}
+	if _, err := svc.UpdateUserConfig(ctx, p, rotatedCfg); err != nil {
+		t.Fatalf("UpdateUserConfig rotated: %v", err)
+	}
+
+	next, ok := cb.RefreshLLMAuth(ctx)
+	if !ok {
+		t.Fatalf("expected RefreshLLMAuth to adopt desktop-pushed token")
+	}
+	if next.Key != "desktop-pushed-fresh-token" || cb.llmCfg.Key != "desktop-pushed-fresh-token" {
+		t.Fatalf("unexpected rotated key: next=%q cb=%q", next.Key, cb.llmCfg.Key)
+	}
+}
+
+func TestCoreAgentCallbacksRefreshLLMAuthForceRefreshesOAuth(t *testing.T) {
+	defer func() { refreshProviderTokenForTurn = refreshAllOAuthProviderToken }()
+	ctx := context.Background()
+	store, err := NewSQLiteStore(filepath.Join(t.TempDir(), "service.db"))
+	if err != nil {
+		t.Fatalf("NewSQLiteStore: %v", err)
+	}
+	exec := &CoreAgentExecutor{}
+	svc, err := NewService(Config{DataRoot: t.TempDir(), TokenSecret: "01234567890123456789012345678901", TokenTTL: time.Hour}, store, exec)
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	defer svc.Close()
+	exec.SetService(svc)
+
+	tenant, err := svc.CreateTenant(ctx, CreateTenantInput{Name: "Tenant"})
+	if err != nil {
+		t.Fatalf("CreateTenant: %v", err)
+	}
+	user, err := svc.CreateUser(ctx, CreateUserInput{TenantID: tenant.ID, Name: "User"})
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	p := Principal{TenantID: tenant.ID, UserID: user.ID}
+	// TokenExpiresAt is still 1h in the future (e.g. clock skew / early server revocation).
+	cfg := corelib.AppConfig{
+		MaclawLLMProviders:       []corelib.MaclawLLMProvider{expiringOAuthRow("xAI-Grok", time.Now().Unix()+3600)},
+		MaclawLLMCurrentProvider: "xAI-Grok",
+	}
+	if _, err := svc.UpdateUserConfig(ctx, p, cfg); err != nil {
+		t.Fatalf("UpdateUserConfig: %v", err)
+	}
+
+	called := 0
+	refreshProviderTokenForTurn = func(_ context.Context, provider corelib.MaclawLLMProvider) (corelib.MaclawLLMProvider, bool, error) {
+		called++
+		provider.Key = "reactive-fresh-access"
+		provider.RefreshToken = "reactive-fresh-refresh"
+		provider.TokenExpiresAt = time.Now().Unix() + 7200
+		return provider, true, nil
+	}
+
+	cb := &coreAgentCallbacks{
+		executor:  exec,
+		principal: p,
+		llmCfg: corelib.MaclawLLMConfig{
+			ProviderName: "xAI-Grok",
+			URL:          "https://api.x.ai/v1",
+			Key:          "stale-access",
+			Model:        "grok-4.7",
+			Protocol:     "openai",
+			AuthType:     "oauth",
+		},
+	}
+
+	next, ok := cb.RefreshLLMAuth(ctx)
+	if !ok || called != 1 {
+		t.Fatalf("expected reactive force refresh: ok=%v called=%d", ok, called)
+	}
+	if next.Key != "reactive-fresh-access" {
+		t.Fatalf("next.Key = %q, want reactive-fresh-access", next.Key)
+	}
+	reloaded, err := svc.getOrLoadRawUserConfig(p.TenantID, p.UserID)
+	if err != nil {
+		t.Fatalf("reload config: %v", err)
+	}
+	if reloaded.AppConfig.MaclawLLMProviders[0].Key != "reactive-fresh-access" {
+		t.Fatalf("expected refreshed key persisted, got %q", reloaded.AppConfig.MaclawLLMProviders[0].Key)
+	}
+}
+
+func TestReloadOrRefreshLLMAuthDoubleCheckedLockPreventsDoubleSpend(t *testing.T) {
+	defer func() { refreshProviderTokenForTurn = refreshAllOAuthProviderToken }()
+	ctx := context.Background()
+	store, err := NewSQLiteStore(filepath.Join(t.TempDir(), "service.db"))
+	if err != nil {
+		t.Fatalf("NewSQLiteStore: %v", err)
+	}
+	svc, err := NewService(Config{DataRoot: t.TempDir(), TokenSecret: "01234567890123456789012345678901", TokenTTL: time.Hour}, store, &captureExecutor{})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	defer svc.Close()
+
+	tenant, err := svc.CreateTenant(ctx, CreateTenantInput{Name: "Tenant"})
+	if err != nil {
+		t.Fatalf("CreateTenant: %v", err)
+	}
+	user, err := svc.CreateUser(ctx, CreateUserInput{TenantID: tenant.ID, Name: "User"})
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	p := Principal{TenantID: tenant.ID, UserID: user.ID}
+	cfg := corelib.AppConfig{
+		MaclawLLMProviders: []corelib.MaclawLLMProvider{{
+			Name: "MiniMax Code", URL: "https://api.minimax.example/anthropic", Key: "expired-access",
+			Model: "DeepSeek-Flash", Protocol: "anthropic", AuthType: "oauth",
+			RefreshToken: "single-use-rt-1", TokenExpiresAt: time.Now().Unix() - 10,
+		}},
+		MaclawLLMCurrentProvider: "MiniMax Code",
+	}
+	if _, err := svc.UpdateUserConfig(ctx, p, cfg); err != nil {
+		t.Fatalf("UpdateUserConfig: %v", err)
+	}
+
+	calls := 0
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	refreshProviderTokenForTurn = func(_ context.Context, provider corelib.MaclawLLMProvider) (corelib.MaclawLLMProvider, bool, error) {
+		calls++
+		if calls == 1 {
+			close(entered)
+			<-release
+		}
+		provider.Key = "rotated-minimax-access"
+		provider.RefreshToken = "single-use-rt-2"
+		provider.TokenExpiresAt = time.Now().Unix() + 28800
+		return provider, true, nil
+	}
+
+	stale := corelib.MaclawLLMConfig{
+		ProviderName: "MiniMax Code",
+		URL:          "https://api.minimax.example/anthropic",
+		Key:          "expired-access",
+		Model:        "DeepSeek-Flash",
+		Protocol:     "anthropic",
+		AuthType:     "oauth",
+	}
+
+	type res struct {
+		cfg corelib.MaclawLLMConfig
+		ok  bool
+	}
+	ch1 := make(chan res, 1)
+	ch2 := make(chan res, 1)
+	go func() {
+		c, ok := svc.ReloadOrRefreshLLMAuth(ctx, p, stale, nil, nil)
+		ch1 <- res{c, ok}
+	}()
+	<-entered
+	go func() {
+		c, ok := svc.ReloadOrRefreshLLMAuth(ctx, p, stale, nil, nil)
+		ch2 <- res{c, ok}
+	}()
+	time.Sleep(30 * time.Millisecond)
+	close(release)
+
+	r1, r2 := <-ch1, <-ch2
+	if !r1.ok || !r2.ok {
+		t.Fatalf("expected both concurrent callers to recover: r1=%+v r2=%+v", r1, r2)
+	}
+	if r1.cfg.Key != "rotated-minimax-access" || r2.cfg.Key != "rotated-minimax-access" {
+		t.Fatalf("unexpected keys: r1=%q r2=%q", r1.cfg.Key, r2.cfg.Key)
+	}
+	if calls != 1 {
+		t.Fatalf("expected single upstream refresh call under double-checked lock, got %d", calls)
 	}
 }

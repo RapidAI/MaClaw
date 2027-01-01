@@ -230,6 +230,130 @@ func (s *Service) CreateRequestFromMachine(ctx context.Context, tenantID, consum
 	return rel, nil
 }
 
+// CreateSelfShare creates (or immediately activates) a same-instance loopback Agent Share
+// without requiring approval or bell notifications, so Cloud Agent and MBot can reach
+// an intranet LLM API via this machine's public Hub/localrelay tunnel.
+func (s *Service) CreateSelfShare(ctx context.Context, tenantID, userID, machineID, note string) (*Relation, error) {
+	userID = strings.TrimSpace(userID)
+	machineID = strings.TrimSpace(machineID)
+	note = strings.TrimSpace(note)
+	if userID == "" {
+		return nil, ErrInvalidInput
+	}
+	if machineID == "" {
+		return nil, ErrSelfShare
+	}
+	if len([]rune(note)) > 200 {
+		note = string([]rune(note)[:200])
+	}
+	existing, err := s.store.FindLatestPairByConsumerMachine(ctx, tenantID, userID, userID, machineID)
+	if err != nil {
+		return nil, err
+	}
+	if existing != nil && (existing.Status == StatusActive || existing.Status == StatusPaused) {
+		// Ensure provider_machine_id stays pinned to this machine and return token for immediate local sync.
+		if strings.TrimSpace(existing.ProviderMachineID) == "" {
+			existing.ProviderMachineID = machineID
+			existing.UpdatedAt = s.nowMs()
+			if err := s.store.UpdateRelation(ctx, existing); err != nil {
+				return nil, err
+			}
+			s.invalidateShareTokenCache(existing.ID)
+		}
+		if existing.TokenCiphertext != "" {
+			if tok, decErr := s.store.DecryptToken(existing.TokenCiphertext); decErr == nil {
+				existing.Token = tok
+			}
+		}
+		return existing, nil
+	}
+
+	userContact := userID
+	userName := ""
+	if s.users != nil {
+		if u, uerr := s.users.LookupByID(ctx, tenantID, userID); uerr == nil && u != nil {
+			if strings.TrimSpace(u.Contact) != "" {
+				userContact = strings.TrimSpace(u.Contact)
+			}
+			userName = strings.TrimSpace(u.Name)
+		}
+	}
+
+	tok, err := generateShareToken()
+	if err != nil {
+		return nil, err
+	}
+	ct, err := s.store.EncryptToken(tok)
+	if err != nil {
+		return nil, err
+	}
+	prefix := tok
+	if len(tok) >= 12 {
+		prefix = tok[:12]
+	}
+	now := s.nowMs()
+
+	if existing != nil && (existing.Status == StatusPending || existing.Status == StatusIgnored || existing.Status == StatusRejected) {
+		existing.Status = StatusActive
+		existing.Note = note
+		existing.ConsumerContact = userContact
+		existing.ConsumerName = userName
+		existing.ConsumerMachineID = machineID
+		existing.ProviderContact = userContact
+		existing.ProviderName = userName
+		existing.ProviderMachineID = machineID
+		existing.TokenHash = HashToken(tok)
+		existing.TokenCiphertext = ct
+		existing.TokenPrefix = prefix
+		existing.RespondedAt = now
+		existing.PausedAt = 0
+		existing.UpdatedAt = now
+		if err := s.store.UpdateRelation(ctx, existing); err != nil {
+			return nil, err
+		}
+		s.invalidateShareTokenCache(existing.ID)
+		if s.notifier != nil {
+			s.notifier.SettleRequest(ctx, existing)
+		}
+		existing.Token = tok
+		s.pushStatusChanged(ctx, existing.ConsumerUserID, "consumer", existing, tok)
+		s.pushStatusChanged(ctx, existing.ProviderUserID, "provider", existing, "")
+		return existing, nil
+	}
+
+	id, err := generateID("as_")
+	if err != nil {
+		return nil, err
+	}
+	rel := &Relation{
+		ID:                id,
+		TenantID:          tenantID,
+		ConsumerUserID:    userID,
+		ConsumerContact:   userContact,
+		ConsumerName:      userName,
+		ConsumerMachineID: machineID,
+		ProviderUserID:    userID,
+		ProviderContact:   userContact,
+		ProviderName:      userName,
+		ProviderMachineID: machineID,
+		Note:              note,
+		Status:            StatusActive,
+		TokenHash:         HashToken(tok),
+		TokenCiphertext:   ct,
+		TokenPrefix:       prefix,
+		CreatedAt:         now,
+		UpdatedAt:         now,
+		RespondedAt:       now,
+	}
+	if err := s.store.InsertRelation(ctx, rel); err != nil {
+		return nil, err
+	}
+	rel.Token = tok
+	s.pushStatusChanged(ctx, rel.ConsumerUserID, "consumer", rel, tok)
+	s.pushStatusChanged(ctx, rel.ProviderUserID, "provider", rel, "")
+	return rel, nil
+}
+
 // RespondRequest handles accept / reject / ignore from the provider user.
 func (s *Service) RespondRequest(ctx context.Context, tenantID, providerUserID, providerMachineID, shareID, action string) (*Relation, error) {
 	action = strings.ToLower(strings.TrimSpace(action))
@@ -245,12 +369,6 @@ func (s *Service) RespondRequest(ctx context.Context, tenantID, providerUserID, 
 	}
 	if rel.ProviderUserID != providerUserID {
 		return nil, ErrForbidden
-	}
-	if action == "accept" && rel.ConsumerUserID == rel.ProviderUserID &&
-		rel.ConsumerMachineID != "" && strings.TrimSpace(providerMachineID) != "" &&
-		rel.ConsumerMachineID == strings.TrimSpace(providerMachineID) {
-		// Prevent the exact same GUI instance from accepting its own self-share request.
-		return nil, ErrSelfShare
 	}
 	if rel.Status != StatusPending && rel.Status != StatusIgnored {
 		return nil, ErrInvalidState

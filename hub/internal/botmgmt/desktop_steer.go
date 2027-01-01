@@ -1211,15 +1211,27 @@ func (s *Service) earlierDesktopLines(ctx context.Context, tenantID, userID, bot
 		if msg.role == "user" {
 			who = "用户"
 		}
-		content := msg.content
-		rs := []rune(content)
-		if len(rs) > 200 {
-			content = string(rs[:200])
-		}
+		content := clipEarlierDesktopLine(msg.content)
 		lines = append(lines, who+": "+content)
 	}
 	if len(lines) > 8 {
 		lines = lines[len(lines)-8:]
 	}
 	return lines
+}
+
+// clipEarlierDesktopLine keeps both the opening topic and the closing question
+// of long messages so a follow-up question at the end of a progress report is
+// never chopped off before Intake sees it.
+func clipEarlierDesktopLine(s string) string {
+	const (
+		maxRunes  = 300
+		headRunes = 130
+		tailRunes = 165
+	)
+	rs := []rune(s)
+	if len(rs) <= maxRunes {
+		return s
+	}
+	return string(rs[:headRunes]) + " … " + string(rs[len(rs)-tailRunes:])
 }

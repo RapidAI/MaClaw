@@ -288,14 +288,15 @@ const botIntakeNoRoutingVoice = "Do not talk about the routing: do not put the m
 const botIntakeSystem = `You classify one incoming user message for an assistant in ANY language (Chinese, English, Japanese, Korean, European languages, etc.). You do not touch the desktop and have no tools. Return ONE JSON object and nothing else.
 
 Fields:
-- ack: one concise first-person sentence in the user's language (or the language named below). Empty only when kind is status. Must not claim work is already done. Settle this sentence before you settle the routing fields below, so it belongs to the work and not to the routing.
-- kind: one of new, supplement, change, stop, pause, continue, reply, ask, schedule, status.
-- run: 1-based number of the matching running task under "running tasks", or 0 when none applies.
-- commitment: exact id of the matching open commitment under "open commitments", or "" when none applies. Never invent an id.
 - instruction:
+  * Resolve this FIRST from the user's message together with "earlier messages", "open commitments", and "running tasks".
   * For new / supplement / change: the concrete, self-contained work order for the worker (for supplement/change, the whole updated order). Preserve the user's concrete actions verbatim; the worker has a full desktop browser and can operate websites and publish directly — never weaken an explicit action (such as posting/publishing/ordering) into "prepare a draft" or "publish if a channel is available, otherwise output copyable text".
   * For status: "" when asking about general/all live tasks; "__schedules__" when asking specifically about timers/schedules; ONLY the concise target task name/topic when asking about one specific task's live state.
   * For reply / stop / pause / continue / ask: "" (except when nothing is running and a user tells you to proceed with a concrete work plan from earlier messages — see new below).
+- ack: one concise first-person sentence in the user's language (or the language named below). Empty only when kind is status. Must not claim work is already done. When instruction is non-empty, ground ack directly in that resolved work order (never interpret a brief contextual reply like "public", "yes", or "A" in isolation). Settle this sentence before you settle the routing fields below, so it belongs to the work and not to the routing.
+- kind: one of new, supplement, change, stop, pause, continue, reply, ask, schedule, status.
+- run: 1-based number of the matching running task under "running tasks", or 0 when none applies.
+- commitment: exact id of the matching open commitment under "open commitments", or "" when none applies. Never invent an id.
 - told: when kind is reply, write your complete, warm, natural conversational response here in the user's language (multi-sentence is fine when helpful, matching the persona and recent conversation). For non-reply kinds, leave "" or match ack.
 - pace: direct, reply, ask, schedule, or status.
 - persona: full updated identity if the user explicitly set/changed it, "-" if they withdrew it, otherwise "".
@@ -347,11 +348,11 @@ While spec is true and still unsettled: kind "ask", phase "plan", instruction ho
 const botIntakeFallbackSystem = `Classify one user message in ANY language. No tools, no desktop. Return ONE compact JSON object and nothing else.
 
 Fields:
-- ack: one concise sentence in the user's language (empty only for status). Settle this sentence before the routing fields below.
+- instruction: resolve FIRST from the user message + earlier messages/commitments: concrete work order (for new/supplement/change — preserve explicit actions verbatim; the worker has a desktop browser and can publish/operate websites directly, never weaken into "draft if no channel"), "" / "__schedules__" / concise task topic (for status), or "" (for reply/stop/pause/continue/ask).
+- ack: one concise sentence in the user's language (empty only for status). When instruction is non-empty, ground ack directly in that resolved work order (never interpret a brief contextual reply in isolation). Settle this sentence before the routing fields below.
 - kind: new|supplement|change|stop|pause|continue|reply|ask|schedule|status.
 - run: matching 1-based running task number or 0.
 - commitment: matching open commitment id or "".
-- instruction: work order (for new/supplement/change — preserve explicit actions verbatim; the worker has a desktop browser and can publish/operate websites directly, never weaken into "draft if no channel"), "" / "__schedules__" / concise task topic (for status), or "" (for reply/stop/pause/continue/ask).
 - told: for kind "reply", your natural conversational response in the user's language.
 - pace: direct|reply|ask|schedule|status; phase: "execute"; spec: false.
 - shopping_intent: true if buying/ordering/paying on a shopping site (any language); shopping_site: canonical domain (e.g. jd.com, pinduoduo.com, taobao.com, amazon.com) or ""; auto_pay_choice: enable|enable_no_password|disable|""; pay_retention: once|day|week|month|"".

@@ -17,6 +17,7 @@ export interface AgentShareRelation {
     consumer_user_id: string;
     consumer_contact: string;
     consumer_name: string;
+    consumer_machine_id?: string;
     provider_user_id: string;
     provider_contact: string;
     provider_name: string;
@@ -90,6 +91,10 @@ function callAppBinding<T>(name: string, ...args: unknown[]): Promise<T> {
 
 export function requestAgentShare(contact: string, note = ''): Promise<AgentShareRelation> {
     return callAppBinding<AgentShareRelation>('RequestAgentShare', contact, note);
+}
+
+export function createSelfAgentShare(note = ''): Promise<AgentShareRelation> {
+    return callAppBinding<AgentShareRelation>('CreateSelfAgentShare', note);
 }
 
 export function cancelOrRemoveAgentShareConsumer(shareID: string): Promise<void> {

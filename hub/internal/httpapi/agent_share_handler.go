@@ -254,6 +254,7 @@ func registerAgentShare(
 
 	// Control-plane endpoints (authenticated via botMachine: machine or viewer token).
 	mux.HandleFunc("POST /api/v1/agent-share/requests", h.handleCreateRequest)
+	mux.HandleFunc("POST /api/v1/agent-share/self", h.handleCreateSelfShare)
 	mux.HandleFunc("GET /api/v1/agent-share/consumed", h.handleListConsumed)
 	mux.HandleFunc("DELETE /api/v1/agent-share/consumed/{id}", h.handleDeleteConsumed)
 	mux.HandleFunc("GET /api/v1/agent-share/requests", h.handleListProvider)
@@ -398,6 +399,33 @@ func (h *agentShareHTTPHandler) handleCreateRequest(w http.ResponseWriter, r *ht
 		// Not found locally: try resolving target user's home Hub via HubCenter federation.
 		rel, err = h.createFederatedRequest(r.Context(), tenantID, principal.UserID, in.Contact, in.Note)
 	}
+	if err != nil {
+		writeAgentShareError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "relation": rel})
+}
+
+func (h *agentShareHTTPHandler) handleCreateSelfShare(w http.ResponseWriter, r *http.Request) {
+	principal, ok := botMachine(w, r, h.ident)
+	if !ok {
+		return
+	}
+	if strings.TrimSpace(principal.MachineID) == "" {
+		writeError(w, http.StatusBadRequest, "MISSING_MACHINE_ID", "创建本机 Agent Share 需要实例机器标识，请先连接 Hub 后重试")
+		return
+	}
+	var in struct {
+		Note string `json:"note"`
+	}
+	if r.Body != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&in); err != nil && !errors.Is(err, io.EOF) {
+			writeError(w, http.StatusBadRequest, "INVALID_JSON", "invalid request body")
+			return
+		}
+	}
+	tenantID := store.NormalizeTenantID(principal.TenantID)
+	rel, err := h.svc.CreateSelfShare(r.Context(), tenantID, principal.UserID, principal.MachineID, in.Note)
 	if err != nil {
 		writeAgentShareError(w, err)
 		return

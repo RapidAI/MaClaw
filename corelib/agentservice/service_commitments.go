@@ -3273,7 +3273,7 @@ func (s *Service) ensureManualReviewRecovery(ctx context.Context, db *SQLiteStor
 			return false
 		}
 		fireKey = fmt.Sprintf("%s:manual-review-recovery:%d:%d", c.ID, c.ExecutionEpoch, attempt)
-		if delay <= 0 && prior > 0 {
+		if delay <= 0 && (prior > 0 || !isRestartManualReviewBlocker(c.Blocker)) {
 			delay = commitmentTransientManualRetryDelay(attempt)
 		}
 	} else {

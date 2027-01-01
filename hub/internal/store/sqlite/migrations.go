@@ -2082,6 +2082,94 @@ func RunMigrations(db *sql.DB) error {
 )`,
 		`CREATE INDEX IF NOT EXISTS idx_collab_desktop_audit_collab
     ON collab_desktop_audit_logs (tenant_id, collab_id, guest_bot_id, created_at DESC)`,
+		`CREATE TABLE IF NOT EXISTS bot_capability_profiles (
+    tenant_id      TEXT    NOT NULL,
+    bot_id         TEXT    NOT NULL,
+    owner_user_id  TEXT    NOT NULL,
+    scope_kind     TEXT    NOT NULL,
+    collab_id      TEXT    NOT NULL DEFAULT '',
+    remote_hub_id  TEXT    NOT NULL DEFAULT '',
+    os_family      TEXT    NOT NULL,
+    form_factor    TEXT    NOT NULL,
+    desktop_mode   TEXT    NOT NULL,
+    desktop_type   TEXT    NOT NULL,
+    arch           TEXT    NOT NULL DEFAULT '',
+    has_gui        INTEGER NOT NULL DEFAULT 0,
+    has_browser    INTEGER NOT NULL DEFAULT 0,
+    online         INTEGER NOT NULL DEFAULT 0,
+    active_runs    INTEGER NOT NULL DEFAULT 0,
+    queued_runs    INTEGER NOT NULL DEFAULT 0,
+    health_state   TEXT    NOT NULL DEFAULT 'healthy',
+    updated_at     INTEGER NOT NULL,
+    PRIMARY KEY (tenant_id, bot_id, scope_kind, collab_id)
+)`,
+		`CREATE INDEX IF NOT EXISTS idx_bot_cap_match
+    ON bot_capability_profiles (tenant_id, owner_user_id, online, os_family, form_factor)`,
+		`CREATE TABLE IF NOT EXISTS bot_capability_tags (
+    tenant_id     TEXT    NOT NULL,
+    remote_hub_id TEXT    NOT NULL DEFAULT '',
+    bot_id        TEXT    NOT NULL,
+    tag_kind      TEXT    NOT NULL,
+    tag_name      TEXT    NOT NULL,
+    tag_scope     TEXT    NOT NULL DEFAULT '',
+    visibility    TEXT    NOT NULL DEFAULT 'owner',
+    verified_at   INTEGER NOT NULL,
+    PRIMARY KEY (tenant_id, remote_hub_id, bot_id, tag_kind, tag_name, tag_scope)
+)`,
+		`CREATE INDEX IF NOT EXISTS idx_bot_cap_tags_lookup
+    ON bot_capability_tags (tenant_id, tag_kind, tag_name, visibility, bot_id)`,
+		`CREATE TABLE IF NOT EXISTS bot_delegation_matches (
+    note_id              TEXT    NOT NULL PRIMARY KEY,
+    tenant_id            TEXT    NOT NULL,
+    parent_run_id        TEXT    NOT NULL DEFAULT '',
+    req_fingerprint      TEXT    NOT NULL DEFAULT '',
+    from_bot_id          TEXT    NOT NULL,
+    matched_bot_id       TEXT    NOT NULL,
+    hop_count            INTEGER NOT NULL DEFAULT 1,
+    match_level          TEXT    NOT NULL,
+    compat_policy        TEXT    NOT NULL DEFAULT 'compatible_auto',
+    requested_os         TEXT    NOT NULL DEFAULT '',
+    requested_form       TEXT    NOT NULL DEFAULT '',
+    matched_os           TEXT    NOT NULL DEFAULT '',
+    matched_form         TEXT    NOT NULL DEFAULT '',
+    substitution_summary TEXT    NOT NULL DEFAULT '',
+    created_at           INTEGER NOT NULL
+)`,
+		`CREATE INDEX IF NOT EXISTS idx_bot_del_match_idemp
+    ON bot_delegation_matches (tenant_id, parent_run_id, req_fingerprint)`,
+		`CREATE TABLE IF NOT EXISTS bot_delegation_chain (
+    root_note_id TEXT    NOT NULL,
+    seq          INTEGER NOT NULL,
+    bot_id       TEXT    NOT NULL,
+    PRIMARY KEY (root_note_id, seq)
+)`,
+		`CREATE INDEX IF NOT EXISTS idx_bot_del_chain_bot
+    ON bot_delegation_chain (root_note_id, bot_id)`,
+		`CREATE TABLE IF NOT EXISTS collab_offers (
+    offer_id         TEXT    NOT NULL PRIMARY KEY,
+    tenant_id        TEXT    NOT NULL,
+    owner_user_id    TEXT    NOT NULL,
+    from_bot_id      TEXT    NOT NULL,
+    parent_run_id    TEXT    NOT NULL DEFAULT '',
+    status           TEXT    NOT NULL,
+    winner_bot_id    TEXT    NOT NULL DEFAULT '',
+    max_candidates   INTEGER NOT NULL DEFAULT 3,
+    expires_at       INTEGER NOT NULL,
+    created_at       INTEGER NOT NULL,
+    awarded_at       INTEGER NOT NULL DEFAULT 0
+)`,
+		`CREATE INDEX IF NOT EXISTS idx_collab_offers_open
+    ON collab_offers (status, expires_at)`,
+		`CREATE TABLE IF NOT EXISTS collab_offer_bids (
+    offer_id         TEXT    NOT NULL,
+    candidate_bot_id TEXT    NOT NULL,
+    decision         TEXT    NOT NULL,
+    match_level      TEXT    NOT NULL DEFAULT '',
+    confidence       INTEGER NOT NULL DEFAULT 0,
+    caveat           TEXT    NOT NULL DEFAULT '',
+    responded_at     INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (offer_id, candidate_bot_id)
+)`,
 		`ALTER TABLE capability_versions ADD COLUMN approved_permissions TEXT NOT NULL DEFAULT '[]'`,
 		`ALTER TABLE capability_versions ADD COLUMN package_zip BLOB`,
 		`INSERT OR IGNORE INTO capability_version_packages(tenant_id, version_id, package_zip, updated_at) SELECT tenant_id, id, package_zip, updated_at FROM capability_versions WHERE package_zip IS NOT NULL AND length(package_zip) > 0`,

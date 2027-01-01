@@ -13,6 +13,8 @@ var (
 	reThinkBlock             = regexp.MustCompile(`(?s)<think>.*?</think>\\s*`)
 	reDetailsBlock           = regexp.MustCompile(`(?is)<details\b[^>]*>.*?</details>\s*`)
 	reSummaryBlock           = regexp.MustCompile(`(?is)<summary\b[^>]*>.*?</summary>\s*`)
+	reSystemPromptBlock      = regexp.MustCompile(`(?is)<system(?:\s[^>]*)?>.*?</system>\s*`)
+	reSystemReminderBlock    = regexp.MustCompile(`(?is)<system-reminder(?:\s[^>]*)?>.*?</system-reminder>\s*`)
 	reFuncCallBlock          = regexp.MustCompile(`(?s)<\\|FunctionCallBegin\\|>.*?<\\|FunctionCallEnd\\|>\\s*`)
 	reToolCallBlock          = regexp.MustCompile(`(?is)<tool_call(?:\[\])?\b[^>]*>.*?</tool_call>\s*`)
 	reToolCallOpenToEnd      = regexp.MustCompile(`(?is)<tool_call(?:\[\])?\b[^>]*>.*\z`)
@@ -104,8 +106,61 @@ func StripXMLToolCalls(s string) string {
 	return strings.TrimSpace(s)
 }
 
+func StripSystemPromptTags(s string) string {
+	if strings.IndexByte(s, '<') < 0 || indexASCIIFold(s, "<system") < 0 {
+		return s
+	}
+	if strings.IndexByte(s, '`') < 0 {
+		s = reSystemReminderBlock.ReplaceAllString(s, "")
+		s = reSystemPromptBlock.ReplaceAllString(s, "")
+		return strings.TrimSpace(s)
+	}
+	return strings.TrimSpace(stripSystemTagsOutsideCode(s))
+}
+
+func stripSystemTagsOutsideCode(s string) string {
+	var out strings.Builder
+	out.Grow(len(s))
+	stripPlain := func(seg string) string {
+		if indexASCIIFold(seg, "<system") < 0 {
+			return seg
+		}
+		seg = reSystemReminderBlock.ReplaceAllString(seg, "")
+		seg = reSystemPromptBlock.ReplaceAllString(seg, "")
+		return seg
+	}
+	i := 0
+	plainStart := 0
+	for i < len(s) {
+		if s[i] != '`' {
+			i++
+			continue
+		}
+		// Count consecutive backticks (handles both inline `code` and ```fenced```).
+		tickStart := i
+		for i < len(s) && s[i] == '`' {
+			i++
+		}
+		delim := s[tickStart:i]
+		closeIdx := strings.Index(s[i:], delim)
+		if closeIdx < 0 {
+			// Unclosed backtick run; treat remainder as plain text.
+			continue
+		}
+		out.WriteString(stripPlain(s[plainStart:tickStart]))
+		codeEnd := i + closeIdx + len(delim)
+		out.WriteString(s[tickStart:codeEnd])
+		i = codeEnd
+		plainStart = codeEnd
+	}
+	if plainStart < len(s) {
+		out.WriteString(stripPlain(s[plainStart:]))
+	}
+	return out.String()
+}
+
 func StripAllExtra(s string) string {
-	s = StripXMLToolCalls(StripFunctionCalls(StripDetailsBlocks(StripThinkTags(StripLeakedReasoningProtocol(s)))))
+	s = StripSystemPromptTags(StripXMLToolCalls(StripFunctionCalls(StripDetailsBlocks(StripThinkTags(StripLeakedReasoningProtocol(s))))))
 	return strings.TrimSpace(StripModelProtocolTokens(s))
 }
 

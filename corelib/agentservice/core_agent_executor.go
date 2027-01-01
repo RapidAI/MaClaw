@@ -475,6 +475,7 @@ type coreAgentCallbacks struct {
 	user                          User
 	instance                      Instance
 	session                       Session
+	msgMeta                       map[string]string
 	userText                      string
 	attachments                   []agent.MessageAttachment
 	reviewedHostDocument          *reviewedHostDocumentInput
@@ -937,6 +938,7 @@ func (e *CoreAgentExecutor) executeDirectWithRuntimeBinding(ctx context.Context,
 		user:                     req.User,
 		instance:                 req.Instance,
 		session:                  req.Session,
+		msgMeta:                  cloneMap(req.Message.Metadata),
 		userText:                 req.Message.Content,
 		attachments:              append([]agent.MessageAttachment(nil), req.Message.Attachments...),
 		workspace:                req.Instance.Workspace,
@@ -4413,6 +4415,26 @@ func (c *coreAgentCallbacks) ShouldStop() bool {
 		}
 	}
 	return c != nil && c.ctx != nil && c.ctx.Err() != nil
+}
+
+// RefreshLLMAuth implements agent.LLMAuthRefresh so long-running server-side
+// turns can adopt newly pushed credentials (e.g. MiniMax Code / Kimi Code
+// desktop rotation) or run a reactive server-side OAuth refresh mid-run when
+// an access token expires or is invalidated with HTTP 401/403.
+func (c *coreAgentCallbacks) RefreshLLMAuth(ctx context.Context) (corelib.MaclawLLMConfig, bool) {
+	if c == nil || c.executor == nil {
+		return corelib.MaclawLLMConfig{}, false
+	}
+	svc := c.executor.getService()
+	if svc == nil {
+		return corelib.MaclawLLMConfig{}, false
+	}
+	next, rotated := svc.ReloadOrRefreshLLMAuth(ctx, c.principal, c.llmCfg, c.msgMeta, c.instance.Metadata)
+	if !rotated {
+		return corelib.MaclawLLMConfig{}, false
+	}
+	c.llmCfg = next
+	return next, true
 }
 
 // LLMRequestContext binds each model round to the request/child execution

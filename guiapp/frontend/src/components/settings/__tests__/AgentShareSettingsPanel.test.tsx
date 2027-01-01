@@ -263,4 +263,37 @@ describe('AgentShareSettingsPanel', () => {
         fireEvent.click(defaultBtns[0]);
         expect(toggle1.getAttribute('aria-checked')).toBe('true');
     });
+
+    it('creates a self Agent Share directly without peer email input', async () => {
+        const mockCreateSelf = vi.fn().mockResolvedValue({
+            id: 'as_self',
+            consumer_user_id: 'u-alice',
+            consumer_contact: 'alice@example.com',
+            consumer_name: 'Alice',
+            consumer_machine_id: 'm-office',
+            provider_user_id: 'u-alice',
+            provider_contact: 'alice@example.com',
+            provider_name: 'Alice',
+            provider_machine_id: 'm-office',
+            status: 'active',
+        });
+        (window as any).go.main.App.CreateSelfAgentShare = mockCreateSelf;
+
+        render(<AgentShareSettingsPanel lang="en" />);
+        await waitFor(() => {
+            expect(screen.getByRole('button', { name: /Request Share/i })).toBeTruthy();
+        });
+        fireEvent.click(screen.getByRole('button', { name: /Request Share/i }));
+
+        fireEvent.click(screen.getByRole('radio', { name: /This Machine \(Self\)/i }));
+        expect(screen.queryByLabelText(/Peer Email or Phone/i)).toBeNull();
+        fireEvent.change(screen.getByLabelText(/Note \(Optional\)/i), {
+            target: { value: 'Bridge intranet API for Cloud Agent' },
+        });
+        fireEvent.click(screen.getByRole('button', { name: /Create Self Share/i }));
+
+        await waitFor(() => {
+            expect(mockCreateSelf).toHaveBeenCalledWith('Bridge intranet API for Cloud Agent');
+        });
+    });
 });

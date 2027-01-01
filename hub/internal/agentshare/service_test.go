@@ -216,18 +216,17 @@ func TestAgentShareSameAccountMultiInstance(t *testing.T) {
 		t.Fatalf("unexpected rel=%+v notif=%v", rel, notif.requests)
 	}
 
-	// The exact same instance (m-home) cannot accept its own request.
-	if _, err := svc.RespondRequest(ctx, "t1", "u-alice", "m-home", rel.ID, "accept"); !errors.Is(err, ErrSelfShare) {
-		t.Fatalf("expected ErrSelfShare when same machine accepts, got %v", err)
-	}
-
-	// Another instance (m-office) of the same account accepts and pins provider_machine_id.
-	accepted, err := svc.RespondRequest(ctx, "t1", "u-alice", "m-office", rel.ID, "accept")
+	// Same-instance self-share accept is allowed (e.g. exposing an intranet API
+	// through Hub/localrelay for Cloud Agent and MBot).
+	selfRel, err := svc.RespondRequest(ctx, "t1", "u-alice", "m-home", rel.ID, "accept")
 	if err != nil {
-		t.Fatalf("RespondRequest from m-office: %v", err)
+		t.Fatalf("RespondRequest same-machine accept failed: %v", err)
 	}
-	if accepted.Status != StatusActive || accepted.ProviderMachineID != "m-office" || accepted.ConsumerMachineID != "m-home" {
-		t.Fatalf("unexpected accepted state: %+v", accepted)
+	if selfRel.Status != StatusActive || selfRel.ProviderMachineID != "m-home" || selfRel.ConsumerMachineID != "m-home" {
+		t.Fatalf("unexpected self-share accepted state: %+v", selfRel)
+	}
+	if selfRel.TokenHash == "" || selfRel.TokenCiphertext == "" {
+		t.Fatalf("expected token generated for self-share accept, got %+v", selfRel)
 	}
 
 	// Repeating the request from the same consumer machine (m-home) must NOT create a duplicate.
@@ -235,7 +234,8 @@ func TestAgentShareSameAccountMultiInstance(t *testing.T) {
 		t.Fatalf("expected ErrAlreadyExists for same machine m-home, got dup=%+v err=%v", dup, err)
 	}
 
-	// A different consumer machine (m-laptop) of the same account can still request its own share.
+	// A different consumer machine (m-laptop) of the same account can still request its own share
+	// and be accepted by another instance (m-office).
 	rel2, err := svc.CreateRequestFromMachine(ctx, "t1", "u-alice", "m-laptop", "alice@example.com", "laptop")
 	if err != nil {
 		t.Fatalf("CreateRequestFromMachine from m-laptop: %v", err)
@@ -247,6 +247,47 @@ func TestAgentShareSameAccountMultiInstance(t *testing.T) {
 	rel2Again, err := svc.CreateRequestFromMachine(ctx, "t1", "u-alice", "m-laptop", "alice@example.com", "laptop retry")
 	if err != nil || rel2Again.ID != rel2.ID {
 		t.Fatalf("expected pending reuse for m-laptop, got rel=%+v err=%v", rel2Again, err)
+	}
+	accepted, err := svc.RespondRequest(ctx, "t1", "u-alice", "m-office", rel2.ID, "accept")
+	if err != nil {
+		t.Fatalf("RespondRequest from m-office: %v", err)
+	}
+	if accepted.Status != StatusActive || accepted.ProviderMachineID != "m-office" || accepted.ConsumerMachineID != "m-laptop" {
+		t.Fatalf("unexpected accepted state: %+v", accepted)
+	}
+}
+
+func TestAgentShareCreateSelfShareNoApproval(t *testing.T) {
+	ctx := context.Background()
+	svc, notif, _ := newTestService(t)
+
+	// Missing machine ID is still rejected.
+	if _, err := svc.CreateSelfShare(ctx, "t1", "u-alice", "", "intranet"); !errors.Is(err, ErrSelfShare) {
+		t.Fatalf("expected ErrSelfShare without machineID, got %v", err)
+	}
+
+	// Creates directly as active with token and no approval notification noise.
+	rel, err := svc.CreateSelfShare(ctx, "t1", "u-alice", "m-office", "Cloud Agent intranet API")
+	if err != nil {
+		t.Fatalf("CreateSelfShare: %v", err)
+	}
+	if rel.Status != StatusActive || rel.ConsumerMachineID != "m-office" || rel.ProviderMachineID != "m-office" {
+		t.Fatalf("unexpected self-share relation: %+v", rel)
+	}
+	if rel.Token == "" || rel.TokenHash == "" || rel.TokenCiphertext == "" {
+		t.Fatalf("expected token populated on CreateSelfShare: %+v", rel)
+	}
+	if len(notif.requests) != 0 || len(notif.results) != 0 {
+		t.Fatalf("expected no bell notifications for self-share, got req=%v res=%v", notif.requests, notif.results)
+	}
+
+	// Repeating CreateSelfShare on the same machine idempotently returns the same active relation + token.
+	relAgain, err := svc.CreateSelfShare(ctx, "t1", "u-alice", "m-office", "retry")
+	if err != nil {
+		t.Fatalf("CreateSelfShare idempotent retry: %v", err)
+	}
+	if relAgain.ID != rel.ID || relAgain.Token != rel.Token {
+		t.Fatalf("expected same active self-share on retry, got %+v vs %+v", relAgain, rel)
 	}
 }
 

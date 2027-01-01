@@ -2,6 +2,8 @@ package botmgmt
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"regexp"
 	"strconv"
@@ -10,6 +12,7 @@ import (
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/desktop"
+	"github.com/RapidAI/CodeClaw/hub/internal/store"
 )
 
 // Hub's bot dispatcher: the server-side half of main-bot coordination.
@@ -1097,6 +1100,64 @@ func (s *Service) PostBotDelegateFromInstance(ctx context.Context, tenantID, use
 	if from == "" {
 		return BotCrossNote{}, ErrNotFound
 	}
+	// Capability-based automatic collaborator matching when target is omitted.
+	var matchedCand *MatchedCandidate
+	var fallbackCands []MatchedCandidate
+	reqFingerprint := ""
+	if strings.TrimSpace(in.Target) == "" && in.Requirements != nil {
+		// Prevent shared guest bots from bypassing collaboration isolation via
+		// requirement matching.
+		if len(collabSharedInvites(rec, userID, from)) > 0 {
+			return BotCrossNote{}, ErrCollabIsolation
+		}
+		reqFingerprint = in.Requirements.Fingerprint(from, firstNonEmptyString(in.Order, in.Text))
+		repo := s.collabMatchRepo()
+		// Idempotency guard: return existing match for the same (parent_run_id, req_fingerprint).
+		if repo != nil && strings.TrimSpace(in.ParentRunID) != "" {
+			if existing, ok, rerr := repo.FindDelegationMatchByIdempotency(ctx, tenantID, strings.TrimSpace(in.ParentRunID), reqFingerprint); rerr == nil && ok && existing != nil {
+				return BotCrossNote{
+					ID:           existing.NoteID,
+					From:         existing.FromBotID,
+					Target:       existing.MatchedBotID,
+					Kind:         "delegate",
+					MatchLevel:   existing.MatchLevel,
+					Substitution: existing.SubstitutionSummary,
+					Duplicate:    true,
+				}, nil
+			}
+		}
+		rootID := firstNonEmptyString(strings.TrimSpace(in.RootID), strings.TrimSpace(in.ParentID))
+		res, merr := s.MatchCollaborator(ctx, tenantID, userID, from, rootID, *in.Requirements)
+		if merr != nil {
+			return BotCrossNote{}, merr
+		}
+		if res.NeedsConfirm {
+			return BotCrossNote{
+				From:              from,
+				Kind:              "delegate",
+				MatchAlternatives: res.Alternatives,
+				Text:              res.GapReason,
+			}, ErrCollaboratorConfirmRequired
+		}
+		if len(res.Candidates) == 0 {
+			return BotCrossNote{
+				From:              from,
+				Kind:              "delegate",
+				MatchAlternatives: res.Alternatives,
+				Text:              res.GapReason,
+			}, fmt.Errorf("%w: %s", ErrNoMatchingCollaborator, res.GapReason)
+		}
+		first := res.Candidates[0]
+		matchedCand = &first
+		fallbackCands = res.Candidates
+		in.Target = first.BotID
+		if first.CollabID != "" {
+			in.CollabID = first.CollabID
+		}
+		in.MatchLevel = first.MatchLevel
+		in.Substitution = first.Substitution
+	}
+
 	// Collaboration targets are resolved and checked by PostBotCrossTalk
 	// under the collaboration boundary: a shared guest bot may only address
 	// its inviter's bots, and an inviter's bot may address a shared guest bot.
@@ -1114,7 +1175,103 @@ func (s *Service) PostBotDelegateFromInstance(ctx context.Context, tenantID, use
 		in.Target = id
 	}
 	in.Kind = "delegate"
-	return s.PostBotCrossTalk(ctx, tenantID, userID, from, in)
+
+	baseOrder := strings.TrimSpace(in.Order)
+	appendSubstitutionCaveat := func(order string, cand MatchedCandidate) string {
+		if cand.MatchLevel != MatchLevelCompatible || strings.TrimSpace(cand.Substitution) == "" {
+			return order
+		}
+		caveat := fmt.Sprintf("\n[协作兼容降级声明] match_level=compatible substitution=%s (实际执行设备: %s/%s，汇报结果时请明确注明实际设备与未覆盖的差异项)",
+			cand.Substitution, cand.OSFamily, cand.FormFactor)
+		return strings.TrimSpace(order) + caveat
+	}
+
+	var (
+		note BotCrossNote
+		perr error
+	)
+	if len(fallbackCands) > 1 {
+		// Top-K failover: if candidate #1 fails due to transient offline/unavailable
+		// error during cross-talk dispatch, automatically fall through to next candidate
+		// with that candidate's own substitution caveat.
+		for idx, cand := range fallbackCands {
+			attempt := in
+			attempt.Target = cand.BotID
+			if cand.CollabID != "" {
+				attempt.CollabID = cand.CollabID
+			} else {
+				attempt.CollabID = ""
+			}
+			attempt.MatchLevel = cand.MatchLevel
+			attempt.Substitution = cand.Substitution
+			attempt.Order = appendSubstitutionCaveat(baseOrder, cand)
+			note, perr = s.PostBotCrossTalk(ctx, tenantID, userID, from, attempt)
+			if perr == nil {
+				chosen := cand
+				matchedCand = &chosen
+				break
+			}
+			if idx == len(fallbackCands)-1 || (!errors.Is(perr, ErrBotComputerUnavailable) && !errors.Is(perr, ErrNotFound)) {
+				return BotCrossNote{}, perr
+			}
+		}
+	} else {
+		if matchedCand != nil {
+			in.Order = appendSubstitutionCaveat(baseOrder, *matchedCand)
+		}
+		note, perr = s.PostBotCrossTalk(ctx, tenantID, userID, from, in)
+		if perr != nil {
+			return BotCrossNote{}, perr
+		}
+	}
+
+	if matchedCand != nil {
+		note.TargetName = matchedCand.Name
+		note.MatchLevel = matchedCand.MatchLevel
+		note.Substitution = matchedCand.Substitution
+		s.recordDelegationMatchAndChain(ctx, tenantID, from, note, in, *matchedCand, reqFingerprint)
+	}
+	return note, nil
+}
+
+func (s *Service) recordDelegationMatchAndChain(ctx context.Context, tenantID, fromBotID string, note, in BotCrossNote, chosen MatchedCandidate, reqFingerprint string) {
+	repo := s.collabMatchRepo()
+	if repo == nil || strings.TrimSpace(note.ID) == "" {
+		return
+	}
+	rootID := firstNonEmptyString(strings.TrimSpace(in.RootID), strings.TrimSpace(in.ParentID), strings.TrimSpace(note.ID))
+	chain, _ := repo.ListDelegationChain(ctx, rootID)
+	if len(chain) == 0 {
+		_ = repo.AppendDelegationChain(ctx, rootID, 0, fromBotID)
+		_ = repo.AppendDelegationChain(ctx, rootID, 1, chosen.BotID)
+		chain = []string{fromBotID, chosen.BotID}
+	} else {
+		_ = repo.AppendDelegationChain(ctx, rootID, len(chain), chosen.BotID)
+		chain = append(chain, chosen.BotID)
+	}
+	reqOS, reqForm, policy := "", "", CompatPolicyCompatibleAuto
+	if in.Requirements != nil {
+		reqOS = strings.TrimSpace(in.Requirements.MustOS)
+		reqForm = firstNonEmptyString(strings.TrimSpace(in.Requirements.MustFormFactor), strings.TrimSpace(in.Requirements.PreferFormFactor))
+		policy = normalizeCompatPolicy(in.Requirements.CompatPolicy)
+	}
+	_ = repo.RecordDelegationMatch(ctx, store.BotDelegationMatchRow{
+		NoteID:              note.ID,
+		TenantID:            tenantID,
+		ParentRunID:         strings.TrimSpace(in.ParentRunID),
+		ReqFingerprint:      reqFingerprint,
+		FromBotID:           fromBotID,
+		MatchedBotID:        chosen.BotID,
+		HopCount:            len(chain) - 1,
+		MatchLevel:          chosen.MatchLevel,
+		CompatPolicy:        policy,
+		RequestedOS:         reqOS,
+		RequestedForm:       reqForm,
+		MatchedOS:           chosen.OSFamily,
+		MatchedForm:         chosen.FormFactor,
+		SubstitutionSummary: chosen.Substitution,
+		CreatedAt:           s.now().UTC().Unix(),
+	})
 }
 
 // BotTeam lists this user's bots (id, name, primary) for a server-side bot
@@ -1137,11 +1294,45 @@ func (s *Service) BotTeam(ctx context.Context, tenantID, userID string) ([]map[s
 		if kind == "" {
 			kind = "linux"
 		}
-		out = append(out, map[string]any{"id": b.ID, "name": b.Name, "primary": b.ID == primary, "location": "cloud", "desktop_mode": mode, "desktop_type": kind})
+		osFam, form, _, _ := canonicalDesktopOSAndForm(kind, mode)
+		active, queued := s.liveBotLoad(tenantID, userID, b.ID)
+		out = append(out, map[string]any{
+			"id": b.ID, "name": b.Name, "primary": b.ID == primary,
+			"location": "cloud", "desktop_mode": mode, "desktop_type": kind,
+			"os_family": osFam, "form_factor": form,
+			"active_runs": active, "queued_runs": queued,
+		})
 	}
 	for _, b := range rec.LocalBots {
 		if b.Owner == strings.TrimSpace(userID) {
-			out = append(out, map[string]any{"id": b.ID, "name": b.Name, "primary": false, "location": "local", "device": b.Device})
+			osFam, form, _, _ := canonicalLocalDeviceOSAndForm(b.Device)
+			out = append(out, map[string]any{
+				"id": b.ID, "name": b.Name, "primary": false,
+				"location": "local", "device": b.Device,
+				"os_family": osFam, "form_factor": form,
+			})
+		}
+	}
+	for _, inv := range rec.Collabs {
+		if inv == nil || inv.Status != CollabAccepted || strings.TrimSpace(inv.FromUserID) != strings.TrimSpace(userID) {
+			continue
+		}
+		for _, g := range collabGuestBots(rec, inv) {
+			mode := strings.TrimSpace(g.DesktopMode)
+			if mode == "" {
+				mode = "none"
+			}
+			kind := strings.TrimSpace(g.DesktopKind)
+			if kind == "" {
+				kind = "linux"
+			}
+			osFam, form, _, _ := canonicalDesktopOSAndForm(kind, mode)
+			out = append(out, map[string]any{
+				"id": g.BotID, "name": firstNonEmptyString(g.Alias, g.BotID), "primary": false,
+				"location": "collab", "collab_id": inv.ID,
+				"desktop_mode": mode, "desktop_type": kind,
+				"os_family": osFam, "form_factor": form,
+			})
 		}
 	}
 	return out, nil
@@ -1184,7 +1375,15 @@ func botTeamMetadata(rec *record, userID string) string {
 			continue
 		}
 		for _, g := range collabGuestBots(*rec, inv) {
-			lines = append(lines, strings.Join([]string{clean(g.BotID), clean(g.Alias), "false", "collab", "guest", "collab"}, "\t"))
+			mode := strings.TrimSpace(g.DesktopMode)
+			if mode == "" {
+				mode = "none"
+			}
+			kind := strings.TrimSpace(g.DesktopKind)
+			if kind == "" {
+				kind = "linux"
+			}
+			lines = append(lines, strings.Join([]string{clean(g.BotID), clean(g.Alias), "false", "collab", clean(mode), clean(kind)}, "\t"))
 		}
 	}
 	return strings.Join(lines, "\n")

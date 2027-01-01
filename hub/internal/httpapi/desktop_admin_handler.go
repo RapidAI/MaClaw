@@ -1807,8 +1807,11 @@ func PostDesktopDelegateHandler(bots *botmgmt.Service) http.HandlerFunc {
 			Brief      string `json:"brief"`
 			Order      string `json:"order"`
 			Key        string `json:"key"`
-			ParentID   string `json:"parent_id"`
-			Reviewer   string `json:"reviewer"`
+			ParentID     string                      `json:"parent_id"`
+			RootID       string                      `json:"root_id"`
+			ParentRunID  string                      `json:"parent_run_id"`
+			Reviewer     string                      `json:"reviewer"`
+			Requirements *botmgmt.CollabRequirements `json:"requirements"`
 			// Artifacts are the sender-side desktop paths, in the same order
 			// as Files. Hub rewrites them to the receiver-local copies.
 			Artifacts []string `json:"artifacts"`
@@ -1863,8 +1866,41 @@ func PostDesktopDelegateHandler(bots *botmgmt.Service) http.HandlerFunc {
 				usedArtifacts = append(usedArtifacts, artifactAt(i))
 			}
 		}
-		note, err := bots.PostBotDelegateFromInstance(r.Context(), in.TenantID, in.UserID, in.InstanceID, botmgmt.BotCrossNote{Target: in.Target, Text: firstNonEmptyString(in.Brief, in.Text), Order: firstNonEmptyString(in.Order, in.Text), Key: in.Key, ParentID: in.ParentID, Reviewer: in.Reviewer, Artifacts: usedArtifacts, Files: files})
+		note, err := bots.PostBotDelegateFromInstance(r.Context(), in.TenantID, in.UserID, in.InstanceID, botmgmt.BotCrossNote{
+			Target:       in.Target,
+			Text:         firstNonEmptyString(in.Brief, in.Text),
+			Order:        firstNonEmptyString(in.Order, in.Text),
+			Key:          in.Key,
+			ParentID:     in.ParentID,
+			RootID:       in.RootID,
+			ParentRunID:  in.ParentRunID,
+			Reviewer:     in.Reviewer,
+			Requirements: in.Requirements,
+			Artifacts:    usedArtifacts,
+			Files:        files,
+		})
 		if err != nil {
+			if errors.Is(err, botmgmt.ErrCollaboratorConfirmRequired) {
+				writeJSON(w, http.StatusConflict, map[string]any{
+					"error":         note.Text,
+					"code":          "COLLAB_CONFIRM_REQUIRED",
+					"needs_confirm": true,
+					"alternatives":  note.MatchAlternatives,
+				})
+				return
+			}
+			if errors.Is(err, botmgmt.ErrNoMatchingCollaborator) {
+				writeJSON(w, http.StatusNotFound, map[string]any{
+					"error":        err.Error(),
+					"code":         "NO_MATCHING_COLLABORATOR",
+					"alternatives": note.MatchAlternatives,
+				})
+				return
+			}
+			if errors.Is(err, botmgmt.ErrDelegationLoopDetected) {
+				writeError(w, http.StatusConflict, "DELEGATION_LOOP_DETECTED", "delegation loop or hop limit exceeded")
+				return
+			}
 			team, _ := bots.BotTeam(r.Context(), in.TenantID, in.UserID)
 			names := []string{}
 			for _, b := range team {

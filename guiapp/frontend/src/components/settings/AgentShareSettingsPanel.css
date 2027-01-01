@@ -1730,7 +1730,8 @@ body.as-dragging {
 }
 
 /* Period usage stats */
-.as-period-tabs {
+.as-period-tabs,
+.as-segmented {
     display: inline-flex;
     align-items: center;
     gap: 2px;
@@ -1740,7 +1741,8 @@ body.as-dragging {
     border: 1px solid var(--theme-border-subtle);
 }
 
-.as-panel .as-period-tab {
+.as-panel .as-period-tab,
+.as-panel .as-segmented__btn {
     min-height: 24px;
     height: 24px;
     padding: 0 9px;
@@ -1755,11 +1757,13 @@ body.as-dragging {
     transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
 }
 
-.as-panel .as-period-tab:hover:not(.as-period-tab--active) {
+.as-panel .as-period-tab:hover:not(.as-period-tab--active),
+.as-panel .as-segmented__btn:hover:not(.as-segmented__btn--active) {
     color: var(--theme-text-primary);
 }
 
-.as-panel .as-period-tab--active {
+.as-panel .as-period-tab--active,
+.as-panel .as-segmented__btn--active {
     background: var(--theme-surface);
     color: var(--as-accent-ink);
     border-color: var(--theme-border);

@@ -592,7 +592,7 @@ func (s *SQLiteStore) beginExecutionOnce(ctx context.Context, commitmentID, runI
 	if _, err := tx.ExecContext(ctx, `INSERT INTO worker_leases(lease_id,commitment_id,run_id,execution_epoch,worker_type,worker_id,heartbeat_at,expires_at,status,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)`, NewID("lease"), commitmentID, runID, epoch, workerType, workerID, now.Unix(), now.Add(ttl).Unix(), "active", now.Unix()); err != nil {
 		return 0, err
 	}
-	res, err := tx.ExecContext(ctx, `UPDATE commitments SET execution_epoch=?,active_run_id=?,status=?,wait_reason=?,execution_health=?,next_action=?,blocker='',last_progress_at=?,updated_at=? WHERE id=? AND execution_epoch=?`, epoch, runID, CommitmentStatusInProgress, CommitmentWaitNone, CommitmentHealthHealthy, commitmentNextActionForProjection(CommitmentStatusInProgress, CommitmentWaitNone), now.Unix(), now.Unix(), commitmentID, epoch-1)
+	res, err := tx.ExecContext(ctx, `UPDATE commitments SET execution_epoch=?,active_run_id=?,status=?,wait_reason=?,execution_health=?,next_action=?,blocker='',open_question='',last_progress_at=?,updated_at=? WHERE id=? AND execution_epoch=?`, epoch, runID, CommitmentStatusInProgress, CommitmentWaitNone, CommitmentHealthHealthy, commitmentNextActionForProjection(CommitmentStatusInProgress, CommitmentWaitNone), now.Unix(), now.Unix(), commitmentID, epoch-1)
 	if err != nil {
 		return 0, err
 	}
@@ -739,6 +739,13 @@ func (s *SQLiteStore) reconcileCommitmentLeases(ctx context.Context, now time.Ti
 		return 0, err
 	}
 	n, _ := res.RowsAffected()
+	// A recurring schedule commitment whose run lease expired while a future
+	// schedule_timer wakeup is already armed must settle back to waiting/timer
+	// instead of lingering as in_progress/unknown until the next cron firing.
+	if _, err := tx.ExecContext(ctx, `UPDATE commitments SET status=?, wait_reason=?, execution_health=?, active_run_id='', next_action=?, updated_at=? WHERE id LIKE 'commitment_schedule_%' AND status=? AND NOT EXISTS (SELECT 1 FROM worker_leases wl WHERE wl.commitment_id=commitments.id AND wl.status='active' AND wl.expires_at>?) AND EXISTS (SELECT 1 FROM wakeups w WHERE w.commitment_id=commitments.id AND w.reason='schedule_timer' AND w.status='pending' AND w.wake_at>?)`,
+		CommitmentStatusWaiting, CommitmentWaitTimer, CommitmentHealthHealthy, commitmentNextActionForProjection(CommitmentStatusWaiting, CommitmentWaitTimer), now.Unix(), CommitmentStatusInProgress, now.Unix(), now.Unix()); err != nil {
+		return 0, err
+	}
 	if err := tx.Commit(); err != nil {
 		return 0, err
 	}

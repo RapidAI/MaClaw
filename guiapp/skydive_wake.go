@@ -2052,7 +2052,9 @@ func skydiveRunVoiceBeatImpl(a *App, epoch uint64, text string) {
 		text = strings.TrimSpace(skydiveRT.voicePendingText)
 		skydiveRT.voicePendingText = ""
 		skydiveRT.voicePendingHas = false
-		skydiveResetDualSpeedLocked()
+		if skydiveQuestionIntent(text) == skydiveQuestionNone {
+			skydiveResetDualSpeedLocked()
+		}
 		skydiveRT.mu.Unlock()
 		skydiveDiagRecord(skydiveDiagEntry{Phase: "coalesce", Source: skydiveSourceVoice, Reason: "observe_reused"})
 	} else if skydiveRT.partialHas || skydiveRT.partialGen != skydiveRT.voicePartialGen {
@@ -2099,9 +2101,8 @@ func skydiveRunVoiceBeatImpl(a *App, epoch uint64, text string) {
 	}
 	voicePrompt := buildVoicePrompt(routeMode)
 	calls, err := skydiveCallModel(beat, ctx, a, skydiveSourceVoice, voicePrompt, skydiveUntrustedObserve(observed), image, visionW, visionH)
-	if nextCalls, nextMode, nextCtx, nextErr := skydiveMaybeRescueParseFallback(beat, ctx, a, skydiveSourceVoice, routeMode, observed, image, visionW, visionH, buildVoicePrompt, calls, err); nextMode != routeMode {
-		calls, routeMode, ctx, err = nextCalls, nextMode, nextCtx, nextErr
-		voicePrompt = buildVoicePrompt(routeMode)
+	if nextCalls, nextMode, nextCtx, nextPrompt, nextErr := skydiveMaybeRescueParseFallback(beat, ctx, a, skydiveSourceVoice, routeMode, observed, image, visionW, visionH, buildVoicePrompt, calls, err); nextMode != routeMode {
+		calls, routeMode, ctx, voicePrompt, err = nextCalls, nextMode, nextCtx, nextPrompt, nextErr
 	}
 	if err == nil && len(calls) > 0 && calls[0].Plan != "" {
 		skydiveSetShortPlan(calls[0].Plan)
@@ -2465,9 +2466,8 @@ func skydiveRunWakeBeat(a *App, epoch uint64) {
 	}
 	wakePrompt := buildWakePrompt(routeMode)
 	calls, err := skydiveCallModel(beat, ctx, a, skydiveSourceWake, wakePrompt, skydiveUntrustedObserve(observed), image, visionW, visionH)
-	if nextCalls, nextMode, nextCtx, nextErr := skydiveMaybeRescueParseFallback(beat, ctx, a, skydiveSourceWake, routeMode, observed, image, visionW, visionH, buildWakePrompt, calls, err); nextMode != routeMode {
-		calls, routeMode, ctx, err = nextCalls, nextMode, nextCtx, nextErr
-		wakePrompt = buildWakePrompt(routeMode)
+	if nextCalls, nextMode, nextCtx, nextPrompt, nextErr := skydiveMaybeRescueParseFallback(beat, ctx, a, skydiveSourceWake, routeMode, observed, image, visionW, visionH, buildWakePrompt, calls, err); nextMode != routeMode {
+		calls, routeMode, ctx, wakePrompt, err = nextCalls, nextMode, nextCtx, nextPrompt, nextErr
 	}
 	if err == nil && len(calls) > 0 && calls[0].Plan != "" {
 		skydiveSetShortPlan(calls[0].Plan)

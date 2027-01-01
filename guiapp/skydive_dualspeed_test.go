@@ -459,3 +459,35 @@ func TestSkydiveRepeatFailedArmsRescueAndSafetyExclusionsStayOff(t *testing.T) {
 		t.Fatalf("speed effort off = mode:%q effort:%q, want \"\"/low", got.ThinkingMode, got.ReasoningEffort)
 	}
 }
+
+func TestSkydiveCancelledParseFallbackDoesNotLeakSlowRescueArmed(t *testing.T) {
+	skydiveV6Arm(t)
+	origAsk := skydiveAskModel
+	origBatch := skydiveAskModelBatch
+	t.Cleanup(func() {
+		skydiveAskModel = origAsk
+		skydiveAskModelBatch = origBatch
+	})
+	skydiveAskModel = skydiveAskModelProd
+	skydiveAskModelBatch = func(ctx context.Context, a *App, prompt, observeText, image string, visionW, visionH int, reference string) ([]skydiveToolCall, error) {
+		return nil, context.Canceled
+	}
+
+	beat := skydiveTestBeat(t, skydiveSourceVoice)
+	beat.routeMode = skydiveSpeedFast
+	fastCtx := skydiveContextWithRoute(context.Background(), skydiveSpeedFast, "")
+	skydiveMarkContextParseFailed(fastCtx)
+	buildPrompt := func(m skydiveSpeedMode) string { return "p-" + string(m) }
+
+	_, nextMode, _, gotPrompt, err := skydiveMaybeRescueParseFallback(beat, fastCtx, nil, skydiveSourceVoice, skydiveSpeedFast, "obs", "", 0, 0, buildPrompt, nil, nil)
+	if !errors.Is(err, context.Canceled) || nextMode != skydiveSpeedSlow || gotPrompt != "p-slow" {
+		t.Fatalf("got mode=%s prompt=%q err=%v, want slow/p-slow/canceled", nextMode, gotPrompt, err)
+	}
+	skydiveRT.mu.Lock()
+	armed := skydiveRT.slowRescueArmed
+	used := skydiveRT.slowRescueUsedInRound
+	skydiveRT.mu.Unlock()
+	if armed || used != 0 {
+		t.Fatalf("cancelled in-place parse_fallback leaked state: armed=%t used=%d, want false/0", armed, used)
+	}
+}
