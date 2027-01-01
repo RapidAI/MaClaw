@@ -247,6 +247,9 @@ func (s *Service) PocketNTUpdate(ctx context.Context) (PocketNTStatus, error) {
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return PocketNTStatus{}, err
 	}
+	if err := os.MkdirAll(filepath.Join(root, "rootfs-base"), 0o755); err != nil {
+		return PocketNTStatus{}, err
+	}
 	releaseDir := pocketNTReleaseDir(root, latest.Version)
 	if err := verifyPocketNTReleaseDir(releaseDir, latest.Version); err != nil {
 		stage, err := os.MkdirTemp(root, ".pocketnt-update-")
@@ -273,6 +276,7 @@ func (s *Service) PocketNTUpdate(ctx context.Context) (PocketNTStatus, error) {
 		}
 		if err := os.Rename(extracted, releaseDir); err != nil {
 			_ = os.RemoveAll(extracted)
+			_ = os.RemoveAll(releaseDir)
 			return PocketNTStatus{}, err
 		}
 	}
@@ -619,10 +623,11 @@ func extractPocketNT(archive, root string) error {
 	}
 	defer gzipReader.Close()
 	reader := tar.NewReader(gzipReader)
+	var links []pocketNTLink
 	for {
 		header, err := reader.Next()
 		if errors.Is(err, io.EOF) {
-			return nil
+			return finalizePocketNTLinks(root, links)
 		}
 		if err != nil {
 			return err
@@ -650,10 +655,18 @@ func extractPocketNT(archive, root string) error {
 			if err := os.MkdirAll(target, 0o755); err != nil {
 				return err
 			}
-		case tar.TypeSymlink, tar.TypeLink:
-			// A link can point outside the release tree after extraction.
-			// Official tarballs ship regular files; refuse both forms.
-			return fmt.Errorf("%w: pocketnt link", ErrInvalid)
+		case tar.TypeLink:
+			// A hard link can alias a file outside the release tree.
+			// Official tarballs use relative symlinks, not hard links.
+			return fmt.Errorf("%w: pocketnt hard link", ErrInvalid)
+		case tar.TypeSymlink:
+			// The link may appear before its target. Validate and create it
+			// now; existence is checked after the whole archive is extracted.
+			link, err := pocketNTSymlink(root, target, header.Linkname)
+			if err != nil {
+				return err
+			}
+			links = append(links, link)
 		case tar.TypeReg:
 			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 				return err
@@ -676,4 +689,101 @@ func extractPocketNT(archive, root string) error {
 			}
 		}
 	}
+}
+
+type pocketNTLink struct {
+	path string
+	dest string
+}
+
+// pocketNTSymlink allows a relative link whose lexical target stays inside
+// the extracted release. The target file may not exist yet: official
+// tarballs can list pntsound -> pocketnt-desktop before the binary itself.
+// finalizePocketNTLinks rejects a link that is still dangling or that
+// resolves outside the tree after extraction.
+func pocketNTSymlink(root, target, linkname string) (pocketNTLink, error) {
+	linkname = strings.TrimSpace(linkname)
+	if linkname == "" || path.IsAbs(linkname) || filepath.IsAbs(linkname) || strings.Contains(linkname, `\`) {
+		return pocketNTLink{}, fmt.Errorf("%w: pocketnt symlink", ErrInvalid)
+	}
+	dest := filepath.Clean(filepath.Join(filepath.Dir(target), filepath.FromSlash(linkname)))
+	root = filepath.Clean(root)
+	if !pocketNTWithin(root, dest) {
+		return pocketNTLink{}, fmt.Errorf("%w: pocketnt symlink", ErrInvalid)
+	}
+	parent := filepath.Dir(target)
+	if resolved, err := filepath.EvalSymlinks(parent); err == nil && !pocketNTWithin(root, resolved) {
+		return pocketNTLink{}, fmt.Errorf("%w: pocketnt symlink parent escapes", ErrInvalid)
+	}
+	if err := os.MkdirAll(parent, 0o755); err != nil {
+		return pocketNTLink{}, err
+	}
+	if info, err := os.Lstat(target); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return pocketNTLink{}, fmt.Errorf("%w: pocketnt archive replaces a symlink", ErrInvalid)
+	}
+	if err := os.Remove(target); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return pocketNTLink{}, err
+	}
+	if err := os.Symlink(linkname, target); err != nil {
+		return pocketNTLink{}, err
+	}
+	return pocketNTLink{path: target, dest: dest}, nil
+}
+
+func pocketNTWithin(root, candidate string) bool {
+	root = filepath.Clean(root)
+	candidate = filepath.Clean(candidate)
+	return candidate == root || strings.HasPrefix(candidate, root+string(os.PathSeparator))
+}
+
+func finalizePocketNTLinks(root string, links []pocketNTLink) error {
+	root = filepath.Clean(root)
+	for _, link := range links {
+		if err := pocketNTLinkChain(root, link.path); err != nil {
+			return err
+		}
+		resolved, err := filepath.EvalSymlinks(link.path)
+		if err != nil {
+			return fmt.Errorf("%w: pocketnt symlink", ErrInvalid)
+		}
+		resolved = filepath.Clean(resolved)
+		if !pocketNTWithin(root, resolved) {
+			return fmt.Errorf("%w: pocketnt symlink", ErrInvalid)
+		}
+		info, err := os.Lstat(resolved)
+		if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			return fmt.Errorf("%w: pocketnt symlink", ErrInvalid)
+		}
+	}
+	return nil
+}
+
+// pocketNTLinkChain walks every hop. EvalSymlinks alone hides a directory
+// link in the middle of A -> B -> C that leaves the release tree.
+func pocketNTLinkChain(root, start string) error {
+	current := start
+	seen := map[string]struct{}{}
+	for hop := 0; hop < 8; hop++ {
+		if _, ok := seen[current]; ok {
+			return fmt.Errorf("%w: pocketnt symlink cycle", ErrInvalid)
+		}
+		seen[current] = struct{}{}
+		info, err := os.Lstat(current)
+		if err != nil {
+			return fmt.Errorf("%w: pocketnt symlink", ErrInvalid)
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			return nil
+		}
+		raw, err := os.Readlink(current)
+		if err != nil || raw == "" || path.IsAbs(raw) || filepath.IsAbs(raw) || strings.Contains(raw, `\`) {
+			return fmt.Errorf("%w: pocketnt symlink", ErrInvalid)
+		}
+		next := filepath.Clean(filepath.Join(filepath.Dir(current), filepath.FromSlash(raw)))
+		if !pocketNTWithin(root, next) {
+			return fmt.Errorf("%w: pocketnt symlink", ErrInvalid)
+		}
+		current = next
+	}
+	return fmt.Errorf("%w: pocketnt symlink cycle", ErrInvalid)
 }

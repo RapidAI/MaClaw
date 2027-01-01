@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -80,6 +81,9 @@ func TestPocketNTUpdateReplacesLowerOnly(t *testing.T) {
 	releaseDir := filepath.Join(root, "lower", "releases", "0.6.1")
 	if _, err := os.Stat(filepath.Join(releaseDir, "setup.sh")); err != nil {
 		t.Fatal(err)
+	}
+	if info, err := os.Stat(filepath.Join(root, "lower", "rootfs-base")); err != nil || !info.IsDir() {
+		t.Fatalf("rootfs-base missing after install: %v", err)
 	}
 	if err := wantPocketNTCurrent(filepath.Join(root, "lower"), "0.6.1"); err != nil {
 		t.Fatal(err)
@@ -202,6 +206,123 @@ func pocketNTArchive(t *testing.T, files map[string]string) []byte {
 
 func stringsRepeat(b byte, n int) string {
 	return string(bytes.Repeat([]byte{b}, n))
+}
+
+func TestExtractPocketNTAllowsRelativeSymlink(t *testing.T) {
+	var raw bytes.Buffer
+	gzipWriter := gzip.NewWriter(&raw)
+	tarWriter := tar.NewWriter(gzipWriter)
+	body := []byte("payload")
+	if err := tarWriter.WriteHeader(&tar.Header{
+		Name: "PocketNT-0.6.1/rootfs/bin", Mode: 0o644, Size: int64(len(body)),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tarWriter.Write(body); err != nil {
+		t.Fatal(err)
+	}
+	if err := tarWriter.WriteHeader(&tar.Header{
+		Name: "PocketNT-0.6.1/bin", Typeflag: tar.TypeSymlink, Linkname: "rootfs/bin",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tarWriter.Close(); err != nil || gzipWriter.Close() != nil {
+		t.Fatal("archive")
+	}
+	root := t.TempDir()
+	if err := extractPocketNTBytes(raw.Bytes(), root); err != nil {
+		if errors.Is(err, os.ErrPermission) || strings.Contains(err.Error(), "A required privilege is not held") {
+			t.Skip("creating a symlink needs SeCreateSymbolicLinkPrivilege")
+		}
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(root, "tree", "bin"))
+	if err != nil || string(got) != string(body) {
+		t.Fatalf("relative symlink body=%q err=%v", got, err)
+	}
+}
+
+func TestExtractPocketNTAllowsSymlinkBeforeTarget(t *testing.T) {
+	var raw bytes.Buffer
+	gzipWriter := gzip.NewWriter(&raw)
+	tarWriter := tar.NewWriter(gzipWriter)
+	if err := tarWriter.WriteHeader(&tar.Header{
+		Name: "PocketNT-0.6.1/pntsound", Typeflag: tar.TypeSymlink, Linkname: "pocketnt-desktop",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	body := []byte("desktop")
+	if err := tarWriter.WriteHeader(&tar.Header{
+		Name: "PocketNT-0.6.1/pocketnt-desktop", Mode: 0o755, Size: int64(len(body)),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tarWriter.Write(body); err != nil {
+		t.Fatal(err)
+	}
+	if err := tarWriter.Close(); err != nil || gzipWriter.Close() != nil {
+		t.Fatal("archive")
+	}
+	root := t.TempDir()
+	if err := extractPocketNTBytes(raw.Bytes(), root); err != nil {
+		if errors.Is(err, os.ErrPermission) || strings.Contains(err.Error(), "A required privilege is not held") {
+			t.Skip("creating a symlink needs SeCreateSymbolicLinkPrivilege")
+		}
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(root, "tree", "pntsound"))
+	if err != nil || string(got) != string(body) {
+		t.Fatalf("forward symlink body=%q err=%v", got, err)
+	}
+}
+
+func TestExtractPocketNTRejectsHardAndDanglingLinks(t *testing.T) {
+	hard := archivePocketNT(t, &tar.Header{
+		Name: "PocketNT-0.6.1/alias", Typeflag: tar.TypeLink, Linkname: "PocketNT-0.6.1/bin",
+	})
+	if err := extractPocketNTBytes(hard, t.TempDir()); err == nil || !strings.Contains(err.Error(), "hard link") {
+		t.Fatalf("hard link err=%v", err)
+	}
+	dangling := archivePocketNT(t, &tar.Header{
+		Name: "PocketNT-0.6.1/pntsound", Typeflag: tar.TypeSymlink, Linkname: "missing-desktop",
+	})
+	if err := extractPocketNTBytes(dangling, t.TempDir()); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Fatalf("dangling symlink err=%v", err)
+	}
+}
+
+func TestExtractPocketNTRejectsASymlinkChainAndDirectoryLink(t *testing.T) {
+	chain := archivePocketNT(t,
+		&tar.Header{Name: "PocketNT-0.6.1/outside", Typeflag: tar.TypeSymlink, Linkname: "../outside"},
+		&tar.Header{Name: "PocketNT-0.6.1/hop", Typeflag: tar.TypeSymlink, Linkname: "outside"},
+		&tar.Header{Name: "PocketNT-0.6.1/final", Typeflag: tar.TypeSymlink, Linkname: "hop"},
+	)
+	if err := extractPocketNTBytes(chain, t.TempDir()); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Fatalf("chain err=%v", err)
+	}
+	directory := archivePocketNT(t, &tar.Header{
+		Name: "PocketNT-0.6.1/bin", Typeflag: tar.TypeSymlink, Linkname: "rootfs",
+	})
+	if err := extractPocketNTBytes(directory, t.TempDir()); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Fatalf("directory symlink err=%v", err)
+	}
+}
+
+
+func archivePocketNT(t *testing.T, headers ...*tar.Header) []byte {
+	t.Helper()
+	var raw bytes.Buffer
+	gzipWriter := gzip.NewWriter(&raw)
+	tarWriter := tar.NewWriter(gzipWriter)
+	for _, header := range headers {
+		if err := tarWriter.WriteHeader(header); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tarWriter.Close(); err != nil || gzipWriter.Close() != nil {
+		t.Fatal("archive")
+	}
+	return raw.Bytes()
 }
 
 func TestExtractPocketNTRejectsLinks(t *testing.T) {

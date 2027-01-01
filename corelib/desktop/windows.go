@@ -15,8 +15,8 @@ const (
 	// WindowsDefaultMemory is the process-isolation floor. A Windows
 	// desktop with a browser needs more than the Linux XFCE default.
 	WindowsDefaultMemory = "4g"
-	// WindowsDefaultCPUCount is the Windows --cpu-count value. Docker on
-	// Windows does not accept the Linux --cpus fraction.
+	// WindowsDefaultCPUCount is the Linux Docker --cpus value. The
+	// container is Linux, so the Windows-only --cpu-count flag is not used.
 	WindowsDefaultCPUCount = 2
 	// WindowsWorkDir is the profile directory the image expects. A Linux
 	// home path is not a valid Windows container mount target.
@@ -31,6 +31,10 @@ const (
 	// publishes. It is the same port the Linux desktop already uses, on a
 	// different container.
 	WindowsVNCPort = "6080"
+	// WindowsPocketNTDir is the read-only PocketNT tree inside the
+	// container. The host copy is mounted here; the image must not bake
+	// the Windows rootfs into this path.
+	WindowsPocketNTDir = "/opt/pocketnt"
 
 	// WindowsIsolationProcess shares the host kernel. It is the default
 	// because Hyper-V isolation needs a hypervisor the host may not have.
@@ -58,6 +62,9 @@ type WindowsSpec struct {
 	// Display is vnc or rdp. Empty is vnc: PocketNT on Linux publishes
 	// noVNC, not a Windows RDP listener.
 	Display string
+	// PocketNTRoot is the host directory mounted read-only at
+	// /opt/pocketnt. Empty uses that same path on the host.
+	PocketNTRoot string
 }
 
 // WindowsResolved is a spec that has already passed validation. RunArgs
@@ -179,15 +186,25 @@ func NormalizeWindowsIsolation(raw string) (string, error) {
 	}
 }
 
-// WindowsRunArgs is the docker run argv for one Windows desktop container.
-// bind is the host address the RDP port publishes on. An empty bind stays
-// on 127.0.0.1 so the desktop is not reachable off the host.
+// WindowsRunArgs is the docker run argv for one PocketNT desktop.
+// bind is the host address the published port listens on. An empty bind
+// stays on 127.0.0.1 so the desktop is not reachable off the host.
 //
-// The argv uses Windows isolation, --cpu-count, and a Windows volume
-// target. It never emits --privileged, seccomp=unconfined, SYS_PTRACE,
-// --cpus, --shm-size, --cap-add, or a Linux home mount. seccomp stays
-// on Docker's default profile. tini is PID 1 so the supervisor's
-// children are reaped.
+// The container is Linux Docker, not a Windows Server container. --cpus
+// is the Linux resource flag; --isolation and --cpu-count are Windows-only
+// and are not emitted. Omitting --security-opt selects Docker's default
+// seccomp profile. Passing seccomp=default makes dockerd open a local file
+// named "default" and fail. Dockerfile.windows already sets
+// ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/maclaw-windows-entry"],
+// so those tokens are not repeated after the image name. The key is the
+// only container argument.
+//
+// Every --env precedes the image name. Docker treats flags after the image
+// as the container command, which is how the previous order delivered the
+// environment pairs to the entrypoint instead of to the runtime.
+// Privileged mode, an unconfined seccomp profile, and ptrace stay refused.
+// SYS_ADMIN is added so the supervisor can mount the per-user overlay.
+// The host PocketNT tree is mounted read-only at /opt/pocketnt.
 func WindowsRunArgs(r WindowsResolved, bind string) ([]string, error) {
 	if err := windowsName(r.Container); err != nil {
 		return nil, fmt.Errorf("%w: container is invalid", ErrInvalid)
@@ -224,13 +241,16 @@ func WindowsRunArgs(r WindowsResolved, bind string) ([]string, error) {
 	if parsed := net.ParseIP(bind); parsed == nil {
 		return nil, fmt.Errorf("%w: publish bind must be an ip address", ErrInvalid)
 	}
+	root, err := windowsPocketNTRoot(r.Spec.PocketNTRoot)
+	if err != nil {
+		return nil, err
+	}
 	args := []string{
 		"run", "-d",
 		"--name", r.Container,
-		"--isolation", isolation,
 		"--restart", "unless-stopped",
 		"--memory", memory,
-		"--cpu-count", strconv.Itoa(r.Spec.CPUCount),
+		"--cpus", strconv.Itoa(r.Spec.CPUCount),
 		"--label", "maclaw.tenant=" + r.Spec.TenantID,
 		"--label", "maclaw.user=" + r.Spec.DesktopUser,
 		"--label", windowsKindLabel,
@@ -239,10 +259,12 @@ func WindowsRunArgs(r WindowsResolved, bind string) ([]string, error) {
 		"--label", "maclaw.windows.rdp_port=" + strconv.Itoa(r.RDPPort),
 		"--label", "maclaw.display=" + r.Spec.Display,
 		"--volume", r.Volume + ":" + WindowsStateDir,
-		// Pin the default profile. Do not pass seccomp=unconfined or
-		// SYS_PTRACE; PocketNT does not need either.
-		"--security-opt", "seccomp=default",
-		"--init",
+		"--volume", root + ":" + WindowsPocketNTDir + ":ro",
+		// SYS_ADMIN is the overlay mount capability. Do not pass
+		// --privileged, seccomp=unconfined, or SYS_PTRACE. Omitting
+		// --security-opt keeps Docker's default seccomp profile;
+		// seccomp=default is a file path, not a profile name.
+		"--cap-add", "SYS_ADMIN",
 	}
 	if r.Spec.Display == "rdp" {
 		args = append(args, "--publish", bind+":"+strconv.Itoa(r.RDPPort)+":"+WindowsRDPPort+"/tcp")
@@ -265,13 +287,13 @@ func WindowsRunArgs(r WindowsResolved, bind string) ([]string, error) {
 		}
 		args = append(args, "--dns", ip)
 	}
-	args = append(args, r.Spec.Image)
 	if !ValidDesktopKey(r.Key) {
 		return nil, fmt.Errorf("%w: user key is invalid", ErrInvalid)
 	}
 	// The supervisor reads these names. Passing only the key leaves display,
 	// geometry, and published ports at image defaults, which drift from the
-	// ports docker actually publishes.
+	// ports docker actually publishes. These flags must stay before the
+	// image name or Docker forwards them to the entrypoint as arguments.
 	args = append(args,
 		"--env", "MACLAW_WINDOWS_KEY="+r.Key,
 		"--env", "MACLAW_WINDOWS_DISPLAY=:20",
@@ -284,8 +306,25 @@ func WindowsRunArgs(r WindowsResolved, bind string) ([]string, error) {
 	if err := windowsLabel(r.Spec.TenantID); err != nil || windowsLabel(r.Spec.DesktopUser) != nil || windowsLabel(r.Spec.Image) != nil || windowsLabel(r.Spec.Display) != nil {
 		return nil, fmt.Errorf("%w: label is invalid", ErrInvalid)
 	}
-	args = append(args, "/usr/bin/tini", "--", "/usr/local/bin/maclaw-windows-entry", r.Key)
+	args = append(args, r.Spec.Image, r.Key)
 	return args, nil
+}
+
+// windowsPocketNTRoot is the host directory mounted read-only at
+// /opt/pocketnt. A relative path, a parent segment, or a shell
+// metacharacter is refused so the mount cannot escape or split.
+func windowsPocketNTRoot(root string) (string, error) {
+	root = strings.TrimSpace(root)
+	if root == "" {
+		return WindowsPocketNTDir, nil
+	}
+	if !strings.HasPrefix(root, "/") || strings.Contains(root, "..") || strings.HasSuffix(root, "/") {
+		return "", fmt.Errorf("%w: PocketNT root must be an absolute directory", ErrInvalid)
+	}
+	if strings.ContainsAny(root, " \t\r\n\x00'\"\\;|&$`") {
+		return "", fmt.Errorf("%w: PocketNT root is invalid", ErrInvalid)
+	}
+	return root, nil
 }
 
 func windowsName(name string) error {

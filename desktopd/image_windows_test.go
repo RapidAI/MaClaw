@@ -99,7 +99,7 @@ func TestWindowsImageContract(t *testing.T) {
 		"xdotool",
 		"COPY windows_supervisor.py /usr/local/lib/maclaw/windows_supervisor.py",
 		"COPY maclaw-windows-entry /usr/local/bin/maclaw-windows-entry",
-		"VOLUME [\"/var/lib/maclaw/windows/state\", \"/opt/pocketnt\"]",
+		"VOLUME [\"/var/lib/maclaw/windows/state\"]",
 		"EXPOSE 6080 3389",
 		"python3 /usr/local/lib/maclaw/windows_supervisor.py contract",
 		"POCKETNT_GPU=0",
@@ -226,7 +226,7 @@ if first is None or len(calls) != 1:
 if "--language" not in first or "zh" not in first or "--edge" not in first:
     raise SystemExit("setup argv incomplete")
 `, script, root)
-	probe.Env = append(os.Environ(), "PYTHONUTF8=1", "PYTHONIOENCODING=utf-8")
+	probe.Env = append(os.Environ(), "PYTHONUTF8=1", "PYTHONIOENCODING=utf-8", "MACLAW_WINDOWS_STATE="+filepath.Join(root, "state"))
 	raw, err := probe.CombinedOutput()
 	if err != nil {
 		t.Fatalf("setup probe: %v\n%s", err, raw)
@@ -242,6 +242,40 @@ if "--language" not in first or "zh" not in first or "--edge" not in first:
 	}
 	if strings.Contains(text, "yes/no") || strings.Contains(text, "interactive license prompt") {
 		t.Fatalf("setup still prompts:\n%s", text)
+	}
+	fallback := exec.Command(python, "-c", `
+import importlib.util, sys
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("windows_supervisor", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+root = Path(sys.argv[2])
+install = root / "install"
+current = install / "current"
+current.mkdir(parents=True)
+script = current / "setup.sh"
+script.write_text("#!/bin/sh\n", encoding="ascii")
+mod.INSTALL = install
+seen = {}
+class Done:
+    returncode = 0
+def fake_run(argv, check=False, cwd=None, env=None):
+    seen["argv"] = list(argv)
+    seen["cwd"] = cwd
+    seen["home"] = (env or {}).get("HOME", "")
+    if cwd is None or str(install) in str(cwd):
+        raise SystemExit("setup cwd is the read-only install")
+    if str(install) in seen["home"]:
+        raise SystemExit("setup HOME is the read-only install")
+    return Done()
+mod.ensure_windows_setup(root / "merged", fake_run)
+if seen["argv"][1] != str(script):
+    raise SystemExit("did not fall back to current/setup.sh: %s" % seen["argv"])
+`, script, root)
+	fallback.Env = append(os.Environ(), "PYTHONUTF8=1", "PYTHONIOENCODING=utf-8", "MACLAW_WINDOWS_STATE="+filepath.Join(root, "state"), "MACLAW_WINDOWS_KEY=0123456789abcdef")
+	raw, err = fallback.CombinedOutput()
+	if err != nil {
+		t.Fatalf("setup fallback: %v\n%s", err, raw)
 	}
 	source, err := os.ReadFile(script)
 	if err != nil {
@@ -343,13 +377,71 @@ except SystemExit as exc:
     raise SystemExit(0)
 print("accepted")
 raise SystemExit(1)
-`, script)
+`)
+	good.Args = append(good.Args, script)
 	raw, err = good.CombinedOutput()
+
 	if err != nil {
 		t.Fatalf("rootfs probe: %v\n%s", err, raw)
 	}
 	if !strings.Contains(string(raw), "refusing to overlay rootfs") && !strings.Contains(string(raw), "2") {
 		t.Fatalf("rootfs output = %s", raw)
+	}
+	readonly := exec.Command(python, "-c", `
+import importlib.util, io, sys
+spec = importlib.util.spec_from_file_location("windows_supervisor", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+class Missing:
+    def is_dir(self):
+        return False
+    def mkdir(self, *args, **kwargs):
+        raise OSError(30, "Read-only file system")
+    def __str__(self):
+        return "/opt/pocketnt/rootfs-base"
+
+mod.LOWER = Missing()
+captured = io.StringIO()
+mod.sys.stderr = captured
+try:
+    mod.require_lower()
+except SystemExit:
+    text = captured.getvalue()
+    if "rootfs-base" not in text or "Read-only" in text:
+        raise SystemExit(text or "missing rootfs-base diagnostic")
+else:
+    raise SystemExit("mkdir attempted on read-only root")
+
+`)
+	readonly.Args = append(readonly.Args, script)
+	raw, err = readonly.CombinedOutput()
+
+	if err != nil {
+		t.Fatalf("read-only lower probe: %v\n%s", err, raw)
+	}
+	raced := exec.Command(python, "-c", `
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("windows_supervisor", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+calls = {"mount": 0}
+
+def fake_run(argv, check=False):
+    if argv[:2] == ["mountpoint", "-q"]:
+        return type("R", (), {"returncode": 0 if calls["mount"] else 1})()
+    calls["mount"] += 1
+    return type("R", (), {"returncode": 32})()
+
+mod.subprocess.run = fake_run
+mod.mount_or_ready(["mount", "-t", "overlay", "overlay"], "/merged", "overlay mount failed")
+if calls["mount"] != 1:
+    raise SystemExit("raced mount was not treated as success")
+`, script)
+	raced.Args = append(raced.Args, script)
+	raw, err = raced.CombinedOutput()
+	if err != nil {
+		t.Fatalf("raced mount probe: %v\n%s", err, raw)
 	}
 }
 

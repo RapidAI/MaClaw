@@ -109,6 +109,7 @@ func Handler(svc *Service, token, stateDir string, proxyKeys *ProxyKeySource, eg
 		svc.HubLink.CapabilitySnapshot = svc.Capabilities
 		registerHubLinkRoutes(mux, svc.HubLink, authOK)
 	}
+	registerWindowsViewRoutes(mux, svc, authOK)
 	mux.HandleFunc("POST /v1/desktops/memory", func(w http.ResponseWriter, r *http.Request) {
 		if !authOK(r) {
 			writeErr(w, http.StatusUnauthorized, "unauthorized")

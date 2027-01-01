@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -1950,14 +1951,25 @@ func publishedPort(out string) (string, error) {
 		if line == "" {
 			continue
 		}
-		index := strings.LastIndex(line, ":")
-		if index < 0 || index == len(line)-1 {
+		// docker port prints "6080/tcp -> 0.0.0.0:32768" or "[::]:32768".
+		// Keep only the host port. 0 and values above 65535 are not dialable.
+		_, hostport, found := strings.Cut(line, "->")
+		if found {
+			line = strings.TrimSpace(hostport)
+		}
+		_, port, err := net.SplitHostPort(line)
+		if err != nil {
+			index := strings.LastIndex(line, ":")
+			if index < 0 || index == len(line)-1 {
+				continue
+			}
+			port = line[index+1:]
+		}
+		number, err := strconv.Atoi(port)
+		if err != nil || number < 1 || number > 65535 {
 			continue
 		}
-		port := line[index+1:]
-		if _, err := strconv.Atoi(port); err == nil {
-			return port, nil
-		}
+		return strconv.Itoa(number), nil
 	}
 	return "", fmt.Errorf("%w: published desktop port is missing", ErrDocker)
 }

@@ -58,7 +58,9 @@ RUN chmod 755 /usr/local/lib/maclaw/windows_supervisor.py /usr/local/bin/maclaw-
  && command -v tini >/dev/null && command -v xclip >/dev/null && command -v xdotool >/dev/null
 
 USER root
-VOLUME ["/var/lib/maclaw/windows/state", "/opt/pocketnt"]
+# /opt/pocketnt is a read-only bind of the host install. Declaring it as a
+# VOLUME would hide that bind behind an anonymous volume.
+VOLUME ["/var/lib/maclaw/windows/state"]
 EXPOSE 6080 3389
 # tini is PID 1 so Xvfb, x11vnc, and pocketnt-desktop children are reaped.
 # desktopd starts this image with Docker's default seccomp profile.

@@ -103,7 +103,10 @@ jobs:
           test "$(docker image inspect --format '{{.Config.Entrypoint}}' "$LOCAL_TAG")" = "[/usr/bin/tini -- /usr/local/bin/maclaw-windows-entry]"
           test "$(docker image inspect --format '{{.Config.User}}' "$LOCAL_TAG")" = root
           docker image inspect --format '{{json .Config.Volumes}} {{json .Config.ExposedPorts}}' "$LOCAL_TAG" | grep -q '/var/lib/maclaw/windows/state'
-          docker image inspect --format '{{json .Config.Volumes}} {{json .Config.ExposedPorts}}' "$LOCAL_TAG" | grep -q '/opt/pocketnt'
+          volumes="$(docker image inspect --format '{{json .Config.Volumes}}' "$LOCAL_TAG")"
+          case "$volumes" in
+            *'/opt/pocketnt'*) echo "anonymous /opt/pocketnt volume hides the read-only bind" >&2; exit 1 ;;
+          esac
           docker image inspect --format '{{json .Config.ExposedPorts}}' "$LOCAL_TAG" | grep -q '6080/tcp'
           docker image inspect --format '{{json .Config.ExposedPorts}}' "$LOCAL_TAG" | grep -q '3389/tcp'
           docker image ls "$LOCAL_TAG"
@@ -155,7 +158,7 @@ jobs:
           for tag in $TAGS; do
             docker tag "$LOCAL_TAG" "$tag"
             docker push "$tag" | tee /tmp/maclaw-push.txt
-            found=$(awk '/digest: sha256:/{print $NF}' /tmp/maclaw-push.txt | tail -n 1)
+            found=$(grep -Eo 'sha256:[0-9a-f]{64}' /tmp/maclaw-push.txt | tail -n 1)
             if [ -n "$found" ]; then digest=$found; fi
           done
           if [ -z "$digest" ]; then

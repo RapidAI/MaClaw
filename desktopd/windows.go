@@ -4,9 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/desktop"
 )
@@ -65,6 +72,9 @@ type WindowsRuntime interface {
 	Exec(ctx context.Context, name string, argv []string) error
 	Stop(ctx context.Context, name string) error
 	Remove(ctx context.Context, name string) error
+	// PublishedPort is the host port Docker assigned to containerPort/tcp.
+	// Each Windows container gets its own port; 6080 is only the container side.
+	PublishedPort(ctx context.Context, name, containerPort string) (string, error)
 }
 
 type dockerWindowsRuntime struct {
@@ -115,6 +125,17 @@ func (r dockerWindowsRuntime) Remove(ctx context.Context, name string) error {
 	return err
 }
 
+func (r dockerWindowsRuntime) PublishedPort(ctx context.Context, name, containerPort string) (string, error) {
+	if err := windowsContainerName(name); err != nil {
+		return "", err
+	}
+	out, err := r.run(ctx, "port", name, containerPort+"/tcp")
+	if err != nil {
+		return "", err
+	}
+	return publishedPort(out)
+}
+
 type windowsGate struct {
 	mu    sync.Mutex
 	users map[string]*sync.Mutex
@@ -161,6 +182,12 @@ func (s *Service) EnsureWindows(ctx context.Context, spec desktop.WindowsSpec) (
 	// A slow release check must not hold the user lock or block creation.
 	// Five seconds is the budget; after that the local current tree is used.
 	if _, err := s.EnsureLatestForCreate(ctx); err != nil {
+		return WindowsDesktop{}, err
+	}
+	// The overlay lowerdir is this directory. Creating it before docker run
+	// keeps a fresh host from failing the mount when the updater has not
+	// populated the Windows image yet.
+	if err := os.MkdirAll(filepath.Join(s.pocketNTRoot(), "rootfs-base"), 0o755); err != nil {
 		return WindowsDesktop{}, err
 	}
 	rt := s.windowsRuntime()
@@ -256,7 +283,7 @@ func windowsSessionOf(got WindowsDesktop) Session {
 		Device:      desktop.BotDesktopTypeLabel(desktop.BotDesktopTypeWindows),
 		DeviceName:  desktop.BotDesktopTypeName(desktop.BotDesktopTypeWindows),
 		Display:     got.Display,
-		Novnc:       "/v1/desktops/windows/" + got.Container,
+		Novnc:       "/v1/desktops/windows/" + got.Container + "/vnc/vnc.html?autoconnect=1&resize=scale",
 	}
 }
 
@@ -341,8 +368,10 @@ func WindowsOverlayApplyArgs(userKey string) []string {
 	script := "set -eu; install -d -m 0755 " + shellQuote(windowsWorkUpper) + " " + shellQuote(windowsWorkWork) + " " +
 		shellQuote(plan.Upper) + " " + shellQuote(plan.Work) + " " + shellQuote(plan.Merge) + " " + shellQuote(plan.Shared) + "; " +
 		"case " + shellQuote(plan.Lower) + " in /|/opt/pocketnt) echo refusing to overlay rootfs >&2; exit 2;; esac; " +
-		"if ! mountpoint -q " + shellQuote(plan.Merge) + "; then mount -t overlay overlay -o " + shellQuote(plan.MountOptions()) + " " + shellQuote(plan.Merge) + "; fi; " +
-		"if ! mountpoint -q " + shellQuote(plan.Shared) + "; then mount --bind -o ro " + shellQuote(plan.Shared) + " " + shellQuote(plan.Shared) + "; fi"
+		"if [ ! -d " + shellQuote(plan.Lower) + " ]; then echo host is missing read-only rootfs-base >&2; exit 2; fi; " +
+		"mount_or_ready() { target=$1; shift; if mountpoint -q \"$target\"; then return 0; fi; \"$@\" || mountpoint -q \"$target\"; }; " +
+		"mount_or_ready " + shellQuote(plan.Merge) + " mount -t overlay overlay -o " + shellQuote(plan.MountOptions()) + " " + shellQuote(plan.Merge) + "; " +
+		"mount_or_ready " + shellQuote(plan.Shared) + " mount --bind -o ro " + shellQuote(plan.Shared) + " " + shellQuote(plan.Shared)
 	return []string{"sh", "-c", script}
 }
 
@@ -361,4 +390,130 @@ func WindowsOverlayCleanupArgs(userKey string) []string {
 // hex, but the script is still one sh -c string.
 func shellQuote(value string) string {
 	return strconv.Quote(value)
+}
+
+
+// registerWindowsViewRoutes proxies one Windows container's published noVNC
+// port. WindowsView.Novnc is /v1/desktops/windows/<container>/..., and the
+// container name is maclaw-win-<key>, not the bare key. Docker assigns a
+// different host port to each container's 6080/tcp, so the hop cannot be a
+// fixed 127.0.0.1:6080. Auth matches the other /v1/desktops routes: a valid
+// token is enough, including through a public reverse proxy.
+func registerWindowsViewRoutes(mux *http.ServeMux, svc *Service, authOK func(*http.Request) bool) {
+	handler := func(w http.ResponseWriter, r *http.Request) {
+		serveWindowsView(w, r, svc, authOK)
+	}
+	// One subtree covers the bare container URL, its trailing slash,
+	// vnc.html, and the websockify upgrade. The handler sees the original
+	// path so a missing slash can redirect before relative links lose the
+	// container name.
+	// A trailing-slash pattern is the subtree, including a container URL that
+	// itself ends in a slash. Wildcard patterns do not match that form, and
+	// registering both conflicts. The handler tells a bare URL from a slash.
+	mux.Handle("/v1/desktops/windows/", http.HandlerFunc(handler))
+	mux.Handle("/v1/desktops/windows", http.HandlerFunc(handler))
+}
+
+func serveWindowsView(w http.ResponseWriter, r *http.Request, svc *Service, authOK func(*http.Request) bool) {
+	if !authOK(r) {
+		writeErr(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	raw := strings.TrimPrefix(r.URL.Path, "/v1/desktops/windows/")
+	container, rest := splitWindowsViewPath(raw)
+	bare := raw != "" && !strings.HasSuffix(raw, "/")
+	if err := windowsContainerName(container); err != nil || strings.Contains(rest, "..") || strings.Contains(rest, `\`) {
+		writeErr(w, http.StatusBadRequest, "invalid windows view")
+		return
+	}
+	if svc == nil {
+		writeErr(w, http.StatusBadGateway, "windows view unavailable")
+		return
+	}
+	hostPort, err := svc.windowsRuntime().PublishedPort(r.Context(), container, desktop.WindowsVNCPort)
+	if err != nil || hostPort == "" {
+		if err != nil && missingObject(err) {
+			writeErr(w, http.StatusNotFound, "windows container not found")
+			return
+		}
+		writeErr(w, http.StatusBadGateway, "windows view port is not published")
+		return
+	}
+	upstreamHost := net.JoinHostPort("127.0.0.1", hostPort)
+	target := &url.URL{Scheme: "http", Host: upstreamHost}
+	// A browser opening the container URL itself resolves relative app/ and
+	// websockify links against /v1/desktops/windows/, dropping the container
+	// name. Send it to the slashed vnc.html before any body is proxied.
+	// /vnc.html and /websockify already name the container and stay put.
+	if rest == "" && bare {
+		targetPath := "/v1/desktops/windows/" + container + "/vnc.html"
+		if r.URL.RawQuery != "" {
+			targetPath += "?" + r.URL.RawQuery
+		}
+		http.Redirect(w, r, targetPath, http.StatusFound)
+		return
+	}
+	if rest == "" {
+		rest = "vnc.html"
+	}
+	upstreamPath := "/" + rest
+	proxy := &httputil.ReverseProxy{
+		Transport: windowsViewTransport,
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.SetURL(target)
+			pr.Out.URL.Path = upstreamPath
+			pr.Out.URL.RawPath = ""
+			pr.Out.URL.RawQuery = r.URL.RawQuery
+			pr.Out.Host = upstreamHost
+			// Upstream is loopback noVNC. Drop a caller-supplied hop chain
+			// and keep only the client address ReverseProxy appended.
+			clientHost, _, splitErr := net.SplitHostPort(r.RemoteAddr)
+			if splitErr != nil {
+				clientHost = r.RemoteAddr
+			}
+			pr.Out.Header.Set("X-Forwarded-For", clientHost)
+			pr.Out.Header.Set("X-Forwarded-Host", r.Host)
+			if r.TLS != nil {
+				pr.Out.Header.Set("X-Forwarded-Proto", "https")
+			} else {
+				pr.Out.Header.Set("X-Forwarded-Proto", "http")
+			}
+		},
+		FlushInterval: -1,
+		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
+			writeErr(w, http.StatusBadGateway, "windows view unavailable")
+		},
+	}
+	proxy.ServeHTTP(w, r)
+}
+
+// windowsViewTransport is shared. Cloning DefaultTransport per request leaks
+// idle connections because the clone is never closed. This hop is always
+// loopback and must not inherit HTTP_PROXY.
+var windowsViewTransport http.RoundTripper = &http.Transport{
+	Proxy:                 nil,
+	DialContext:           (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+	ForceAttemptHTTP2:     false,
+	MaxIdleConns:          32,
+	IdleConnTimeout:       30 * time.Second,
+	TLSHandshakeTimeout:   10 * time.Second,
+	ExpectContinueTimeout: time.Second,
+}
+
+func splitWindowsViewPath(raw string) (container, rest string) {
+	raw = strings.TrimSpace(raw)
+	raw = strings.TrimPrefix(raw, "/")
+	container, rest, _ = strings.Cut(raw, "/")
+	return container, strings.TrimPrefix(rest, "/")
+}
+
+func windowsContainerName(name string) error {
+	name = strings.TrimSpace(name)
+	if !strings.HasPrefix(name, "maclaw-win-") {
+		return fmt.Errorf("%w: windows container", ErrInvalid)
+	}
+	if !desktop.ValidDesktopKey(strings.TrimPrefix(name, "maclaw-win-")) {
+		return fmt.Errorf("%w: windows container", ErrInvalid)
+	}
+	return nil
 }

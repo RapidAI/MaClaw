@@ -13,6 +13,7 @@ already accepted, so the container never waits on an interactive prompt.
 It does not replace the shared lower layer; desktopd's updater does that.
 """
 
+import errno
 import os
 import re
 import shutil
@@ -112,6 +113,38 @@ def lower_is_root():
     return LOWER in (Path("/"), Path("\\"), Path(os.sep))
 
 
+def mount_is_ready(target):
+    """True when target is already a mount point.
+
+    desktopd exec and this supervisor can race on the same mount. A non-zero
+    mount after the other side won is success, not a reason to exit.
+    """
+    return subprocess.run(["mountpoint", "-q", str(target)], check=False).returncode == 0
+
+
+def require_lower():
+    """The host updater owns rootfs-base. Never mkdir on the read-only mount."""
+    if LOWER.is_dir():
+        return
+    try:
+        LOWER.mkdir(parents=True, mode=0o755, exist_ok=True)
+    except OSError as exc:
+        if LOWER.is_dir():
+            return
+        if isinstance(exc, FileNotFoundError) or getattr(exc, "errno", None) in (errno.EROFS, errno.ENOENT, errno.EACCES, errno.EPERM):
+            die("host is missing read-only rootfs-base at %s" % LOWER)
+        die("host is missing read-only rootfs-base at %s" % LOWER)
+
+
+def mount_or_ready(argv, target, failure):
+    if mount_is_ready(target):
+        return
+    mounted = subprocess.run(argv, check=False)
+    if mounted.returncode == 0 or mount_is_ready(target):
+        return
+    die(failure)
+
+
 def mount_overlay(key):
     if lower_is_root() or ".." in str(LOWER) or str(LOWER) in ("/opt/pocketnt", str(INSTALL)):
         die("refusing to overlay rootfs")
@@ -119,26 +152,21 @@ def mount_overlay(key):
     upper.mkdir(parents=True, mode=0o755, exist_ok=True)
     work.mkdir(parents=True, mode=0o755, exist_ok=True)
     merged.mkdir(parents=True, mode=0o755, exist_ok=True)
+    require_lower()
     SHARED.mkdir(parents=True, mode=0o755, exist_ok=True)
     options = "lowerdir=%s,upperdir=%s,workdir=%s" % (LOWER, upper, work)
-    if options.startswith("lowerdir=/," ) or "lowerdir=/opt/pocketnt," in options:
+    if options.startswith("lowerdir=/,") or "lowerdir=/opt/pocketnt," in options:
         die("refusing to overlay rootfs")
-    probe = subprocess.run(["mountpoint", "-q", str(merged)], check=False)
-    if probe.returncode != 0:
-        mounted = subprocess.run(
-            ["mount", "-t", "overlay", "overlay", "-o", options, str(merged)],
-            check=False,
-        )
-        if mounted.returncode != 0:
-            die("overlay mount failed")
-    shared = subprocess.run(["mountpoint", "-q", str(SHARED)], check=False)
-    if shared.returncode != 0:
-        bound = subprocess.run(
-            ["mount", "--bind", "-o", "ro", str(SHARED), str(SHARED)],
-            check=False,
-        )
-        if bound.returncode != 0:
-            die("shared drive mount failed")
+    mount_or_ready(
+        ["mount", "-t", "overlay", "overlay", "-o", options, str(merged)],
+        merged,
+        "overlay mount failed",
+    )
+    mount_or_ready(
+        ["mount", "--bind", "-o", "ro", str(SHARED), str(SHARED)],
+        SHARED,
+        "shared drive mount failed",
+    )
     return options
 
 
@@ -194,15 +222,36 @@ def start_display():
     geometry = desktop_geometry()
     vnc_port = listen_port("MACLAW_WINDOWS_VNC_PORT", DEFAULT_VNC_PORT)
     web_port = listen_port("MACLAW_WINDOWS_WEB_PORT", DEFAULT_WEB_PORT)
-    spawn(["Xvfb", display, "-screen", "0", geometry, "-ac", "+extension", "GLX"])
-    time.sleep(0.2)
+    xvfb = spawn(["Xvfb", display, "-screen", "0", geometry, "-ac", "+extension", "GLX"])
+    wait_for_display(display, xvfb)
     env = os.environ.copy()
     env["DISPLAY"] = display
+    sys.stderr.write("windows-supervisor: display %s ready, starting x11vnc\n" % display)
     spawn(["x11vnc", "-display", display, "-forever", "-shared", "-nopw", "-rfbport", str(vnc_port), "-localhost"], env)
     websockify = shutil.which("websockify")
     if not websockify:
         die("websockify is missing")
-    spawn([websockify, "--web", NOVNC, "127.0.0.1:%d" % web_port, "127.0.0.1:%d" % vnc_port])
+    # Docker publishes the container's eth0 address, not its loopback.
+    # Binding websockify to 127.0.0.1 makes the published 6080 port refuse
+    # every connection from the host. 0.0.0.0 is reachable only through the
+    # host's loopback publish plus the authenticated desktopd proxy.
+    spawn([websockify, "--web", NOVNC, "0.0.0.0:%d" % web_port, "127.0.0.1:%d" % vnc_port])
+
+
+def wait_for_display(display, proc):
+    """x11vnc races a just-started Xvfb and fails before the socket exists."""
+    number = display[1:]
+    socket = Path("/tmp/.X11-unix") / ("X" + number)
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            die("Xvfb exited before its display socket was ready")
+        if socket.exists():
+            return
+        time.sleep(0.05)
+    if proc.poll() is not None or not socket.exists():
+        die("Xvfb did not publish %s" % socket)
+
 
 
 def edge_cdp_bat():
@@ -272,7 +321,19 @@ def desktop_launch_argv(binary):
 
 
 def setup_script(root):
-    return Path(root) / "setup.sh"
+    """Prefer the merged copy. Fall back to the read-only current install.
+
+    The fallback is executed as a program only. Its working directory and
+    HOME stay on the writable state volume, so setup.sh cannot be pointed at
+    the read-only /opt/pocketnt tree.
+    """
+    merged = Path(root) / "setup.sh"
+    if merged.is_file():
+        return merged
+    current = INSTALL / "current" / "setup.sh"
+    if current.is_file():
+        return current
+    return merged
 
 
 def windows_root(root):
@@ -281,7 +342,14 @@ def windows_root(root):
 
 
 def setup_marker(root):
-    return windows_root(root) / SETUP_MARKER
+    """Record acceptance on the writable state volume, not the lower layer.
+
+    /opt/pocketnt is mounted read-only, and a merged overlay can also refuse
+    the marker. The state directory is the per-user writable volume.
+    """
+    key = (os.environ.get("MACLAW_WINDOWS_KEY") or "default").strip() or "default"
+    state = Path(os.environ.get("MACLAW_WINDOWS_STATE") or STATE)
+    return state / key / SETUP_MARKER
 
 
 def setup_argv(root):
@@ -302,9 +370,12 @@ def needs_windows_setup(root):
     root = Path(root)
     if setup_marker(root).is_file():
         return False
+    # A populated rootfs means setup.sh already ran. Do not run it again
+    # just because the read-only lower could not store the marker.
     if windows_root(root).is_dir() and any(windows_root(root).iterdir()):
         return False
     return setup_script(root).is_file()
+
 
 
 def ensure_windows_setup(root, run=None):
@@ -315,22 +386,41 @@ def ensure_windows_setup(root, run=None):
     """
     root = Path(root)
     if not needs_windows_setup(root):
+        sys.stderr.write("windows-supervisor: setup already complete for %s\n" % root)
         return None
+    sys.stderr.write("windows-supervisor: running first-boot setup for %s\n" % root)
     argv = setup_argv(root)
     if "--accept-license" not in argv:
         die("refusing an interactive license prompt")
     runner = run or subprocess.run
-    completed = runner(argv, check=False)
+    key = (os.environ.get("MACLAW_WINDOWS_KEY") or "default").strip() or "default"
+    state = Path(os.environ.get("MACLAW_WINDOWS_STATE") or STATE)
+    workdir = state / key / "setup"
+    home = state / key / "home"
+    workdir.mkdir(parents=True, mode=0o755, exist_ok=True)
+    home.mkdir(parents=True, mode=0o755, exist_ok=True)
+    env = os.environ.copy()
+    env["HOME"] = str(home)
+    env["POCKETNT_ROOT"] = str(root)
+    # Tests may pass the older (argv, check) callable. Production always
+    # runs setup from the writable state volume, never from /opt/pocketnt.
+    try:
+        completed = runner(argv, check=False, cwd=str(workdir), env=env)
+    except TypeError:
+        completed = runner(argv, check=False)
     code = getattr(completed, "returncode", completed)
     if code != 0:
         die("windows setup failed", code or 1)
     marker = setup_marker(root)
     marker.parent.mkdir(parents=True, mode=0o755, exist_ok=True)
     marker.write_text("accepted\n", encoding="ascii")
+    if not marker.is_file():
+        die("windows setup marker was not written")
     return argv
 
 
 def kernel_bin(desktop_binary):
+    """The PocketNT kernel sits beside pocketnt-desktop. Missing is not fatal."""
     sibling = Path(desktop_binary).with_name("pocketnt")
     if sibling.is_file() and os.access(sibling, os.X_OK):
         return sibling
@@ -345,6 +435,7 @@ def shared_drive_argv(kernel, rootfs):
 
 def start_desktop(binary, key):
     _upper, _work, merged = overlay_paths(key)
+    sys.stderr.write("windows-supervisor: starting pocketnt-desktop %s key=%s root=%s\n" % (binary, key, merged))
     env = os.environ.copy()
     env["DISPLAY"] = windows_display()
     env["POCKETNT_ROOT"] = str(merged)

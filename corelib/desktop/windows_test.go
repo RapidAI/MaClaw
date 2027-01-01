@@ -46,15 +46,12 @@ func TestWindowsRunArgsUsesWindowsIsolation(t *testing.T) {
 	for _, want := range []string{
 		"run -d",
 		"--name " + resolved.Container,
-		"--isolation process",
 		"--memory " + WindowsDefaultMemory,
-		"--cpu-count 2",
+		"--cpus 2",
 		"--volume " + resolved.Volume + ":" + WindowsStateDir,
+		"--volume " + WindowsPocketNTDir + ":" + WindowsPocketNTDir + ":ro",
 		"127.0.0.1:3389:6080/tcp",
-		"--volume " + resolved.Volume + ":" + WindowsStateDir,
-		"/usr/bin/tini -- /usr/local/bin/maclaw-windows-entry " + resolved.Key,
-		"--security-opt seccomp=default",
-		"--init",
+		"--cap-add SYS_ADMIN",
 		"--env MACLAW_WINDOWS_KEY=" + resolved.Key,
 		"--env MACLAW_WINDOWS_DISPLAY=:20",
 		"--env MACLAW_DESKTOP_GEOMETRY=1280x800x24",
@@ -65,18 +62,25 @@ func TestWindowsRunArgsUsesWindowsIsolation(t *testing.T) {
 		windowsKindLabel,
 		ImageLabel + "=" + WindowsImage,
 		"--dns 1.1.1.1",
-		WindowsImage,
+		WindowsImage + " " + resolved.Key,
 	} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("args missing %q: %s", want, joined)
 		}
 	}
+	if imageAt := strings.Index(joined, " "+WindowsImage+" "); imageAt < 0 || strings.LastIndex(joined, "--env ") > imageAt {
+		t.Fatalf("env flags must precede the image: %s", joined)
+	}
+	if !strings.HasSuffix(joined, WindowsImage+" "+resolved.Key) {
+		t.Fatalf("image command must be only the key: %s", joined)
+	}
 	for _, banned := range []string{
-		"--cpus", "--shm-size", "--privileged", "--cap-add", "--cap-drop",
-		"seccomp=unconfined", "SYS_PTRACE", "--userns", "/home/", DefaultImage, LegacyImage,
+		"--isolation", "--cpu-count", "--security-opt", "--init", "/usr/bin/tini",
+		"maclaw-windows-entry", "--shm-size", "--privileged",
+		"seccomp=unconfined", "seccomp=default", "SYS_PTRACE", "--userns", "/home/", DefaultImage, LegacyImage,
 	} {
 		if strings.Contains(joined, banned) {
-			t.Fatalf("windows argv contains linux flag %s: %s", banned, joined)
+			t.Fatalf("windows argv contains refused flag %s: %s", banned, joined)
 		}
 	}
 	if strings.Contains(joined, "--network") {
@@ -102,10 +106,28 @@ func TestWindowsRunArgsHyperVAndNetwork(t *testing.T) {
 		t.Fatal(err)
 	}
 	joined := strings.Join(args, " ")
-	for _, want := range []string{"--isolation hyperv", "--network maclaw-win", "--cpu-count 4", "10.0.0.8:3390:3389/tcp", "maclaw.display=rdp"} {
+	for _, want := range []string{"--network maclaw-win", "--cpus 4", "10.0.0.8:3390:3389/tcp", "maclaw.display=rdp", "maclaw.windows.isolation=hyperv"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("args missing %q: %s", want, joined)
 		}
+	}
+	if strings.Contains(joined, "--isolation ") {
+		t.Fatalf("hyper-v isolation was passed to linux docker: %s", joined)
+	}
+	if _, err := WindowsRunArgs(resolved, "10.0.0.8"); err != nil {
+		t.Fatal(err)
+	}
+	resolved.Spec.PocketNTRoot = "/srv/pocketnt"
+	custom, err := WindowsRunArgs(resolved, "10.0.0.8")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(custom, " "), "--volume /srv/pocketnt:/opt/pocketnt:ro") {
+		t.Fatalf("custom pocketnt root missing: %s", strings.Join(custom, " "))
+	}
+	resolved.Spec.PocketNTRoot = "relative"
+	if _, err := WindowsRunArgs(resolved, "10.0.0.8"); err == nil {
+		t.Fatal("relative pocketnt root accepted")
 	}
 }
 
