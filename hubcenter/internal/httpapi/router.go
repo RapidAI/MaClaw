@@ -1208,8 +1208,8 @@ func NewRouter(adminService *auth.AdminService, hubService *hubs.Service, entryS
 		mux.HandleFunc("POST /api/v1/skills/submit", smHandlers.SubmitSkill)
 		mux.HandleFunc("POST /api/v1/skill-suites/submit", smHandlers.SubmitSkillSuite)
 		mux.HandleFunc("GET /api/v1/skill-submissions/{id}", smHandlers.GetSubmissionStatus)
-		// Public account endpoints remain unauthenticated for older clients, so
-		// bound anonymous enumeration/account-creation by client IP.
+		// Account reads require the signed-in SkillMarket session. The IP limit
+		// still bounds a stolen or guessed token from enumerating the endpoint.
 		accountPublicRL := newGossipRateLimiter(60, time.Minute) // 60 requests per minute per IP
 		mux.HandleFunc("POST /api/v1/account/ensure", gossipRateLimitMiddleware(accountPublicRL, smHandlers.EnsureAccount))
 		mux.HandleFunc("GET /api/v1/account/{email}", gossipRateLimitMiddleware(accountPublicRL, smHandlers.GetAccount))

@@ -55,6 +55,7 @@ type SkillMarketHandlers struct {
 	expertMarketSync expertMarketSyncRecorder
 	petStoreMailer   mail.Mailer
 	hubVerifier      hubViewerMachineVerifier
+	hubSecrets       hubSecretVerifier
 	suitePurchaseMu  sync.Mutex
 
 	// tokenBank is the Token Bank ledger/withdrawal/gift repository (§6.1).
@@ -121,6 +122,9 @@ type SkillMarketConfig struct {
 	ExpertMarketSync expertMarketSyncRecorder
 	PetStoreMailer   mail.Mailer
 	HubVerifier      hubViewerMachineVerifier
+	// HubSecrets authenticates a registered Hub that purchases on behalf of
+	// its marketplace admin. A bare email is never enough.
+	HubSecrets hubSecretVerifier
 	// TokenBank and NodeID wire the Token Bank client API (§6.1). TokenBank is
 	// the concrete SQLite repository presented through the narrow view the
 	// handlers need; leave it nil when the LLM module is not initialised.
@@ -152,6 +156,7 @@ func NewSkillMarketHandlers(cfg SkillMarketConfig) *SkillMarketHandlers {
 		expertMarketSync: cfg.ExpertMarketSync,
 		petStoreMailer:   cfg.PetStoreMailer,
 		hubVerifier:      cfg.HubVerifier,
+		hubSecrets:       cfg.HubSecrets,
 		tokenBank:        cfg.TokenBank,
 		nodeID:           strings.TrimSpace(cfg.NodeID),
 	}
@@ -164,8 +169,8 @@ func (h *SkillMarketHandlers) PurchaseSkillSuite(w http.ResponseWriter, r *http.
 	defer h.suitePurchaseMu.Unlock()
 	id := strings.TrimSpace(r.PathValue("id"))
 	email := strings.TrimSpace(r.URL.Query().Get("email"))
-	if id == "" || email == "" {
-		smError(w, http.StatusBadRequest, "suite id and email are required")
+	if id == "" {
+		smError(w, http.StatusBadRequest, "suite id is required")
 		return
 	}
 	suite, err := h.skillStore.GetSuite(id)
@@ -177,11 +182,11 @@ func (h *SkillMarketHandlers) PurchaseSkillSuite(w http.ResponseWriter, r *http.
 		smError(w, http.StatusServiceUnavailable, "skill market unavailable")
 		return
 	}
-	buyer, err := h.userSvc.EnsureAccount(r.Context(), email)
-	if err != nil {
-		smError(w, http.StatusInternalServerError, err.Error())
+	buyer, _, ok := h.skillMarketBuyer(w, r, email)
+	if !ok {
 		return
 	}
+	email = buyer.Email
 	if existing, err := h.store.GetActiveSuitePurchase(r.Context(), id, buyer.ID); err == nil && existing != nil {
 		writeJSON(w, http.StatusOK, map[string]any{"purchase_id": existing.ID, "suite_id": id, "amount_paid": existing.AmountPaid, "suite": suite, "already_owned": true})
 		return
@@ -600,35 +605,42 @@ func (h *SkillMarketHandlers) GetSubmissionStatus(w http.ResponseWriter, r *http
 // ── Account ─────────────────────────────────────────────────────────────
 
 // EnsureAccount handles POST /api/v1/account/ensure.
+// The caller must already hold a SkillMarket session. The account returned is
+// the session principal; a body email may only name that same account.
 func (h *SkillMarketHandlers) EnsureAccount(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Email string `json:"email"`
 	}
-	if !decodeSkillMarketJSON(w, r, &req, skillMarketAuthJSONBodyLimit) {
+	if r.Body != nil && r.ContentLength != 0 {
+		if !decodeSkillMarketJSON(w, r, &req, skillMarketAuthJSONBodyLimit) {
+			return
+		}
+	}
+	user, ok := h.skillMarketSessionUser(w, r)
+	if !ok {
 		return
 	}
-	if strings.TrimSpace(req.Email) == "" {
-		smError(w, http.StatusBadRequest, "email is required")
-		return
-	}
-	user, err := h.userSvc.EnsureAccount(r.Context(), strings.TrimSpace(req.Email))
-	if err != nil {
-		smError(w, http.StatusInternalServerError, err.Error())
+	if !skillMarketEmailMatches(user, req.Email) {
+		smError(w, http.StatusForbidden, "email does not match the signed-in account")
 		return
 	}
 	writeJSON(w, http.StatusOK, user)
 }
 
 // GetAccount handles GET /api/v1/account/{email}.
+// Financial fields are returned only to the signed-in owner of that account.
 func (h *SkillMarketHandlers) GetAccount(w http.ResponseWriter, r *http.Request) {
 	email := r.PathValue("email")
 	if email == "" {
 		smError(w, http.StatusBadRequest, "email is required")
 		return
 	}
-	user, err := h.userSvc.GetAccount(r.Context(), email)
-	if err != nil {
-		smError(w, http.StatusNotFound, "account not found")
+	user, ok := h.skillMarketSessionUser(w, r)
+	if !ok {
+		return
+	}
+	if !skillMarketEmailMatches(user, email) {
+		smError(w, http.StatusForbidden, "email does not match the signed-in account")
 		return
 	}
 	writeJSON(w, http.StatusOK, user)
@@ -993,10 +1005,6 @@ func (h *SkillMarketHandlers) DownloadSkillMarket(w http.ResponseWriter, r *http
 		return
 	}
 	buyerEmail := r.URL.Query().Get("email")
-	if buyerEmail == "" {
-		smError(w, http.StatusBadRequest, "email is required")
-		return
-	}
 	hubID := strings.TrimSpace(r.URL.Query().Get("hub_id"))
 	rawTenantID := strings.TrimSpace(r.URL.Query().Get("tenant_id"))
 	tenantID := normalizeHubSyncTenantID(rawTenantID)
@@ -1014,10 +1022,9 @@ func (h *SkillMarketHandlers) DownloadSkillMarket(w http.ResponseWriter, r *http
 		return
 	}
 
-	// 确保买家账户
-	buyer, err := h.userSvc.EnsureAccount(ctx, buyerEmail)
-	if err != nil {
-		smError(w, http.StatusInternalServerError, err.Error())
+	// Buyer identity comes from the session, or from a registered Hub secret.
+	buyer, hubPurchase, ok := h.skillMarketBuyer(w, r, buyerEmail)
+	if !ok {
 		return
 	}
 
@@ -1039,7 +1046,9 @@ func (h *SkillMarketHandlers) DownloadSkillMarket(w http.ResponseWriter, r *http
 	if price > 0 {
 		// 检查体验券
 		voucherUsed := false
-		if buyer.VoucherCount > 0 && time.Now().Before(buyer.VoucherExpiresAt) {
+		// Trial vouchers belong to a verified account. A Hub purchase pays
+		// with credits; an unverified row cannot spend a voucher.
+		if !hubPurchase && strings.EqualFold(buyer.Status, "verified") && buyer.VoucherCount > 0 && time.Now().Before(buyer.VoucherExpiresAt) {
 			// 体验券不适用于声明了 required_env 的 Skill
 			hasRequiredEnv := h.skillHasRequiredEnv(ctx, skillID)
 			if !hasRequiredEnv {
@@ -1307,11 +1316,19 @@ func (h *SkillMarketHandlers) RateSkill(w http.ResponseWriter, r *http.Request) 
 	if !decodeSkillMarketJSON(w, r, &req, skillMarketAuthJSONBodyLimit) {
 		return
 	}
-	if req.Email == "" {
-		smError(w, http.StatusBadRequest, "email is required")
+	user, ok := h.skillMarketSessionUser(w, r)
+	if !ok {
 		return
 	}
-	takedown, err := h.ratingSvc.SubmitRating(r.Context(), skillID, req.Email, req.Score, req.UploaderEmail)
+	if !skillMarketEmailMatches(user, req.Email) {
+		smError(w, http.StatusForbidden, "email does not match the signed-in account")
+		return
+	}
+	rater := strings.TrimSpace(user.Email)
+	if rater == "" {
+		rater = user.ID
+	}
+	takedown, err := h.ratingSvc.SubmitRating(r.Context(), skillID, rater, req.Score, req.UploaderEmail)
 	if err != nil {
 		smError(w, http.StatusBadRequest, err.Error())
 		return
@@ -1529,21 +1546,27 @@ func (h *SkillMarketHandlers) WithdrawSkill(w http.ResponseWriter, r *http.Reque
 	var req struct {
 		Email string `json:"email"`
 	}
-	if !decodeSkillMarketJSON(w, r, &req, skillMarketAuthJSONBodyLimit) {
+	if r.Body != nil && r.ContentLength != 0 {
+		if !decodeSkillMarketJSON(w, r, &req, skillMarketAuthJSONBodyLimit) {
+			return
+		}
+	}
+	user, ok := h.skillMarketSessionUser(w, r)
+	if !ok {
 		return
 	}
-	if req.Email == "" {
-		smError(w, http.StatusBadRequest, "email is required")
+	if !skillMarketEmailMatches(user, req.Email) {
+		smError(w, http.StatusForbidden, "email does not match the signed-in account")
 		return
 	}
 
-	// 权限检查：请求 email 必须匹配 Skill 的 author
+	// 权限检查：登录身份必须匹配 Skill 的 author
 	sk, err := h.skillStore.Get(skillID)
 	if err != nil {
 		smError(w, http.StatusNotFound, "skill not found")
 		return
 	}
-	if sk.Author != req.Email {
+	if !strings.EqualFold(sk.Author, user.Email) && sk.UploaderID != user.ID && !strings.EqualFold(sk.UploaderEmail, user.Email) {
 		smError(w, http.StatusForbidden, "only the uploader can withdraw this skill")
 		return
 	}
@@ -1569,9 +1592,12 @@ func (h *SkillMarketHandlers) GetAccountTier(w http.ResponseWriter, r *http.Requ
 		smError(w, http.StatusBadRequest, "email is required")
 		return
 	}
-	user, err := h.userSvc.GetAccount(r.Context(), email)
-	if err != nil {
-		smError(w, http.StatusNotFound, "account not found")
+	user, ok := h.skillMarketSessionUser(w, r)
+	if !ok {
+		return
+	}
+	if !skillMarketEmailMatches(user, email) {
+		smError(w, http.StatusForbidden, "email does not match the signed-in account")
 		return
 	}
 	tier, err := h.rateLimiter.TierSvc().GetTier(r.Context(), user.ID)
@@ -1604,6 +1630,23 @@ func (h *SkillMarketHandlers) UploadAPIKeys(w http.ResponseWriter, r *http.Reque
 	}
 	if len(req.Keys) == 0 {
 		smError(w, http.StatusBadRequest, "keys is required")
+		return
+	}
+	user, ok := h.skillMarketSessionUser(w, r)
+	if !ok {
+		return
+	}
+	if h.skillStore == nil {
+		smError(w, http.StatusServiceUnavailable, "skill market unavailable")
+		return
+	}
+	sk, err := h.skillStore.Get(skillID)
+	if err != nil {
+		smError(w, http.StatusNotFound, "skill not found")
+		return
+	}
+	if !strings.EqualFold(sk.Author, user.Email) && sk.UploaderID != user.ID && !strings.EqualFold(sk.UploaderEmail, user.Email) {
+		smError(w, http.StatusForbidden, "only the uploader can upload API keys")
 		return
 	}
 	count, err := h.apiKeySvc.UploadKeys(r.Context(), skillID, req.EnvName, req.Keys)

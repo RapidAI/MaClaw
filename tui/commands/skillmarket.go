@@ -345,6 +345,14 @@ func smAccount(args []string) error {
 	if err != nil {
 		return err
 	}
+	token := ""
+	if cfg, loadErr := NewFileConfigStore(ResolveDataDir()).LoadConfig(); loadErr == nil {
+		token = strings.TrimSpace(cfg.SkillMarketSessionToken)
+	}
+	if token == "" {
+		return fmt.Errorf("请先登录 SkillMarket（skillmarket login）")
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
 	client := &http.Client{Timeout: 10 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {

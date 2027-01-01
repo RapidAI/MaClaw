@@ -29,7 +29,8 @@ func NewUserService(store *Store, mailer *mail.Service) *UserService {
 	return &UserService{store: store, mailer: mailer}
 }
 
-// EnsureAccount 延迟创建：email 不存在则创建 unverified 账户并赠送体验券。
+// EnsureAccount 延迟创建：email 不存在则创建 unverified 账户。
+// 体验券不在这里发放：匿名或未验证邮箱不能靠创建账户领券。
 // 已存在则直接返回。
 func (s *UserService) EnsureAccount(ctx context.Context, email string) (*SkillMarketUser, error) {
 	email = normalizeEmail(email)
@@ -46,14 +47,12 @@ func (s *UserService) EnsureAccount(ctx context.Context, email string) (*SkillMa
 
 	now := time.Now()
 	user := &SkillMarketUser{
-		ID:               generateID(),
-		Email:            email,
-		Status:           "unverified",
-		Credits:          0,
-		VoucherCount:     defaultVoucherCount,
-		VoucherExpiresAt: now.Add(defaultVoucherDays * 24 * time.Hour),
-		CreatedAt:        now,
-		UpdatedAt:        now,
+		ID:        generateID(),
+		Email:     email,
+		Status:    "unverified",
+		Credits:   0,
+		CreatedAt: now,
+		UpdatedAt: now,
 	}
 	if err := s.store.CreateUser(ctx, user); err != nil {
 		// 并发创建时可能 UNIQUE 冲突，重新查询
