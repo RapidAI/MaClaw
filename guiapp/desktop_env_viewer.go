@@ -42,10 +42,10 @@ let scale=1, originX=0, originY=0, composing=false, gen=0, ready=false, frameW=0
 let ws=null, wsLive=false, wsFails=0, pollActive=false, paintChain=Promise.resolve(), wheelAcc=[0,0];
 const cid=Math.random().toString(36).slice(2)+Date.now().toString(36);
 function wantWidth(){
-  const dpr=Math.max(1,Math.min(3,window.devicePixelRatio||1));
+  const dpr=Math.max(1,Math.min(2,window.devicePixelRatio||1));
   const cssW=Math.max(document.documentElement.clientWidth||0,window.innerWidth||0);
   if(!cssW)return 1920;
-  return Math.max(1920,Math.min(4096,Math.round(cssW*dpr/2)*2));
+  return Math.max(1280,Math.min(2560,Math.round(cssW*dpr/2)*2));
 }
 function point(ev){
   const b=view.getBoundingClientRect();
@@ -86,7 +86,7 @@ view.addEventListener('pointermove',ev=>{
       if(!pendingMove)return;
       const p=pendingMove;pendingMove=null;
       send({action:'move',x:p.x,y:p.y,scale:scale,origin_x:originX,origin_y:originY});
-    },40);
+    },25);
   }
 });
 view.addEventListener('pointerup',ev=>{

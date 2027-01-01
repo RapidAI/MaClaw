@@ -132,6 +132,9 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
 
         let ws: WebSocket | null = null;
         let decoder: VideoDecoder | null = null;
+        let activeCodec = '';
+        let hwDecodeFailed = false;
+        let protoMrdp2 = false;
         let needKey = true;
         let lastKeyReq = 0;
         let fails = 0;
@@ -219,10 +222,13 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
         const resetDecoder = () => {
             try { if (decoder && decoder.state !== 'closed') decoder.close(); } catch { /* decoder already gone */ }
             decoder = null;
+            activeCodec = '';
             needKey = true;
         };
         const onVideo = (buf: ArrayBuffer) => {
             const { h, data } = h264VideoMessage(buf);
+            const wantedCodec = h.codec || 'avc1.42C029';
+            const hwAccel = (preferMSE === true || hwDecodeFailed) ? 'prefer-software' : 'prefer-hardware';
             if (!decoder || decoder.state === 'closed') {
                 if (!h.key) { requestKey('missing_key'); return; }
                 decoder = new VideoDecoder({
@@ -241,17 +247,43 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
                                     diag('frame-pixels', { max: maxv, w: f.displayWidth, h: f.displayHeight });
                                 } catch (err) { diag('frame-pixels-fail', { err: String(err) }); }
                             }
-                        } finally { window.setTimeout(() => f.close(), 30); }
+                        } finally { f.close(); }
                     },
-                    error: () => { resetDecoder(); requestKey('decoder_error'); },
+                    error: () => {
+                        if (hwAccel === 'prefer-hardware') hwDecodeFailed = true;
+                        resetDecoder();
+                        requestKey('decoder_error');
+                    },
                 });
-                decoder.configure({
-                    codec: h.codec || 'avc1.42C029', optimizeForLatency: true,
-                    // RDP: hardware H.264 decode yields black VideoFrames;
-                    // software output rasterizes correctly through drawImage.
-                    hardwareAcceleration: preferMSE === true ? 'prefer-software' : 'no-preference',
-                });
+                try {
+                    decoder.configure({
+                        codec: wantedCodec, optimizeForLatency: true,
+                        // RDP: hardware H.264 decode yields black VideoFrames;
+                        // software output rasterizes correctly through drawImage.
+                        // Physical displays force GPU hardware decoding and fall back
+                        // automatically if the GPU rejects a profile/level (e.g. 4K High).
+                        hardwareAcceleration: hwAccel,
+                    });
+                } catch {
+                    if (hwAccel === 'prefer-hardware') hwDecodeFailed = true;
+                    resetDecoder();
+                    requestKey('decoder_error');
+                    return;
+                }
+                activeCodec = wantedCodec;
                 needKey = true;
+            } else if (h.key && wantedCodec !== activeCodec) {
+                // Seamless in-band resolution/profile switch (e.g. 1080p -> 4K):
+                // reconfigure the open decoder without clearing the canvas.
+                try {
+                    decoder.configure({ codec: wantedCodec, optimizeForLatency: true, hardwareAcceleration: hwAccel });
+                    activeCodec = wantedCodec;
+                } catch {
+                    if (hwAccel === 'prefer-hardware') hwDecodeFailed = true;
+                    resetDecoder();
+                    requestKey('decoder_error');
+                    return;
+                }
             }
             if (needKey && !h.key) { requestKey('missing_key'); return; }
             if (decoder.decodeQueueSize > 4 && !h.key) { needKey = true; requestKey('decoder_busy'); return; }
@@ -445,9 +477,10 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
             try { ws?.close(); } catch { /* already closing */ }
         };
         const cursorCache = new Map<string, string>();
-        const control = (m: { type?: string; proto?: string; input?: boolean; display_state?: string; state?: string; holder?: string; text?: string; image_base64?: string; name?: string; path?: string; code?: string; expected?: number; width?: number; height?: number; device_width?: number; device_height?: number; device_name?: string; cursor_id?: string; hotspot_x?: number; hotspot_y?: number; data_url?: string; visible?: boolean; x?: number; y?: number }) => {
+        const control = (m: { type?: string; proto?: string; input?: boolean; hw?: boolean; encoder?: string; display_state?: string; state?: string; holder?: string; text?: string; image_base64?: string; name?: string; path?: string; code?: string; expected?: number; width?: number; height?: number; device_width?: number; device_height?: number; device_name?: string; cursor_id?: string; hotspot_x?: number; hotspot_y?: number; data_url?: string; visible?: boolean; x?: number; y?: number }) => {
             if (m.type === 'hello') {
-                diag('hello', { proto: mrdpIsHelloAck(m) ? 'mrdp/2' : 'maclaw-h264/1' });
+                protoMrdp2 = mrdpIsHelloAck(m);
+                diag('hello', { proto: protoMrdp2 ? 'mrdp/2' : 'maclaw-h264/1', w: m.width || 0, h: m.height || 0, hw: m.hw, encoder: m.encoder });
                 helloRef.current?.({
                     width: m.width || 0,
                     height: m.height || 0,
@@ -532,6 +565,18 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
             const next = width - (width % 2);
             if (streamW === next) return;
             streamW = next;
+            // Reset the silent-fallback deadline so switching resolution (e.g.
+            // 1080p -> 2K/4K) gets a fresh window instead of firing immediately
+            // against the original mount timestamp and dropping back to JPEG.
+            attemptAt = performance.now();
+            silentReported = false;
+            // Seamless in-band resolution switch for mrdp/2: keeps the WebSocket
+            // open and the previous frame visible on canvas until the new keyframe
+            // paints (zero black screen, zero reconnect flash).
+            if (protoMrdp2 && !useMSE && ws && ws.readyState === 1) {
+                send('set_resolution', { width: next });
+                return;
+            }
             if (!ws) { connect(); return; }
             // readyState >= CLOSING: the onclose reconnect already scheduled
             // picks up the new width — closing again would be a no-op anyway.

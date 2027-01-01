@@ -32,7 +32,7 @@ type bubaoProfileScenario struct {
 	Grounding string
 }
 
-// bubaoProfileScenarioRegistry 是全部场景。顺序即界面上的切换顺序：可立即推进的任务在前，排期在最后。
+// bubaoProfileScenarioRegistry 是全部场景。顺序即界面上的切换顺序：可立即推进的活跃任务在前，冷掉交接在最后。
 var bubaoProfileScenarioRegistry = []bubaoProfileScenario{
 	{
 		ID:              bubaoProfileClassFinish,
@@ -44,10 +44,10 @@ var bubaoProfileScenarioRegistry = []bubaoProfileScenario{
 		Grounding:       "project",
 	},
 	{
-		ID:              bubaoProfileClassCloseout,
-		Title:           "交接",
-		RequiredSlots:   []string{"project", "handoff"},
-		PromptSkeleton:  "在「{project}」里{verb}，并写一份交接说明",
+		ID:              bubaoProfileClassRecentVisible,
+		Title:           "接着做",
+		RequiredSlots:   []string{"project", "deliverable"},
+		PromptSkeleton:  "在「{project}」里{verb}",
 		DefaultMode:     "coding_dev",
 		SuggestSchedule: false,
 		Grounding:       "project",
@@ -71,6 +71,15 @@ var bubaoProfileScenarioRegistry = []bubaoProfileScenario{
 		Grounding:       "topic",
 	},
 	{
+		ID:              bubaoProfileClassSchedule,
+		Title:           "定期汇总",
+		RequiredSlots:   []string{"project", "cadence"},
+		PromptSkeleton:  "在「{project}」里{verb}，并{schedule}",
+		DefaultMode:     "coding_dev",
+		SuggestSchedule: true,
+		Grounding:       "project",
+	},
+	{
 		ID:              bubaoProfileClassVisibleResult,
 		Title:           "看产出",
 		RequiredSlots:   []string{"project", "deliverable"},
@@ -80,21 +89,12 @@ var bubaoProfileScenarioRegistry = []bubaoProfileScenario{
 		Grounding:       "project",
 	},
 	{
-		ID:              bubaoProfileClassRecentVisible,
-		Title:           "接着做",
-		RequiredSlots:   []string{"project", "deliverable"},
-		PromptSkeleton:  "在「{project}」里{verb}",
+		ID:              bubaoProfileClassCloseout,
+		Title:           "交接",
+		RequiredSlots:   []string{"project", "handoff"},
+		PromptSkeleton:  "在「{project}」里{verb}，并写一份交接说明",
 		DefaultMode:     "coding_dev",
 		SuggestSchedule: false,
-		Grounding:       "project",
-	},
-	{
-		ID:              bubaoProfileClassSchedule,
-		Title:           "定期汇总",
-		RequiredSlots:   []string{"project", "cadence"},
-		PromptSkeleton:  "在「{project}」里{verb}，并{schedule}",
-		DefaultMode:     "coding_dev",
-		SuggestSchedule: true,
 		Grounding:       "project",
 	},
 }
@@ -165,7 +165,7 @@ func bubaoProfileApplicableScenarios(profile BubaoUserProfile) []string {
 		if !ships {
 			started = true
 		}
-		if project.Stale {
+		if bubaoProfileProjectIsStalled(project) {
 			stalled = true
 		}
 		if ships || len(project.Tags) > 0 {

@@ -75,8 +75,8 @@ func TestProfileRhythmOnlyChangesTheWording(t *testing.T) {
 	profile := bubaoProfileBuild(testProfileProjects(), "")
 	plain := bubaoProfileSuggestionsFromRulesWith(profile, bubaoProfileHumanTone{}, "")
 	night := bubaoProfileSuggestionsFromRulesWith(profile, bubaoProfileHumanTone{Rhythm: []string{"晚上"}}, "")
-	if len(plain) != 1 || len(night) != 1 {
-		t.Fatalf("规则兜底各出一条：plain=%d night=%d", len(plain), len(night))
+	if len(plain) == 0 || len(plain) != len(night) {
+		t.Fatalf("规则兜底条数应一致：plain=%d night=%d", len(plain), len(night))
 	}
 	if plain[0].Class != night[0].Class ||
 		plain[0].ProjectPath != night[0].ProjectPath ||
@@ -97,7 +97,7 @@ func TestProfileRhythmOnlyChangesTheWording(t *testing.T) {
 func TestProfileRhythmKeepsTheGuards(t *testing.T) {
 	profile := bubaoProfileBuild(testProfileProjects(), "")
 	night := bubaoProfileSuggestionsFromRulesWith(profile, bubaoProfileHumanTone{Rhythm: []string{"晚上"}}, "")
-	if len(night) != 1 {
+	if len(night) == 0 {
 		t.Fatalf("规则兜底没有出建议：%+v", night)
 	}
 	blob := night[0].Title + " " + night[0].Why + " " + night[0].Prompt

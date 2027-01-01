@@ -126,7 +126,7 @@ func TestProfileFilterByOrderPicksTheRankedProject(t *testing.T) {
 		bubaoProfileCandidateKey(bubaoProfileClassRecentVisible, BubaoProfileProject{Name: "报表工具", Path: "d:/work/report"}),
 	}
 	kept := bubaoProfileFilterSuggestionsByOrder(suggestions, profile, order, bubaoProfileHumanGuards{})
-	if len(kept) != 1 {
+	if len(kept) == 0 {
 		t.Fatalf("kept = %d suggestions", len(kept))
 	}
 	if kept[0].ProjectName != "网页改版" {

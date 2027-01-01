@@ -58,14 +58,16 @@ func TestProfileTabooDropsTheSuggestionAtTheGate(t *testing.T) {
 func TestProfileTabooDropsTheRulesFallback(t *testing.T) {
 	profile := bubaoProfileBuild(testProfileProjects(), "")
 	rules := bubaoProfileSuggestionsFromRules(profile)
-	if len(rules) != 1 {
-		t.Fatalf("rules = %+v, want one", rules)
+	if len(rules) == 0 {
+		t.Fatalf("rules = %+v, want at least one", rules)
 	}
 	kept := bubaoProfileDropTabooSuggestions(rules, profile, []string{"天气看板"})
-	if len(kept) != 0 {
-		t.Fatalf("规则兜底还在建议雷区里的项目: %+v", kept)
+	for _, s := range kept {
+		if s.ProjectName == "天气看板" {
+			t.Fatalf("规则兜底还在建议雷区里的项目: %+v", kept)
+		}
 	}
-	if len(bubaoProfileDropTabooSuggestions(rules, profile, nil)) != 1 {
+	if len(bubaoProfileDropTabooSuggestions(rules, profile, nil)) != len(rules) {
 		t.Fatal("没有雷区时规则兜底被改动了")
 	}
 }

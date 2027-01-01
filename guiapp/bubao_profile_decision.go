@@ -141,24 +141,100 @@ func bubaoProfileProjectKey(project BubaoProfileProject) string {
 	return "name:" + project.Name
 }
 
+// bubaoProfileProjectIsStalled 说这个项目是不是真的「冷掉了、需要交接」。
+//
+// 只有 1 条记录且已经产出的单次任务（例如两周前做完的一次性评估/查询）是
+// 「已经做完的一次性活儿」，不是「冷了很久没人管、需要交接」的搁置项目。
+// EntryCount == 0（未记录条数的旧数据/测试夹具）或 EntryCount > 1（多轮
+// 持续项目）或尚未产出（!HasOutput）仍按 Stale 正常判定。
+func bubaoProfileProjectIsStalled(project BubaoProfileProject) bool {
+	if !project.Stale {
+		return false
+	}
+	if project.HasOutput && project.EntryCount == 1 {
+		return false
+	}
+	return true
+}
+
+// bubaoProfileHasActiveProject 说项目列表里是否还有近期活跃（未冷掉）的项目。
+func bubaoProfileHasActiveProject(projects []BubaoProfileProject) bool {
+	for _, project := range projects {
+		if !project.Stale {
+			return true
+		}
+	}
+	return false
+}
+
+// bubaoProfileProjectSubstantive 用纯结构化信号判断项目是否是实质性项目
+// （有产出物、多轮记录、手写标签、或明确的工程/工作流类型），用于在同一活跃
+// 层级里优先挑选真正的持续项目，而不是单轮闲聊/一次性小任务。
+func bubaoProfileProjectSubstantive(project BubaoProfileProject) bool {
+	if len(project.Artifacts) > 0 || project.EntryCount > 1 || strings.TrimSpace(project.Kind) != "" {
+		return true
+	}
+	for _, tag := range project.Tags {
+		trimmed := strings.TrimSpace(tag)
+		if trimmed == "" {
+			continue
+		}
+		if trimmed == "coding_dev" || trimmed == "remote_coding_dev" || !bubaoProfileIsInternalTag(trimmed) {
+			return true
+		}
+	}
+	return false
+}
+
+// bubaoProfileBestActiveProject 在 keep 留下的项目里挑最值得推进的那一个：
+// 优先未冷掉的项目，其次优先实质性项目，同层级取最近活跃的。
+func bubaoProfileBestActiveProject(projects []BubaoProfileProject, keep func(BubaoProfileProject) bool) (BubaoProfileProject, bool) {
+	var best BubaoProfileProject
+	found := false
+	better := func(candidate, current BubaoProfileProject) bool {
+		if candidate.Stale != current.Stale {
+			return !candidate.Stale
+		}
+		candSub := bubaoProfileProjectSubstantive(candidate)
+		currSub := bubaoProfileProjectSubstantive(current)
+		if candSub != currSub {
+			return candSub
+		}
+		return bubaoProfileNewerThan(candidate, current)
+	}
+	for _, project := range projects {
+		if keep != nil && !keep(project) {
+			continue
+		}
+		if !found || better(project, best) {
+			best = project
+			found = true
+		}
+	}
+	return best, found
+}
+
 // bubaoProfileClassOf 是这份画像赢的那一类。
 //
-// 优先级以「眼下最有价值的下一步」为准，而不是一律把用户往定时任务上推：
-// 有开了没收尾的项目 → 先收尾（finish）；有冷掉的项目 → 先交接（closeout）；
-// 只有在手头项目都已产出且没冷掉、同时确实存在未覆盖的真重复时 → 才推荐
-// 排期（schedule）；否则单项目看产出（visible-result），多项目接着做
-// （recent-visible）。
+// 优先级以「眼下最有价值的下一步」为准，避免冷掉的旧项目反客为主：
+// 1. 有开了没收尾的项目 → 先收尾（finish）；
+// 2. 存在未被定时任务覆盖的真重复 → 排成定时任务省时间（schedule）；
+// 3. 单项目 → 看产出（visible-result）；
+// 4. 有近期活跃项目 → 推进当前活跃项目（recent-visible）；
+// 5. 全部项目都冷掉时 → 才建议收尾交接（closeout）。
 func bubaoProfileClassOf(profile BubaoUserProfile) string {
 	started, shipped := bubaoProfileShippedCounts(profile.Projects)
 	switch {
 	case started > 0 && started > shipped:
 		return bubaoProfileClassFinish
-	case len(profile.Stalled) > 0:
-		return bubaoProfileClassCloseout
 	case bubaoProfileHasScheduleRepeat(profile):
 		return bubaoProfileClassSchedule
 	case len(profile.Projects) == 1:
 		return bubaoProfileClassVisibleResult
+	case bubaoProfileHasActiveProject(profile.Projects):
+		return bubaoProfileClassRecentVisible
+	case len(profile.Stalled) > 0:
+		return bubaoProfileClassCloseout
 	case len(profile.Projects) > 0:
 		return bubaoProfileClassRecentVisible
 	default:
@@ -176,7 +252,7 @@ func bubaoProfileProjectInClass(project BubaoProfileProject, profile BubaoUserPr
 	case bubaoProfileClassFinish:
 		return !(project.HasOutput || len(project.Artifacts) > 0)
 	case bubaoProfileClassCloseout:
-		return project.Stale
+		return bubaoProfileProjectIsStalled(project)
 	case bubaoProfileClassVisibleResult, bubaoProfileClassRecentVisible:
 		return true
 	case bubaoProfileClassContentPiece:
@@ -188,29 +264,44 @@ func bubaoProfileProjectInClass(project BubaoProfileProject, profile BubaoUserPr
 	}
 }
 
-// bubaoProfileProjectForClass 取这一类里最近还在动的那个项目。
+// bubaoProfileProjectForClass 取这一类里最值得推进的那个项目。
 func bubaoProfileProjectForClass(profile BubaoUserProfile, class string) (BubaoProfileProject, bool) {
+	return bubaoProfileProjectForClassExcluding(profile, class, nil)
+}
+
+// bubaoProfileProjectForClassExcluding 取这一类里最值得推进、且不在 exclude 中的项目。
+func bubaoProfileProjectForClassExcluding(profile BubaoUserProfile, class string, exclude map[string]bool) (BubaoProfileProject, bool) {
+	notExcluded := func(project BubaoProfileProject) bool {
+		if len(exclude) == 0 {
+			return true
+		}
+		return !exclude[bubaoProfileProjectKey(project)]
+	}
 	switch class {
 	case bubaoProfileClassSchedule:
 		repeat, ok := bubaoProfileScheduleRepeat(profile)
 		if !ok {
 			return BubaoProfileProject{}, false
 		}
-		return bubaoProfileMostRecent(repeat.Projects, nil)
+		return bubaoProfileMostRecent(repeat.Projects, notExcluded)
 	case bubaoProfileClassFinish:
 		return bubaoProfileMostRecent(profile.Projects, func(project BubaoProfileProject) bool {
-			return !(project.HasOutput || len(project.Artifacts) > 0)
+			return notExcluded(project) && !(project.HasOutput || len(project.Artifacts) > 0)
 		})
 	case bubaoProfileClassCloseout:
 		return bubaoProfileMostRecent(profile.Projects, func(project BubaoProfileProject) bool {
-			return project.Stale
+			return notExcluded(project) && bubaoProfileProjectIsStalled(project)
 		})
-	case bubaoProfileClassVisibleResult, bubaoProfileClassRecentVisible:
-		return bubaoProfileMostRecent(profile.Projects, nil)
+	case bubaoProfileClassVisibleResult:
+		return bubaoProfileMostRecent(profile.Projects, notExcluded)
+	case bubaoProfileClassRecentVisible:
+		return bubaoProfileBestActiveProject(profile.Projects, notExcluded)
 	case bubaoProfileClassContentPiece:
-		return bubaoProfileMostRecent(profile.Projects, bubaoProfileProjectHasMaterial)
+		return bubaoProfileBestActiveProject(profile.Projects, func(project BubaoProfileProject) bool {
+			return notExcluded(project) && bubaoProfileProjectHasMaterial(project)
+		})
 	case bubaoProfileClassNewsBrief:
-		return bubaoProfileMostRecent(profile.Projects, nil)
+		return bubaoProfileBestActiveProject(profile.Projects, notExcluded)
 	default:
 		return BubaoProfileProject{}, false
 	}
@@ -977,15 +1068,61 @@ func bubaoProfileSuggestionPushesSchedule(suggestion BubaoProfileSuggestion, pro
 	return false
 }
 
-// bubaoProfileFilterSuggestions 只留赢的那一类的一条。
+// bubaoProfileFilterSuggestions 保留主类（赢的那一类）的第一条，并允许补充最多
+// 2 条不同项目、不同活跃方向的高价值建议（总计不超过 3 条）。
 //
-// 优先留在这一类里最近还在动的那个项目上；模型没写到那个项目，才留这一类
-// 里第一条合格的。写了别的类的丢掉。没写类的，只要项目属于这一类就留。
-// 这一类没有合格项目，整张建议为空，不改落到别的类。
-//
+// 主类必须至少有一条合格建议（否则返回空、由调用方退回规则兜底）；当主类不是
+// closeout 时，不把 closeout（冷掉项目交接）作为补充塞进卡片。
 // 雷区是硬过滤：命中雷区的建议这里就丢（§11.5）。
 func bubaoProfileFilterSuggestions(suggestions []BubaoProfileSuggestion, profile BubaoUserProfile, guards bubaoProfileHumanGuards) []BubaoProfileSuggestion {
-	return bubaoProfileFilterSuggestionsForClass(suggestions, profile, bubaoProfileClassOf(profile), guards)
+	winnerClass := bubaoProfileClassOf(profile)
+	primary := bubaoProfileFilterSuggestionsForClass(suggestions, profile, winnerClass, guards)
+	if len(primary) == 0 {
+		return nil
+	}
+	if winnerClass == bubaoProfileClassCloseout {
+		return primary
+	}
+	out := make([]BubaoProfileSuggestion, 0, bubaoProfileMaxDefaultSuggestions)
+	out = append(out, primary[0])
+	seenProject := map[string]bool{
+		bubaoProfileProjectKey(BubaoProfileProject{Path: primary[0].ProjectPath, Name: primary[0].ProjectName}): true,
+	}
+	seenClass := map[string]bool{winnerClass: true}
+	for _, suggestion := range suggestions {
+		if len(out) >= bubaoProfileMaxDefaultSuggestions {
+			break
+		}
+		named := strings.TrimSpace(suggestion.Class)
+		if named == "" || named == winnerClass || named == bubaoProfileClassCloseout || seenClass[named] {
+			continue
+		}
+		if !bubaoProfileScenarioValid(named) {
+			continue
+		}
+		project, found := bubaoProfileProjectFor(suggestion, profile)
+		if !found || !bubaoProfileProjectInClass(project, profile, named) {
+			continue
+		}
+		projectKey := bubaoProfileProjectKey(project)
+		if seenProject[projectKey] {
+			continue
+		}
+		if bubaoProfileSuggestionHitsTaboo(suggestion, project, guards.Taboos) {
+			continue
+		}
+		if named != bubaoProfileClassSchedule && bubaoProfileSuggestionPushesSchedule(suggestion, project.Name) {
+			continue
+		}
+		suggestion.Class = named
+		suggestion.Origin = "profile"
+		suggestion.ProjectPath = project.Path
+		suggestion.ProjectName = project.Name
+		out = append(out, suggestion)
+		seenProject[projectKey] = true
+		seenClass[named] = true
+	}
+	return out
 }
 
 // bubaoProfileFilterSuggestionsForClass 按指定的场景过滤（用户切换场景时用）。
@@ -1076,9 +1213,9 @@ func bubaoProfileRuleSuggestion(class string, project BubaoProfileProject, profi
 			fmt.Sprintf("把「%s」收尾：跑通一次，把结果交出来", project.Name),
 			fmt.Sprintf("把「%s」收尾：跑通一次，把結果交出來", project.Name))
 		suggestion.Why = bubaoProfileCardUI(lang,
-			"Only part of these projects have shipped anything — finishing one beats opening another",
-			"这几个项目里只有一部分做出了东西 —— 收尾比再开一件省时间",
-			"這幾個專案裡只有一部分做出了東西 —— 收尾比再開一件省時間")
+			fmt.Sprintf("\"%s\" has not produced output yet — finishing it beats opening another", project.Name),
+			fmt.Sprintf("「%s」开了还没做出东西 —— 先收尾比再开一件省时间", project.Name),
+			fmt.Sprintf("「%s」開了還沒做出東西 —— 先收尾比再開一件省時間", project.Name))
 		suggestion.Prompt = fmt.Sprintf("%s%s", bubaoProfileCardUI(lang,
 			fmt.Sprintf("In the \"%s\" project, ", project.Name),
 			fmt.Sprintf("在「%s」这个项目里，", project.Name),
@@ -1110,12 +1247,7 @@ func bubaoProfileRuleSuggestion(class string, project BubaoProfileProject, profi
 			fmt.Sprintf("在「%s」这个项目里，把现有素材整理成一篇对外发布稿，先列提纲给我看。", project.Name),
 			fmt.Sprintf("在「%s」這個專案裡，把現有素材整理成一篇對外發布稿，先列提綱給我看。", project.Name))
 	case bubaoProfileClassNewsBrief:
-		topic := strings.TrimSpace(project.Name)
-		if len(profile.Threads) > 0 && strings.TrimSpace(profile.Threads[0]) != "" {
-			topic = strings.TrimSpace(profile.Threads[0])
-		} else if profile.Focus != "" {
-			topic = profile.Focus
-		}
+		topic := bubaoProfileNewsBriefTopic(project, profile)
 		suggestion.Title = bubaoProfileCardUI(lang,
 			fmt.Sprintf("Compile today's news brief on \"%s\"", topic),
 			fmt.Sprintf("围绕「%s」整理一份今天的新闻简报", topic),
@@ -1129,14 +1261,25 @@ func bubaoProfileRuleSuggestion(class string, project BubaoProfileProject, profi
 			fmt.Sprintf("围绕「%s」整理一份今天的新闻简报，附上来源；在「%s」这个项目里把摘录归档。", topic, project.Name),
 			fmt.Sprintf("圍繞「%s」整理一份今天的新聞簡報，附上來源；在「%s」這個專案裡把摘錄歸檔。", topic, project.Name))
 	default:
-		suggestion.Title = bubaoProfileCardUI(lang,
-			fmt.Sprintf("Make \"%s\" produce a visible result", project.Name),
-			fmt.Sprintf("把「%s」做出一个能看的结果", project.Name),
-			fmt.Sprintf("把「%s」做出一個能看的結果", project.Name))
-		suggestion.Why = bubaoProfileCardUI(lang,
-			fmt.Sprintf("\"%s\" is the one still moving — give it a visible result first", project.Name),
-			fmt.Sprintf("「%s」是最近还在动的那一个，先把它做出能看的结果", project.Name),
-			fmt.Sprintf("「%s」是最近還在動的那一個，先把它做出能看的結果", project.Name))
+		if class == bubaoProfileClassRecentVisible && (project.HasOutput || len(project.Artifacts) > 0) {
+			suggestion.Title = bubaoProfileCardUI(lang,
+				fmt.Sprintf("Move \"%s\" to its next milestone", project.Name),
+				fmt.Sprintf("继续推进「%s」的下一阶段产出", project.Name),
+				fmt.Sprintf("繼續推進「%s」的下一階段產出", project.Name))
+			suggestion.Why = bubaoProfileCardUI(lang,
+				fmt.Sprintf("\"%s\" is actively moving — build on its current progress next", project.Name),
+				fmt.Sprintf("「%s」是你最近还在推进的项目，顺着当前进度再往前推一步", project.Name),
+				fmt.Sprintf("「%s」是你最近還在推進的專案，順著目前進度再往前推一步", project.Name))
+		} else {
+			suggestion.Title = bubaoProfileCardUI(lang,
+				fmt.Sprintf("Make \"%s\" produce a visible result", project.Name),
+				fmt.Sprintf("把「%s」做出一个能看的结果", project.Name),
+				fmt.Sprintf("把「%s」做出一個能看的結果", project.Name))
+			suggestion.Why = bubaoProfileCardUI(lang,
+				fmt.Sprintf("\"%s\" is the one still moving — give it a visible result first", project.Name),
+				fmt.Sprintf("「%s」是最近还在动的那一个，先把它做出能看的结果", project.Name),
+				fmt.Sprintf("「%s」是最近還在動的那一個，先把它做出能看的結果", project.Name))
+		}
 		suggestion.Prompt = fmt.Sprintf("%s%s", bubaoProfileCardUI(lang,
 			fmt.Sprintf("In the \"%s\" project, ", project.Name),
 			fmt.Sprintf("在「%s」这个项目里，", project.Name),
@@ -1145,14 +1288,30 @@ func bubaoProfileRuleSuggestion(class string, project BubaoProfileProject, profi
 	return suggestion
 }
 
-// bubaoProfileFilterSuggestionsByOrder 只留一条建议：排序后第一条（§11.9）。
+// bubaoProfileNewsBriefTopic 为新闻简报挑选具体主题：优先选用户手写的主题线索，
+// 跳过内部簿记工作类型标签（避免出现「围绕『自己手动发起的小活儿』整理新闻简报」），
+// 否则回落到具体项目名。
+func bubaoProfileNewsBriefTopic(project BubaoProfileProject, profile BubaoUserProfile) string {
+	for _, thread := range profile.Threads {
+		trimmed := strings.TrimSpace(thread)
+		if trimmed != "" && !bubaoProfileIsInternalWorkLabel(trimmed) {
+			return trimmed
+		}
+	}
+	if focus := strings.TrimSpace(profile.Focus); focus != "" && !bubaoProfileIsInternalWorkLabel(focus) {
+		return focus
+	}
+	return strings.TrimSpace(project.Name)
+}
+
+// bubaoProfileMaxDefaultSuggestions 是默认卡片展示的建议上限（2-3 条不同角度）。
+const bubaoProfileMaxDefaultSuggestions = 3
+
+// bubaoProfileFilterSuggestionsByOrder 按排序结果保留最多 3 条高价值、不同项目的建议。
 //
-// 「只留赢的那一类」这条守门被**放宽**了 —— 放宽的方向是「类内按新排序取
-// 第一条」，不是放松：仍然只出一类、仍然必须点名项目、仍然要过其余守门。
-//
-// 赢的那一类不再由五类开关的顺序定，而是由排序后的第一条候选所在的类定：
-// 召回阶段五类都出候选，排序器在整池里挑（§11.4）。没有排序结果（order 为空）
-// 时逐字沿用旧逻辑 —— 今天的行为一条不变。
+// 当结果里存在非 closeout 的活跃建议时，剔除 closeout（冷掉项目交接），
+// 避免冷掉的旧任务挤占活跃项目的推荐位。没有排序结果（order 为空）时，
+// 优先保留赢的那一类，并补充其余有价值的活跃方向（最多 3 条，不同项目）。
 func bubaoProfileFilterSuggestionsByOrder(suggestions []BubaoProfileSuggestion, profile BubaoUserProfile, order []string, guards bubaoProfileHumanGuards) []BubaoProfileSuggestion {
 	if len(order) == 0 {
 		return bubaoProfileFilterSuggestions(suggestions, profile, guards)
@@ -1176,6 +1335,7 @@ func bubaoProfileFilterSuggestionsByOrder(suggestions []BubaoProfileSuggestion, 
 	}
 	type keptSuggestion struct {
 		suggestion BubaoProfileSuggestion
+		projectKey string
 		rank       int
 	}
 	var kept []keptSuggestion
@@ -1203,9 +1363,10 @@ func bubaoProfileFilterSuggestionsByOrder(suggestions []BubaoProfileSuggestion, 
 			continue
 		}
 		suggestion.Class = item.class
+		suggestion.Origin = "profile"
 		suggestion.ProjectPath = project.Path
 		suggestion.ProjectName = project.Name
-		kept = append(kept, keptSuggestion{suggestion: suggestion, rank: item.rank})
+		kept = append(kept, keptSuggestion{suggestion: suggestion, projectKey: projectKey, rank: item.rank})
 	}
 	if len(kept) == 0 {
 		return nil
@@ -1213,6 +1374,30 @@ func bubaoProfileFilterSuggestionsByOrder(suggestions []BubaoProfileSuggestion, 
 	sort.SliceStable(kept, func(i, j int) bool {
 		return kept[i].rank < kept[j].rank
 	})
-	// 只出一类：赢的那一类就是排第一的候选所在的那一类。
-	return []BubaoProfileSuggestion{kept[0].suggestion}
+	hasActive := false
+	for _, item := range kept {
+		if item.suggestion.Class != bubaoProfileClassCloseout {
+			hasActive = true
+			break
+		}
+	}
+	out := make([]BubaoProfileSuggestion, 0, bubaoProfileMaxDefaultSuggestions)
+	seenProject := map[string]bool{}
+	seenPair := map[string]bool{}
+	for _, item := range kept {
+		if hasActive && item.suggestion.Class == bubaoProfileClassCloseout {
+			continue
+		}
+		pair := item.suggestion.Class + "|" + item.projectKey
+		if seenPair[pair] || seenProject[item.projectKey] {
+			continue
+		}
+		seenPair[pair] = true
+		seenProject[item.projectKey] = true
+		out = append(out, item.suggestion)
+		if len(out) >= bubaoProfileMaxDefaultSuggestions {
+			break
+		}
+	}
+	return out
 }

@@ -6,7 +6,7 @@ package rdpd
 // Windows GDI capture (with OpenInputDesktop attachment) and SendInput/mouse_event.
 func DefaultWorkerFactory() func(DisplayContext) (*DisplayWorker, error) {
 	return func(dctx DisplayContext) (*DisplayWorker, error) {
-		capB := NewWindowsCaptureBackend(10)
+		capB := NewWindowsCaptureBackend(30)
 		inpB := NewWindowsInputBackend()
 		w, h := winScreenSize()
 		if dctx.InitialWidth <= 0 {

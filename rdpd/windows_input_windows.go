@@ -183,15 +183,46 @@ func (w *WindowsInputBackend) executeActionOnDesktop(act mrdp.BotAction) error {
 			_, _, _ = procWinMouseEvent.Call(uintptr(winMouseWheel), 0, 0, uintptr(uint32(delta)), 0)
 		}
 	case "key":
-		vk, ext := winMapCodeToVK(act.Code)
-		if vk != 0 {
-			var flags uint32
-			if ext {
-				flags |= winKeyExtended
+		if strings.Contains(act.Code, "+") {
+			parts := strings.Split(act.Code, "+")
+			type vkPair struct {
+				vk  uint16
+				ext bool
 			}
-			_, _, _ = procWinKeybdEvent.Call(uintptr(vk), 0, uintptr(flags), 0)
-			_, _, _ = procWinKeybdEvent.Call(uintptr(vk), 0, uintptr(flags|winKeyUp), 0)
+			var seq []vkPair
+			for _, p := range parts {
+				vk, ext := winMapCodeToVK(p)
+				if vk == 0 {
+					return fmt.Errorf("unmapped key code %q in combo %q", p, act.Code)
+				}
+				seq = append(seq, vkPair{vk: vk, ext: ext})
+			}
+			for _, k := range seq {
+				var flags uint32
+				if k.ext {
+					flags |= winKeyExtended
+				}
+				_, _, _ = procWinKeybdEvent.Call(uintptr(k.vk), 0, uintptr(flags), 0)
+			}
+			for i := len(seq) - 1; i >= 0; i-- {
+				var flags uint32 = winKeyUp
+				if seq[i].ext {
+					flags |= winKeyExtended
+				}
+				_, _, _ = procWinKeybdEvent.Call(uintptr(seq[i].vk), 0, uintptr(flags), 0)
+			}
+			return nil
 		}
+		vk, ext := winMapCodeToVK(act.Code)
+		if vk == 0 {
+			return fmt.Errorf("unmapped key code %q", act.Code)
+		}
+		var flags uint32
+		if ext {
+			flags |= winKeyExtended
+		}
+		_, _, _ = procWinKeybdEvent.Call(uintptr(vk), 0, uintptr(flags), 0)
+		_, _, _ = procWinKeybdEvent.Call(uintptr(vk), 0, uintptr(flags|winKeyUp), 0)
 	case "text_commit":
 		return w.TextCommit(context.Background(), mrdp.TextCommit{TextUTF8: act.Text})
 	}
@@ -303,27 +334,86 @@ func winMapCodeToVK(code string) (uint16, bool) {
 	if len(c) == 6 && strings.HasPrefix(c, "Digit") && c[5] >= '0' && c[5] <= '9' {
 		return uint16(c[5]), false
 	}
-	switch c {
-	case "Enter":
+	if len(c) == 1 {
+		ch := c[0]
+		if ch >= 'a' && ch <= 'z' {
+			return uint16(ch - 'a' + 'A'), false
+		}
+		if (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') {
+			return uint16(ch), false
+		}
+	}
+	switch strings.ToLower(c) {
+	case "enter", "return":
 		return 0x0D, false
-	case "Backspace":
+	case "backspace":
 		return 0x08, false
-	case "Tab":
+	case "tab":
 		return 0x09, false
-	case "Escape":
+	case "escape", "esc":
 		return 0x1B, false
-	case "Space":
+	case "space", " ":
 		return 0x20, false
-	case "Delete":
+	case "delete", "del":
 		return 0x2E, true
-	case "ArrowLeft":
+	case "insert", "ins":
+		return 0x2D, true
+	case "home":
+		return 0x24, true
+	case "end":
+		return 0x23, true
+	case "pageup", "page_up", "pgup":
+		return 0x21, true
+	case "pagedown", "page_down", "pgdn":
+		return 0x22, true
+	case "arrowleft", "left":
 		return 0x25, true
-	case "ArrowUp":
+	case "arrowup", "up":
 		return 0x26, true
-	case "ArrowRight":
+	case "arrowright", "right":
 		return 0x27, true
-	case "ArrowDown":
+	case "arrowdown", "down":
 		return 0x28, true
+	case "ctrl", "control", "controlleft", "lctrl":
+		return 0xA2, false
+	case "controlright", "rctrl":
+		return 0xA3, true
+	case "alt", "altleft", "lalt":
+		return 0xA4, false
+	case "altright", "ralt":
+		return 0xA5, true
+	case "shift", "shiftleft", "lshift":
+		return 0xA0, false
+	case "shiftright", "rshift":
+		return 0xA1, false
+	case "meta", "metaleft", "win", "cmd", "super", "lwin":
+		return 0x5B, true
+	case "metaright", "rwin":
+		return 0x5C, true
+	case "f1":
+		return 0x70, false
+	case "f2":
+		return 0x71, false
+	case "f3":
+		return 0x72, false
+	case "f4":
+		return 0x73, false
+	case "f5":
+		return 0x74, false
+	case "f6":
+		return 0x75, false
+	case "f7":
+		return 0x76, false
+	case "f8":
+		return 0x77, false
+	case "f9":
+		return 0x78, false
+	case "f10":
+		return 0x79, false
+	case "f11":
+		return 0x7A, false
+	case "f12":
+		return 0x7B, false
 	}
 	return 0, false
 }

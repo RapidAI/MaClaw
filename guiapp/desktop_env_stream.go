@@ -35,19 +35,19 @@ import (
 //   - Bidirectional low-latency mouse/keyboard input on the same WebSocket
 
 const (
-	hostStreamMinInterval   = 50 * time.Millisecond  // 20 FPS active
-	hostStreamIdleStep1     = 100 * time.Millisecond // 10 FPS after 5 still frames
-	hostStreamIdleStep2     = 200 * time.Millisecond // 5 FPS after 15 still frames
-	hostStreamIdleStep3     = 350 * time.Millisecond // ~3 FPS after 40 still frames
+	hostStreamMinInterval   = 33 * time.Millisecond  // 30 FPS active
+	hostStreamIdleStep1     = 80 * time.Millisecond  // ~12 FPS after 5 still frames
+	hostStreamIdleStep2     = 160 * time.Millisecond // ~6 FPS after 15 still frames
+	hostStreamIdleStep3     = 300 * time.Millisecond // ~3 FPS after 40 still frames
 	hostStreamDefaultMaxW   = 1920
 	hostStreamMinW          = 960
-	hostStreamMaxW          = 4096
+	hostStreamMaxW          = 2560
 	hostStreamTileSize      = 64
 	hostStreamFullThreshold = 45 // % of changed tiles above which full JPEG is cheaper
-	hostStreamQualityRect   = 90
-	hostStreamQualityFull   = 88
-	hostStreamQualityLow    = 72
-	hostStreamQualityPolish = 95
+	hostStreamQualityRect   = 78
+	hostStreamQualityFull   = 72
+	hostStreamQualityLow    = 56
+	hostStreamQualityPolish = 88
 	hostStreamMaxInflight   = 3
 	hostStreamWriteTimeout  = 10 * time.Second
 	hostStreamTicketRefresh = 30 * time.Second
@@ -547,6 +547,12 @@ func (s *desktopEnvService) serveHostTicketStream(w http.ResponseWriter, r *http
 		case <-done:
 			return
 		case <-wakeCh:
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
 			stillCount = 0
 		case <-timer.C:
 		}

@@ -109,7 +109,7 @@ func TestBubaoProfileSuggestionsMustNameAProjectOfTheProfile(t *testing.T) {
 	raw := `{
 		"greeting": "你这三个项目我都看了。",
 		"suggestions": [
-			{"title": "把「旧站点」的部署说明补齐", "why": "「旧站点」冷了很久", "prompt": "在「旧站点」里补一份部署说明。", "project_path": "D:/work/legacy"},
+			{"title": "把「天气看板」排成定时任务", "why": "「天气看板」这类活反复在做", "prompt": "在「天气看板」里把重复的部分排成定时任务。", "project_path": "D:/work/weather"},
 			{"title": "做一次性能优化", "why": "通用建议", "prompt": "把整个代码库的性能优化一遍。"}
 		]
 	}`
@@ -117,11 +117,11 @@ func TestBubaoProfileSuggestionsMustNameAProjectOfTheProfile(t *testing.T) {
 	if len(suggestions) != 1 {
 		t.Fatalf("suggestions = %d, want 1 (the ungrounded one must be dropped)", len(suggestions))
 	}
-	if suggestions[0].Title != "把「旧站点」的部署说明补齐" {
+	if suggestions[0].Title != "把「天气看板」排成定时任务" {
 		t.Fatalf("kept the wrong suggestion: %+v", suggestions[0])
 	}
-	if suggestions[0].ProjectPath != "D:/work/legacy" {
-		t.Fatalf("project path = %q, want D:/work/legacy", suggestions[0].ProjectPath)
+	if suggestions[0].ProjectPath != "D:/work/weather" {
+		t.Fatalf("project path = %q, want D:/work/weather", suggestions[0].ProjectPath)
 	}
 	if !strings.Contains(greeting, "三个项目") {
 		t.Fatalf("greeting = %q, want it to count the projects", greeting)
@@ -132,14 +132,14 @@ func TestBubaoProfileSuggestionsMustNameAProjectOfTheProfile(t *testing.T) {
 func TestBubaoProfileSuggestionPathMustBelongToTheProfile(t *testing.T) {
 	profile := bubaoProfileBuild(testProfileProjects(), "")
 	raw := `{"greeting": "看看你的项目。", "suggestions": [
-		{"title": "给「旧站点」补个 README", "why": "「旧站点」已经有产出，但还没有说明", "prompt": "在「旧站点」里整理一份 README。", "project_path": "D:/nowhere"}
+		{"title": "给「天气看板」排成定时任务", "why": "「天气看板」这类活反复在做", "prompt": "在「天气看板」里把重复的部分排成定时任务。", "project_path": "D:/nowhere"}
 	]}`
 	_, suggestions := parseBubaoProfileAnswer(raw, profile)
 	if len(suggestions) != 1 {
 		t.Fatalf("suggestions = %d, want 1", len(suggestions))
 	}
-	if suggestions[0].ProjectPath != "D:/work/legacy" {
-		t.Fatalf("project path = %q, want the profile's own D:/work/legacy", suggestions[0].ProjectPath)
+	if suggestions[0].ProjectPath != "D:/work/weather" {
+		t.Fatalf("project path = %q, want the profile's own D:/work/weather", suggestions[0].ProjectPath)
 	}
 }
 
@@ -506,7 +506,7 @@ func TestBubaoProfileWhyMustPointIntoTheProfile(t *testing.T) {
 	if !bubaoProfileWhyGrounded("go 这类活你反复在做", weather, profile) {
 		t.Fatal("a why that names a recurring subject of this project is a basis")
 	}
-	if !bubaoProfileWhyGrounded("别让它继续冷下去", weather, profile) {
+	if !bubaoProfileWhyGrounded("冷了很久没人管", weather, profile) {
 		t.Fatal("a why that leans on the profile's own habit wording is a basis")
 	}
 }

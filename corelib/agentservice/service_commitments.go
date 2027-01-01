@@ -1369,6 +1369,51 @@ func commitmentActionablePromptForOutcome(c Commitment, taskOutcome string) stri
 	}
 }
 
+const commitmentResultExcerptPrefix = "上次整理的结果：\n"
+
+func isHostOutcomeResultPrompt(c Commitment, body string) bool {
+	trimmed := strings.TrimSpace(body)
+	if trimmed == "" {
+		return false
+	}
+	return trimmed == legacyOutcomePromptUnverified ||
+		trimmed == legacyOutcomePromptPartial ||
+		trimmed == strings.TrimSpace(commitmentActionablePromptForOutcome(c, TaskOutcomeUnverified)) ||
+		trimmed == strings.TrimSpace(commitmentActionablePromptForOutcome(c, TaskOutcomePartial))
+}
+
+func (s *Service) latestCommitmentResultExcerpt(c Commitment, excludeBody string) string {
+	if s == nil || s.store == nil || strings.TrimSpace(c.SessionID) == "" {
+		return ""
+	}
+	msgs, err := s.store.ListMessages(c.SessionID)
+	if err != nil {
+		return ""
+	}
+	excludeBody = strings.TrimSpace(excludeBody)
+	for i := len(msgs) - 1; i >= 0; i-- {
+		msg := msgs[i]
+		if msg.Role != MessageRoleAssistant {
+			continue
+		}
+		if msg.Metadata != nil && (strings.TrimSpace(msg.Metadata["commitment_reminder"]) == "1" || strings.TrimSpace(msg.Metadata["send_to_user_kind"]) == "reminder") {
+			continue
+		}
+		text := ""
+		if msg.Metadata != nil {
+			text = strings.TrimSpace(msg.Metadata["send_to_user"])
+		}
+		if text == "" {
+			text = strings.TrimSpace(msg.Content)
+		}
+		if text == "" || text == excludeBody || isHostOutcomeResultPrompt(c, text) || strings.HasPrefix(text, commitmentResultExcerptPrefix) || text == "服务刚重启，这项任务接着做。" {
+			continue
+		}
+		return clipVerificationEvidence(text, 600)
+	}
+	return ""
+}
+
 // qualifyGenericCommitmentPrompt upgrades legacy anonymous host-generated
 // open_question rows already stored in SQLite so reminders name the task.
 func qualifyGenericCommitmentPrompt(c Commitment, body string) string {
@@ -2982,6 +3027,9 @@ func (s *Service) executeOpenCommitmentRecovery(ctx context.Context, db *SQLiteS
 		return fmt.Errorf("recover commitment %s: instance for session %s unavailable: %w", c.ID, c.SessionID, err)
 	}
 	recoveryMessageID := "commitment-open-recovery:" + c.ID
+	if wid := strings.TrimSpace(wakeup.ID); wid != "" {
+		recoveryMessageID += ":" + wid
+	}
 	meta := map[string]string{
 		"commitment_id":       c.ID,
 		"commitment_recovery": "1",
@@ -3142,27 +3190,109 @@ func (s *Service) installRecoveryExecutionHooks(p Principal, instanceID string, 
 	in.PrepareExecution, in.FinishExecution = s.ResumeExecutionHooks(p, inst, ask)
 }
 
-func (s *Service) ensureManualReviewRecovery(ctx context.Context, db *SQLiteStore, c Commitment, delay time.Duration) bool {
-	if db == nil || c.Status != CommitmentStatusWaiting || c.WaitReason != CommitmentWaitManualReview || strings.TrimSpace(c.OpenQuestion) != "" {
+const (
+	commitmentEventManualReviewRetry    = "manual_review_recovery_scheduled"
+	commitmentTransientManualMaxRetries = 5
+)
+
+// isTransientInfraManualReviewBlocker reports whether a manual_review blocker
+// carries a structured protocol/runtime error token for a transient
+// infrastructure failure (rate limit, 5xx, network timeout, or service
+// restart) that can safely retry with bounded backoff rather than stranding
+// the commitment in manual_review until 72h expiry.
+func isTransientInfraManualReviewBlocker(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
 		return false
 	}
-	var recoveryStarts int
-	if err := db.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM commitment_events WHERE commitment_id=? AND type='recovery_started'`, c.ID).Scan(&recoveryStarts); err != nil || recoveryStarts > 0 {
+	if isRestartManualReviewBlocker(trimmed) {
+		return true
+	}
+	low := strings.ToLower(trimmed)
+	for _, token := range []string{
+		"free_rate_limited",
+		"rate_limit",
+		"rate limited",
+		"too many requests",
+		"status=429",
+		"http 429",
+		"status=502",
+		"status=503",
+		"status=504",
+		"http 502",
+		"http 503",
+		"http 504",
+		"context deadline exceeded",
+		"connection reset",
+		"connection refused",
+		"unexpected eof",
+		"dial tcp",
+		"lease_expired",
+	} {
+		if strings.Contains(low, token) {
+			return true
+		}
+	}
+	return strings.Contains(low, "429") && strings.Contains(low, "llm")
+}
+
+func commitmentTransientManualRetryDelay(attempt int) time.Duration {
+	switch {
+	case attempt <= 1:
+		return 2 * time.Minute
+	case attempt == 2:
+		return 5 * time.Minute
+	case attempt == 3:
+		return 10 * time.Minute
+	case attempt == 4:
+		return 20 * time.Minute
+	default:
+		return 30 * time.Minute
+	}
+}
+
+func (s *Service) ensureManualReviewRecovery(ctx context.Context, db *SQLiteStore, c Commitment, delay time.Duration) bool {
+	if db == nil || c.Status != CommitmentStatusWaiting || c.WaitReason != CommitmentWaitManualReview || strings.TrimSpace(c.OpenQuestion) != "" {
 		return false
 	}
 	open, err := db.HasOpenWakeup(ctx, c.ID, "open_recovery")
 	if err != nil || open {
 		return false
 	}
+	now := time.Now().UTC()
+	transient := isTransientInfraManualReviewBlocker(c.Blocker)
+	fireKey := c.ID + ":manual-review-recovery"
+	attempt := 1
+	if transient {
+		prior, err := db.CountCommitmentEventsSince(ctx, c.ID, commitmentEventManualReviewRetry, now.Add(-24*time.Hour))
+		if err != nil {
+			return false
+		}
+		attempt = prior + 1
+		if attempt > commitmentTransientManualMaxRetries {
+			return false
+		}
+		fireKey = fmt.Sprintf("%s:manual-review-recovery:%d:%d", c.ID, c.ExecutionEpoch, attempt)
+		if delay <= 0 && prior > 0 {
+			delay = commitmentTransientManualRetryDelay(attempt)
+		}
+	} else {
+		var recoveryStarts int
+		if err := db.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM commitment_events WHERE commitment_id=? AND type='recovery_started'`, c.ID).Scan(&recoveryStarts); err != nil || recoveryStarts > 0 {
+			return false
+		}
+	}
 	if delay < 0 {
 		delay = 0
 	}
-	wakeAt := time.Now().UTC().Add(delay)
-	fireKey := c.ID + ":manual-review-recovery"
-	payload := `{"kind":"manual_review_reconcile"}`
+	wakeAt := now.Add(delay)
+	payload := `{"kind":"manual_review_reconcile","attempt":` + strconv.Itoa(attempt) + `}`
 	if _, err := db.ScheduleWakeup(ctx, c.ID, fireKey, "open_recovery", payload, wakeAt); err != nil {
 		log.Printf("[commitment] schedule manual-review recovery commitment=%s failed: %v", c.ID, err)
 		return false
+	}
+	if transient {
+		_ = db.AppendCommitmentEvent(ctx, c.ID, commitmentEventManualReviewRetry, "maclawsrv", `{"attempt":`+strconv.Itoa(attempt)+`,"epoch":`+strconv.Itoa(c.ExecutionEpoch)+`}`)
 	}
 	return true
 }
@@ -3467,6 +3597,11 @@ func (s *Service) executeUserInputReminder(ctx context.Context, db *SQLiteStore,
 		}
 	}
 	body := qualifyGenericCommitmentPrompt(c, strings.TrimSpace(c.OpenQuestion))
+	if isHostOutcomeResultPrompt(c, body) {
+		if excerpt := s.latestCommitmentResultExcerpt(c, body); excerpt != "" {
+			body = commitmentResultExcerptPrefix + excerpt + "\n\n" + body
+		}
+	}
 	if body == "" && c.WaitReason == CommitmentWaitManualReview {
 		// When a commitment paused for manual_review with no OpenQuestion
 		// (e.g. rate limit, timeout, or restart interruption), any PendingAsk

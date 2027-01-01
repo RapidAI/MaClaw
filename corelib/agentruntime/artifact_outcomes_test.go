@@ -32,6 +32,9 @@ func TestHostOwnedGeneratePDFSucceeded(t *testing.T) {
 	if !strings.Contains(HostPublishedCurrentChannelFileNote, "This is not a send.") || !strings.Contains(HostPublishedCurrentChannelFileNote, "already has a PDF") || !strings.Contains(HostPublishedCurrentChannelFileNote, "only the content of this call") {
 		t.Fatalf("publish note = %q", HostPublishedCurrentChannelFileNote)
 	}
+	if !strings.Contains(HostPublishedCurrentChannelFileNote, "held in memory") || !strings.Contains(HostPublishedCurrentChannelFileNote, "not on disk yet") || !strings.Contains(HostPublishedCurrentChannelFileNote, "do not search the filesystem") {
+		t.Fatalf("publish note must explain in-memory lifecycle: %q", HostPublishedCurrentChannelFileNote)
+	}
 	if !HostOwnedGeneratePDFSucceeded(HostPublishedCurrentChannelFileNote) {
 		t.Fatal("host attach note was not recognized")
 	}
@@ -40,6 +43,9 @@ func TestHostOwnedGeneratePDFSucceeded(t *testing.T) {
 	mailed := HostPublishedMailboxAttachmentNote(pdfPath)
 	if !HostOwnedGeneratePDFSucceeded(mailed) || !strings.HasSuffix(mailed, "\n"+slashPath) || !strings.Contains(mailed, "mailbox_send") || !strings.Contains(mailed, "This is not a send.") {
 		t.Fatalf("mailbox note = %q", mailed)
+	}
+	if strings.Contains(mailed, "not on disk yet") {
+		t.Fatalf("mailbox note contradicts the saved attachment path: %q", mailed)
 	}
 	if slashPath != pdfPath && strings.Contains(mailed, pdfPath) {
 		t.Fatalf("backslash path is not a JSON string: %q", mailed)

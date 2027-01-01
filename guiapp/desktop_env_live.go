@@ -66,6 +66,79 @@ type desktopEnvViewerFrame struct {
 	scale            float64
 }
 
+func downsampleViewer2xRGBA(src []byte, srcW int, dst []byte, dstW, dstH int) {
+	workers := runtime.NumCPU()
+	if workers > 8 {
+		workers = 8
+	}
+	runRange := func(y0, y1 int) {
+		srcStride := srcW * 4
+		dstStride := dstW * 4
+		for y := y0; y < y1; y++ {
+			sRow0 := src[y*2*srcStride : y*2*srcStride+srcStride]
+			sRow1 := src[(y*2+1)*srcStride : (y*2+1)*srcStride+srcStride]
+			dRow := dst[y*dstStride : y*dstStride+dstStride]
+			for x := 0; x < dstW; x++ {
+				sx := x * 8
+				dx := x * 4
+				dRow[dx+0] = byte((uint32(sRow0[sx+0]) + uint32(sRow0[sx+4]) + uint32(sRow1[sx+0]) + uint32(sRow1[sx+4]) + 2) >> 2)
+				dRow[dx+1] = byte((uint32(sRow0[sx+1]) + uint32(sRow0[sx+5]) + uint32(sRow1[sx+1]) + uint32(sRow1[sx+5]) + 2) >> 2)
+				dRow[dx+2] = byte((uint32(sRow0[sx+2]) + uint32(sRow0[sx+6]) + uint32(sRow1[sx+2]) + uint32(sRow1[sx+6]) + 2) >> 2)
+				dRow[dx+3] = 255
+			}
+		}
+	}
+	if workers <= 1 || dstH < 64 {
+		runRange(0, dstH)
+		return
+	}
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for i := 0; i < workers; i++ {
+		y0 := i * dstH / workers
+		y1 := (i + 1) * dstH / workers
+		go func(a, b int) {
+			defer wg.Done()
+			runRange(a, b)
+		}(y0, y1)
+	}
+	wg.Wait()
+}
+
+func scaleViewerRGBAParallel(src, dst *image.RGBA) {
+	sb, db := src.Bounds(), dst.Bounds()
+	dstH := db.Dy()
+	workers := runtime.NumCPU()
+	if workers > 8 {
+		workers = 8
+	}
+	if workers <= 1 || dstH < 64 {
+		xdraw.ApproxBiLinear.Scale(dst, db, src, sb, xdraw.Src, nil)
+		return
+	}
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for i := 0; i < workers; i++ {
+		dy0 := db.Min.Y + i*dstH/workers
+		dy1 := db.Min.Y + (i+1)*dstH/workers
+		sy0 := sb.Min.Y + (dy0-db.Min.Y)*sb.Dy()/dstH
+		sy1 := sb.Min.Y + (dy1-db.Min.Y)*sb.Dy()/dstH
+		if sy1 <= sy0 {
+			sy1 = sy0 + 1
+		}
+		if sy1 > sb.Max.Y {
+			sy1 = sb.Max.Y
+		}
+		dr := image.Rect(db.Min.X, dy0, db.Max.X, dy1)
+		sr := image.Rect(sb.Min.X, sy0, sb.Max.X, sy1)
+		go func(dRect, sRect image.Rectangle) {
+			defer wg.Done()
+			xdraw.ApproxBiLinear.Scale(dst, dRect, src, sRect, xdraw.Src, nil)
+		}(dr, sr)
+	}
+	wg.Wait()
+}
+
 // desktopEnvCaptureViewerFrame takes the screen at most maxWidth pixels wide.
 // Tests swap it to serve a controlled picture instead of the real screen.
 var desktopEnvCaptureViewerFrame = func(s *desktopEnvService, maxWidth int) (desktopEnvViewerFrame, error) {
@@ -129,7 +202,12 @@ func scaleViewerFrame(src *image.RGBA, region desktop.ShotRegion, screenW, scree
 	out := src
 	if tw != sw || th != sh {
 		out = image.NewRGBA(image.Rect(0, 0, tw, th))
-		xdraw.CatmullRom.Scale(out, out.Bounds(), src, src.Bounds(), xdraw.Src, nil)
+		if sw == tw*2 && sh == th*2 {
+			// Parallel 2x2 integer box downsample (e.g. 4K -> 1080p in ~5ms instead of ~200ms CatmullRom).
+			downsampleViewer2xRGBA(src.Pix, sw, out.Pix, tw, th)
+		} else {
+			scaleViewerRGBAParallel(src, out)
+		}
 	}
 	picScale := scale
 	if region.Width > 0 {

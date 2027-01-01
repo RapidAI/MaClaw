@@ -24,7 +24,7 @@ func reviewedHostWebFetchInvocationSchema() map[string]interface{} {
 			// this field that instruction is uncallable.
 			"offset": map[string]interface{}{
 				"type":        "integer",
-				"description": "0-based character offset into the extracted text. Omit on the first read. When the result says next_offset=N, call again with offset=N. If the result also names url=, pass that url; otherwise repeat the url from this call. The page length is fixed.",
+				"description": "0-based character offset into the extracted text. Omit on the first read (never guess an offset). Only pass offset=N when a previous web_fetch result for this URL included next_offset=N. If the result also names url=, pass that url; otherwise repeat the url from this call. The page length is fixed.",
 			},
 		},
 		"required":             []string{"url"},

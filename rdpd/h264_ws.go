@@ -10,6 +10,7 @@ import (
 	_ "image/png"
 	"log"
 	"net/http"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -124,6 +125,9 @@ func (s *Server) handleH264WS(w http.ResponseWriter, r *http.Request, authBearer
 	if targetW > 3840 {
 		targetW = 3840
 	}
+	if targetW > srcW {
+		targetW = srcW
+	}
 	targetH := srcH * targetW / srcW
 	if targetH < 240 {
 		targetH = 240
@@ -131,7 +135,7 @@ func (s *Server) handleH264WS(w http.ResponseWriter, r *http.Request, authBearer
 	targetW -= targetW % 2
 	targetH -= targetH % 2
 
-	fps := 20
+	fps := 30
 	if rawFPS, err := strconv.Atoi(strings.TrimSpace(q.Get("fps"))); err == nil && rawFPS >= 5 && rawFPS <= 60 {
 		fps = rawFPS
 	}
@@ -166,6 +170,32 @@ func (s *Server) handleH264WS(w http.ResponseWriter, r *http.Request, authBearer
 	}
 
 	vddInstalled := IsParsecVDDInstalled()
+	isRelay := q.Get("relay") == "1"
+	explicitBR := strings.TrimSpace(q.Get("bitrate"))
+	bitrateFor := func(w int) string {
+		if isRelay {
+			return h264RelayBitrateForWidth(w)
+		}
+		if explicitBR != "" {
+			return explicitBR
+		}
+		return h264BitrateForWidth(w)
+	}
+
+	enc, err := StartH264Encoder(H264EncoderConfig{
+		Width:   targetW,
+		Height:  targetH,
+		FPS:     fps,
+		Bitrate: bitrateFor(targetW),
+		Codec:   detectedCodec,
+	})
+	if err != nil {
+		log.Printf("[rdpd-h264] encoder start failed display=%s codec=%s size=%dx%d fps=%d err=%v",
+			displayID, detectedCodec, targetW, targetH, fps, err)
+		_ = writeJSONMsg(map[string]any{"type": "error", "code": "H264_START_FAILED", "message": err.Error()})
+		return
+	}
+
 	_ = writeJSONMsg(map[string]any{
 		"type":          "hello",
 		"proto":         "mrdp/2",
@@ -178,10 +208,12 @@ func (s *Server) handleH264WS(w http.ResponseWriter, r *http.Request, authBearer
 		"input":         canInput,
 		"can_input":     canInput,
 		"codec":         detectedCodec,
+		"hw":            enc.IsHardware(),
+		"encoder":       enc.EncoderName(),
 		"vdd_installed": vddInstalled,
 	})
-	log.Printf("[rdpd-h264] ws open display=%s role=%s can_input=%v src=%dx%d target=%dx%d fps=%d codec=%s vdd=%v",
-		displayID, role, canInput, srcW, srcH, targetW, targetH, fps, detectedCodec, vddInstalled)
+	log.Printf("[rdpd-h264] ws open display=%s role=%s can_input=%v src=%dx%d target=%dx%d fps=%d codec=%s hw=%v encoder=%q vdd=%v",
+		displayID, role, canInput, srcW, srcH, targetW, targetH, fps, detectedCodec, enc.IsHardware(), enc.EncoderName(), vddInstalled)
 	if role == RoleHumanTakeover && canInput {
 		_ = writeJSONMsg(map[string]any{
 			"type":   "lease",
@@ -190,42 +222,35 @@ func (s *Server) handleH264WS(w http.ResponseWriter, r *http.Request, authBearer
 		})
 	}
 
-	bitrate := h264BitrateForWidth(targetW)
-	if rawBR := strings.TrimSpace(q.Get("bitrate")); rawBR != "" {
-		bitrate = rawBR
-	}
-	if q.Get("relay") == "1" {
-		bitrate = h264RelayBitrateForWidth(targetW)
-	}
-	enc, err := StartH264Encoder(H264EncoderConfig{
-		Width:   targetW,
-		Height:  targetH,
-		FPS:     fps,
-		Bitrate: bitrate,
-		Codec:   detectedCodec,
-	})
-	if err != nil {
-		log.Printf("[rdpd-h264] encoder start failed display=%s codec=%s size=%dx%d fps=%d err=%v",
-			displayID, detectedCodec, targetW, targetH, fps, err)
-		_ = writeJSONMsg(map[string]any{"type": "error", "code": "H264_START_FAILED", "message": err.Error()})
-		return
-	}
-	defer enc.Close()
-
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 
-	// Push encoded Annex B H.264 envelopes to WebSocket client.
-	go func() {
+	var gotFirstOutput atomic.Bool
+	var lastInputNano atomic.Int64
+	var activeGen atomic.Uint64
+	var sentUnits atomic.Int64
+	var sentBytes atomic.Int64
+	var encCalls atomic.Int64
+	var encTotalUS atomic.Int64
+	activeGen.Store(1)
+
+	// Push encoded Annex B H.264 envelopes from the active encoder to WebSocket.
+	// Using a generation counter allows seamless in-band resolution swaps without
+	// closing the WebSocket or flashing a black frame on the client.
+	pumpOutput := func(e *H264Encoder, gen uint64) {
 		for {
 			select {
 			case <-ctx.Done():
 				return
-			case u, ok := <-enc.Output():
+			case u, ok := <-e.Output():
 				if !ok {
 					return
 				}
-				env, err := EncodeH264Envelope(enc.NextHeader(u), u.Data)
+				if activeGen.Load() != gen {
+					continue
+				}
+				gotFirstOutput.Store(true)
+				env, err := EncodeH264Envelope(e.NextHeader(u), u.Data)
 				if err != nil {
 					continue
 				}
@@ -234,13 +259,21 @@ func (s *Server) handleH264WS(w http.ResponseWriter, r *http.Request, authBearer
 					cancel()
 					return
 				}
+				sentUnits.Add(1)
+				sentBytes.Add(int64(len(env)))
 			}
 		}
-	}()
+	}
+	go pumpOutput(enc, 1)
 
 	var liveSrcW, liveSrcH atomic.Int64
 	liveSrcW.Store(int64(srcW))
 	liveSrcH.Store(int64(srcH))
+	var liveTargetW, liveTargetH atomic.Int64
+	liveTargetW.Store(int64(targetW))
+	liveTargetH.Store(int64(targetH))
+	reconfigCh := make(chan int, 1)
+	keyReqCh := make(chan struct{}, 1)
 
 	// Push lightweight local cursor position updates (~30Hz, only on change)
 	// for observer/view sessions; operate sessions use the controller's 0ms native cursor.
@@ -277,65 +310,213 @@ func (s *Server) handleH264WS(w http.ResponseWriter, r *http.Request, authBearer
 		}()
 	}
 
-	// Feed captured desktop frames into the encoder at target fps.
-	// Uses FrameSnapshot.RGBA directly when available (zero PNG decode) and
-	// drops static desktops down to ~2fps to save Hub and CPU bandwidth.
+	// Feed captured desktop frames into the encoder immediately when a new
+	// frame arrives (0ms polling beat delay via FrameNotify when available),
+	// never throttling before the first keyframe is emitted and dropping truly
+	// static desktops to ~2fps keepalive.
 	go func() {
-		interval := time.Second / time.Duration(fps)
-		ticker := time.NewTicker(interval)
+		defer func() {
+			if enc != nil {
+				_ = enc.Close()
+			}
+		}()
+		type frameNotifier interface {
+			FrameNotify() <-chan struct{}
+		}
+		type captureStatsProvider interface {
+			CaptureStats() (method string, capMS int64)
+		}
+		notifier, hasNotifier := wk.capture.(frameNotifier)
+		statsProv, hasStatsProv := wk.capture.(captureStatsProvider)
+		minInterval := time.Second / time.Duration(fps)
+		ticker := time.NewTicker(minInterval)
 		defer ticker.Stop()
-		scaled := image.NewRGBA(image.Rect(0, 0, targetW, targetH))
+		statsTicker := time.NewTicker(5 * time.Second)
+		defer statsTicker.Stop()
+		curTargetW, curTargetH := targetW, targetH
+		scaled := image.NewRGBA(image.Rect(0, 0, curTargetW, curTargetH))
 		var lastSnap *FrameSnapshot
 		var lastSentAt time.Time
 		hasFrame := false
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				snap := wk.capture.LatestFrame()
-				if snap == nil || (len(snap.RGBA) == 0 && len(snap.PNG) == 0) {
-					continue
-				}
-				now := time.Now()
-				if hasFrame && snap == lastSnap && now.Sub(lastSentAt) < 500*time.Millisecond {
-					continue
-				}
-				if snap != lastSnap || !hasFrame {
-					var src image.Image
-					if snap.Width > 0 && snap.Height > 0 && len(snap.RGBA) >= snap.Width*snap.Height*4 {
-						// Zero-PNG fast path straight from raw RGBA pixels.
-						src = &image.RGBA{
-							Pix:    snap.RGBA[:snap.Width*snap.Height*4],
+		pushFrame := func(force bool) bool {
+			snap := wk.capture.LatestFrame()
+			if snap == nil || (len(snap.RGBA) == 0 && len(snap.PNG) == 0) {
+				return true
+			}
+			now := time.Now()
+			if !force && hasFrame && gotFirstOutput.Load() && snap == lastSnap && now.Sub(lastSentAt) < 500*time.Millisecond {
+				return true
+			}
+			// Pace back-to-back new frames to target fps (or 2x speed during active input).
+			pace := minInterval
+			if now.UnixNano()-lastInputNano.Load() < int64(1500*time.Millisecond) && pace > 16*time.Millisecond {
+				pace = 16 * time.Millisecond
+			}
+			if !force && hasFrame && gotFirstOutput.Load() && snap != lastSnap && now.Sub(lastSentAt) < pace {
+				return true
+			}
+			framePix := scaled.Pix
+			if snap != lastSnap || !hasFrame {
+				if snap.Width > 0 && snap.Height > 0 && len(snap.RGBA) >= snap.Width*snap.Height*4 {
+					liveSrcW.Store(int64(snap.Width))
+					liveSrcH.Store(int64(snap.Height))
+					rawPix := snap.RGBA[:snap.Width*snap.Height*4]
+					if snap.Width == curTargetW && snap.Height == curTargetH {
+						framePix = rawPix
+					} else if snap.Width == curTargetW*2 && snap.Height == curTargetH*2 {
+						// Parallel 2x2 integer box downsample (e.g. 4K -> 1080p).
+						downsample2xRGBA(rawPix, snap.Width, scaled.Pix, curTargetW, curTargetH)
+					} else {
+						src := &image.RGBA{
+							Pix:    rawPix,
 							Stride: snap.Width * 4,
 							Rect:   image.Rect(0, 0, snap.Width, snap.Height),
 						}
-					} else {
-						img, _, decErr := image.Decode(bytes.NewReader(snap.PNG))
-						if decErr != nil {
-							continue
-						}
-						src = img
+						scaleRGBAParallel(src, scaled)
 					}
-					b := src.Bounds()
+				} else {
+					img, _, decErr := image.Decode(bytes.NewReader(snap.PNG))
+					if decErr != nil {
+						return true
+					}
+					b := img.Bounds()
 					if b.Dx() > 0 && b.Dy() > 0 {
 						liveSrcW.Store(int64(b.Dx()))
 						liveSrcH.Store(int64(b.Dy()))
 					}
-					if b.Dx() == targetW && b.Dy() == targetH {
-						draw.Draw(scaled, scaled.Bounds(), src, b.Min, draw.Src)
+					if b.Dx() == curTargetW && b.Dy() == curTargetH {
+						draw.Draw(scaled, scaled.Bounds(), img, b.Min, draw.Src)
 					} else {
-						xdraw.ApproxBiLinear.Scale(scaled, scaled.Bounds(), src, b, draw.Src, nil)
+						xdraw.ApproxBiLinear.Scale(scaled, scaled.Bounds(), img, b, draw.Src, nil)
 					}
-					lastSnap = snap
-					hasFrame = true
 				}
-				if err := enc.WriteRGBA(scaled.Pix); err != nil {
-					log.Printf("[rdpd-h264] ws close display=%s reason=encoder_write_err err=%v", displayID, err)
-					cancel()
+				lastSnap = snap
+				hasFrame = true
+			} else if snap.Width == curTargetW && snap.Height == curTargetH && len(snap.RGBA) >= snap.Width*snap.Height*4 {
+				framePix = snap.RGBA[:snap.Width*snap.Height*4]
+			}
+			encStart := time.Now()
+			if err := enc.WriteRGBA(framePix); err != nil {
+				log.Printf("[rdpd-h264] ws close display=%s reason=encoder_write_err err=%v", displayID, err)
+				cancel()
+				return false
+			}
+			encCalls.Add(1)
+			encTotalUS.Add(time.Since(encStart).Microseconds())
+			lastSentAt = now
+			return true
+		}
+
+		// Push initial frame immediately without waiting for the first tick.
+		if !pushFrame(true) {
+			return
+		}
+		for {
+			var notifyCh <-chan struct{}
+			if hasNotifier {
+				notifyCh = notifier.FrameNotify()
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-keyReqCh:
+				if enc != nil {
+					enc.RequestKeyFrame()
+				}
+				if !pushFrame(true) {
 					return
 				}
-				lastSentAt = now
+			case reqW := <-reconfigCh:
+				sw, sh := int(liveSrcW.Load()), int(liveSrcH.Load())
+				if sw <= 0 || sh <= 0 {
+					sw, sh = srcW, srcH
+				}
+				newW := reqW
+				if newW < 320 {
+					newW = 320
+				}
+				if newW > 3840 {
+					newW = 3840
+				}
+				if newW > sw {
+					newW = sw
+				}
+				newH := sh * newW / sw
+				if newH < 240 {
+					newH = 240
+				}
+				newW -= newW % 2
+				newH -= newH % 2
+				if newW == curTargetW && newH == curTargetH {
+					continue
+				}
+				newEnc, startErr := StartH264Encoder(H264EncoderConfig{
+					Width:   newW,
+					Height:  newH,
+					FPS:     fps,
+					Bitrate: bitrateFor(newW),
+					Codec:   detectedCodec,
+				})
+				if startErr != nil {
+					log.Printf("[rdpd-h264] in-band reconfig %dx%d failed: %v (keeping %dx%d)", newW, newH, startErr, curTargetW, curTargetH)
+					continue
+				}
+				gen := activeGen.Add(1)
+				go pumpOutput(newEnc, gen)
+				oldEnc := enc
+				enc = newEnc
+				go oldEnc.Close()
+				curTargetW, curTargetH = newW, newH
+				liveTargetW.Store(int64(curTargetW))
+				liveTargetH.Store(int64(curTargetH))
+				scaled = image.NewRGBA(image.Rect(0, 0, curTargetW, curTargetH))
+				hasFrame = false
+				lastSnap = nil
+				gotFirstOutput.Store(false)
+				log.Printf("[rdpd-h264] in-band reconfig display=%s target=%dx%d bitrate=%s", displayID, curTargetW, curTargetH, bitrateFor(curTargetW))
+				_ = writeJSONMsg(map[string]any{
+					"type":          "hello",
+					"proto":         "mrdp/2",
+					"width":         curTargetW,
+					"height":        curTargetH,
+					"device_width":  sw,
+					"device_height": sh,
+					"device_name":   s.executorID,
+					"role":          string(role),
+					"input":         canInput,
+					"can_input":     canInput,
+					"codec":         detectedCodec,
+					"hw":            enc.IsHardware(),
+					"encoder":       enc.EncoderName(),
+					"vdd_installed": vddInstalled,
+				})
+				if !pushFrame(true) {
+					return
+				}
+			case <-statsTicker.C:
+				units := sentUnits.Swap(0)
+				nBytes := sentBytes.Swap(0)
+				calls := encCalls.Swap(0)
+				totUS := encTotalUS.Swap(0)
+				avgEncMS := 0.0
+				if calls > 0 {
+					avgEncMS = float64(totUS) / float64(calls) / 1000.0
+				}
+				capMethod := "unknown"
+				var capMS int64
+				if hasStatsProv {
+					capMethod, capMS = statsProv.CaptureStats()
+				}
+				log.Printf("[rdpd-h264] stats display=%s target=%dx%d fps=%.1f cap_ms=%d enc_ms=%.1f kb/s=%.0f method=%s hw=%v",
+					displayID, curTargetW, curTargetH, float64(units)/5.0, capMS, avgEncMS, float64(nBytes)*8.0/5000.0, capMethod, enc.IsHardware())
+			case <-notifyCh:
+				if !pushFrame(false) {
+					return
+				}
+			case <-ticker.C:
+				if !pushFrame(false) {
+					return
+				}
 			}
 		}
 	}()
@@ -351,6 +532,7 @@ func (s *Server) handleH264WS(w http.ResponseWriter, r *http.Request, authBearer
 		var msg struct {
 			Type    string  `json:"type"`
 			Kind    string  `json:"kind"`
+			Width   int     `json:"width"`
 			X       float64 `json:"x"`
 			Y       float64 `json:"y"`
 			DeltaY  float64 `json:"delta_y"`
@@ -360,7 +542,7 @@ func (s *Server) handleH264WS(w http.ResponseWriter, r *http.Request, authBearer
 			TextUTF string  `json:"text_utf8"`
 			Events  []struct {
 				T    string  `json:"t"`
-				B    string  `json:"b"`
+				B    any     `json:"b"`
 				X    float64 `json:"x"`
 				Y    float64 `json:"y"`
 				DX   float64 `json:"dx"`
@@ -378,10 +560,24 @@ func (s *Server) handleH264WS(w http.ResponseWriter, r *http.Request, authBearer
 			continue
 		}
 		if msg.Type == "request_keyframe" {
+			select {
+			case keyReqCh <- struct{}{}:
+			default:
+			}
+			continue
+		}
+		if msg.Type == "set_resolution" && msg.Width >= 320 {
+			// Replace any pending target width so rapid preset clicks jump directly to latest.
+			select {
+			case <-reconfigCh:
+			default:
+			}
+			reconfigCh <- msg.Width
 			continue
 		}
 		// Handle batched DesktopBotH264Player input messages: {type:"input", seq, events:[{t,b,x,y,dx,dy,code,down}]}.
 		if msg.Type == "input" && len(msg.Events) > 0 {
+			lastInputNano.Store(time.Now().UnixNano())
 			authz := s.controlGate.AuthorizeInput(role, sessionID, canInput)
 			if !authz.Allowed {
 				_ = writeJSONMsg(map[string]any{
@@ -396,8 +592,9 @@ func (s *Server) handleH264WS(w http.ResponseWriter, r *http.Request, authBearer
 				if rawX >= 0 && rawX <= 1 && rawY >= 0 && rawY <= 1 && sw > 1 && sh > 1 {
 					return rawX * float64(sw-1), rawY * float64(sh-1)
 				}
-				if targetW > 0 && targetH > 0 && (targetW != sw || targetH != sh) {
-					return rawX * float64(sw) / float64(targetW), rawY * float64(sh) / float64(targetH)
+				tw, th := int(liveTargetW.Load()), int(liveTargetH.Load())
+				if tw > 0 && th > 0 && (tw != sw || th != sh) {
+					return rawX * float64(sw) / float64(tw), rawY * float64(sh) / float64(th)
 				}
 				return rawX, rawY
 			}
@@ -406,13 +603,7 @@ func (s *Server) handleH264WS(w http.ResponseWriter, r *http.Request, authBearer
 					break
 				}
 				x, y := scaleXY(ev.X, ev.Y)
-				btn := 0
-				switch strings.ToLower(strings.TrimSpace(ev.B)) {
-				case "middle":
-					btn = 1
-				case "right":
-					btn = 2
-				}
+				btn := parseH264MouseButton(ev.B)
 				switch strings.ToLower(strings.TrimSpace(ev.T)) {
 				case "move", "down", "up":
 					_ = wk.input.ExecuteAction(ctx, mrdp.BotAction{
@@ -452,6 +643,7 @@ func (s *Server) handleH264WS(w http.ResponseWriter, r *http.Request, authBearer
 		if kind == "" {
 			continue
 		}
+		lastInputNano.Store(time.Now().UnixNano())
 		authz := s.controlGate.AuthorizeInput(role, sessionID, canInput)
 		if !authz.Allowed {
 			_ = writeJSONMsg(map[string]any{
@@ -491,18 +683,123 @@ func (s *Server) handleH264WS(w http.ResponseWriter, r *http.Request, authBearer
 	}
 }
 
+// parseH264MouseButton maps both X11 button numbers sent by DesktopBotH264Player
+// (1=left, 2=middle, 3=right) and legacy string names ("left"|"middle"|"right")
+// into WindowsInputBackend's 0=left, 1=middle, 2=right convention.
+func parseH264MouseButton(raw any) int {
+	switch v := raw.(type) {
+	case float64:
+		switch int(v) {
+		case 2:
+			return 1 // middle
+		case 3:
+			return 2 // right
+		default:
+			return 0 // left (1)
+		}
+	case string:
+		switch strings.ToLower(strings.TrimSpace(v)) {
+		case "middle", "2":
+			return 1
+		case "right", "3":
+			return 2
+		default:
+			return 0
+		}
+	default:
+		return 0
+	}
+}
+
+// scaleRGBAParallel scales src into dst across horizontal strips in parallel
+// so non-2x ratios (e.g. 4K -> 2560x1440 or 4K -> 1280x720) stay under ~5ms.
+func scaleRGBAParallel(src, dst *image.RGBA) {
+	sb, db := src.Bounds(), dst.Bounds()
+	dstH := db.Dy()
+	workers := runtime.NumCPU()
+	if workers > 8 {
+		workers = 8
+	}
+	if workers <= 1 || dstH < 64 {
+		xdraw.ApproxBiLinear.Scale(dst, db, src, sb, draw.Src, nil)
+		return
+	}
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for i := 0; i < workers; i++ {
+		dy0 := db.Min.Y + i*dstH/workers
+		dy1 := db.Min.Y + (i+1)*dstH/workers
+		sy0 := sb.Min.Y + (dy0-db.Min.Y)*sb.Dy()/dstH
+		sy1 := sb.Min.Y + (dy1-db.Min.Y)*sb.Dy()/dstH
+		if sy1 <= sy0 {
+			sy1 = sy0 + 1
+		}
+		if sy1 > sb.Max.Y {
+			sy1 = sb.Max.Y
+		}
+		dr := image.Rect(db.Min.X, dy0, db.Max.X, dy1)
+		sr := image.Rect(sb.Min.X, sy0, sb.Max.X, sy1)
+		go func(dRect, sRect image.Rectangle) {
+			defer wg.Done()
+			xdraw.ApproxBiLinear.Scale(dst, dRect, src, sRect, draw.Src, nil)
+		}(dr, sr)
+	}
+	wg.Wait()
+}
+
+// downsample2xRGBA performs a parallel 2x2 integer box filter (e.g. 3840x2160 -> 1920x1080).
+func downsample2xRGBA(src []byte, srcW int, dst []byte, dstW, dstH int) {
+	workers := runtime.NumCPU()
+	if workers > 4 {
+		workers = 4
+	}
+	if workers <= 1 || dstH < 64 {
+		downsample2xRGBARange(src, srcW, dst, dstW, 0, dstH)
+		return
+	}
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for i := 0; i < workers; i++ {
+		y0 := i * dstH / workers
+		y1 := (i + 1) * dstH / workers
+		go func(startY, endY int) {
+			defer wg.Done()
+			downsample2xRGBARange(src, srcW, dst, dstW, startY, endY)
+		}(y0, y1)
+	}
+	wg.Wait()
+}
+
+func downsample2xRGBARange(src []byte, srcW int, dst []byte, dstW, y0, y1 int) {
+	srcStride := srcW * 4
+	dstStride := dstW * 4
+	for y := y0; y < y1; y++ {
+		sRow0 := src[y*2*srcStride : y*2*srcStride+srcStride]
+		sRow1 := src[(y*2+1)*srcStride : (y*2+1)*srcStride+srcStride]
+		dRow := dst[y*dstStride : y*dstStride+dstStride]
+		for x := 0; x < dstW; x++ {
+			sx := x * 8
+			dx := x * 4
+			dRow[dx+0] = byte((uint32(sRow0[sx+0]) + uint32(sRow0[sx+4]) + uint32(sRow1[sx+0]) + uint32(sRow1[sx+4]) + 2) >> 2)
+			dRow[dx+1] = byte((uint32(sRow0[sx+1]) + uint32(sRow0[sx+5]) + uint32(sRow1[sx+1]) + uint32(sRow1[sx+5]) + 2) >> 2)
+			dRow[dx+2] = byte((uint32(sRow0[sx+2]) + uint32(sRow0[sx+6]) + uint32(sRow1[sx+2]) + uint32(sRow1[sx+6]) + 2) >> 2)
+			dRow[dx+3] = 255
+		}
+	}
+}
+
 func h264BitrateForWidth(w int) string {
 	switch {
 	case w >= 3840:
-		return "10M"
-	case w >= 2560:
 		return "6M"
+	case w >= 2560:
+		return "4M"
 	case w >= 1920:
-		return "3M"
+		return "2500k"
 	case w >= 1280:
-		return "1500k"
+		return "1200k"
 	default:
-		return "900k"
+		return "800k"
 	}
 }
 
@@ -510,14 +807,14 @@ func h264BitrateForWidth(w int) string {
 func h264RelayBitrateForWidth(w int) string {
 	switch {
 	case w >= 3840:
-		return "5M"
-	case w >= 2560:
 		return "3500k"
+	case w >= 2560:
+		return "2500k"
 	case w >= 1920:
-		return "2M"
+		return "1600k"
 	case w >= 1280:
-		return "1M"
+		return "900k"
 	default:
-		return "600k"
+		return "500k"
 	}
 }

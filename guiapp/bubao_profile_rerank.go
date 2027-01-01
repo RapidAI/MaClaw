@@ -93,7 +93,7 @@ func bubaoProfileRerankSystemPrompt() string {
 		"- 只输出候选里出现过的 id，**原样照抄**；不要改写 id，不要新增候选。\n" +
 		"- id 就是下面候选每一行的**第一个字段**（类别|项目标识，形如\n" +
 		"  \"finish|d:/work/site\"）。它不是项目名 —— 照抄整段，别只抄名字。\n" +
-		"- 优先把能直接推进当前主线、产出具体成果的任务（收尾、交接、内容创作、新闻简报、接着做）排在前面；只有当某件事已经做完且明显需要反复执行时，才把 schedule（定期汇总）排在前面。\n" +
+		"- 优先把能直接推进当前活跃主线、产出具体成果或消除重复劳动的任务（收尾 finish、把重复活自动化 schedule、接着做 recent-visible、内容创作 content-piece、新闻简报 news-brief）排在前面；不要把冷掉的旧项目交接（closeout）排在活跃项目前面。\n" +
 		"- 从最该做排到最不该做。\n" +
 		"- 只输出一个 JSON 数组，元素是 id 字符串，例如 [\"finish|d:/work/a\",\"content-piece|d:/work/b\"]。\n" +
 		"- 不要加代码块标记。"

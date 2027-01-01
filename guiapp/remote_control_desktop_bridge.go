@@ -212,6 +212,47 @@ func (b *localRDPDBridge) tryAudio() (desktopAudioResult, bool) {
 
 var rcBridgeInputSeq atomic.Uint64
 
+// tryPixelInput injects a mouse/keyboard action using native screen pixel
+// coordinates via the local MaClawRDPD SYSTEM service (bypassing Windows UIPI
+// for elevated windows and UAC prompts). Used by MBot physical-PC remote control.
+func (b *localRDPDBridge) tryPixelInput(kind string, x, y, deltaY float64, button int, code, text string) bool {
+	if b == nil || !b.isHealthy(time.Now()) {
+		return false
+	}
+	act := map[string]any{
+		"kind":    strings.ToLower(strings.TrimSpace(kind)),
+		"x":       x,
+		"y":       y,
+		"delta_y": deltaY,
+		"button":  button,
+		"code":    code,
+		"text":    text,
+	}
+	b.mu.Lock()
+	sid := b.activeLeaseID
+	b.mu.Unlock()
+	if sid == "" {
+		sid = "guiapp-mbot"
+	}
+	status, err := b.postJSON("/v1/mrdp/input", map[string]any{
+		"display_id": "primary",
+		"role":       "human_takeover",
+		"session_id": sid,
+		"action":     act,
+	}, &map[string]any{})
+	if status == http.StatusForbidden {
+		if b.acquireTakeover(sid) {
+			status, err = b.postJSON("/v1/mrdp/input", map[string]any{
+				"display_id": "primary",
+				"role":       "human_takeover",
+				"session_id": sid,
+				"action":     act,
+			}, &map[string]any{})
+		}
+	}
+	return err == nil && status == http.StatusOK
+}
+
 func (b *localRDPDBridge) tryInput(ev desktopInputEvent) bool {
 	if !b.isHealthy(time.Now()) {
 		return false

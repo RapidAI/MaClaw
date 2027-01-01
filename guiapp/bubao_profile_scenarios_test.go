@@ -22,12 +22,12 @@ func TestBubaoProfileScenarioRegistryAndPromptWhitelist(t *testing.T) {
 	ids := bubaoProfileScenarioIDs()
 	want := []string{
 		bubaoProfileClassFinish,
-		bubaoProfileClassCloseout,
+		bubaoProfileClassRecentVisible,
 		bubaoProfileClassContentPiece,
 		bubaoProfileClassNewsBrief,
-		bubaoProfileClassVisibleResult,
-		bubaoProfileClassRecentVisible,
 		bubaoProfileClassSchedule,
+		bubaoProfileClassVisibleResult,
+		bubaoProfileClassCloseout,
 	}
 	if len(ids) != len(want) {
 		t.Fatalf("scenario ids = %v, want %v", ids, want)
@@ -58,8 +58,8 @@ func TestBubaoProfileScenarioRegistryAndPromptWhitelist(t *testing.T) {
 
 func TestBubaoProfilePreferredClassSelectsAndNeverFallsThrough(t *testing.T) {
 	profile := bubaoProfileBuild(testProfileProjects(), "")
-	if bubaoProfileClassOf(profile) != bubaoProfileClassCloseout {
-		t.Fatalf("default class = %q, want closeout", bubaoProfileClassOf(profile))
+	if bubaoProfileClassOf(profile) != bubaoProfileClassSchedule {
+		t.Fatalf("default class = %q, want schedule", bubaoProfileClassOf(profile))
 	}
 	finishProj, ok := bubaoProfileProjectForClass(profile, bubaoProfileClassFinish)
 	if !ok || finishProj.Name != "报表工具" {

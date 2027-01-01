@@ -18,33 +18,38 @@ import (
 
 func TestBubaoProfileGatingOneSuggestionOfTheWinningClass(t *testing.T) {
 	profile := bubaoProfileBuild(testProfileProjects(), "")
-	if bubaoProfileClassOf(profile) != bubaoProfileClassCloseout {
-		t.Fatalf("class = %q, want closeout (stale project beats schedule)", bubaoProfileClassOf(profile))
-	}
-	if !strings.Contains(profile.Tendency, "收尾") && !strings.Contains(profile.Tendency, "交接") {
-		t.Fatalf("tendency = %q, want the closeout sentence", profile.Tendency)
+	if bubaoProfileClassOf(profile) != bubaoProfileClassSchedule {
+		t.Fatalf("class = %q, want schedule (active repeated work beats stale closeout)", bubaoProfileClassOf(profile))
 	}
 	suggestions := bubaoProfileSuggestionsFromRules(profile)
-	if len(suggestions) != 1 {
-		t.Fatalf("suggestions = %d, want the one closeout row", len(suggestions))
+	if len(suggestions) < 2 || len(suggestions) > bubaoProfileMaxDefaultSuggestions {
+		t.Fatalf("suggestions = %d, want 2..%d diverse suggestions", len(suggestions), bubaoProfileMaxDefaultSuggestions)
 	}
-	if suggestions[0].Class != bubaoProfileClassCloseout {
-		t.Fatalf("class = %q, want closeout", suggestions[0].Class)
+	if suggestions[0].Class != bubaoProfileClassSchedule {
+		t.Fatalf("first class = %q, want schedule", suggestions[0].Class)
 	}
-	if suggestions[0].ProjectName != "旧站点" {
-		t.Fatalf("project = %q, want the stale project 旧站点", suggestions[0].ProjectName)
+	if suggestions[0].ProjectName != "天气看板" {
+		t.Fatalf("first project = %q, want 天气看板", suggestions[0].ProjectName)
 	}
 	if suggestions[0].Mode != "coding_dev" {
 		t.Fatalf("mode = %q, want coding_dev", suggestions[0].Mode)
 	}
+	for _, s := range suggestions {
+		if s.Class == bubaoProfileClassCloseout {
+			t.Fatalf("active profile must not surface closeout filler: %+v", suggestions)
+		}
+	}
 
-	// 只有在没有未完成项目、也没有冷掉项目时，真重复的已产出项目才默认推荐排期。
-	allShipped := bubaoProfileBuild([]BubaoProfileProject{
-		{Name: "周报汇总", Path: "D:/work/w1", Tags: []string{"周报"}, HasOutput: true, LastActivity: "2026-12-09T10:00:00Z"},
-		{Name: "月报汇总", Path: "D:/work/w2", Tags: []string{"周报"}, HasOutput: true, LastActivity: "2026-12-08T10:00:00Z"},
+	// 只有所有项目都冷掉、没有活跃项目也没有真重复时，才默认推荐交接（closeout）。
+	allStale := bubaoProfileBuild([]BubaoProfileProject{
+		{Name: "旧站点", Path: "D:/work/legacy", Artifacts: []string{"index.html"}, HasOutput: true, Stale: true, LastActivity: "2026-11-01T10:00:00Z"},
+		{Name: "老工具", Path: "D:/work/oldtool", Artifacts: []string{"tool.bin"}, HasOutput: true, Stale: true, LastActivity: "2026-10-01T10:00:00Z"},
 	}, "")
-	if bubaoProfileClassOf(allShipped) != bubaoProfileClassSchedule {
-		t.Fatalf("all-shipped repeated class = %q, want schedule", bubaoProfileClassOf(allShipped))
+	if bubaoProfileClassOf(allStale) != bubaoProfileClassCloseout {
+		t.Fatalf("all-stale class = %q, want closeout", bubaoProfileClassOf(allStale))
+	}
+	if !strings.Contains(allStale.Tendency, "收尾") && !strings.Contains(allStale.Tendency, "交接") {
+		t.Fatalf("tendency = %q, want the closeout sentence", allStale.Tendency)
 	}
 }
 
@@ -59,22 +64,23 @@ func TestBubaoProfileGatingOtherClassRowsDropAndEmptyFilterUsesRules(t *testing.
 		]
 	}`
 	_, suggestions := parseBubaoProfileAnswer(raw, profile)
-	if len(suggestions) != 1 || suggestions[0].ProjectPath != "D:/work/legacy" {
-		t.Fatalf("kept %+v, want only the closeout row on 旧站点", suggestions)
+	if len(suggestions) != 2 || suggestions[0].ProjectPath != "D:/work/weather" || suggestions[1].ProjectPath != "D:/work/report" {
+		t.Fatalf("kept %+v, want schedule on 天气看板 + finish on 报表工具 (dropping closeout)", suggestions)
 	}
+	// 模型漏掉了主类（schedule）：过滤必须返回空，由调用方退回规则兜底。
 	otherOnly := `{
 		"greeting": "你手上有 3 个项目。",
 		"suggestions": [
-			{"title": "把「天气看板」排成定时任务", "why": "go 这类活你反复在做", "prompt": "在「天气看板」里把重复的部分排成定时任务。", "project_path": "D:/work/weather", "class": "schedule"}
+			{"title": "把「旧站点」交接掉", "why": "「旧站点」冷了很久", "prompt": "在「旧站点」里写一份交接。", "project_path": "D:/work/legacy", "class": "closeout"}
 		]
 	}`
 	_, filtered := parseBubaoProfileAnswer(otherOnly, profile)
 	if len(filtered) != 0 {
-		t.Fatalf("other-class rows stayed: %+v", filtered)
+		t.Fatalf("missing winning class must return empty, got: %+v", filtered)
 	}
 	rules := bubaoProfileSuggestionsFromRules(profile)
-	if len(rules) != 1 || rules[0].Class != bubaoProfileClassCloseout {
-		t.Fatalf("empty filter must fall back to one closeout rule, got %+v", rules)
+	if len(rules) == 0 || rules[0].Class != bubaoProfileClassSchedule {
+		t.Fatalf("empty filter must fall back to schedule rule first, got %+v", rules)
 	}
 }
 
@@ -85,13 +91,57 @@ func TestBubaoProfileGatingEmptyClassLeavesNoCard(t *testing.T) {
 	profile := bubaoProfileBuild([]BubaoProfileProject{{
 		Name: "甲", Path: "D:/a", HasOutput: true, Artifacts: []string{"a.pdf"},
 	}}, "")
-	// 画像说有冷掉的项目，可项目自己并没有冷：这一类没有合格项目，不许改落到别的类。
-	profile.Stalled = []string{"甲"}
-	if bubaoProfileClassOf(profile) != bubaoProfileClassCloseout {
-		t.Fatalf("class = %q, want closeout", bubaoProfileClassOf(profile))
+	// 指定了 closeout 场景，但项目本身并没有冷：这一类没有合格项目，不许改落到别的类。
+	if _, ok := bubaoProfileProjectForClass(profile, bubaoProfileClassCloseout); ok {
+		t.Fatal("a non-stale project must not be eligible for closeout")
 	}
-	if len(bubaoProfileSuggestionsFromRules(profile)) != 0 {
-		t.Fatal("a class with no eligible project must not fall through to another class")
+	rows := []BubaoProfileSuggestion{{
+		Title: "把「甲」交接掉", Why: "「甲」很久没动", Prompt: "在「甲」里写交接。", ProjectPath: "D:/a", Class: bubaoProfileClassCloseout,
+	}}
+	if got := bubaoProfileFilterSuggestionsForClass(rows, profile, bubaoProfileClassCloseout, bubaoProfileHumanGuards{}); len(got) != 0 {
+		t.Fatalf("a class with no eligible project must not fall through: %+v", got)
+	}
+}
+
+// 真实场景回归：一次性已完结的旧任务（HasOutput=true, EntryCount=1）不应被标成
+// 「冷了很久、需要交接」，也不能抢占重复活与活跃实质项目的推荐位。
+func TestBubaoProfileCompletedOneOffTasksNeverHijackRecommendations(t *testing.T) {
+	projects := []BubaoProfileProject{
+		{Name: "北京天气，生成pdf", Path: "D:/tasks/weather-1", Tags: []string{"manual_task", "task_user_created"}, LastActivity: "2027-01-01T17:18:20+08:00", EntryCount: 1, HasOutput: true},
+		{Name: "北京天气，生成pdf", Path: "D:/tasks/weather-2", Tags: []string{"manual_task", "task_user_created"}, LastActivity: "2027-01-01T08:17:46Z", EntryCount: 1, HasOutput: true},
+		{Name: "今天不是元旦节吗？", Path: "D:/tasks/chat-1", Tags: []string{"manual_task", "task_user_created"}, LastActivity: "2027-01-01T01:38:05Z", EntryCount: 1, HasOutput: true},
+		{Name: "maclaw-llm-srv-rust推理引擎", Path: "D:/tasks/rust-llm", Tags: []string{"manual_task", "coding_dev"}, LastActivity: "2026-12-27T15:22:11Z", EntryCount: 1, HasOutput: true},
+		{Name: "评估muse-glimmer-15可行性", Path: "D:/tasks/muse", Tags: []string{"manual_task", "task_user_created"}, LastActivity: "2026-12-19T10:18:11Z", EntryCount: 1, HasOutput: true, Stale: true},
+		{Name: "部署DeepSeek 4.1 Flash", Path: "D:/tasks/ds", Tags: []string{"manual_task", "task_user_created"}, LastActivity: "2026-12-16T06:03:06Z", EntryCount: 1, HasOutput: true, Stale: true},
+	}
+	profile := bubaoProfileBuild(projects, "zh-Hans")
+	if len(profile.Stalled) != 0 {
+		t.Fatalf("completed 1-entry tasks should not be marked stalled: %v", profile.Stalled)
+	}
+	if bubaoProfileClassOf(profile) != bubaoProfileClassSchedule {
+		t.Fatalf("class = %q, want schedule for repeated weather task", bubaoProfileClassOf(profile))
+	}
+	suggestions := bubaoProfileSuggestionsFromRulesWith(profile, bubaoProfileHumanTone{}, "zh-Hans")
+	if len(suggestions) < 2 {
+		t.Fatalf("suggestions = %+v, want multiple meaningful suggestions", suggestions)
+	}
+	if suggestions[0].Class != bubaoProfileClassSchedule || suggestions[0].ProjectName != "北京天气，生成pdf" {
+		t.Fatalf("first suggestion = %+v, want schedule on 北京天气，生成pdf", suggestions[0])
+	}
+	if suggestions[1].Class != bubaoProfileClassRecentVisible || suggestions[1].ProjectName != "maclaw-llm-srv-rust推理引擎" {
+		t.Fatalf("second suggestion = %+v, want substantive active project maclaw-llm-srv-rust推理引擎", suggestions[1])
+	}
+	for _, s := range suggestions {
+		if s.Class == bubaoProfileClassCloseout {
+			t.Fatalf("must not recommend closeout on completed one-off tasks: %+v", s)
+		}
+		if strings.Contains(s.Title, "自己手动发起的小活儿") {
+			t.Fatalf("suggestion title must not use bookkeeping label as topic: %+v", s)
+		}
+	}
+	news := bubaoProfileRuleSuggestion(bubaoProfileClassNewsBrief, projects[3], profile, bubaoProfileHumanTone{}, "zh-Hans")
+	if strings.Contains(news.Title, "自己手动发起的小活儿") || !strings.Contains(news.Title, "maclaw-llm-srv-rust推理引擎") {
+		t.Fatalf("news-brief topic should fall back to project name instead of bookkeeping label: %+v", news)
 	}
 }
 
@@ -103,8 +153,8 @@ func TestBubaoProfileGatingDocumentExtUsesADocumentVerb(t *testing.T) {
 	// The verb assertion reads the zh-Hans copy; the no-lang convenience
 	// wrapper renders the English fallback.
 	suggestions := bubaoProfileSuggestionsFromRulesWith(profile, bubaoProfileHumanTone{}, string(appLanguageZhHans))
-	if len(suggestions) != 1 {
-		t.Fatalf("suggestions = %+v, want one", suggestions)
+	if len(suggestions) == 0 {
+		t.Fatalf("suggestions = %+v, want at least one", suggestions)
 	}
 	if !strings.Contains(suggestions[0].Prompt, "整理手头的材料，补上缺的说明") {
 		t.Fatalf("prompt = %q, want the document verb", suggestions[0].Prompt)
@@ -117,7 +167,7 @@ func TestBubaoProfileGatingDocumentExtUsesADocumentVerb(t *testing.T) {
 		{Name: "乙", Path: "D:/b", Tags: []string{"go"}, Artifacts: []string{"main.go"}, LastActivity: "2026-12-08T00:00:00Z"},
 	}, "")
 	codeSuggestions := bubaoProfileSuggestionsFromRulesWith(code, bubaoProfileHumanTone{}, string(appLanguageZhHans))
-	if len(codeSuggestions) != 1 || !strings.Contains(codeSuggestions[0].Prompt, "跑通一次") {
+	if len(codeSuggestions) == 0 || !strings.Contains(codeSuggestions[0].Prompt, "跑通一次") {
 		t.Fatalf("engineering prompt = %+v, want 跑通一次", codeSuggestions)
 	}
 	if strings.Contains(codeSuggestions[0].Prompt, "整理手头的材料") {
@@ -166,7 +216,7 @@ func TestBubaoProfileGatingScheduleClockMatchesTheStewardFile(t *testing.T) {
 		{Name: "报表工具", Path: "D:/work/report", Tags: []string{"go"}, HasOutput: true, LastActivity: "2026-12-08T00:00:00Z"},
 	}, "")
 	suggestions := bubaoProfileSuggestionsFromRulesWith(profile, bubaoProfileHumanTone{}, string(appLanguageZhHans))
-	if len(suggestions) != 1 || !strings.Contains(suggestions[0].Prompt, sentence) {
+	if len(suggestions) == 0 || !strings.Contains(suggestions[0].Prompt, sentence) {
 		t.Fatalf("the schedule prompt must carry the steward sentence: %+v", suggestions)
 	}
 }

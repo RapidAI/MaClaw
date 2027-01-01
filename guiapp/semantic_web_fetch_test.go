@@ -431,11 +431,29 @@ func TestIMSemanticWebFetchPagesWithOffset(t *testing.T) {
 	if !strings.Contains(rest, tail) || strings.Contains(rest, "Next:") {
 		t.Fatalf("continued page=%q", rest)
 	}
-	if _, err := h.fetchTrustedWeb("user-1", server.URL, semanticTrustedWebFetchMaxChars+len(tail), false); err == nil || !strings.Contains(err.Error(), "trusted_web_fetch_offset_past_end") {
+	if _, err := h.fetchTrustedWeb("user-1", server.URL, semanticTrustedWebFetchMaxChars+len(tail), false); err == nil ||
+		!strings.Contains(err.Error(), "trusted_web_fetch_offset_past_end") ||
+		!strings.Contains(err.Error(), "total_chars=") ||
+		!strings.Contains(err.Error(), "offset=0") {
 		t.Fatalf("past end err=%v", err)
 	}
 	if hits.Load() != 1 {
 		t.Fatalf("downloads=%d", hits.Load())
+	}
+}
+
+func TestIMSemanticWebFetchOffsetPastEndEmptyAndBinary(t *testing.T) {
+	if _, err := trustedWebWindow(&websearch.FetchResult{Content: ""}, 100); err == nil ||
+		!strings.Contains(err.Error(), "trusted_web_fetch_offset_past_end") ||
+		!strings.Contains(err.Error(), "total_chars=0") ||
+		strings.Contains(err.Error(), "offset=0") {
+		t.Fatalf("empty past-end err=%v", err)
+	}
+	if _, err := trustedWebWindow(&websearch.FetchResult{Content: "[二进制内容 image/png, 100 字节]"}, 100); err == nil ||
+		!strings.Contains(err.Error(), "trusted_web_fetch_offset_past_end") ||
+		!strings.Contains(err.Error(), "binary content") ||
+		!strings.Contains(err.Error(), "omit offset") {
+		t.Fatalf("binary past-end err=%v", err)
 	}
 }
 

@@ -71,6 +71,53 @@ func TestMFH264EncoderProducesAnnexBKeyframe(t *testing.T) {
 	}
 }
 
+func TestMFH2641080pSpeed(t *testing.T) {
+	const (
+		srcW, srcH = 3840, 2160
+		dstW, dstH = 1920, 1080
+	)
+	src4K := make([]byte, srcW*srcH*4)
+	dst1080 := make([]byte, dstW*dstH*4)
+	nv12 := make([]byte, dstW*dstH*3/2)
+
+	t0 := time.Now()
+	downsample2xRGBA(src4K, srcW, dst1080, dstW, dstH)
+	dsDur := time.Since(t0)
+
+	t1 := time.Now()
+	rgbaToNV12(dst1080, nv12, dstW, dstH)
+	nvDur := time.Since(t1)
+
+	enc, err := StartH264Encoder(H264EncoderConfig{
+		Width:   dstW,
+		Height:  dstH,
+		FPS:     30,
+		Bitrate: "3M",
+		Codec:   "h264_mf",
+	})
+	if err != nil {
+		t.Fatalf("StartH264Encoder(1080p): %v", err)
+	}
+	defer enc.Close()
+
+	t2 := time.Now()
+	for i := 0; i < 10; i++ {
+		dst1080[i*4] = byte(i * 20)
+		if err := enc.WriteRGBA(dst1080); err != nil {
+			t.Fatalf("WriteRGBA(%d): %v", i, err)
+		}
+	}
+	var firstDur time.Duration
+	select {
+	case u := <-enc.Output():
+		firstDur = time.Since(t2)
+		t.Logf("1080p first keyframe key=%v bytes=%d", u.Key, len(u.Data))
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for 1080p keyframe")
+	}
+	t.Logf("BENCH 4K->1080p downsample=%v  1080p rgbaToNV12=%v  10xWriteRGBA+firstKey=%v", dsDur, nvDur, firstDur)
+}
+
 func TestProbeHardwareH264MFT(t *testing.T) {
 	done := make(chan struct{})
 	go func() {

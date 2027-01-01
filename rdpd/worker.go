@@ -1,12 +1,40 @@
 package rdpd
 
 import (
+	"bytes"
 	"context"
+	"image"
+	"image/png"
 	"sync"
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/mrdp"
 )
+
+// snapshotPNG returns PNG bytes for MBot Observe/ActAndSettle callers,
+// lazily encoding FrameSnapshot.RGBA when the high-FPS capture backend
+// skips hot-path PNG encoding.
+func snapshotPNG(snap *FrameSnapshot) []byte {
+	if snap == nil {
+		return nil
+	}
+	if len(snap.PNG) > 0 {
+		return snap.PNG
+	}
+	if snap.Width <= 0 || snap.Height <= 0 || len(snap.RGBA) < snap.Width*snap.Height*4 {
+		return nil
+	}
+	img := &image.RGBA{
+		Pix:    snap.RGBA[:snap.Width*snap.Height*4],
+		Stride: snap.Width * 4,
+		Rect:   image.Rect(0, 0, snap.Width, snap.Height),
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		return nil
+	}
+	return buf.Bytes()
+}
 
 const idempotencyCacheLimit = 64
 
@@ -144,7 +172,11 @@ func (w *DisplayWorker) Observe(ctx context.Context, req mrdp.ObserveRequest) mr
 	}
 	if req.ScreenshotMode != "" && req.ScreenshotMode != "none" {
 		if snap := w.capture.LatestFrame(); snap != nil {
-			resp.ImagePNG = snap.PNG
+			if snap.Width > 0 && snap.Height > 0 {
+				resp.Width = snap.Width
+				resp.Height = snap.Height
+			}
+			resp.ImagePNG = snapshotPNG(snap)
 			dr := snap.DirtyRect
 			resp.DirtyRect = &dr
 		}
@@ -243,7 +275,7 @@ func (w *DisplayWorker) ActAndSettle(ctx context.Context, req mrdp.ActAndSettleR
 	}
 	if req.ReturnScreenshot {
 		if snap := w.capture.LatestFrame(); snap != nil {
-			resp.PostScreenshot = snap.PNG
+			resp.PostScreenshot = snapshotPNG(snap)
 		}
 	}
 	if req.IdempotencyKey != "" {

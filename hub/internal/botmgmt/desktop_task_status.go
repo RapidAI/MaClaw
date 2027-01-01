@@ -706,11 +706,19 @@ func (s *Service) AckDesktopTask(ctx context.Context, tenantID, userID, botID, r
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.ensureDesktopHydrated(tenantID)
-	state := s.desktopAdmits[desktopAdmitKey(tenantID, userID, botID, runID)]
+	key := desktopAdmitKey(tenantID, userID, botID, runID)
+	state := s.desktopAdmits[key]
+	if s.desktopServerRunClaims == nil {
+		s.desktopServerRunClaims = map[string]time.Time{}
+	}
+	// Record a durable tombstone for this acked run so a later DesktopRunResult
+	// readmit or unadmitted-run reconcile can never resurrect it as an
+	// undelivered PendingDesktopDeliveries item.
+	s.desktopServerRunClaims[key] = s.now()
+	s.pruneDesktopServerRunClaimsLocked(tenantID)
 	if state == nil {
-		if s.ackMemoryGiveUpLocked(tenantID, userID, botID, runID) {
-			s.persistDesktopState(tenantID)
-		}
+		s.ackMemoryGiveUpLocked(tenantID, userID, botID, runID)
+		s.persistDesktopState(tenantID)
 		// A late or repeated ack is normal (the GUI retries after a restart),
 		// but it is also what a lost first ack looks like, so the pipeline log
 		// keeps it distinct from one that settles a live admit.
@@ -722,7 +730,7 @@ func (s *Service) AckDesktopTask(ctx context.Context, tenantID, userID, botID, r
 	state.mu.Unlock()
 	// The reply has been handed off. This round's admit does not stay for the
 	// old six-hour window.
-	delete(s.desktopAdmits, desktopAdmitKey(tenantID, userID, botID, runID))
+	delete(s.desktopAdmits, key)
 	s.persistDesktopState(tenantID)
 	traceBot(botID, "delivery_ack", nil, "run", runID, "admit", "live")
 	return nil

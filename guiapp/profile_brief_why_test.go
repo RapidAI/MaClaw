@@ -69,8 +69,8 @@ func TestProfileBriefWhyShortensTheRuleFallback(t *testing.T) {
 	if source != "rules" {
 		t.Fatalf("source = %q, want the rules fallback", source)
 	}
-	if len(plain) != 1 {
-		t.Fatalf("suggestions = %d, want one", len(plain))
+	if len(plain) == 0 {
+		t.Fatalf("suggestions = %d, want at least one", len(plain))
 	}
 	plainWhy := plain[0].Why
 
@@ -87,7 +87,7 @@ func TestProfileBriefWhyShortensTheRuleFallback(t *testing.T) {
 	if source != "rules" {
 		t.Fatalf("source = %q, want the rules fallback", source)
 	}
-	if len(brief) != 1 {
+	if len(brief) != len(plain) {
 		t.Fatalf("suggestions = %d, want one", len(brief))
 	}
 	if len([]rune(brief[0].Why)) >= len([]rune(plainWhy)) {

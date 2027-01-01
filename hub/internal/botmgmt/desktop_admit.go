@@ -207,9 +207,10 @@ type desktopRunView struct {
 	Activity        string   `json:"activity,omitempty"`
 	StatusLine      string   `json:"status_line,omitempty"`
 	Process         []string `json:"process,omitempty"`
-	ProgressWhere   string   `json:"progress_where,omitempty"`
-	ProgressNext    string   `json:"progress_next,omitempty"`
-	ProgressOpen    string   `json:"progress_open,omitempty"`
+	ProgressWhere   string     `json:"progress_where,omitempty"`
+	ProgressNext    string     `json:"progress_next,omitempty"`
+	ProgressOpen    string     `json:"progress_open,omitempty"`
+	CompletedAt     *time.Time `json:"completed_at,omitempty"`
 	// Metadata is the run's own metadata (task_outcome lives there too).
 	Metadata map[string]string `json:"metadata,omitempty"`
 	Message  struct {
@@ -1052,6 +1053,10 @@ func (s *Service) readmitKnownReply(tenantID, userID, botID, runID string) (Repl
 // run answers that same reply instead of settling again. settle runs outside
 // the lock because it reaches into desktop bookkeeping that takes s.mu itself.
 func (s *Service) settleAdmittedDesktopRun(tenantID, userID, botID, runID string, settle func() (Reply, error)) (Reply, bool, error) {
+	return s.settleAdmittedDesktopRunWithOptions(tenantID, userID, botID, runID, "", false, settle)
+}
+
+func (s *Service) settleAdmittedDesktopRunWithOptions(tenantID, userID, botID, runID, clientMessageID string, delivered bool, settle func() (Reply, error)) (Reply, bool, error) {
 	if s == nil || strings.TrimSpace(runID) == "" {
 		reply, err := settle()
 		return reply, true, err
@@ -1078,9 +1083,11 @@ func (s *Service) settleAdmittedDesktopRun(tenantID, userID, botID, runID string
 		return existing.reply, true, existing.err
 	}
 	state := &desktopAdmitState{
-		userID: strings.TrimSpace(userID),
-		botID:  strings.TrimSpace(botID),
-		runID:  strings.TrimSpace(runID),
+		userID:          strings.TrimSpace(userID),
+		botID:           strings.TrimSpace(botID),
+		runID:           strings.TrimSpace(runID),
+		clientMessageID: strings.TrimSpace(clientMessageID),
+		delivered:       delivered,
 	}
 	s.desktopAdmits[key] = state
 	s.mu.Unlock()
@@ -1089,6 +1096,9 @@ func (s *Service) settleAdmittedDesktopRun(tenantID, userID, botID, runID string
 	state.mu.Lock()
 	state.reply = reply
 	state.err = err
+	if delivered {
+		state.delivered = true
+	}
 	state.done = true
 	state.finished = time.Now()
 	state.mediaFetched = true
@@ -1276,16 +1286,18 @@ func (s *Service) watchAdmittedDesktopRun(job admittedDesktopFollow, state *desk
 		body.CallErr = desktopTerminalMiss(job.RunID, view.Status, body.Text, desktopRunEffectiveReason(recorded, bodyErr), body.Handoff)
 		body.DesktopUser = job.DesktopUser
 		reply, settleErr := s.settleDesktopCommand(job.TenantID, job.UserID, job.BotID, job.InstanceID, job.Novnc, job.Opened, body)
-		// A delegated worker run reports to its router (notify_main /
-		// reportDelegateRunEnd). Mark it delivered atomically with done so a
-		// GUI pending-delivery poll can never race in before AckDesktopTask
-		// and leak the worker's internal outcome into its human chat.
+		// A delegated worker run or hub-started internal wake (xdel-, xroom-,
+		// xwake-, xcollab-) was not asked in the 1:1 human chat. Mark it
+		// delivered atomically with done so a GUI pending-delivery poll or
+		// sayUnfetchedResultLater can never leak an internal/group-room turn
+		// into the 1:1 chat.
 		isDelegated := strings.HasPrefix(strings.TrimSpace(job.ClientMessageID), "xdel-") || s.desktopRunBelongsToDelegate(job.TenantID, job.UserID, job.BotID, job.RunID)
+		isHubInternal := isDelegated || hubStartedTurn(job.ClientMessageID)
 		state.mu.Lock()
 		state.reply = reply
 		state.err = settleErr
 		state.done = true
-		if isDelegated {
+		if isHubInternal {
 			state.delivered = true
 		}
 		state.finished = time.Now()
@@ -1314,9 +1326,10 @@ func (s *Service) watchAdmittedDesktopRun(job admittedDesktopFollow, state *desk
 		// and any message this bot was holding for a free slot.
 		s.kickDispatch(job.TenantID, job.UserID)
 		s.drainDesktopQueue(job.TenantID, job.UserID, job.BotID)
-		// Cover the normal xdel- key and the readmit path (empty
-		// ClientMessageID) that still belongs to a delegate note.
-		if isDelegated {
+		// Cover the normal xdel- key, hub-started internal wakes, and the
+		// readmit path (empty ClientMessageID) that still belongs to a
+		// delegate note.
+		if isHubInternal {
 			_ = s.AckDesktopTask(context.Background(), job.TenantID, job.UserID, job.BotID, job.RunID)
 		} else {
 			s.sayUnfetchedResultLater(job.TenantID, job.UserID, job.BotID, job.RunID, reply)
@@ -1994,7 +2007,20 @@ func (s *Service) readmitDesktopRun(ctx context.Context, tenantID, userID, botID
 	// before the settle, because a failed settle drops the entry that holds
 	// it.
 	recorded := s.desktopRunRecordedReason(tenantID, userID, botID, runID)
-	reply, settled, settleErr := s.settleAdmittedDesktopRun(tenantID, userID, botID, runID, func() (Reply, error) {
+	clientMessageID := desktopServerRunClientMessageID(view.Message.Metadata, view.Metadata)
+	// Suppress 1:1 DM pending-delivery re-injection when the readmitted run is
+	// a hub-started internal/group-room wake (xroom-, xwake-, xdel-, xcollab-),
+	// a run this Hub already acked/claimed earlier, or a historical run whose
+	// completed_at is older than the recent-delivery window. The direct caller
+	// of DesktopRunResult still receives the reply, while
+	// PendingDesktopDeliveries will never resurrect a stale/internal turn into
+	// the human chat.
+	staleTerminal := view.CompletedAt != nil && !view.CompletedAt.IsZero() && s.now().Sub(*view.CompletedAt) > desktopServerRunRecent
+	suppressDelivery := hubStartedTurn(clientMessageID) ||
+		s.desktopRunBelongsToDelegate(tenantID, userID, botID, runID) ||
+		s.desktopServerRunKnown(tenantID, userID, runID) ||
+		staleTerminal
+	reply, settled, settleErr := s.settleAdmittedDesktopRunWithOptions(tenantID, userID, botID, runID, clientMessageID, suppressDelivery, func() (Reply, error) {
 		return s.settleDesktopCommand(tenantID, userID, botID, instanceID, novnc, false, body)
 	})
 	if settled {

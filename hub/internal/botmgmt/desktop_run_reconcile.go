@@ -264,37 +264,49 @@ func (s *Service) claimUnadmittedDesktopRun(tenantID, userID, botID, instanceID 
 		return
 	}
 	key := desktopAdmitKey(tenantID, userID, botID, runID)
+	clientMessageID := desktopServerRunClientMessageID(row.Metadata, view.Message.Metadata, view.Metadata)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.ensureDesktopHydrated(tenantID)
 	if _, exists := s.desktopAdmits[key]; exists {
 		return
 	}
-	if s.desktopAdmits == nil {
-		s.desktopAdmits = map[string]*desktopAdmitState{}
-	}
 	if s.desktopServerRunClaims == nil {
 		s.desktopServerRunClaims = map[string]time.Time{}
+	}
+	// Hub-started turns (xdel-, xroom-, xwake-, xcollab-) belong to group
+	// rooms or internal mailboxes, never the 1:1 human chat. Record the claim
+	// so reconcile never re-fetches this run, without creating an undelivered
+	// pending-delivery entry.
+	if hubStartedTurn(clientMessageID) {
+		s.desktopServerRunClaims[key] = s.now()
+		s.pruneDesktopServerRunClaimsLocked(tenantID)
+		s.persistDesktopState(tenantID)
+		return
+	}
+	if s.desktopAdmits == nil {
+		s.desktopAdmits = map[string]*desktopAdmitState{}
 	}
 	started := row.StartedAt
 	if started.IsZero() {
 		started = s.now()
 	}
 	state := &desktopAdmitState{
-		task:         clipDesktopRunes(desktopServerRunTask(row, view), 500),
-		status:       strings.TrimSpace(view.Status),
-		userID:       strings.TrimSpace(userID),
-		botID:        strings.TrimSpace(botID),
-		runID:        runID,
-		instanceID:   strings.TrimSpace(instanceID),
-		started:      started,
-		finished:     s.now(),
-		done:         true,
-		delivered:    false,
-		reply:        reply,
-		session:      desktopServerRunSession(botID, row.SessionID),
-		continuation: desktopServerRunContinuation(row.Metadata, view.Metadata),
-		controlInput: desktopServerRunControlInput(row.Metadata, view.Metadata),
+		task:            clipDesktopRunes(desktopServerRunTask(row, view), 500),
+		status:          strings.TrimSpace(view.Status),
+		userID:          strings.TrimSpace(userID),
+		botID:           strings.TrimSpace(botID),
+		runID:           runID,
+		instanceID:      strings.TrimSpace(instanceID),
+		clientMessageID: clientMessageID,
+		started:         started,
+		finished:        s.now(),
+		done:            true,
+		delivered:       false,
+		reply:           reply,
+		session:         desktopServerRunSession(botID, row.SessionID),
+		continuation:    desktopServerRunContinuation(row.Metadata, view.Metadata),
+		controlInput:    desktopServerRunControlInput(row.Metadata, view.Metadata),
 		// The view carried the attachments already; there is nothing left
 		// to read back from MaClawSrv for this run.
 		mediaFetched: true,
@@ -353,6 +365,20 @@ func desktopServerRunTask(row desktopServerRunRow, view desktopRunView) string {
 	for _, meta := range []map[string]string{row.Metadata, view.Metadata} {
 		if task := desktopServerRunTaskMeta(meta); task != "" {
 			return task
+		}
+	}
+	return ""
+}
+
+// desktopServerRunClientMessageID returns the structured client_message_id
+// recorded on the run or its assistant message, if any.
+func desktopServerRunClientMessageID(meta ...map[string]string) string {
+	for _, m := range meta {
+		if m == nil {
+			continue
+		}
+		if id := strings.TrimSpace(m["client_message_id"]); id != "" {
+			return id
 		}
 	}
 	return ""

@@ -76,7 +76,10 @@ const (
 	// v11：推荐优先级不再默认把未完成或冷掉的项目推成「定时任务」，而是优先
 	// 推进收尾、交接、内容创作与简报等有价值的任务，并把 content-piece /
 	// news-brief 纳入候选池。
-	bubaoProfileTextVersion = "v11"
+	// v12：不再把冷掉的一次性已完结任务当成默认推荐主线（closeout 降至兜底）；
+	// 优先推荐自动化重复活、推进近期活跃实质项目、内容创作与新闻简报，并一次
+	// 给出 2-3 条不同角度的高价值建议。
+	bubaoProfileTextVersion = "v12"
 )
 
 // BubaoProfileProject is one project as the profile reads it.
@@ -385,7 +388,7 @@ func bubaoProfileBuild(projects []BubaoProfileProject, lang string) BubaoUserPro
 	profile.Focus = bubaoProfileFocus(projects, lang)
 	profile.Threads = bubaoProfileThreads(projects, lang)
 	for _, project := range projects {
-		if project.Stale {
+		if bubaoProfileProjectIsStalled(project) {
 			profile.Stalled = append(profile.Stalled, project.Name)
 		}
 	}
@@ -1003,10 +1006,10 @@ func bubaoProfileHabits(projects []BubaoProfileProject, lang string) []string {
 			fmt.Sprintf("你的产出都是工程件（%s），文档类的产出一个都没有", strings.Join(kinds, "、")),
 			fmt.Sprintf("你的產出都是工程件（%s），文件類的產出一個都沒有", strings.Join(kinds, "、"))))
 	}
-	// 4. 冷掉的项目没人接着管。
+	// 4. 冷掉的持续项目没人接着管（一次性已完结的单轮任务不算搁置）。
 	var stalled []string
 	for _, project := range projects {
-		if project.Stale {
+		if bubaoProfileProjectIsStalled(project) {
 			stalled = append(stalled, project.Name)
 		}
 	}
@@ -1464,6 +1467,10 @@ func bubaoProfileSuggestionsFromRules(profile BubaoUserProfile) []BubaoProfileSu
 
 // bubaoProfileSuggestionsFromRulesWith 是规则兜底，带上人层影响措辞的那两样。
 //
+// 首条始终落在赢的那一类；当赢的那一类不是 closeout 且项目不止一个时，再从
+// 其余活跃方向里补齐最多 3 条、落在不同项目上的高价值建议，避免卡上只有一条
+// 单调的旧项目提醒。
+//
 // tone 为空时与 bubaoProfileSuggestionsFromRules 逐字一致 —— shadow /
 // off 下画像**不影响推荐**（§18.1），那时候它给的就是空的。
 //
@@ -1473,12 +1480,43 @@ func bubaoProfileSuggestionsFromRulesWith(profile BubaoUserProfile, tone bubaoPr
 	if class == "" {
 		return nil
 	}
-	// 只出赢的那一类的一条。这一类没有合格项目就不出，不改落到别的类。
+	// 赢的那一类没有合格项目就不出，不改落到别的类。
 	project, ok := bubaoProfileProjectForClass(profile, class)
 	if !ok {
 		return nil
 	}
-	return []BubaoProfileSuggestion{bubaoProfileRuleSuggestion(class, project, profile, tone, lang)}
+	out := []BubaoProfileSuggestion{bubaoProfileRuleSuggestion(class, project, profile, tone, lang)}
+	if class == bubaoProfileClassCloseout || len(profile.Projects) < 2 {
+		return out
+	}
+	usedProjects := map[string]bool{bubaoProfileProjectKey(project): true}
+	usedClasses := map[string]bool{class: true}
+	extraClasses := []string{
+		bubaoProfileClassFinish,
+		bubaoProfileClassSchedule,
+		bubaoProfileClassRecentVisible,
+		bubaoProfileClassContentPiece,
+		bubaoProfileClassNewsBrief,
+	}
+	for _, extraClass := range extraClasses {
+		if len(out) >= bubaoProfileMaxDefaultSuggestions {
+			break
+		}
+		if usedClasses[extraClass] {
+			continue
+		}
+		extraProject, found := bubaoProfileProjectForClassExcluding(profile, extraClass, usedProjects)
+		if !found {
+			continue
+		}
+		if (extraClass == bubaoProfileClassRecentVisible || extraClass == bubaoProfileClassContentPiece || extraClass == bubaoProfileClassNewsBrief) && extraProject.Stale {
+			continue
+		}
+		out = append(out, bubaoProfileRuleSuggestion(extraClass, extraProject, profile, tone, lang))
+		usedProjects[bubaoProfileProjectKey(extraProject)] = true
+		usedClasses[extraClass] = true
+	}
+	return out
 }
 
 // bubaoProfileProjectHasTag says whether a project carries one tag.
@@ -1584,17 +1622,19 @@ func bubaoProfileOutputLanguageGuide(lang string) string {
 func bubaoProfileSystemPrompt(profile BubaoUserProfile, lang string) string {
 	class := bubaoProfileClassOf(profile)
 	return "你是布宝，用户在这台机器上的管家。程序刚打开，你读了用户手头的项目，\n" +
-		"读出了他的工作习惯，要给他一件能提效的待办。\n\n" +
+		"读出了他的工作习惯，要给他几件能提效的待办。\n\n" +
 		"规则如下：\n" +
 		"- 每一条建议都必须从下面那份事实里长出来：要么点名某一个项目，要么点名\n" +
 		"  事实里出现过的一条习惯。不许提事实里没有的东西。\n" +
-		"- 只写一件建议，而且只能是已经定下的那一类（class 字段写下面给出的那个词）。\n" +
-		"  别的类不要写。这一类没有合格项目时，suggestions 给空数组。\n" +
+		"- 第一条建议落在已经定下的主类（" + class + "）；如果事实里还有其他活跃项目\n" +
+		"  或明确方向，可以再补充 1-2 条不同角度、不同项目的建议（例如把反复做的活\n" +
+		"  排成定时任务、推进近期活跃项目、把已有产出整理成发布稿、或整理今日简报）。\n" +
+		"  有活跃项目时，不要把冷掉的旧项目交接（closeout）硬塞进推荐。\n" +
 		bubaoProfileScenarioPromptGuide() +
 		"- 每一条建议都要是**一件能省下用户以后时间的活**。能省时间的是这几种：\n" +
 		"  把一件反复做的活排成定时任务（从此不用人天天做）、把开了没收尾的做完、\n" +
-		"  把散着的东西归拢到一处、把下一次接手要重读的东西补上（说明、交接、\n" +
-		"  模板）、把冷掉的项目结掉。\n" +
+		"  推进近期活跃项目的下一步产出、把已有素材整理成对外发布稿或简报、\n" +
+		"  把散着的东西归拢到一处。\n" +
 		"- 不许建议「优化代码」「提升效率」「完善功能」这类没有具体对象的空话。\n" +
 		"- 建议写的是交待，不是问句。问句会被读成「问进度」，不是「安排活」。\n" +
 		"- 不要写套话。不要出现「根据您的项目」「为您推荐」「建议您」「进一步\n" +
@@ -1607,8 +1647,7 @@ func bubaoProfileSystemPrompt(profile BubaoUserProfile, lang string) string {
 		bubaoProfileOutputLanguageGuide(lang) +
 		"- 只输出一个 JSON 对象，不要解释，不要加代码块标记。\n\n" +
 		"输出格式：{\"greeting\": \"...\", \"suggestions\": [{\"title\": \"...\", \"why\": \"...\", \"prompt\": \"...\", \"project_path\": \"...\", \"project_name\": \"...\", \"class\": \"" + class + "\"}]}\n" +
-		"- suggestions 最多 1 条。\n" +
-		"- class 必须是「" + class + "」。\n" +
+		"- suggestions 给出 1-3 条，尽量落在不同项目和不同场景上，主类（" + class + "）排第一。\n" +
 		"- project_path 必须是事实里出现过的那个项目目录，原样照抄。\n" +
 		"- 真的想不出值得做的事时，suggestions 给空数组，不要编。"
 }
@@ -1623,7 +1662,7 @@ func bubaoProfileFactSheet(profile BubaoUserProfile) string {
 
 // bubaoProfilePoolSystemPrompt 是有候选单时的提示词（阶段四）。
 //
-// 与旧提示词的差别只有两处：写哪一条由候选单的顺序决定，class 与目录照抄
+// 与旧提示词的差别只有两处：写哪几条由候选单的顺序决定，class 与目录照抄
 // 候选单。守门（空壳、机器词、点名项目、依据接地）一个字没放松。
 func bubaoProfilePoolSystemPrompt(profile BubaoUserProfile, pool []bubaoProfileCandidate, lang string) string {
 	class := ""
@@ -1631,19 +1670,19 @@ func bubaoProfilePoolSystemPrompt(profile BubaoUserProfile, pool []bubaoProfileC
 		class = pool[0].Class
 	}
 	return "你是布宝，用户在这台机器上的管家。程序刚打开，你读了用户手头的项目，\n" +
-		"读出了他的工作习惯，要给他一件能提效的待办。\n\n" +
+		"读出了他的工作习惯，要给他几件能提效的待办。\n\n" +
 		"规则如下：\n" +
 		"- 下面有一份**候选单**：每一条都是一件具体的事，都点了名一个项目。\n" +
-		"  只从候选单里挑一条来写。\n" +
+		"  只从候选单里挑选 1-3 条不同项目、不同角度的建议来写。\n" +
 		bubaoProfileScenarioPromptGuide() +
-		"- 候选单是**排好序**的：第一条是排序器认为最该做的那件。就写第一条；\n" +
-		"  它实在写不出来，才写下一条。\n" +
+		"- 候选单是**排好序**的：优先写排在前面的条目；有活跃项目候选时，不要挑\n" +
+		"  冷掉的旧项目交接（closeout）。\n" +
 		"- 每一条建议都必须从下面那份事实里长出来：要么点名某一个项目，要么点名\n" +
 		"  事实里出现过的一条习惯。不许提事实里没有的东西。\n" +
 		"- 每一条建议都要是**一件能省下用户以后时间的活**。能省时间的是这几种：\n" +
 		"  把一件反复做的活排成定时任务（从此不用人天天做）、把开了没收尾的做完、\n" +
-		"  把散着的东西归拢到一处、把下一次接手要重读的东西补上（说明、交接、\n" +
-		"  模板）、把冷掉的项目结掉。\n" +
+		"  推进近期活跃项目的下一步产出、把已有素材整理成对外发布稿或简报、\n" +
+		"  把散着的东西归拢到一处。\n" +
 		"- 不许建议「优化代码」「提升效率」「完善功能」这类没有具体对象的空话。\n" +
 		"- 建议写的是交待，不是问句。问句会被读成「问进度」，不是「安排活」。\n" +
 		"- 不要写套话。不要出现「根据您的项目」「为您推荐」「建议您」「进一步\n" +
@@ -1656,8 +1695,8 @@ func bubaoProfilePoolSystemPrompt(profile BubaoUserProfile, pool []bubaoProfileC
 		bubaoProfileOutputLanguageGuide(lang) +
 		"- 只输出一个 JSON 对象，不要解释，不要加代码块标记。\n\n" +
 		"输出格式：{\"greeting\": \"...\", \"suggestions\": [{\"title\": \"...\", \"why\": \"...\", \"prompt\": \"...\", \"project_path\": \"...\", \"project_name\": \"...\", \"class\": \"" + class + "\"}]}\n" +
-		"- suggestions 最多 1 条。\n" +
-		"- class 与 project_path 照抄候选单里那一条，不要自己另选一个项目。\n" +
+		"- suggestions 给出 1-3 条，尽量覆盖不同项目与不同场景。\n" +
+		"- class 与 project_path 照抄候选单里对应的那一条，不要自己另选一个项目。\n" +
 		"- 真的想不出值得做的事时，suggestions 给空数组，不要编。"
 }
 
@@ -2141,23 +2180,59 @@ func (a *App) bubaoProfileRecordShadowSuggestion(pool []bubaoProfileCandidate) {
 	})
 }
 
-// bubaoProfileRulesFromPool 是召回池的规则兜底：排第一那条的文案。
+// bubaoProfileRulesFromPool 是召回池的规则兜底：按顺序挑出最多 3 条
+// 不同项目、不同场景的高价值建议；池里存在活跃方向时跳过 closeout。
 //
 // 池子为空（画像没进推荐）时逐字沿用旧规则兜底。
 func bubaoProfileRulesFromPool(pool []bubaoProfileCandidate, fallback []BubaoProfileSuggestion) []BubaoProfileSuggestion {
 	if len(pool) == 0 {
 		return fallback
 	}
-	candidate := pool[0]
-	return []BubaoProfileSuggestion{{
-		Title:       candidate.Title,
-		Why:         candidate.Why,
-		Prompt:      candidate.Prompt,
-		ProjectPath: candidate.ProjectPath,
-		ProjectName: candidate.ProjectName,
-		Mode:        "coding_dev",
-		Class:       candidate.Class,
-	}}
+	hasActive := false
+	for _, candidate := range pool {
+		if candidate.Class != bubaoProfileClassCloseout {
+			hasActive = true
+			break
+		}
+	}
+	out := make([]BubaoProfileSuggestion, 0, bubaoProfileMaxDefaultSuggestions)
+	seenProject := map[string]bool{}
+	seenClass := map[string]bool{}
+	for _, candidate := range pool {
+		if hasActive && candidate.Class == bubaoProfileClassCloseout {
+			continue
+		}
+		projectKey := strings.ToLower(strings.TrimSpace(candidate.ProjectPath))
+		if projectKey == "" {
+			projectKey = "name:" + candidate.ProjectName
+		}
+		if seenProject[projectKey] || seenClass[candidate.Class] {
+			continue
+		}
+		mode := "coding_dev"
+		if scenario, ok := bubaoProfileScenarioFor(candidate.Class); ok && scenario.DefaultMode != "" {
+			mode = scenario.DefaultMode
+		}
+		out = append(out, BubaoProfileSuggestion{
+			Title:       candidate.Title,
+			Why:         candidate.Why,
+			Prompt:      candidate.Prompt,
+			ProjectPath: candidate.ProjectPath,
+			ProjectName: candidate.ProjectName,
+			Mode:        mode,
+			Class:       candidate.Class,
+			Origin:      "profile",
+		})
+		seenProject[projectKey] = true
+		seenClass[candidate.Class] = true
+		if len(out) >= bubaoProfileMaxDefaultSuggestions {
+			break
+		}
+	}
+	if len(out) == 0 {
+		return fallback
+	}
+	return out
 }
 
 // bubaoProfileAsk sends one suggestion request.

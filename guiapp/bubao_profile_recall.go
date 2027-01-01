@@ -42,6 +42,7 @@ const (
 const (
 	bubaoProfileScoreMachineWinner = 3.0
 	bubaoProfileScoreMachine       = 2.0
+	bubaoProfileScoreMachineLow    = 1.0
 	bubaoProfileScoreProfileFocus  = 3.0
 	bubaoProfileScoreProfileDomain = 2.5
 )
@@ -291,26 +292,17 @@ func bubaoProfileMachineCandidates(profile BubaoUserProfile, tone bubaoProfileHu
 	winner := bubaoProfileClassOf(profile)
 	classes := []string{
 		bubaoProfileClassFinish,
-		bubaoProfileClassCloseout,
+		bubaoProfileClassSchedule,
+		bubaoProfileClassRecentVisible,
 		bubaoProfileClassContentPiece,
 		bubaoProfileClassNewsBrief,
 		bubaoProfileClassVisibleResult,
-		bubaoProfileClassRecentVisible,
-		bubaoProfileClassSchedule,
+		bubaoProfileClassCloseout,
 	}
 	grouped := bubaoProfileGroupProjectsByClass(profile)
 	var out []bubaoProfileCandidate
 	for _, class := range classes {
 		projects := grouped[class]
-		if class == bubaoProfileClassContentPiece && len(projects) == 0 {
-			for _, project := range profile.Projects {
-				if bubaoProfileProjectHasMaterial(project) {
-					projects = append(projects, project)
-				}
-			}
-		} else if class == bubaoProfileClassNewsBrief && len(projects) == 0 && (profile.Focus != "" || len(profile.Threads) > 0) && len(profile.Projects) > 0 {
-			projects = append(projects, profile.Projects[0])
-		}
 		if len(projects) > bubaoProfileMachinePerClass {
 			projects = projects[:bubaoProfileMachinePerClass]
 		}
@@ -319,6 +311,9 @@ func bubaoProfileMachineCandidates(profile BubaoUserProfile, tone bubaoProfileHu
 			score := bubaoProfileScoreMachine
 			if class == winner {
 				score = bubaoProfileScoreMachineWinner
+			} else if class == bubaoProfileClassCloseout {
+				// 冷掉项目交接不抢活跃项目的推荐位。
+				score = bubaoProfileScoreMachineLow
 			}
 			out = append(out, bubaoProfileCandidate{
 				Key:         bubaoProfileCandidateKey(class, project),
@@ -463,11 +458,11 @@ func bubaoProfileClassForProject(project BubaoProfileProject, profile BubaoUserP
 	if !(project.HasOutput || len(project.Artifacts) > 0) {
 		return bubaoProfileClassFinish
 	}
-	if project.Stale {
-		return bubaoProfileClassCloseout
-	}
 	if repeat, ok := bubaoProfileScheduleRepeat(profile); ok && bubaoProfileProjectInRepeat(project, repeat) {
 		return bubaoProfileClassSchedule
+	}
+	if bubaoProfileProjectIsStalled(project) {
+		return bubaoProfileClassCloseout
 	}
 	if len(profile.Projects) == 1 {
 		return bubaoProfileClassVisibleResult

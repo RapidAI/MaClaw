@@ -70,7 +70,7 @@ func semanticTrustedWebFetchInvocationSchema() map[string]interface{} {
 			// ask for the rest of the same URL.
 			"offset": map[string]interface{}{
 				"type":        "integer",
-				"description": "0-based character offset into the extracted text. Omit on the first read. When the result says Next: offset=N, call again with that offset. If that line includes url=, pass that url; otherwise repeat the url from this call. The page length is fixed.",
+				"description": "0-based character offset into the extracted text. Omit on the first read (never guess an offset). Only pass offset=N when a previous web_fetch result for this URL included Next: offset=N. If that line includes url=, pass that url; otherwise repeat the url from this call. The page length is fixed.",
 			},
 		},
 		"required":             []string{"url"},
@@ -313,13 +313,20 @@ func trustedWebCachePut(principalID, rawURL string, publicNetworkOnly bool, page
 	trustedWebCacheState.entries = kept
 }
 
+func trustedWebOffsetPastEndErr(offset, total int) error {
+	if total <= 0 {
+		return fmt.Errorf("trusted_web_fetch_offset_past_end: offset=%d >= total_chars=0 (page has no extracted text)", offset)
+	}
+	return fmt.Errorf("trusted_web_fetch_offset_past_end: offset=%d >= total_chars=%d; call again with offset=0 (or omit offset) to read from the beginning", offset, total)
+}
+
 func trustedWebWindow(full *websearch.FetchResult, offset int) (*websearch.FetchResult, error) {
 	if full == nil {
 		return nil, fmt.Errorf("trusted_web_fetch_empty")
 	}
 	if semanticTrustedWebFetchBinary(full.Content) {
 		if offset > 0 {
-			return nil, fmt.Errorf("trusted_web_fetch_offset_past_end")
+			return nil, fmt.Errorf("trusted_web_fetch_offset_past_end: binary content does not support offset=%d; omit offset", offset)
 		}
 		page := *full
 		return &page, nil
@@ -329,7 +336,7 @@ func trustedWebWindow(full *websearch.FetchResult, offset int) (*websearch.Fetch
 	}
 	total := full.TotalChars
 	if total > 0 && offset >= total && offset > 0 {
-		return nil, fmt.Errorf("trusted_web_fetch_offset_past_end")
+		return nil, trustedWebOffsetPastEndErr(offset, total)
 	}
 	pageText, shown, end, exhausted := trustedWebPageSlice(full.Content, offset, semanticTrustedWebFetchMaxChars)
 	if total <= 0 {
@@ -344,7 +351,7 @@ func trustedWebWindow(full *websearch.FetchResult, offset int) (*websearch.Fetch
 		total = end
 	}
 	if offset > 0 && (shown == 0 || offset >= total) {
-		return nil, fmt.Errorf("trusted_web_fetch_offset_past_end")
+		return nil, trustedWebOffsetPastEndErr(offset, total)
 	}
 	page := *full
 	page.Content = pageText

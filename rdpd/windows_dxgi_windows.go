@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"image"
 	"math"
+	"runtime"
 	"sync"
 	"syscall"
 	"time"
@@ -198,11 +199,18 @@ func (d *DXGIDuplicator) initLocked() error {
 // CaptureRGBA captures the primary display and returns an RGBA image (scaled to
 // maxWidth if > 0) along with the native screen dimensions.
 func (d *DXGIDuplicator) CaptureRGBA(maxWidth int) (*image.RGBA, int, int, error) {
+	img, w, h, _, err := d.CaptureRGBADirty(maxWidth)
+	return img, w, h, err
+}
+
+// CaptureRGBADirty captures the primary display and also reports whether the
+// frame actually changed since the previous capture (false on wait timeout).
+func (d *DXGIDuplicator) CaptureRGBADirty(maxWidth int) (*image.RGBA, int, int, bool, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
 	if err := d.initLocked(); err != nil {
-		return nil, 0, 0, err
+		return nil, 0, 0, false, err
 	}
 
 	var frameInfo dxgiOutduplFrameInfo
@@ -210,7 +218,7 @@ func (d *DXGIDuplicator) CaptureRGBA(maxWidth int) (*image.RGBA, int, int, error
 	hr, _, _ := syscall.SyscallN(
 		comMethod(d.dupl, 8), // AcquireNextFrame
 		d.dupl,
-		150, // 150ms timeout
+		33, // 33ms timeout (1 frame @30fps): wakes immediately on DWM present
 		uintptr(unsafe.Pointer(&frameInfo)),
 		uintptr(unsafe.Pointer(&resource)),
 	)
@@ -218,16 +226,16 @@ func (d *DXGIDuplicator) CaptureRGBA(maxWidth int) (*image.RGBA, int, int, error
 	if hrCode == dxgiErrorWaitTimeout {
 		if d.last != nil {
 			img, sw, sh := scaleRGBAIfNeeded(d.last, maxWidth)
-			return img, sw, sh, nil
+			return img, sw, sh, false, nil
 		}
-		return nil, 0, 0, fmt.Errorf("AcquireNextFrame timeout (no initial frame)")
+		return nil, 0, 0, false, fmt.Errorf("AcquireNextFrame timeout (no initial frame)")
 	}
 	if hrCode == dxgiErrorAccessLost || hrCode == dxgiErrorInvalidCall || hrCode == winErrAccessDeniedHR || hrCode == 0x8000ffff {
 		d.releaseLocked()
-		return nil, 0, 0, fmt.Errorf("IDXGIOutputDuplication reset (hr=0x%x)", hrCode)
+		return nil, 0, 0, false, fmt.Errorf("IDXGIOutputDuplication reset (hr=0x%x)", hrCode)
 	}
 	if hr != 0 || resource == 0 {
-		return nil, 0, 0, fmt.Errorf("AcquireNextFrame: 0x%x", hrCode)
+		return nil, 0, 0, false, fmt.Errorf("AcquireNextFrame: 0x%x", hrCode)
 	}
 	defer func() {
 		comRelease(resource)
@@ -237,7 +245,7 @@ func (d *DXGIDuplicator) CaptureRGBA(maxWidth int) (*image.RGBA, int, int, error
 	var srcTex uintptr
 	hr, _, _ = syscall.SyscallN(comMethod(resource, 0), resource, uintptr(unsafe.Pointer(&iidID3D11Texture2D)), uintptr(unsafe.Pointer(&srcTex)))
 	if hr != 0 || srcTex == 0 {
-		return nil, 0, 0, fmt.Errorf("QueryInterface(ID3D11Texture2D): 0x%x", hr)
+		return nil, 0, 0, false, fmt.Errorf("QueryInterface(ID3D11Texture2D): 0x%x", hr)
 	}
 	defer comRelease(srcTex)
 
@@ -245,10 +253,10 @@ func (d *DXGIDuplicator) CaptureRGBA(maxWidth int) (*image.RGBA, int, int, error
 	_, _, _ = syscall.SyscallN(comMethod(srcTex, 10), srcTex, uintptr(unsafe.Pointer(&desc))) // GetDesc
 	w, h := int(desc.Width), int(desc.Height)
 	if w <= 0 || h <= 0 {
-		return nil, 0, 0, fmt.Errorf("invalid DXGI texture size: %dx%d", w, h)
+		return nil, 0, 0, false, fmt.Errorf("invalid DXGI texture size: %dx%d", w, h)
 	}
 	if desc.Format != dxgiFormatB8G8R8A8UNorm {
-		return nil, w, h, fmt.Errorf("unsupported DXGI format: %d", desc.Format)
+		return nil, w, h, false, fmt.Errorf("unsupported DXGI format: %d", desc.Format)
 	}
 
 	if d.staging == 0 || d.width != w || d.height != h {
@@ -271,7 +279,7 @@ func (d *DXGIDuplicator) CaptureRGBA(maxWidth int) (*image.RGBA, int, int, error
 		}
 		hr, _, _ = syscall.SyscallN(comMethod(d.device, 5), d.device, uintptr(unsafe.Pointer(&sdesc)), 0, uintptr(unsafe.Pointer(&d.staging)))
 		if hr != 0 || d.staging == 0 {
-			return nil, w, h, fmt.Errorf("CreateTexture2D(staging): 0x%x", hr)
+			return nil, w, h, false, fmt.Errorf("CreateTexture2D(staging): 0x%x", hr)
 		}
 		d.width = w
 		d.height = h
@@ -282,7 +290,7 @@ func (d *DXGIDuplicator) CaptureRGBA(maxWidth int) (*image.RGBA, int, int, error
 	var mapped d3d11MappedSubresource
 	hr, _, _ = syscall.SyscallN(comMethod(d.ctx, 14), d.ctx, d.staging, 0, d3d11MapRead, 0, uintptr(unsafe.Pointer(&mapped)))
 	if hr != 0 || mapped.Data == 0 {
-		return nil, w, h, fmt.Errorf("ID3D11DeviceContext.Map: 0x%x", hr)
+		return nil, w, h, false, fmt.Errorf("ID3D11DeviceContext.Map: 0x%x", hr)
 	}
 	defer func() {
 		_, _, _ = syscall.SyscallN(comMethod(d.ctx, 15), d.ctx, d.staging, 0) // Unmap
@@ -290,26 +298,51 @@ func (d *DXGIDuplicator) CaptureRGBA(maxWidth int) (*image.RGBA, int, int, error
 
 	pitch := int(mapped.RowPitch)
 	if pitch < w*4 {
-		return nil, w, h, fmt.Errorf("invalid DXGI row pitch: %d < %d", pitch, w*4)
+		return nil, w, h, false, fmt.Errorf("invalid DXGI row pitch: %d < %d", pitch, w*4)
 	}
 	src := unsafe.Slice((*byte)(unsafe.Pointer(mapped.Data)), pitch*h)
 	full := image.NewRGBA(image.Rect(0, 0, w, h))
-	for y := 0; y < h; y++ {
-		srow := y * pitch
-		drow := y * full.Stride
-		for x := 0; x < w; x++ {
-			si := srow + x*4
-			di := drow + x*4
-			full.Pix[di+0] = src[si+2]
-			full.Pix[di+1] = src[si+1]
-			full.Pix[di+2] = src[si+0]
-			full.Pix[di+3] = 255
-		}
-	}
+	bgraToRGBAParallel(src, pitch, full.Pix, full.Stride, w, h)
 	d.last = full
 
 	img, sw, sh := scaleRGBAIfNeeded(full, maxWidth)
-	return img, sw, sh, nil
+	return img, sw, sh, true, nil
+}
+
+func bgraToRGBAParallel(src []byte, srcPitch int, dst []byte, dstStride, w, h int) {
+	workers := runtime.NumCPU()
+	if workers > 8 {
+		workers = 8
+	}
+	if workers <= 1 || h < 64 {
+		bgraToRGBARange(src, srcPitch, dst, dstStride, w, 0, h)
+		return
+	}
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for i := 0; i < workers; i++ {
+		y0 := i * h / workers
+		y1 := (i + 1) * h / workers
+		go func(startY, endY int) {
+			defer wg.Done()
+			bgraToRGBARange(src, srcPitch, dst, dstStride, w, startY, endY)
+		}(y0, y1)
+	}
+	wg.Wait()
+}
+
+func bgraToRGBARange(src []byte, srcPitch int, dst []byte, dstStride, w, y0, y1 int) {
+	rowBytes := w * 4
+	for y := y0; y < y1; y++ {
+		sRow := src[y*srcPitch : y*srcPitch+rowBytes]
+		dRow := dst[y*dstStride : y*dstStride+rowBytes]
+		for i := 0; i < rowBytes; i += 4 {
+			dRow[i+0] = sRow[i+2]
+			dRow[i+1] = sRow[i+1]
+			dRow[i+2] = sRow[i+0]
+			dRow[i+3] = 255
+		}
+	}
 }
 
 func scaleRGBAIfNeeded(full *image.RGBA, maxWidth int) (*image.RGBA, int, int) {

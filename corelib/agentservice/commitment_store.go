@@ -592,7 +592,7 @@ func (s *SQLiteStore) beginExecutionOnce(ctx context.Context, commitmentID, runI
 	if _, err := tx.ExecContext(ctx, `INSERT INTO worker_leases(lease_id,commitment_id,run_id,execution_epoch,worker_type,worker_id,heartbeat_at,expires_at,status,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)`, NewID("lease"), commitmentID, runID, epoch, workerType, workerID, now.Unix(), now.Add(ttl).Unix(), "active", now.Unix()); err != nil {
 		return 0, err
 	}
-	res, err := tx.ExecContext(ctx, `UPDATE commitments SET execution_epoch=?,active_run_id=?,status=?,wait_reason=?,execution_health=?,updated_at=? WHERE id=? AND execution_epoch=?`, epoch, runID, CommitmentStatusInProgress, CommitmentWaitNone, CommitmentHealthHealthy, now.Unix(), commitmentID, epoch-1)
+	res, err := tx.ExecContext(ctx, `UPDATE commitments SET execution_epoch=?,active_run_id=?,status=?,wait_reason=?,execution_health=?,next_action=?,blocker='',last_progress_at=?,updated_at=? WHERE id=? AND execution_epoch=?`, epoch, runID, CommitmentStatusInProgress, CommitmentWaitNone, CommitmentHealthHealthy, commitmentNextActionForProjection(CommitmentStatusInProgress, CommitmentWaitNone), now.Unix(), now.Unix(), commitmentID, epoch-1)
 	if err != nil {
 		return 0, err
 	}
@@ -664,7 +664,7 @@ func (s *SQLiteStore) SaveCheckpoint(ctx context.Context, cp CommitmentCheckpoin
 	if _, err := tx.ExecContext(ctx, `INSERT INTO checkpoints(commitment_id,checkpoint_version,execution_epoch,spec_version,goal_summary,where_we_are,next_safe_action,open_question,last_completed_step,current_step,artifact_refs_json,external_refs_json,must_not_repeat_json,unknown_effects_json,recovery_hint,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, cp.CommitmentID, cp.CheckpointVersion, cp.ExecutionEpoch, cp.SpecVersion, cp.GoalSummary, cp.WhereWeAre, cp.NextSafeAction, cp.OpenQuestion, cp.LastCompletedStep, cp.CurrentStep, jsonOr(cp.ArtifactRefs, "[]"), jsonOr(cp.ExternalRefs, "{}"), jsonOr(cp.MustNotRepeat, "[]"), jsonOr(cp.UnknownEffects, "[]"), cp.RecoveryHint, now.Unix()); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE commitments SET checkpoint_version=?,updated_at=? WHERE id=?`, version, now.Unix(), cp.CommitmentID); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE commitments SET checkpoint_version=?,last_progress_at=?,updated_at=? WHERE id=?`, version, now.Unix(), now.Unix(), cp.CommitmentID); err != nil {
 		return err
 	}
 	return tx.Commit()

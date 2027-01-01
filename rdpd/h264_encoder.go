@@ -377,6 +377,29 @@ func (e *H264Encoder) Output() <-chan H264AccessUnit {
 	return e.outCh
 }
 
+// IsHardware reports whether the active H.264 encoder is GPU hardware accelerated.
+func (e *H264Encoder) IsHardware() bool {
+	if e.mf != nil {
+		return e.mf.isHardware()
+	}
+	return e.cfg.Codec != "" && e.cfg.Codec != "libx264"
+}
+
+// EncoderName returns the human-readable active encoder backend name.
+func (e *H264Encoder) EncoderName() string {
+	if e.mf != nil {
+		return e.mf.name()
+	}
+	return e.cfg.Codec
+}
+
+// RequestKeyFrame asks the encoder to emit an IDR keyframe on the next frame.
+func (e *H264Encoder) RequestKeyFrame() {
+	if e.mf != nil {
+		e.mf.requestKeyFrame()
+	}
+}
+
 // NextHeader builds the next monotonically numbered envelope header.
 func (e *H264Encoder) NextHeader(u H264AccessUnit) H264FrameHeader {
 	e.mu.Lock()

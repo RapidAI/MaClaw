@@ -181,7 +181,7 @@ func (a *App) desktopEnv() *desktopEnvService {
 			lock:     desktopenv.NewLocker(policy),
 			sessions: newDesktopSessionBook(platformSessionHost()),
 			policy:   policy,
-			input:    guiautomation.NewInputSimulator(),
+			input:    newRDPDFallbackInputSimulator(guiautomation.NewInputSimulator()),
 			status:   desktopenv.StatusOffline,
 			devices:  map[string]*desktopEnvDevice{},
 		}
