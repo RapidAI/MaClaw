@@ -44,8 +44,22 @@ function AndroidRobot({ x, y, size }: { x: number; y: number; size: number }) {
     );
 }
 
+function WindowsPane({ x, y, size }: { x: number; y: number; size: number }) {
+    return (
+        <svg x={x} y={y} width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
+            <g fill="var(--dt-windows, #0078d4)">
+                <rect x="2.5" y="2.5" width="8.6" height="8.6" rx="1.2" />
+                <rect x="12.9" y="2.5" width="8.6" height="8.6" rx="1.2" />
+                <rect x="2.5" y="12.9" width="8.6" height="8.6" rx="1.2" />
+                <rect x="12.9" y="12.9" width="8.6" height="8.6" rx="1.2" />
+            </g>
+        </svg>
+    );
+}
+
 /** 按 desktop_type / device_kind 给图标；未知 id 退化为空显示器轮廓。
- * linux=显示器+企鹅，macos=显示器，ios_simulator=手机轮廓，
+ * linux=显示器+企鹅，windows=PocketNT 容器显示器+Windows 标志+容器角标，
+ * windows_host=物理机显示器+Windows 标志，macos=显示器，ios_simulator=手机轮廓，
  * android_* = 平板/手机轮廓 + 安卓机器人。 */
 export function DesktopTypeIcon({ id }: { id: string }) {
     if (id === 'linux') {
@@ -55,6 +69,29 @@ export function DesktopTypeIcon({ id }: { id: string }) {
                 <path {...FRAME} d="M24 33.8v5.2" />
                 <path {...FRAME} d="M15.5 43h17" />
                 <Tux />
+            </svg>
+        );
+    }
+    if (id === 'windows') {
+        return (
+            <svg viewBox="0 0 48 48" aria-hidden="true">
+                <rect {...FRAME} x="5" y="7" width="38" height="26.5" rx="3.5" />
+                <path {...FRAME} d="M24 33.8v5.2" />
+                <path {...FRAME} d="M15.5 43h17" />
+                <WindowsPane x={15.5} y={11.8} size={17} />
+                {/* 右下角容器立方体角标：区分 Docker/PocketNT Windows 与物理机 Windows */}
+                <polygon className="dt-win-badge" points="39,28 45.5,31.5 45.5,38.5 39,42 32.5,38.5 32.5,31.5" stroke="currentColor" strokeWidth="2.1" strokeLinejoin="round" />
+                <path d="M32.5 31.5 39 35l6.5-3.5M39 35v7" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" />
+            </svg>
+        );
+    }
+    if (id === 'windows_host') {
+        return (
+            <svg viewBox="0 0 48 48" aria-hidden="true">
+                <rect {...FRAME} x="5" y="7" width="38" height="26.5" rx="3.5" />
+                <path {...FRAME} d="M24 33.8v5.2" />
+                <path {...FRAME} d="M15.5 43h17" />
+                <WindowsPane x={15.5} y={11.8} size={17} />
             </svg>
         );
     }

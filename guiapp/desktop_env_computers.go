@@ -25,6 +25,10 @@ type DesktopEnvComputer struct {
 	// DeviceKind is what the computer drives: "macos" or "ios_simulator".
 	// Empty is a container node.
 	DeviceKind string `json:"device_kind,omitempty"`
+	// Platform is the host OS reported by the computer (e.g. "windows",
+	// "darwin", "linux"), distinguishing physical Windows hosts from
+	// PocketNT Windows containers.
+	Platform string `json:"platform,omitempty"`
 	// WithSrv is true when MaClawSrv also runs on that machine.
 	WithSrv bool `json:"with_srv"`
 }
@@ -58,6 +62,7 @@ func (a *App) GetDesktopEnvComputers() ([]DesktopEnvComputer, error) {
 			Online:     node.Online,
 			Active:     node.Active,
 			DeviceKind: node.DeviceKind,
+			Platform:   node.Platform,
 			WithSrv:    node.WithSrv != nil && *node.WithSrv,
 		})
 	}

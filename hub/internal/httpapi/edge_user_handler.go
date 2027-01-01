@@ -45,6 +45,10 @@ type selfDesktopNode struct {
 	// of a GUI machine, "ios_simulator" for an iOS simulator on that
 	// machine. Empty is a container node.
 	DeviceKind string `json:"device_kind,omitempty"`
+	// Platform is the host OS reported by a desktop-environment computer
+	// (e.g. "windows", "darwin", "linux"), letting clients distinguish a
+	// physical Windows machine from a PocketNT Windows container.
+	Platform string `json:"platform,omitempty"`
 	// NoDesktop marks a private service that runs bots but shows no screen:
 	// it has no desktop service of its own, so it cannot be picked as the
 	// computer a bot drives. It is still the account's own service.
@@ -98,6 +102,7 @@ func selfDesktopList(ctx context.Context, pool *desktoppool.Pool, reg *edgenode.
 			hasSrv := node.HasSrv
 			entry.WithSrv = &hasSrv
 			entry.DeviceKind = node.DeviceKind
+			entry.Platform = node.Platform
 		}
 		view.Nodes = append(view.Nodes, entry)
 	}
@@ -143,6 +148,7 @@ func appendOwnServiceNodes(ctx context.Context, reg *edgenode.Registry, broker *
 			Online:    broker.Online(node.ID),
 			NoDesktop: true,
 			WithSrv:   &hasSrv,
+			Platform:  node.Platform,
 		})
 	}
 	return nil

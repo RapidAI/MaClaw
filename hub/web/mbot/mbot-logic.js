@@ -1368,7 +1368,7 @@
     if (kind === "ios_simulator") return "iOS 模拟器";
     if (kind === "host") return "硬件电脑";
     if (kind === "macos") return "Mac";
-    if (kind === "windows") return "Windows";
+    if (kind === "windows") return "Windows (PocketNT)";
     if (kind === "linux" || kind === "") return "电脑";
     return "";
   };

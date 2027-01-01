@@ -98,6 +98,7 @@ type DesktopNodeEntry struct {
 	Active     bool   `json:"active"`
 	Memory     string `json:"memory,omitempty"`
 	CPUs       string `json:"cpus,omitempty"`
+	Platform   string `json:"platform,omitempty"`
 }
 
 type DesktopNodesView struct {
@@ -151,6 +152,9 @@ type hubSelfDesktopNode struct {
 	// GUI machine, "ios_simulator" for the simulator on it. Empty is a
 	// container node.
 	DeviceKind string `json:"device_kind"`
+	// Platform is the host OS reported by a desktop-environment computer
+	// (e.g. "windows", "darwin", "linux").
+	Platform string `json:"platform"`
 	// NoDesktop marks a private service that runs bots but shows no screen:
 	// it has no desktop service of its own, so it is not a computer a bot can
 	// drive. It is still the account's own service.
@@ -667,6 +671,7 @@ func (a *App) ListDesktopNodes() (*DesktopNodesView, error) {
 				entry.ServerID = node.ServerID
 				entry.Memory = node.Memory
 				entry.CPUs = node.CPUs
+				entry.Platform = node.Platform
 				if node.WithSrv != nil && !desktopNodeBusyStatus(rec.Status) {
 					entry.WithSrv = *node.WithSrv
 				}
@@ -698,7 +703,7 @@ func (a *App) ListDesktopNodes() (*DesktopNodesView, error) {
 				Token: node.AccessToken, Status: desktopNodeStatusReady, WithSrv: node.WithSrv != nil && *node.WithSrv,
 			},
 			Registered: true, Online: node.Online, Active: node.Active,
-			Memory: node.Memory, CPUs: node.CPUs,
+			Memory: node.Memory, CPUs: node.CPUs, Platform: node.Platform,
 		}
 		applyHubDesktopReach(&entry, node)
 		view.Nodes = append(view.Nodes, entry)

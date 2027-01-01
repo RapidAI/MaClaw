@@ -25,6 +25,8 @@ export type BotEditDialogLabels = {
 export type BotServerChoice = {
     id: string;
     label: string;
+    /** Host OS reported by the machine (e.g. "windows", "linux"). */
+    platform?: string;
     /** True for a private service without a desktop of its own: it runs bots
      * but shows no screen, so it cannot be picked as the computer a bot
      * drives. The row stays visible so the owner sees the service. */
@@ -32,8 +34,9 @@ export type BotServerChoice = {
 };
 
 /** One cloud container kind offered as its own row at the end of the
- * computer list: an Android tablet or phone container. A container bot has no
- * machine — it provisions its own redroid desktop. */
+ * computer list: a PocketNT Windows desktop or an Android tablet/phone
+ * container. A container bot has no machine — it provisions its own
+ * desktop container. */
 export type BotDesktopTypeChoice = {
     id: string;
     label: string;
@@ -45,8 +48,10 @@ export type BotDesktopTypeChoice = {
 export type BotOwnComputerChoice = {
     id: string;
     label: string;
-    /** "macos" or "ios_simulator". Empty is a container node. */
+    /** "macos" or "ios_simulator". Empty is a container or host own screen. */
     deviceKind?: string;
+    /** Host OS reported by the computer (e.g. "windows", "darwin", "linux"). */
+    platform?: string;
     online?: boolean;
 };
 
@@ -439,7 +444,7 @@ export function BotEditDialog({ initialTitle, initialDescription, labels, notice
                                                         disabled={saving || !!item.noDesktop}
                                                         onChange={() => { choiceTouched.current = true; setChoiceError(''); setPick(`srv:${item.id}`); }}
                                                     />
-                                                    <span className="bot-edit-dialog__row-icon" aria-hidden="true"><DesktopTypeIcon id="linux" /></span>
+                                                    <span className="bot-edit-dialog__row-icon" aria-hidden="true"><DesktopTypeIcon id={item.platform?.toLowerCase() === 'windows' ? 'windows_host' : 'linux'} /></span>
                                                     <span className="bot-edit-dialog__row-label">{item.label}</span>
                                                     {item.noDesktop ? (
                                                         <span className="bot-edit-dialog__card-tag" data-testid={`bot-create-server-nodesktop-tag-${item.id}`}>{computer.noDesktopTag || 'No screen'}</span>
@@ -458,7 +463,7 @@ export function BotEditDialog({ initialTitle, initialDescription, labels, notice
                                                         disabled={saving}
                                                         onChange={() => { choiceTouched.current = true; setChoiceError(''); setPick(`scr:${item.id}`); }}
                                                     />
-                                                    <span className="bot-edit-dialog__row-icon" aria-hidden="true"><DesktopTypeIcon id={item.deviceKind || ''} /></span>
+                                                    <span className="bot-edit-dialog__row-icon" aria-hidden="true"><DesktopTypeIcon id={item.deviceKind || (item.platform?.toLowerCase() === 'windows' ? 'windows_host' : '')} /></span>
                                                     <span className="bot-edit-dialog__row-label">{item.label}</span>
                                                     {computer.runCloudTag ? <span className="bot-edit-dialog__card-tag" data-testid={`bot-create-computer-tag-${item.id}`}>{computer.runCloudTag}</span> : null}
                                                 </label>

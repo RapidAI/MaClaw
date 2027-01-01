@@ -1008,6 +1008,7 @@ function botDeviceKindLabel(
         computer: string;
         desktopdDash: string;
         deviceLinux?: string;
+        deviceWindows?: string;
         deviceAndroidTablet?: string;
         deviceAndroidPhone?: string;
         deviceIosSim?: string;
@@ -1016,6 +1017,7 @@ function botDeviceKindLabel(
     const dt = (bot.desktopType || '').trim().toLowerCase();
     if (dt === 'android_tablet') return text.deviceAndroidTablet || `Android ${text.deviceTabTablet}`;
     if (dt === 'android_phone') return text.deviceAndroidPhone || `Android ${text.deviceTabPhone}`;
+    if (dt === 'windows') return text.deviceWindows || 'Windows (PocketNT)';
     const dk = (computerNode?.device_kind || '').trim().toLowerCase();
     if (dk === 'ios_simulator') return text.deviceIosSim || 'iOS Simulator';
     const plat = formatPlatformLabel(computerNode?.platform);
@@ -2358,11 +2360,14 @@ function copy(lang: string) {
             computerNoDesktopTag: 'No screen',
             computerNoDesktopHint: 'This private service runs srv only: no desktopd, so it shows no screen. It cannot be picked as the computer a bot drives until desktopd is installed and botnode is restarted; then it appears here automatically.',
             computerRunCloudTag: 'Runs in cloud',
-            computerChoiceHint: 'Each row is one device and its type is fixed — pick the device and the type follows. A row tagged "Runs here" runs the bot on that machine; the rest are driven from the cloud; Android tablet/phone are cloud containers.',
+            computerChoiceHint: 'Each row is one device and its type is fixed — pick the device and the type follows. A row tagged "Runs here" runs the bot on that machine; physical hosts are driven from the cloud; Windows (PocketNT) and Android tablet/phone are cloud containers.',
             computerContainerTag: 'Cloud container',
             computerScreenMissing: 'This computer is no longer listed',
             iosSimulatorLabel: 'iOS Simulator',
             macComputerLabel: 'macOS',
+            windowsHostLabel: 'Windows host',
+            windowsContainer: 'Windows (PocketNT)',
+            deviceWindows: 'Windows (PocketNT)',
             androidTablet: 'Android tablet',
             androidPhone: 'Android phone',
             quotaUsed: (used: number, limit: number) => `Using ${used} / ${limit}`,
@@ -2788,11 +2793,14 @@ ${command}`,
             computerNoDesktopTag: '無畫面',
             computerNoDesktopHint: '這台私有服務只裝了 srv，沒有 desktopd，沒有畫面，不能選作 Bot 的電腦；在這台機器上裝好 desktopd 並重啟 botnode 後會自動出現在這裡。',
             computerRunCloudTag: '雲端運行',
-            computerChoiceHint: '每行一台設備，類型固定，選設備即選類型；標了「本機運行」的電腦會在那台機器上運行 Bot，其餘由雲端控制；Android 平板/手機是雲端容器。',
+            computerChoiceHint: '每行一台設備，類型固定，選設備即選類型；標了「本機運行」的電腦會在那台機器上運行 Bot，物理機由雲端控制；Windows (PocketNT) 和 Android 平板/手機是雲端容器。',
             computerContainerTag: '雲端容器',
             computerScreenMissing: '這台電腦已經不在列表裡',
             iosSimulatorLabel: 'iOS 模擬器',
             macComputerLabel: 'macOS',
+            windowsHostLabel: 'Windows 實體機',
+            windowsContainer: 'Windows (PocketNT)',
+            deviceWindows: 'Windows (PocketNT)',
             androidTablet: 'Android 平板',
             androidPhone: 'Android 手機',
             quotaUsed: (used: number, limit: number) => `已用 ${used} / ${limit}`,
@@ -3212,11 +3220,14 @@ ${command}`,
         computerNoDesktopTag: '无画面',
         computerNoDesktopHint: '这台私有服务只装了 srv，没有 desktopd，没有画面，不能选作 Bot 的电脑；在这台机器上装好 desktopd 并重启 botnode 后会自动出现在这里。',
         computerRunCloudTag: '云端运行',
-        computerChoiceHint: '每行一台设备，类型固定，选设备即选类型；标了「本机运行」的电脑会在那台机器上运行 Bot，其余由云端控制；Android 平板/手机是云端容器。',
+        computerChoiceHint: '每行一台设备，类型固定，选设备即选类型；标了「本机运行」的电脑会在那台机器上运行 Bot，物理机由云端控制；Windows (PocketNT) 和 Android 平板/手机是云端容器。',
         computerContainerTag: '云端容器',
         computerScreenMissing: '这台电脑已经不在列表里',
         iosSimulatorLabel: 'iOS 模拟器',
         macComputerLabel: 'macOS',
+        windowsHostLabel: 'Windows 物理机',
+        windowsContainer: 'Windows (PocketNT)',
+        deviceWindows: 'Windows (PocketNT)',
         androidTablet: 'Android 平板',
         androidPhone: 'Android 手机',
         quotaUsed: (used: number, limit: number) => `已用 ${used} / ${limit}`,
@@ -4570,7 +4581,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
     const [createServers, setCreateServers] = useState<{ id: string; label: string; noDesktop?: boolean }[]>([]);
     const [createServer, setCreateServer] = useState('');
     // The computers this account owns: the screens a bot can drive.
-    const [createComputers, setCreateComputers] = useState<{ id: string; label: string; deviceKind?: string; online?: boolean }[]>([]);
+    const [createComputers, setCreateComputers] = useState<{ id: string; label: string; deviceKind?: string; platform?: string; online?: boolean }[]>([]);
     const createQuotaGen = useRef(0);
     const [looks, setLooks] = useState<Record<string, BotAppearance>>(() => appearancesForUser(userId));
     const lookOf = (bot: { id: string; title: string }): BotAppearance => looks[bot.id] || defaultAppearance(bot.title);
@@ -8755,13 +8766,14 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
         void Promise.all([ListDesktopNodes(), servicesPromise]).then(([view, services]) => {
             if (quotaGen !== createQuotaGen.current) return;
             const nodes = Array.isArray(view?.nodes) ? view.nodes : [];
-            const choices: { id: string; label: string; noDesktop?: boolean }[] = [];
+            const choices: { id: string; label: string; platform?: string; noDesktop?: boolean }[] = [];
             const seen = new Set<string>();
             for (const node of nodes) {
                 const id = (node?.node_id || '').trim();
                 if (!id || !node.with_srv || seen.has(id)) continue;
                 seen.add(id);
-                choices.push({ id, label: intranetDesktopWhere(node) || (node.name || '').trim() || id });
+                const platform = (node?.platform || '').trim().toLowerCase();
+                choices.push({ id, label: intranetDesktopWhere(node) || (node.name || '').trim() || id, platform: platform || undefined });
             }
             // A private service without a desktop is the account's own service
             // too: show it, but it cannot be picked as the computer a bot
@@ -8785,19 +8797,27 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
         // drives. The agent still runs on a server.
         void GetDesktopEnvComputers().then(list => {
             if (quotaGen !== createQuotaGen.current) return;
-            const choices: { id: string; label: string; deviceKind?: string; online?: boolean }[] = [];
+            const choices: { id: string; label: string; deviceKind?: string; platform?: string; online?: boolean }[] = [];
             const seen = new Set<string>();
             for (const item of Array.isArray(list) ? list : []) {
                 const id = (item?.node_id || '').trim();
                 if (!id || seen.has(id)) continue;
                 seen.add(id);
                 const kind = (item?.device_kind || '').trim();
+                const platform = (item?.platform || '').trim().toLowerCase();
                 const name = (item?.name || '').trim() || id;
-                const kindLabel = kind === 'ios_simulator' ? text.iosSimulatorLabel : kind === 'macos' ? text.macComputerLabel : '';
+                const kindLabel = kind === 'ios_simulator'
+                    ? text.iosSimulatorLabel
+                    : kind === 'macos'
+                        ? text.macComputerLabel
+                        : platform === 'windows'
+                            ? text.windowsHostLabel
+                            : '';
                 choices.push({
                     id,
                     label: kindLabel ? `${name} · ${kindLabel}` : name,
                     deviceKind: kind || undefined,
+                    platform: platform || undefined,
                     online: item?.online !== false,
                 });
             }
@@ -14117,6 +14137,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                             runCloudTag: text.computerRunCloudTag,
                             computerHint: text.computerChoiceHint,
                             containerTypes: [
+                                { id: 'windows', label: text.windowsContainer },
                                 { id: 'android_tablet', label: text.androidTablet },
                                 { id: 'android_phone', label: text.androidPhone },
                             ],

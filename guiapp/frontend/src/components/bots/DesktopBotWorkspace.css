@@ -1081,6 +1081,7 @@
     --dt-tux-body: #212a35;
     --dt-tux-orange: #f59e0b;
     --dt-android: #3ddc84;
+    --dt-windows: #0078d4;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -1116,6 +1117,10 @@
 [data-theme='dark'] .bot-edit-dialog__row-icon .dt-tux-shape {
     stroke: rgba(255, 255, 255, 0.24);
     stroke-width: 1;
+}
+
+.bot-edit-dialog__row-icon .dt-win-badge {
+    fill: var(--theme-surface, #fff);
 }
 
 .bot-edit-dialog__notice {

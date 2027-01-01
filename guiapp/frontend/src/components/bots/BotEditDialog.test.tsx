@@ -310,6 +310,62 @@ describe('create bot computer choice', () => {
         expect(onSubmit).toHaveBeenCalledWith('Bot 1', '', expect.objectContaining({ color: expect.any(String) }), true, '', 'android_phone', '');
     });
 
+    it('distinguishes PocketNT Windows container from a physical Windows host', () => {
+        const onSubmit = vi.fn();
+        render(
+            <BotEditDialog
+                initialTitle="WinBot"
+                initialDescription=""
+                labels={labels}
+                notice=""
+                saving={false}
+                onClose={() => {}}
+                onSubmit={onSubmit}
+                computer={{
+                    label: '这个 bot 需要电脑',
+                    quota: '',
+                    locked: false,
+                    cloudLabel: '云端电脑',
+                    containerTag: '云端容器',
+                    runCloudTag: '云端运行',
+                    runHereTag: '本机运行',
+                    servers: [
+                        { id: 'srv_win', label: 'Workstation · Windows 物理机', platform: 'windows' },
+                    ],
+                    computers: [
+                        { id: 'node_win_host', label: 'Office-PC · Windows 物理机', platform: 'windows', online: true },
+                    ],
+                    containerTypes: [
+                        { id: 'windows', label: 'Windows (PocketNT)' },
+                        { id: 'android_tablet', label: 'Android 平板' },
+                        { id: 'android_phone', label: 'Android 手机' },
+                    ],
+                }}
+            />,
+        );
+        const containerCard = screen.getByTestId('bot-create-desktop-type-windows').closest('label');
+        const hostCard = screen.getByTestId('bot-create-computer-node_win_host').closest('label');
+        const serverCard = screen.getByTestId('bot-create-server-srv_win').closest('label');
+        expect(containerCard?.textContent).toContain('Windows (PocketNT)');
+        expect(containerCard?.textContent).toContain('云端容器');
+        expect(containerCard?.querySelector('.dt-win-badge')).not.toBeNull();
+        expect(hostCard?.textContent).toContain('Windows 物理机');
+        expect(hostCard?.textContent).toContain('云端运行');
+        expect(hostCard?.querySelector('.dt-win-badge')).toBeNull();
+        expect(hostCard?.querySelector('.dt-tux-shape')).toBeNull();
+        expect(serverCard?.textContent).toContain('Windows 物理机');
+        expect(serverCard?.querySelector('.dt-win-badge')).toBeNull();
+        expect(serverCard?.querySelector('.dt-tux-shape')).toBeNull();
+
+        fireEvent.click(screen.getByTestId('bot-create-desktop-type-windows'));
+        fireEvent.click(screen.getByTestId('bot-edit-save'));
+        expect(onSubmit).toHaveBeenLastCalledWith('WinBot', '', expect.objectContaining({ color: expect.any(String) }), true, '', 'windows', '');
+
+        fireEvent.click(screen.getByTestId('bot-create-computer-node_win_host'));
+        fireEvent.click(screen.getByTestId('bot-edit-save'));
+        expect(onSubmit).toHaveBeenLastCalledWith('WinBot', '', expect.objectContaining({ color: expect.any(String) }), true, '', 'linux', 'node_win_host');
+    });
+
     it('does not ask about a computer while editing', () => {
         render(
             <BotEditDialog

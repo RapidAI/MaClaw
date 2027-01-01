@@ -893,14 +893,16 @@ func (p *Pool) OpenDesktop(ctx context.Context, tenantID, userID string) (Deskto
 		"shm_size":    server.ShmSize,
 		"wake_reason": reason,
 	}
-	// An Android kind must ride on the session call. Leaving it off makes
-	// desktopd open the owner's Linux screen on :20 / 6080 instead of this
-	// bot's redroid container. The Linux image is not a redroid image.
-	if kind := desktopKindOf(ctx); desktop.BotDesktopTypeIsAndroid(kind) {
+	// A non-Linux container kind (Android or PocketNT Windows) must ride on
+	// the session call with an empty image, or desktopd opens the Linux
+	// screen (or rejects the Linux image for Windows).
+	if kind := desktopKindOf(ctx); desktop.BotDesktopTypeIsAndroid(kind) || desktop.BotDesktopTypeIsWindows(kind) {
 		body["desktop_type"] = kind
 		body["image"] = ""
-		if orient := desktopOrientationOf(ctx); orient != "" {
-			body["orientation"] = orient
+		if desktop.BotDesktopTypeIsAndroid(kind) {
+			if orient := desktopOrientationOf(ctx); orient != "" {
+				body["orientation"] = orient
+			}
 		}
 	}
 	for name, value := range p.desktopRouteFields(ctx, tenantID, userID, server) {
@@ -942,6 +944,8 @@ func (p *Pool) OpenDesktop(ctx context.Context, tenantID, userID string) (Deskto
 		if !desktop.ValidRedroidADBSerial(out.Display) {
 			return DesktopSession{}, fmt.Errorf("%w: redroid adb serial is invalid", ErrService)
 		}
+	} else if !hostScreen && desktop.BotDesktopTypeIsWindows(desktopType) {
+		// PocketNT Windows returns Display ("vnc"/"rdp") and a viewer URL with no CDP URL.
 	} else if !hostScreen && !strings.HasPrefix(out.CDP, "http://") && !strings.HasPrefix(out.CDP, "https://") {
 		if nodeHost != "gui" {
 			return DesktopSession{}, fmt.Errorf("%w: cdp url is invalid", ErrService)
@@ -1008,10 +1012,10 @@ func (p *Pool) PeekDesktopView(ctx context.Context, tenantID, userID string) (st
 		"tenant_id": store.NormalizeTenantID(tenantID),
 		"user_id":   strings.TrimSpace(userID),
 	}
-	// A phone or tablet screen is a redroid container. Leaving the kind off
-	// would make desktopd answer from the owner's Linux container after its
-	// own restart lost the redroid record.
-	if kind := desktopKindOf(ctx); desktop.BotDesktopTypeIsAndroid(kind) {
+	// A phone, tablet, or PocketNT Windows desktop runs in its own container.
+	// Leaving the kind off would make desktopd answer from the owner's Linux
+	// container after its own restart lost the record.
+	if kind := desktopKindOf(ctx); desktop.BotDesktopTypeIsAndroid(kind) || desktop.BotDesktopTypeIsWindows(kind) {
 		body["desktop_type"] = kind
 	}
 	if err := p.call(ctx, server, http.MethodPost, "/v1/desktops/view", body, &out); err != nil {
@@ -1096,8 +1100,8 @@ func (p *Pool) DesktopBotUsageSeconds(ctx context.Context, tenantID, userID, des
 		"tenant_id": store.NormalizeTenantID(tenantID),
 		"user_id":   strings.TrimSpace(userID),
 	}
-	if desktop.BotDesktopTypeIsAndroid(strings.TrimSpace(desktopKind)) {
-		body["desktop_type"] = strings.TrimSpace(desktopKind)
+	if kind := strings.TrimSpace(desktopKind); desktop.BotDesktopTypeIsAndroid(kind) || desktop.BotDesktopTypeIsWindows(kind) {
+		body["desktop_type"] = kind
 	}
 	if err := p.call(ctx, server, http.MethodPost, "/v1/desktops/view", body, &out); err != nil {
 		return 0, err
@@ -1124,10 +1128,11 @@ func (p *Pool) DesktopViewState(ctx context.Context, tenantID, userID string) (s
 		"tenant_id": store.NormalizeTenantID(tenantID),
 		"user_id":   strings.TrimSpace(userID),
 	}
-	// A phone or tablet screen is a redroid container: desktopd needs the
-	// kind to answer from the right container when its own record was lost
-	// in a restart. A running redroid answers with no page by contract.
-	if kind := desktopKindOf(ctx); desktop.BotDesktopTypeIsAndroid(kind) {
+	// A phone, tablet, or PocketNT Windows desktop runs in its own container:
+	// desktopd needs the kind to answer from the right container when its own
+	// record was lost in a restart. A running redroid answers with no page by
+	// contract.
+	if kind := desktopKindOf(ctx); desktop.BotDesktopTypeIsAndroid(kind) || desktop.BotDesktopTypeIsWindows(kind) {
 		body["desktop_type"] = kind
 	}
 	if err := p.call(ctx, server, http.MethodPost, "/v1/desktops/view", body, &out); err != nil {
@@ -1708,7 +1713,7 @@ func (p *Pool) EnsureReason(ctx context.Context, tenantID, userID, reason string
 		"shm_size":    server.ShmSize,
 		"wake_reason": reason,
 	}
-	if kind := desktopKindOf(ctx); desktop.BotDesktopTypeIsAndroid(kind) {
+	if kind := desktopKindOf(ctx); desktop.BotDesktopTypeIsAndroid(kind) || desktop.BotDesktopTypeIsWindows(kind) {
 		body["desktop_type"] = kind
 		body["image"] = ""
 	}
