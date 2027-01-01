@@ -57,6 +57,7 @@ import { DesktopEnvPanel } from './DesktopEnvPanel';
 import { RemoteControlPanel } from './RemoteControlPanel';
 import { GitHubRepoMaintWorkspace } from './GitHubRepoMaintWorkspace';
 import { tailText } from '../../i18n/mnTail'
+import { isToolDisabledByPolicy, useHubToolPolicies } from './hubToolPolicies';
 
 export { parseWailsJSON, mapLansengerGroupsForSurveyBind } from './utilitiesParse';
 
@@ -589,8 +590,14 @@ export const UtilitiesPage = ({
     const isZh = !!lang?.startsWith('zh');
     const showToolSurface = mode !== 'experts';
     const showExpertSurface = mode !== 'tools';
+    const disabledToolKeys = useHubToolPolicies(active && showToolSurface);
     const { showConfirm } = useDialog();
     const [view, setView] = useState<View>('home');
+    useEffect(() => {
+        if (view !== 'home' && isToolDisabledByPolicy(view, disabledToolKeys)) {
+            setView('home');
+        }
+    }, [view, disabledToolKeys]);
     const [hubHost, setHubHost] = useState('');
     const [hubPort, setHubPort] = useState('22');
     const [hubUser, setHubUser] = useState('');
@@ -3628,7 +3635,7 @@ export const UtilitiesPage = ({
                     ) : null}
                 </div>
                 {showToolSurface ? <div className="utilities-page__grid" data-surface="tools">
-                    {toolCards.map((card) => (
+                    {toolCards.filter((card) => !isToolDisabledByPolicy(card.key, disabledToolKeys)).map((card) => (
                         <button
                             key={card.key}
                             type="button"

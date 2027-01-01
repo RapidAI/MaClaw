@@ -79,15 +79,51 @@ class RemoteControlApi {
   }
 
   /// Pair two machines of my own account (`same_account` grant — no approval
-  /// round-trip on the other side).
-  Future<void> sameAccount(String targetMachineId, String permission) async {
-    await _client.guard(
+  /// round-trip on the other side). Returns the created/updated grant when the
+  /// Hub includes it in the response.
+  Future<RcGrant?> sameAccount(String targetMachineId, String permission) async {
+    final data = await _client.guard(
       () => _client.dio.post<Map<String, dynamic>>(
         '/api/remote-control/same-account',
         data: {'target_machine_id': targetMachineId, 'permission': permission},
         options: _client.opts(),
       ),
     );
+    final raw = data['grant'] is Map ? data['grant'] as Map : data;
+    if (raw['id'] != null && raw['id'].toString().trim().isNotEmpty) {
+      return RcGrant.fromJson(raw);
+    }
+    return null;
+  }
+
+  /// Fetch a live JPEG desktop frame from the controlled machine via Hub relay.
+  Future<({Uint8List bytes, int width, int height, String mime})> desktopFrame(
+    String grantId, {
+    int maxWidth = 1280,
+    int quality = 75,
+  }) async {
+    final result = await _op(grantId, 'desktop_frame', {
+      'max_width': maxWidth,
+      'quality': quality,
+    });
+    final b64 = (result['jpeg_b64'] ?? result['png_b64'] ?? '').toString();
+    if (b64.isEmpty) {
+      throw StateError('对端未返回桌面画面');
+    }
+    final bytes = base64Decode(b64);
+    final width = (result['width'] is num) ? (result['width'] as num).toInt() : 0;
+    final height =
+        (result['height'] is num) ? (result['height'] as num).toInt() : 0;
+    final mime = (result['mime'] ?? 'image/jpeg').toString();
+    return (bytes: bytes, width: width, height: height, mime: mime);
+  }
+
+  /// Send a normalized mouse/keyboard/text input event to the controlled machine.
+  Future<void> desktopInput(
+    String grantId,
+    Map<String, dynamic> event,
+  ) async {
+    await _op(grantId, 'desktop_input', event);
   }
 
   Future<Map<String, dynamic>> _op(

@@ -188,8 +188,9 @@ class _FakeRemoteApi extends RemoteControlApi {
   }
 
   @override
-  Future<void> sameAccount(String targetMachineId, String permission) async {
+  Future<RcGrant?> sameAccount(String targetMachineId, String permission) async {
     calls.add('same:$targetMachineId:$permission');
+    return null;
   }
 
   @override
@@ -808,7 +809,8 @@ void main() {
           ],
         };
       await tester.pumpWidget(_app(api));
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
 
       // busy 空间有 2 个运行中 → primary 徽章 "2"，整个屏幕只有这一个徽章
       // （quiet 空间无运行中 → 不渲染）。徽章 key 带空间 key 后缀。
@@ -821,6 +823,8 @@ void main() {
           Theme.of(tester.element(badge)).colorScheme.primary);
       expect(find.descendant(of: badge, matching: find.text('2')),
           findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(seconds: 1));
     });
 
     testWidgets('view grant hides create button; operate grant shows it', (

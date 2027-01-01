@@ -51,6 +51,8 @@ export function h264SocketURL(pageURL: string, useMSE: boolean, wantInput: boole
     if (w > 0) out.set('w', String(w - (w % 2)));
     const fps = parseInt(q.get('fps') || '0', 10) || 0;
     if (fps > 0) out.set('fps', String(fps));
+    const ticket = q.get('ticket');
+    if (ticket) out.set('ticket', ticket);
     u.search = out.toString();
     return u.toString();
 }

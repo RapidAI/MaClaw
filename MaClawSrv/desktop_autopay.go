@@ -84,12 +84,10 @@ func desktopConsumeIntakeAutoPay(instanceID string) (desktopIntakeAutoPaySignal,
 	return sig, true
 }
 
-func desktopActionIndicatesShopping(action string, args map[string]any) bool {
+func desktopActionIndicatesShopping(action string, _ map[string]any) bool {
 	switch strings.ToLower(strings.TrimSpace(action)) {
 	case "shop_pick", "shop_buy", "shop_checkout", "shop_submit", "shop_pay":
 		return true
-	case "navigate":
-		return desktopShoppingHostRe.MatchString(desktopArg(args, "url"))
 	default:
 		return false
 	}

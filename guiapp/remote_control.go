@@ -473,6 +473,10 @@ func (a *App) executeRemoteControl(op string, body json.RawMessage, grantIDs ...
 		return a.remoteControlDesktopAudio(body)
 	case "desktop_input":
 		return a.remoteControlDesktopInput(body)
+	case "desktop_lease":
+		return a.remoteControlDesktopLease(body)
+	case "desktop_h264_stream":
+		return a.remoteControlDesktopH264Stream(body)
 	case "fetch_file":
 		return a.remoteControlTaskFile(body)
 	case "watch_task":

@@ -1503,6 +1503,14 @@ func NewRouterWithReadDB(
 	mux.HandleFunc("GET /api/mobile/digital-employees/tasks/{taskId}", MobileDigitalEmployeeTaskStatusHandler(identity))
 	mux.HandleFunc("PATCH /api/mobile/digital-employees/tasks/{taskId}", MobileDigitalEmployeeTaskUpdateHandler(identity))
 	mux.HandleFunc("GET /api/my-ranking", GetMyRankingHandler(identity, sessionSvc, rankingCache))
+	// Tenant-scoped MaClaw GUI tool policies (Professional Features -> Tools).
+	if hubDB != nil {
+		mux.HandleFunc("GET /api/admin/tools/policy", requireTenantAdmin(GetTenantToolPoliciesAdminHandler(hubDB)))
+		mux.HandleFunc("PUT /api/admin/tools/policy", requireTenantAdmin(PutTenantToolPoliciesAdminHandler(hubDB)))
+		if identity != nil {
+			mux.HandleFunc("GET /api/me/tool-policies", GetMyToolPoliciesHandler(identity, hubDB))
+		}
+	}
 	// Personal invitation links and the tenant-scoped invitation operations UI.
 	// Referral links deliberately use a separate path from legacy admission
 	// invitation codes: they never bypass allow_user_registration.

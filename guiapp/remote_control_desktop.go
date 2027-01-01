@@ -13,6 +13,7 @@ var (
 	rcDiagLastFrame time.Time
 	rcDiagLastAudio time.Time
 	rcDiagLastCap   time.Time
+	rcDiagLastInput time.Time
 )
 
 func rcDiagAllow(slot *time.Time, interval time.Duration) bool {
@@ -59,22 +60,22 @@ func (a *App) remoteControlDesktopFrame(body json.RawMessage) (any, error) {
 		_ = json.Unmarshal(body, &req)
 	}
 	if req.MaxWidth <= 0 {
-		req.MaxWidth = 1280
+		req.MaxWidth = 1920
 	}
 	if req.MaxWidth < 320 {
 		req.MaxWidth = 320
 	}
-	if req.MaxWidth > 1920 {
-		req.MaxWidth = 1920
+	if req.MaxWidth > 2560 {
+		req.MaxWidth = 2560
 	}
 	if req.Quality <= 0 {
-		req.Quality = 62
+		req.Quality = 82
 	}
 	if req.Quality < 30 {
 		req.Quality = 30
 	}
-	if req.Quality > 90 {
-		req.Quality = 90
+	if req.Quality > 95 {
+		req.Quality = 95
 	}
 	start := time.Now()
 	if frame, ok := defaultRDPDBridge.tryFrame(req.MaxWidth, req.Quality); ok {
@@ -135,8 +136,41 @@ func (a *App) remoteControlDesktopInput(body json.RawMessage) (any, error) {
 		return nil, errors.New("远控输入事件无效")
 	}
 	if err := applyRemoteDesktopInput(ev); err != nil {
+		if defaultRDPDBridge.tryInput(ev) {
+			return map[string]any{"ok": true, "via": "rdpd"}, nil
+		}
 		log.Printf("[rc-desktop] input kind=%s err=%v", ev.Kind, err)
 		return nil, err
 	}
 	return map[string]any{"ok": true}, nil
+}
+
+func (a *App) remoteControlDesktopLease(body json.RawMessage) (any, error) {
+	var req struct {
+		Action    string `json:"action"` // acquire | release
+		SessionID string `json:"session_id"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		return nil, errors.New("远控租约请求无效")
+	}
+	sid := req.SessionID
+	if sid == "" {
+		sid = "guiapp-rc"
+	}
+	switch req.Action {
+	case "acquire":
+		ok := defaultRDPDBridge.acquireTakeover(sid)
+		log.Printf("[rc-desktop] lease acquire session=%s ok=%v", sid, ok)
+		return map[string]any{"ok": true, "rdpd_paused_mbot": ok}, nil
+	case "release":
+		ok := defaultRDPDBridge.releaseTakeover(sid)
+		log.Printf("[rc-desktop] lease release session=%s ok=%v", sid, ok)
+		return map[string]any{"ok": true, "rdpd_resumed_mbot": ok}, nil
+	default:
+		return nil, errors.New("不支持的租约动作")
+	}
+}
+
+func (a *App) remoteControlDesktopH264Stream(_ json.RawMessage) (any, error) {
+	return defaultRDPDBridge.probeH264Stream(), nil
 }

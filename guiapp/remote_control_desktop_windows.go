@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode/utf16"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/RapidAI/CodeClaw/corelib/remote"
 	"github.com/RapidAI/CodeClaw/rdpd"
+	xdraw "golang.org/x/image/draw"
 )
 
 var (
@@ -48,6 +50,7 @@ const (
 	rcDesktopReadObject = 0x0001
 	rcDesktopWriteObj   = 0x0080
 	rcErrAccessDenied   = syscall.Errno(5)
+	rcMouseEventFMove       = 0x0001
 	rcMouseEventFLeftDown   = 0x0002
 	rcMouseEventFLeftUp     = 0x0004
 	rcMouseEventFRightDown  = 0x0008
@@ -55,13 +58,32 @@ const (
 	rcMouseEventFMiddleDown = 0x0020
 	rcMouseEventFMiddleUp   = 0x0040
 	rcMouseEventFWheel      = 0x0800
+	rcMouseEventFAbsolute   = 0x8000
 
 	rcKeyEventFExtendedKey = 0x0001
 	rcKeyEventFKeyUp       = 0x0002
 	rcKeyEventFUnicode     = 0x0004
 
+	rcInputMouse    = 0
 	rcInputKeyboard = 1
 )
+
+type rcMouseInput struct {
+	Dx          int32
+	Dy          int32
+	MouseData   uint32
+	DwFlags     uint32
+	Time        uint32
+	_           uint32
+	DwExtraInfo uintptr
+}
+
+// On amd64 Windows, INPUT is 40 bytes (4-byte type + 4-byte padding + 32-byte union).
+type rcMouseInputWrap struct {
+	Type uint32
+	_    uint32
+	Mi   rcMouseInput
+}
 
 type rcKeybdInput struct {
 	WVk         uint16
@@ -84,6 +106,7 @@ var (
 	rcAudioBackend *rdpd.WindowsAudioBackend
 	rcTileDiffer   = rdpd.NewTileDiffer(rdpd.DefaultTileSize)
 	rcDXGI         = rdpd.NewDXGIDuplicator()
+	rcGDIFailUntil atomic.Int64
 )
 
 func captureDesktopRGBA(maxWidth int) (*image.RGBA, int, int, error) {
@@ -100,6 +123,7 @@ func captureDesktopRGBA(maxWidth int) (*image.RGBA, int, int, error) {
 
 		// 0. Preferred: GPU DXGI Desktop Duplication (bypasses GDI BitBlt limits).
 		if img, sw, sh, dxErr := rcDXGI.CaptureRGBA(maxWidth); dxErr == nil {
+			rcGDIFailUntil.Store(0)
 			if rcDiagAllow(&rcDiagLastCap, 10*time.Second) {
 				log.Printf("[rc-capture] ok method=dxgi src=%dx%d", sw, sh)
 			}
@@ -109,6 +133,16 @@ func captureDesktopRGBA(maxWidth int) (*image.RGBA, int, int, error) {
 			if rcDiagAllow(&rcDiagLastCap, 10*time.Second) {
 				log.Printf("[rc-capture] dxgi_fallback err=%v", dxErr)
 			}
+		}
+
+		// Fast path: if all GDI BitBlt methods recently failed on this host and
+		// PrintWindow worked, jump straight to PrintWindow for 15s to save ~90ms/frame.
+		if until := rcGDIFailUntil.Load(); until > 0 && time.Now().UnixNano() < until {
+			if img, sw, sh, pwErr := captureDesktopRGBAViaPrintWindow(maxWidth); pwErr == nil {
+				ch <- captureOut{img: img, srcW: sw, srcH: sh}
+				return
+			}
+			rcGDIFailUntil.Store(0)
 		}
 
 		// 1. Try default desktop via GetDC(0) WITHOUT switching thread desktop.
@@ -168,6 +202,7 @@ func captureDesktopRGBA(maxWidth int) (*image.RGBA, int, int, error) {
 		// return ERROR_ACCESS_DENIED / E_ACCESSDENIED, PW_RENDERFULLCONTENT still
 		// paints each visible top-level window into a memory DC.
 		if img, sw, sh, pwErr := captureDesktopRGBAViaPrintWindow(maxWidth); pwErr == nil {
+			rcGDIFailUntil.Store(time.Now().Add(15 * time.Second).UnixNano())
 			if rcDiagAllow(&rcDiagLastCap, 10*time.Second) {
 				log.Printf("[rc-capture] ok method=printwindow src=%dx%d (getdc_err=%v)", sw, sh, err1)
 			}
@@ -221,20 +256,7 @@ func captureDesktopRGBAViaPrintWindow(maxWidth int) (*image.RGBA, int, int, erro
 		dstH = 1
 	}
 	dst := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
-	for dy := 0; dy < dstH; dy++ {
-		sy := dy * srcH / dstH
-		srcRow := sy * full.Stride
-		dstRow := dy * dst.Stride
-		for dx := 0; dx < dstW; dx++ {
-			sx := dx * srcW / dstW
-			si := srcRow + sx*4
-			di := dstRow + dx*4
-			dst.Pix[di+0] = full.Pix[si+0]
-			dst.Pix[di+1] = full.Pix[si+1]
-			dst.Pix[di+2] = full.Pix[si+2]
-			dst.Pix[di+3] = 255
-		}
-	}
+	xdraw.ApproxBiLinear.Scale(dst, dst.Bounds(), full, full.Bounds(), draw.Src, nil)
 	return dst, srcW, srcH, nil
 }
 
@@ -396,26 +418,79 @@ func captureDesktopRGBAWithDC(maxWidth int, dcKind string) (*image.RGBA, int, in
 			img = fullImg
 		} else {
 			img = image.NewRGBA(image.Rect(0, 0, dstW, dstH))
-			for dy := 0; dy < dstH; dy++ {
-				sy := dy * srcH / dstH
-				srcRow := sy * fullImg.Stride
-				dstRow := dy * img.Stride
-				for dx := 0; dx < dstW; dx++ {
-					sx := dx * srcW / dstW
-					si := srcRow + sx*4
-					di := dstRow + dx*4
-					img.Pix[di+0] = fullImg.Pix[si+0]
-					img.Pix[di+1] = fullImg.Pix[si+1]
-					img.Pix[di+2] = fullImg.Pix[si+2]
-					img.Pix[di+3] = 255
-				}
-			}
+			xdraw.ApproxBiLinear.Scale(img, img.Bounds(), fullImg, fullImg.Bounds(), draw.Src, nil)
 		}
 	}
 	return img, srcW, srcH, nil
 }
 
-func moveCursorNormalized(nx, ny float64) {
+func withInputDesktop(fn func()) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	tid, _, _ := procRCGetCurrentTID.Call()
+	prevDesk, _, _ := procRCGetThreadDesktop.Call(tid)
+	hInput, _, _ := procRCOpenInputDesktop.Call(0, 0, rcDesktopReadObject|rcDesktopWriteObj)
+	if hInput != 0 {
+		if ok, _, _ := procRCSetThreadDesktop.Call(hInput); ok != 0 && prevDesk != 0 {
+			defer procRCSetThreadDesktop.Call(prevDesk)
+		}
+		defer procRCCloseDesktop.Call(hInput)
+	}
+	fn()
+}
+
+func sendMouseInputAbs(nx, ny float64, flags uint32, mouseData uint32) bool {
+	if nx < 0 {
+		nx = 0
+	} else if nx > 1 {
+		nx = 1
+	}
+	if ny < 0 {
+		ny = 0
+	} else if ny > 1 {
+		ny = 1
+	}
+	ax := int32(math.Round(nx * 65535))
+	ay := int32(math.Round(ny * 65535))
+	in := rcMouseInputWrap{
+		Type: rcInputMouse,
+		Mi: rcMouseInput{
+			Dx:        ax,
+			Dy:        ay,
+			MouseData: mouseData,
+			DwFlags:   flags | rcMouseEventFMove | rcMouseEventFAbsolute,
+		},
+	}
+	ret, _, err := procRCSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
+	if ret != 0 {
+		return true
+	}
+	// Retry once attached to the active input desktop (handles desktop switches / thread mismatch).
+	var retryOK bool
+	var retryErr error
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		withInputDesktop(func() {
+			r2, _, e2 := procRCSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
+			retryOK = r2 != 0
+			retryErr = e2
+		})
+	}()
+	<-done
+	if retryOK {
+		return true
+	}
+	if rcDiagAllow(&rcDiagLastInput, 5*time.Second) {
+		log.Printf("[rc-input] SendInput(mouse) failed flags=0x%x err=%v retry_err=%v", flags, err, retryErr)
+	}
+	return false
+}
+
+func moveCursorNormalized(nx, ny float64) bool {
+	if sendMouseInputAbs(nx, ny, 0, 0) {
+		return true
+	}
 	if nx < 0 {
 		nx = 0
 	} else if nx > 1 {
@@ -430,11 +505,18 @@ func moveCursorNormalized(nx, ny float64) {
 	hPtr, _, _ := procGetSystemMetrics.Call(uintptr(smCyScreen))
 	w, h := int(wPtr), int(hPtr)
 	if w <= 1 || h <= 1 {
-		return
+		return false
 	}
 	px := int(math.Round(nx * float64(w-1)))
 	py := int(math.Round(ny * float64(h-1)))
-	_, _, _ = procRCSetCursorPos.Call(uintptr(px), uintptr(py))
+	ret, _, err := procRCSetCursorPos.Call(uintptr(px), uintptr(py))
+	if ret != 0 {
+		return true
+	}
+	if rcDiagAllow(&rcDiagLastInput, 5*time.Second) {
+		log.Printf("[rc-input] SetCursorPos(%d,%d) failed err=%v", px, py, err)
+	}
+	return false
 }
 
 func mouseButtonFlags(button string) (down, up uint32) {
@@ -449,42 +531,59 @@ func mouseButtonFlags(button string) (down, up uint32) {
 }
 
 func applyRemoteDesktopInput(ev desktopInputEvent) error {
-	switch strings.ToLower(strings.TrimSpace(ev.Kind)) {
+	kind := strings.ToLower(strings.TrimSpace(ev.Kind))
+	switch kind {
 	case "move":
-		moveCursorNormalized(ev.X, ev.Y)
+		if !moveCursorNormalized(ev.X, ev.Y) {
+			return fmt.Errorf("mouse move denied")
+		}
 		return nil
 	case "down":
-		moveCursorNormalized(ev.X, ev.Y)
 		down, _ := mouseButtonFlags(ev.Button)
-		_, _, _ = procRCMouseEvent.Call(uintptr(down), 0, 0, 0, 0)
+		if !sendMouseInputAbs(ev.X, ev.Y, down, 0) {
+			if !moveCursorNormalized(ev.X, ev.Y) {
+				return fmt.Errorf("mouse down denied")
+			}
+			_, _, _ = procRCMouseEvent.Call(uintptr(down), 0, 0, 0, 0)
+		}
 		return nil
 	case "up":
-		moveCursorNormalized(ev.X, ev.Y)
 		_, up := mouseButtonFlags(ev.Button)
-		_, _, _ = procRCMouseEvent.Call(uintptr(up), 0, 0, 0, 0)
+		if !sendMouseInputAbs(ev.X, ev.Y, up, 0) {
+			if !moveCursorNormalized(ev.X, ev.Y) {
+				return fmt.Errorf("mouse up denied")
+			}
+			_, _, _ = procRCMouseEvent.Call(uintptr(up), 0, 0, 0, 0)
+		}
 		return nil
 	case "click":
-		moveCursorNormalized(ev.X, ev.Y)
 		down, up := mouseButtonFlags(ev.Button)
-		_, _, _ = procRCMouseEvent.Call(uintptr(down), 0, 0, 0, 0)
-		_, _, _ = procRCMouseEvent.Call(uintptr(up), 0, 0, 0, 0)
-		return nil
-	case "dblclick":
-		moveCursorNormalized(ev.X, ev.Y)
-		down, up := mouseButtonFlags(ev.Button)
-		for i := 0; i < 2; i++ {
+		if !sendMouseInputAbs(ev.X, ev.Y, down, 0) || !sendMouseInputAbs(ev.X, ev.Y, up, 0) {
+			moveCursorNormalized(ev.X, ev.Y)
 			_, _, _ = procRCMouseEvent.Call(uintptr(down), 0, 0, 0, 0)
 			_, _, _ = procRCMouseEvent.Call(uintptr(up), 0, 0, 0, 0)
 		}
 		return nil
+	case "dblclick":
+		down, up := mouseButtonFlags(ev.Button)
+		for i := 0; i < 2; i++ {
+			if !sendMouseInputAbs(ev.X, ev.Y, down, 0) || !sendMouseInputAbs(ev.X, ev.Y, up, 0) {
+				moveCursorNormalized(ev.X, ev.Y)
+				_, _, _ = procRCMouseEvent.Call(uintptr(down), 0, 0, 0, 0)
+				_, _, _ = procRCMouseEvent.Call(uintptr(up), 0, 0, 0, 0)
+			}
+		}
+		return nil
 	case "wheel":
-		moveCursorNormalized(ev.X, ev.Y)
 		// Browser wheel deltaY > 0 scrolls down; Win32 WHEEL_DELTA negative scrolls down.
 		delta := int32(-math.Round(ev.DeltaY * 1.2))
 		if delta == 0 {
 			return nil
 		}
-		_, _, _ = procRCMouseEvent.Call(uintptr(rcMouseEventFWheel), 0, 0, uintptr(uint32(delta)), 0)
+		if !sendMouseInputAbs(ev.X, ev.Y, rcMouseEventFWheel, uint32(delta)) {
+			moveCursorNormalized(ev.X, ev.Y)
+			_, _, _ = procRCMouseEvent.Call(uintptr(rcMouseEventFWheel), 0, 0, uintptr(uint32(delta)), 0)
+		}
 		return nil
 	case "keydown", "keyup":
 		vk, ext := mapCodeToWin32VK(ev.Code, ev.Key)

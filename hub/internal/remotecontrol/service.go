@@ -48,6 +48,10 @@ const (
 	OpDesktopInput = "desktop_input"
 	// OpDesktopAudio fetches the latest PCM/WAV audio chunk from the controlled desktop.
 	OpDesktopAudio = "desktop_audio"
+	// OpDesktopLease acquires or releases the human takeover lease (pausing/resuming MBot).
+	OpDesktopLease = "desktop_lease"
+	// OpDesktopH264Stream queries the controlled desktop's live H.264 stream capability/URL.
+	OpDesktopH264Stream = "desktop_h264_stream"
 
 	OpCloudListTasks   = "cloud_list_tasks"
 	OpCloudGetTask     = "cloud_get_task"
@@ -1338,12 +1342,12 @@ func normalizePermission(permission string) (string, error) {
 
 func permissionAllows(permission, op string) bool {
 	switch op {
-	case OpListTasks, OpGetTask, OpFetchFile, OpWatchTask, OpUnwatchTask, OpDesktopFrame, OpDesktopAudio,
+	case OpListTasks, OpGetTask, OpFetchFile, OpWatchTask, OpUnwatchTask, OpDesktopFrame, OpDesktopAudio, OpDesktopH264Stream,
 		OpCloudListTasks, OpCloudGetTask, OpCloudWatchTask, OpCloudUnwatchTask, OpCloudFetchFile,
 		OpCloudListDir, OpCloudReadFile, OpCloudStat, OpCloudPackDir, OpCloudReadArchive, OpCloudDeleteArchive, OpCloudRepoWikiSnapshot, OpCloudVisualPreview:
 		return permission == PermView || permission == PermOperate
 	case OpCreateTask, OpSendMessage, OpStopTask, OpRenameTask, OpPinTask, OpListDirs, OpAttachBegin,
-		OpWriteFile, OpDesktopInput,
+		OpWriteFile, OpDesktopInput, OpDesktopLease,
 		OpCloudCreateTask, OpCloudSendMessage, OpCloudStopTask, OpCloudRenameTask, OpCloudDeleteTask, OpCloudDeleteFile,
 		OpCloudWriteFile, OpCloudRepoWikiWrite, OpCloudMkdir, OpCloudSubmitWorkflowForm:
 		return permission == PermOperate
@@ -1355,7 +1359,7 @@ func permissionAllows(permission, op string) bool {
 func allowedOp(op string) bool {
 	switch op {
 	case OpListTasks, OpGetTask, OpCreateTask, OpSendMessage, OpStopTask, OpRenameTask, OpPinTask, OpFetchFile, OpWatchTask, OpUnwatchTask, OpListDirs, OpAttachBegin,
-		OpWriteFile, OpDesktopFrame, OpDesktopInput, OpDesktopAudio,
+		OpWriteFile, OpDesktopFrame, OpDesktopInput, OpDesktopAudio, OpDesktopLease, OpDesktopH264Stream,
 		OpCloudListTasks, OpCloudGetTask, OpCloudCreateTask, OpCloudSendMessage, OpCloudStopTask, OpCloudRenameTask, OpCloudDeleteTask, OpCloudWatchTask, OpCloudUnwatchTask, OpCloudFetchFile,
 		OpCloudListDir, OpCloudReadFile, OpCloudStat, OpCloudDeleteFile, OpCloudPackDir, OpCloudReadArchive, OpCloudDeleteArchive, OpCloudRepoWikiSnapshot, OpCloudVisualPreview,
 		OpCloudWriteFile, OpCloudRepoWikiWrite, OpCloudMkdir, OpCloudSubmitWorkflowForm:

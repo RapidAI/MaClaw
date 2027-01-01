@@ -292,6 +292,7 @@
           <button data-tab="marketplace" onclick="openTab('marketplace')"><div class="nav-row"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 7h16"></path><path d="M6 7l1 13h10l1-13"></path><path d="M9 7a3 3 0 0 1 6 0"></path><path d="M9 12h6"></path></svg></span><div class="nav-copy"><span data-i18n="navMarketplace"></span><small data-i18n="navMarketplaceDesc"></small></div></div></button>
           <button data-tab="knowledge" onclick="openTab('knowledge')"><div class="nav-row"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 5h9l5 5v9H5z"></path><path d="M14 5v5h5"></path><path d="M8 13h8"></path><path d="M8 16h5"></path></svg></span><div class="nav-copy"><span data-i18n="knowledgeTabTitle"></span><small data-i18n="knowledgeNavDesc"></small></div></div></button>
           <button data-tab="digital-assets" onclick="openTab('digital-assets')"><div class="nav-row"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 7h7v10H4z"></path><path d="M13 7h7v4h-7z"></path><path d="M13 13h7v4h-7z"></path></svg></span><div class="nav-copy"><span id="navDigitalAssets" data-i18n="digitalAssetsTabTitle">Digital Assets</span><small id="navDigitalAssetsDesc" data-i18n="digitalAssetsNavDesc">Enterprise knowledge libraries</small></div></div></button>
+          <button data-tab="tools" onclick="openTab('tools')"><div class="nav-row"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"></path></svg></span><div class="nav-copy"><span id="navTools" data-i18n="toolsTabTitle">Tools</span><small id="navToolsDesc" data-i18n="toolsNavDesc">Client tool switches</small></div></div></button>
         </div>
         <div class="nav-group" data-nav-group="models" role="group" aria-labelledby="nav-group-label-models">
           <div class="nav-group-label" id="nav-group-label-models" data-i18n="navGroupModels">Models & Commerce</div>
@@ -1797,6 +1798,18 @@
           <div id="digitalAssetsList"></div>
           <div id="digitalAssetsDetail"></div>
         </div>
+      </section>
+      <!-- Tab: Tools -->
+      <section id="tab-tools" class="panel card">
+        <div class="head">
+          <div><h3 id="toolsTabHeading" data-i18n="toolsTabTitle">Tools</h3><div id="toolsTabSub" class="desc" data-i18n="toolsTabSubtitle">Control which tools appear in MaClaw client.</div></div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button id="toolsTabEnableAllBtn" class="btn-secondary" type="button" onclick="enableAllTools && enableAllTools()">Enable all</button>
+            <button id="toolsTabReloadBtn" class="btn-ghost" type="button" onclick="loadToolPolicies && loadToolPolicies()">Reload</button>
+          </div>
+        </div>
+        <div id="toolsTabHint" class="hint" data-i18n="toolsTabHint">Disabled tools are hidden from the client tools page.</div>
+        <div id="toolsPolicyList" aria-live="polite"><div class="hint" data-i18n="toolsTabSubtitle">Loading tools...</div></div>
       </section>
       <!-- Tab: Notifications -->
       <section id="tab-bots" class="panel card"></section>

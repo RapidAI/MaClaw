@@ -11,6 +11,7 @@ import '../../core/ui_kit.dart';
 import '../bots/bots_controller.dart' show failureMessage;
 import 'coding_session_widgets.dart' show FourDotPulseIndicator;
 import 'remote_api.dart';
+import 'remote_desktop_screen.dart';
 import 'remote_models.dart';
 import 'remote_task_screen.dart' show taskStateBadge;
 import 'task_spaces.dart';
@@ -235,6 +236,87 @@ class _RemoteBody extends ConsumerWidget {
               onChanged: (grant) =>
                   ref.read(selectedGrantProvider.notifier).state = grant,
             ),
+          if (selected != null) ...[
+            const SizedBox(height: AppSpacing.sm),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => RemoteDesktopScreen(grant: selected),
+                  ),
+                ),
+                icon: const Icon(Icons.desktop_windows_outlined, size: 18),
+                label: Text(
+                  selected.canOperate ? '远程控制桌面' : '查看远程桌面',
+                ),
+              ),
+            ),
+          ],
+          if (snapshot.machines.any(
+            (m) =>
+                m.online &&
+                !usable.any((g) => g.sameAccount && g.machineId == m.id),
+          )) ...[
+            SectionHeader(title: '我的在线设备', dense: true),
+            for (final machine in snapshot.machines.where(
+              (m) =>
+                  m.online &&
+                  !usable.any((g) => g.sameAccount && g.machineId == m.id),
+            ))
+              Card(
+                margin: const EdgeInsets.only(bottom: AppSpacing.xs),
+                child: ListTile(
+                  dense: true,
+                  leading: const Icon(Icons.computer, size: 20),
+                  title: Text(machine.title),
+                  subtitle: const Text('同账号免确认直连'),
+                  trailing: FilledButton.tonal(
+                    onPressed: () async {
+                      final existing = snapshot.usableControlled
+                          .where((g) => g.sameAccount && g.machineId == machine.id)
+                          .firstOrNull;
+                      if (existing != null) {
+                        if (context.mounted) {
+                          await Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                              builder: (_) => RemoteDesktopScreen(grant: existing),
+                            ),
+                          );
+                        }
+                        return;
+                      }
+                      final api = ref.read(remoteApiProvider);
+                      if (api == null) return;
+                      try {
+                        var created = await api.sameAccount(machine.id, 'operate');
+                        ref.invalidate(remoteStateProvider);
+                        if (created == null) {
+                          final refreshed = await api.state();
+                          created = refreshed.usableControlled
+                              .where((g) => g.sameAccount && g.machineId == machine.id)
+                              .firstOrNull;
+                        }
+                        if (created != null && context.mounted) {
+                          await Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                              builder: (_) => RemoteDesktopScreen(grant: created!),
+                            ),
+                          );
+                        }
+                      } catch (err) {
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(content: Text(failureMessage(err))),
+                          );
+                        }
+                      }
+                    },
+                    child: const Text('打开'),
+                  ),
+                ),
+              ),
+          ],
           const SizedBox(height: AppSpacing.md),
           if (selected != null) _TaskSection(grant: selected),
         ],

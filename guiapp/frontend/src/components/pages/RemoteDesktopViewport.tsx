@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { WindowFullscreen, WindowIsFullscreen, WindowUnfullscreen } from '../../../wailsjs/runtime';
 import { tailText } from '../../i18n/mnTail';
+import { DesktopBotH264Player } from '../bots/DesktopBotH264Player';
 import type { RemoteControlGrant } from './RemoteControlPanel';
 
 type RemoteOpFn = (grantID: string, op: string, body: string) => Promise<string>;
@@ -122,6 +123,14 @@ function normalizedPointInSurface(el: HTMLElement | null, natW: number, natH: nu
     return { x: nx, y: ny };
 }
 
+type QualityPreset = 'smooth' | 'hd' | 'ultra';
+
+const QUALITY_PRESETS: Record<QualityPreset, { maxWidth: number; quality: number }> = {
+    smooth: { maxWidth: 1280, quality: 68 },
+    hd: { maxWidth: 1920, quality: 82 },
+    ultra: { maxWidth: 2560, quality: 92 },
+};
+
 export function RemoteDesktopViewport({
     lang,
     grant,
@@ -135,6 +144,9 @@ export function RemoteDesktopViewport({
 }) {
     const [fullscreen, setFullscreen] = useState(false);
     const [audioEnabled, setAudioEnabled] = useState(false);
+    const [qualityPreset, setQualityPreset] = useState<QualityPreset>('hd');
+    const [h264URL, setH264URL] = useState('');
+    const [h264Disabled, setH264Disabled] = useState(false);
     const [frameSrc, setFrameSrc] = useState('');
     const [hasTileFrame, setHasTileFrame] = useState(false);
     const [streamError, setStreamError] = useState('');
@@ -176,6 +188,19 @@ export function RemoteDesktopViewport({
         };
     }, []);
 
+    // Explicitly acquire/release the human takeover lease on the controlled desktop
+    // so MBot input is paused while a human is driving and resumes immediately on close.
+    useEffect(() => {
+        if (!isOperate || resolvedURL) return;
+        const op = remoteOpFn();
+        if (!op) return;
+        const sessionID = `guiapp-${grant.id}`;
+        void op(grant.id, 'desktop_lease', JSON.stringify({ action: 'acquire', session_id: sessionID })).catch(() => undefined);
+        return () => {
+            void op(grant.id, 'desktop_lease', JSON.stringify({ action: 'release', session_id: sessionID })).catch(() => undefined);
+        };
+    }, [grant.id, isOperate, resolvedURL]);
+
     useEffect(() => {
         const onKeyDown = (e: KeyboardEvent) => {
             if (e.key === 'Escape' && fullscreen) {
@@ -187,10 +212,32 @@ export function RemoteDesktopViewport({
         return () => window.removeEventListener('keydown', onKeyDown);
     }, [fullscreen]);
 
+    // Probe direct H.264 stream capability (only when no pre-resolved streamURL is provided).
+    // If unavailable (e.g., no ffmpeg or NAT blocked), seamlessly falls back to dirty-tile JPEG.
+    useEffect(() => {
+        if (resolvedURL || h264Disabled) return;
+        const op = remoteOpFn();
+        if (!op) return;
+        let cancelled = false;
+        void op(grant.id, 'desktop_h264_stream', '{}')
+            .then((raw) => {
+                if (cancelled) return;
+                const parsed = JSON.parse(raw || '{}') as { available?: boolean; url?: string };
+                if (parsed.available && parsed.url) {
+                    const u = resolveStreamURL(parsed.url, isOperate);
+                    if (u && !u.includes('127.0.0.1') && !u.includes('localhost')) {
+                        setH264URL(u);
+                    }
+                }
+            })
+            .catch(() => undefined);
+        return () => { cancelled = true; };
+    }, [grant.id, resolvedURL, isOperate, h264Disabled]);
+
     // Incremental dirty-tile streaming via RemoteControlOp("desktop_frame") with
     // seamless fallback to legacy full-frame JPEG when talking to an older peer.
     useEffect(() => {
-        if (resolvedURL) return;
+        if (resolvedURL || h264URL) return;
         const op = remoteOpFn();
         if (!op) return;
 
@@ -231,9 +278,10 @@ export function RemoteDesktopViewport({
         const pullNext = async () => {
             if (cancelled) return;
             try {
+                const preset = QUALITY_PRESETS[qualityPreset];
                 const reqBody = JSON.stringify({
-                    max_width: 1280,
-                    quality: 62,
+                    max_width: preset.maxWidth,
+                    quality: preset.quality,
                     mode: 'tiles',
                     since_seq: lastFrameSeqRef.current,
                 });
@@ -306,7 +354,7 @@ export function RemoteDesktopViewport({
                 window.clearTimeout(timer);
             }
         };
-    }, [grant.id, resolvedURL, lang, retryTick]);
+    }, [grant.id, resolvedURL, h264URL, lang, retryTick, qualityPreset]);
 
     // Optional remote audio polling via RemoteControlOp("desktop_audio") when user unmutes.
     // Queues WAV chunks sequentially (capped at 3 to bound latency) so jitter never clips playback.
@@ -480,17 +528,32 @@ export function RemoteDesktopViewport({
                     </div>
                     <div className="rc-viewport__controls">
                         {!resolvedURL ? (
-                            <button
-                                type="button"
-                                className="rc-viewport__btn"
-                                data-testid="remote-desktop-audio-toggle"
-                                aria-pressed={audioEnabled}
-                                onClick={() => setAudioEnabled((prev) => !prev)}
-                            >
-                                {audioEnabled
-                                    ? tailText(lang, 'Mute', '静音')
-                                    : tailText(lang, 'Sound', '声音')}
-                            </button>
+                            <>
+                                <button
+                                    type="button"
+                                    className="rc-viewport__btn"
+                                    data-testid="remote-desktop-quality-toggle"
+                                    title={tailText(lang, 'Switch image quality', '切换画面清晰度')}
+                                    onClick={() => setQualityPreset((prev) => (prev === 'hd' ? 'ultra' : prev === 'ultra' ? 'smooth' : 'hd'))}
+                                >
+                                    {qualityPreset === 'ultra'
+                                        ? tailText(lang, 'Ultra', '原画')
+                                        : qualityPreset === 'hd'
+                                            ? tailText(lang, 'HD', '高清')
+                                            : tailText(lang, 'Smooth', '流畅')}
+                                </button>
+                                <button
+                                    type="button"
+                                    className="rc-viewport__btn"
+                                    data-testid="remote-desktop-audio-toggle"
+                                    aria-pressed={audioEnabled}
+                                    onClick={() => setAudioEnabled((prev) => !prev)}
+                                >
+                                    {audioEnabled
+                                        ? tailText(lang, 'Mute', '静音')
+                                        : tailText(lang, 'Sound', '声音')}
+                                </button>
+                            </>
                         ) : null}
                         <button
                             ref={fullscreenBtnRef}
@@ -533,6 +596,13 @@ export function RemoteDesktopViewport({
                             src={resolvedURL}
                             allow="clipboard-read; clipboard-write; fullscreen"
                             className="rc-viewport__frame"
+                        />
+                    ) : h264URL ? (
+                        <DesktopBotH264Player
+                            url={h264URL}
+                            streamWidth={QUALITY_PRESETS[qualityPreset].maxWidth}
+                            onUnsupported={() => { setH264URL(''); setH264Disabled(true); }}
+                            onStreamFailed={() => { setH264URL(''); setH264Disabled(true); }}
                         />
                     ) : hasTileFrame ? (
                         <canvas

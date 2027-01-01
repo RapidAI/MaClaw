@@ -96,6 +96,33 @@ func desktopNoteRunBlocker(runID, class string) {
 	f.classes = append(f.classes, class)
 }
 
+// desktopRunHasBlocker reports whether any of the named blocker classes is
+// currently active (recorded and not yet cleared) on this run.
+func desktopRunHasBlocker(runID string, classes ...string) bool {
+	runID = strings.TrimSpace(runID)
+	if runID == "" || len(classes) == 0 {
+		return false
+	}
+	desktopRunFactMu.Lock()
+	defer desktopRunFactMu.Unlock()
+	f := desktopRunFacts[runID]
+	if f == nil || len(f.classes) == 0 {
+		return false
+	}
+	for _, want := range classes {
+		want = strings.TrimSpace(want)
+		if want == "" {
+			continue
+		}
+		for _, have := range f.classes {
+			if have == want {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // desktopClearRunBlockerClasses removes transient blocker classes (such as
 // desktop_node_offline / desktop_unavailable) once a subsequent desktop step
 // succeeds, so an earlier recovered blip never mislabels a finished run as

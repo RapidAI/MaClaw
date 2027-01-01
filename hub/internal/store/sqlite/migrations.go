@@ -2176,6 +2176,16 @@ func RunMigrations(db *sql.DB) error {
 	if err := applyUserUsageDailyLifetimeDumpRepairOnce(db); err != nil {
 		return err
 	}
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS tenant_tool_policies (
+		tenant_id TEXT NOT NULL,
+		tool_key TEXT NOT NULL,
+		enabled INTEGER NOT NULL DEFAULT 1,
+		updated_by TEXT NOT NULL DEFAULT '',
+		updated_at TEXT NOT NULL,
+		PRIMARY KEY (tenant_id, tool_key)
+	);`); err != nil {
+		return fmt.Errorf("create tenant_tool_policies table: %w", err)
+	}
 
 	return nil
 }

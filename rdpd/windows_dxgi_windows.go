@@ -10,6 +10,8 @@ import (
 	"syscall"
 	"time"
 	"unsafe"
+
+	xdraw "golang.org/x/image/draw"
 )
 
 var (
@@ -322,19 +324,6 @@ func scaleRGBAIfNeeded(full *image.RGBA, maxWidth int) (*image.RGBA, int, int) {
 		dstH = 1
 	}
 	dst := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
-	for dy := 0; dy < dstH; dy++ {
-		sy := dy * srcH / dstH
-		srow := sy * full.Stride
-		drow := dy * dst.Stride
-		for dx := 0; dx < dstW; dx++ {
-			sx := dx * srcW / dstW
-			si := srow + sx*4
-			di := drow + dx*4
-			dst.Pix[di+0] = full.Pix[si+0]
-			dst.Pix[di+1] = full.Pix[si+1]
-			dst.Pix[di+2] = full.Pix[si+2]
-			dst.Pix[di+3] = 255
-		}
-	}
+	xdraw.ApproxBiLinear.Scale(dst, dst.Bounds(), full, full.Bounds(), xdraw.Src, nil)
 	return dst, srcW, srcH
 }

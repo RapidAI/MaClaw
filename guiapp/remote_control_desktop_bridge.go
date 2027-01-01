@@ -3,11 +3,13 @@ package guiapp
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -17,13 +19,14 @@ const (
 )
 
 type localRDPDBridge struct {
-	mu           sync.Mutex
-	client       *http.Client
-	lastProbeAt  time.Time
-	lastHealthy  bool
-	overrideURL  string
-	overrideTok  string
-	overrideMode bool
+	mu            sync.Mutex
+	client        *http.Client
+	lastProbeAt   time.Time
+	lastHealthy   bool
+	activeLeaseID string
+	overrideURL   string
+	overrideTok   string
+	overrideMode  bool
 }
 
 var defaultRDPDBridge = &localRDPDBridge{
@@ -196,4 +199,125 @@ func (b *localRDPDBridge) tryAudio() (desktopAudioResult, bool) {
 		res.MIME = "audio/wav"
 	}
 	return res, true
+}
+
+var rcBridgeInputSeq atomic.Uint64
+
+func (b *localRDPDBridge) tryInput(ev desktopInputEvent) bool {
+	if !b.isHealthy(time.Now()) {
+		return false
+	}
+	btn := 0
+	switch strings.ToLower(strings.TrimSpace(ev.Button)) {
+	case "middle":
+		btn = 1
+	case "right":
+		btn = 2
+	}
+	px, py := remoteDesktopNormalizedToPixels(ev.X, ev.Y)
+	act := map[string]any{
+		"kind":    strings.ToLower(strings.TrimSpace(ev.Kind)),
+		"x":       px,
+		"y":       py,
+		"delta_y": ev.DeltaY,
+		"button":  btn,
+		"code":    ev.Code,
+		"text":    ev.Text,
+	}
+	b.mu.Lock()
+	sid := b.activeLeaseID
+	b.mu.Unlock()
+	if sid == "" {
+		sid = "guiapp-rc"
+	}
+	status, err := b.postJSON("/v1/mrdp/act", map[string]any{
+		"display_id": "primary",
+		"role":       "human_takeover",
+		"session_id": sid,
+		"request": map[string]any{
+			"idempotency_key": fmt.Sprintf("rc-%d-%d", time.Now().UnixNano(), rcBridgeInputSeq.Add(1)),
+			"actions":         []any{act},
+		},
+	}, &map[string]any{})
+	return err == nil && status == http.StatusOK
+}
+
+func (b *localRDPDBridge) acquireTakeover(sessionID string) bool {
+	if !b.isHealthy(time.Now()) {
+		return false
+	}
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		sid = "guiapp-rc"
+	}
+	status, err := b.postJSON("/v1/mrdp/lease/acquire", map[string]any{
+		"session_id": sid,
+		"can_input":  true,
+	}, &map[string]any{})
+	if err == nil && status == http.StatusOK {
+		b.mu.Lock()
+		b.activeLeaseID = sid
+		b.mu.Unlock()
+		return true
+	}
+	return false
+}
+
+func (b *localRDPDBridge) releaseTakeover(sessionID string) bool {
+	if !b.isHealthy(time.Now()) {
+		return false
+	}
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		sid = "guiapp-rc"
+	}
+	status, err := b.postJSON("/v1/mrdp/lease/release", map[string]any{
+		"session_id": sid,
+	}, &map[string]any{})
+	b.mu.Lock()
+	if b.activeLeaseID == sid {
+		b.activeLeaseID = ""
+	}
+	b.mu.Unlock()
+	return err == nil && status == http.StatusOK
+}
+
+type h264StreamProbeResult struct {
+	Available bool   `json:"available"`
+	Codec     string `json:"codec,omitempty"`
+	URL       string `json:"url,omitempty"`
+	Reason    string `json:"reason,omitempty"`
+}
+
+func (b *localRDPDBridge) probeH264Stream() h264StreamProbeResult {
+	baseURL, token := b.endpoint()
+	if baseURL == "" || token == "" || !b.isHealthy(time.Now()) {
+		return h264StreamProbeResult{Available: false, Reason: "rdpd_unavailable"}
+	}
+	req, err := http.NewRequest(http.MethodGet, baseURL+"/v1/mrdp/h264/probe", nil)
+	if err != nil {
+		return h264StreamProbeResult{Available: false, Reason: err.Error()}
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := b.client.Do(req)
+	if err != nil {
+		return h264StreamProbeResult{Available: false, Reason: err.Error()}
+	}
+	defer resp.Body.Close()
+	var parsed h264StreamProbeResult
+	_ = json.NewDecoder(resp.Body).Decode(&parsed)
+	if resp.StatusCode != http.StatusOK || !parsed.Available {
+		if parsed.Reason == "" {
+			parsed.Reason = "h264_encoder_unavailable"
+		}
+		parsed.Available = false
+		return parsed
+	}
+	// Derive the browser-friendly player URL (http(s) -> /v1/mrdp/h264.html semantics).
+	directBase := strings.TrimRight(strings.TrimSpace(os.Getenv("MACLAW_MRDP_DIRECT_URL")), "/")
+	if directBase == "" {
+		directBase = baseURL
+	}
+	parsed.URL = directBase + "/v1/mrdp/h264.html"
+	return parsed
 }

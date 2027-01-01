@@ -26,9 +26,11 @@ type Server struct {
 	executorID  string
 	factory     func(DisplayContext) (*DisplayWorker, error)
 
-	mu      sync.Mutex
-	workers map[string]*DisplayWorker
-	audios  map[string]AudioBackend
+	mu           sync.Mutex
+	workers      map[string]*DisplayWorker
+	audios       map[string]AudioBackend
+	controlGate  *DesktopControlGate
+	ticketSecret []byte
 }
 
 // NewServer constructs a maclaw-rdpd HTTP server authenticated by a bearer token
@@ -41,7 +43,21 @@ func NewServer(token, version, executorID string, factory func(DisplayContext) (
 		factory:     factory,
 		workers:     map[string]*DisplayWorker{},
 		audios:      map[string]AudioBackend{},
+		controlGate: NewDesktopControlGate(),
 	}
+}
+
+// ControlGate returns the shared human/MBot single-writer input gate.
+func (s *Server) ControlGate() *DesktopControlGate {
+	return s.controlGate
+}
+
+// SetTicketSecret configures the HMAC secret used to verify short-lived
+// HubBus DataGrantTicket tokens on /v1/mrdp/h264.
+func (s *Server) SetTicketSecret(secret []byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ticketSecret = append([]byte(nil), secret...)
 }
 
 // RegisterWorker attaches a pre-built worker (used in tests and embedded mode).
@@ -113,10 +129,24 @@ func (s *Server) Handler() http.Handler {
 		}
 		var body struct {
 			DisplayID string                   `json:"display_id"`
+			Role      string                   `json:"role,omitempty"`
+			SessionID string                   `json:"session_id,omitempty"`
 			Request   mrdp.ActAndSettleRequest `json:"request"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			writeJSON(w, http.StatusBadRequest, mrdp.ErrorPayload{Code: mrdp.ErrPreconditionFailed, Detail: err.Error()})
+			return
+		}
+		// Enforce unified single-writer & permission gate for BOTH human remote control
+		// and MBot automation agents. Empty role defaults to mbot_agent for backward
+		// compatibility with existing MBot callers.
+		role := DesktopSessionRole(strings.TrimSpace(body.Role))
+		if role == "" {
+			role = RoleMBotAgent
+		}
+		authz := s.controlGate.AuthorizeInput(role, strings.TrimSpace(body.SessionID), true)
+		if !authz.Allowed {
+			writeJSON(w, http.StatusForbidden, mrdp.ErrorPayload{Code: authz.Code, Detail: authz.Message})
 			return
 		}
 		wk, err := s.worker(body.DisplayID)
@@ -125,6 +155,71 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		writeJSON(w, http.StatusOK, wk.ActAndSettle(r.Context(), body.Request))
+	})
+
+	mux.HandleFunc("GET /v1/mrdp/h264/probe", func(w http.ResponseWriter, r *http.Request) {
+		if !auth(r) {
+			writeJSON(w, http.StatusUnauthorized, mrdp.ErrorPayload{Code: mrdp.ErrUnauthorized})
+			return
+		}
+		_, codec, err := ProbeH264Encoder()
+		if err != nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+				"available": false,
+				"reason":    err.Error(),
+			})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"available": true,
+			"codec":     codec,
+		})
+	})
+
+	mux.HandleFunc("GET /v1/mrdp/h264", func(w http.ResponseWriter, r *http.Request) {
+		s.handleH264WS(w, r, auth)
+	})
+
+	mux.HandleFunc("POST /v1/mrdp/lease/acquire", func(w http.ResponseWriter, r *http.Request) {
+		if !auth(r) {
+			writeJSON(w, http.StatusUnauthorized, mrdp.ErrorPayload{Code: mrdp.ErrUnauthorized})
+			return
+		}
+		var body struct {
+			SessionID string `json:"session_id"`
+			CanInput  bool   `json:"can_input"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, mrdp.ErrorPayload{Code: mrdp.ErrPreconditionFailed, Detail: err.Error()})
+			return
+		}
+		sid := strings.TrimSpace(body.SessionID)
+		if sid == "" {
+			sid = "guiapp-rc"
+		}
+		authz := s.controlGate.AcquireHumanTakeover(sid, body.CanInput)
+		if !authz.Allowed {
+			writeJSON(w, http.StatusForbidden, mrdp.ErrorPayload{Code: authz.Code, Detail: authz.Message})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "session_id": sid})
+	})
+
+	mux.HandleFunc("POST /v1/mrdp/lease/release", func(w http.ResponseWriter, r *http.Request) {
+		if !auth(r) {
+			writeJSON(w, http.StatusUnauthorized, mrdp.ErrorPayload{Code: mrdp.ErrUnauthorized})
+			return
+		}
+		var body struct {
+			SessionID string `json:"session_id"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		sid := strings.TrimSpace(body.SessionID)
+		if sid == "" {
+			sid = "guiapp-rc"
+		}
+		s.controlGate.ReleaseHumanTakeover(sid)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "session_id": sid})
 	})
 
 	mux.HandleFunc("POST /v1/mrdp/resize", func(w http.ResponseWriter, r *http.Request) {

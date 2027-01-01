@@ -448,3 +448,39 @@ func TestDesktopAutoPayShoppingIntentPersistsAcrossReload(t *testing.T) {
 		t.Fatalf("expected auto-pay grant with NoPassword=true to persist across reload")
 	}
 }
+
+func TestDesktopAutoPayNavigateWithoutShoppingIntentDoesNotPrompt(t *testing.T) {
+	dir := t.TempDir()
+	oldDir := desktopPayVaultDir
+	desktopPayVaultDir = dir
+	t.Cleanup(func() { desktopPayVaultDir = oldDir })
+
+	scope := agentruntime.Scope{
+		TenantID:   "t1",
+		UserID:     "u1",
+		InstanceID: "inst-browse-only-1",
+		RunID:      "run-browse-only-1",
+	}
+	desktopResetInstanceAutoPay(scope.InstanceID)
+
+	// User only asked to open Taobao (no shopping/checkout intent).
+	desktopRecordIntakeAutoPay(agentservice.Principal{TenantID: "t1", UserID: "u1"}, scope.InstanceID, agentservice.BotIntake{
+		Kind:           "new",
+		ShoppingIntent: false,
+		ShoppingSite:   "taobao.com",
+	})
+	desktopInitTurnAutoPay(scope, agentruntime.TurnRequest{}, "打开淘宝网站", nil)
+
+	if marker, hold := desktopAutoPayPrecheck(scope, "navigate", map[string]any{"url": "https://www.taobao.com"}); hold {
+		t.Fatalf("bare navigate to taobao.com without shopping intent must not prompt auto-pay, got marker=%s", marker)
+	}
+	if desktopInstanceHasShoppingIntent(scope.InstanceID) {
+		t.Fatalf("bare navigate to taobao.com must not flip ShoppingIntent to true")
+	}
+
+	// Explicit shopping/checkout action STILL triggers auto-pay precheck.
+	marker, hold := desktopAutoPayPrecheck(scope, "shop_buy", map[string]any{"site": "taobao.com"})
+	if !hold || !strings.Contains(marker, "淘宝/天猫") || !strings.Contains(marker, "是否开启本次自动支付") {
+		t.Fatalf("expected explicit shop_buy action to trigger Taobao auto-pay precheck, got hold=%v marker=%s", hold, marker)
+	}
+}

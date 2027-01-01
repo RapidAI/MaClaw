@@ -38,7 +38,7 @@ const localTaskPrompt = "local_task creates and follows programming tasks on the
 	"The app must be signed in to this Hub, and the person must turn MCP on in the app for task tools (local_knowledge_search is read-only and works without that switch). If it is offline, say so. " +
 	"tool=knowledge_search answers questions from the local knowledge base AND the owner's long-term memory already saved on that computer (machine addresses, login paths, past session facts); use it before asking the person for facts their desktop may already know. mode coding_dev requires working_dir and is a task in a folder on that computer; a missing directory is refused and is not replaced with the home directory. mode remote_coding_dev is a task on a machine that computer can SSH to. location cloud creates a cloud agent. cloud_workspace_id is only a working directory for a chat task on that computer, not a location. location remote_device with grant_id creates the task on an authorized computer. The call returns when the task has started. " +
 	"This server is self-describing. A call that starts or changes work returns this server's own tools. Before the turn ends, call this same server's read or status tool and follow what it returns: that result names the current state and the next operation. Drive that loop yourself. Ask the person only for a choice that is genuinely theirs. When the work outlasts this turn, register bot_schedule so a later run keeps watching it and reports. The same rule applies to every MCP server. " +
-	"Work that should run in this cloud desktop stays on the desktop and repo tools. Facts the person already saved on their computer — knowledge base entries and long-term memory alike — are one local_knowledge_search call away. " +
+	"Work that should run in this cloud desktop stays on the desktop and repo tools; if this bot's own remote desktop is offline or unavailable, do not fall back to local_task to run it on the person's local computer. Facts the person already saved on their computer — knowledge base entries and long-term memory alike — are one local_knowledge_search call away. " +
 	"local_data_ask asks the data ontology on that computer for one number from a confirmed metric; pass only question; it is not a document search; an unanswerable number must not be mixed into local_knowledge_search."
 
 // localTaskNoDesktopPrompt is appended only for a bot created without a cloud
@@ -112,7 +112,7 @@ func localTaskTool() agentruntime.ToolDefinition {
 			"The call returns project_path and run_id as soon as the task has started, even when wait is set. A call that starts or changes work also returns this server's own tools, as fields on a JSON result. Before the turn ends, call this same server's read or status tool and follow what it returns: that result names the current state and the next operation. Drive that loop yourself. Ask the person only for a choice that is genuinely theirs. A task still running when you finish needs a bot_schedule timer so a later run keeps checking and reports. A timed-out call may still have started the work: call this same server's read or status tool before starting another. The same rule applies to every MCP server. tool=list_tasks lists them. tool=send_command sends a follow-up or a confirmation, and must pass confirmation_id from get_task when commands are present. needs_confirmation is an approval you can give with send_command when the work is what the person already asked for. tool=stop_task stops the current round. tool=cancel_task is that same stop. tool=list_models lists models on that computer. tool=knowledge_search performs a read-only search of the local knowledge base on that computer; pass query and optionally limit. tool=data_ontology_ask asks the data ontology on that computer for one number from a confirmed metric; pass only question; it is not a document search. tool=get_request checks a client_request_id after a timeout. tool=retry_steps retries failed steps and needs step_ids (T5, 5, or 步骤 5) plus confirmation_id from get_task. tool=read_log reads one page of a round; pass cursor from the previous next_cursor for the next page. expected_status_version and dry_run apply to send_command and retry_steps. dry_run confirms the task, and for retry_steps the named steps, before it returns a preview. " +
 			"Pass client_request_id on create_task so a retry does not create a second task. " +
 			"A bot with no desktop tool does its development work through this tool: a request to develop, build, write, or fix a program, game, app, or website is create_task with mode=coding_dev (or location=cloud with mode=coding_dev to keep running without that computer), not a chat answer. A snippet or a one-off answer can still be answered in the chat. A local coding_dev needs working_dir; ask for a folder or use location=cloud when none is known. " +
-			"Use this when the work should run on the person's computer or on a machine only that computer can reach. Work that belongs in this cloud desktop stays on the desktop and repo tools.",
+			"Use this when the work should run on the person's computer or on a machine only that computer can reach. Work that belongs in this cloud desktop stays on the desktop and repo tools; never use local_task as a fallback when this bot's own remote desktop is offline or unavailable.",
 		Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -302,6 +302,15 @@ func (m localRelayModule) invokeLocalTask(ctx context.Context, request agentrunt
 	if botPhaseFromTurn(request) == "plan" && localTaskMutating(tool) {
 		return "", fmt.Errorf("plan step: local_task can list and read tasks now; %s runs in the execute step", tool)
 	}
+	// A desktop bot whose own remote/cloud desktop is currently offline or
+	// unavailable must not silently fall back to local_task (which runs on the
+	// person's local computer). Read-only lookups and stopping an existing task
+	// remain allowed.
+	if !desktopTurnHasNoDesktop(request) &&
+		localTaskStartsOrDrivesWork(tool) &&
+		desktopRunHasBlocker(scope.RunID, "desktop_node_offline", "desktop_unavailable") {
+		return "", fmt.Errorf("refused: this bot's own remote desktop is currently offline (desktop_node_offline); do not fall back to local_task to run actions on the person's local computer. Stop now so the run parks until the remote desktop reconnects")
+	}
 	if tool == "" {
 		return localTaskCatalog(), nil
 	}
@@ -329,6 +338,14 @@ func desktopBuiltinHostDisabled(request agentruntime.TurnRequest) bool {
 func localTaskMutating(tool string) bool {
 	switch tool {
 	case "create_task", "send_command", "stop_task", "cancel_task", "retry_steps":
+		return true
+	}
+	return false
+}
+
+func localTaskStartsOrDrivesWork(tool string) bool {
+	switch tool {
+	case "create_task", "send_command", "retry_steps":
 		return true
 	}
 	return false

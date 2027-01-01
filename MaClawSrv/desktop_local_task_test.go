@@ -1537,3 +1537,73 @@ func TestLocalTaskNoDesktopGuidanceStaysOffDesktopBots(t *testing.T) {
 		t.Fatalf("desktop bot got the no-desktop development instruction: %s", prompt)
 	}
 }
+
+func TestLocalTaskRefusesFallbackWhenRemoteDesktopOffline(t *testing.T) {
+	prevEnabled := localRelayTestEnabled
+	localRelayTestEnabled = true
+	t.Cleanup(func() { localRelayTestEnabled = prevEnabled })
+
+	prevPost := localRelayPost
+	called := false
+	localRelayPost = func(context.Context, map[string]any) (localRelayReply, error) {
+		called = true
+		return localRelayReply{OK: true, Text: "ok"}, nil
+	}
+	t.Cleanup(func() { localRelayPost = prevPost })
+
+	turn := localTaskTurn("execute")
+	runID := "run-offline-fallback-guard-1"
+	turn.Scope.RunID = runID
+	in := turn.Input.(agentservice.ExecuteRequest)
+	t.Cleanup(func() { desktopClearRunFinishFacts(runID) })
+
+	// Record desktop_node_offline on this run (e.g., after desktop(app_list) failed).
+	desktopNoteRunBlocker(runID, "desktop_node_offline")
+
+	// 1. Mutating task creation / driving calls MUST be refused so the bot cannot
+	//    silently open apps/browsers on the user's local PC.
+	for _, args := range []map[string]any{
+		{"tool": "create_task", "prompt": "打开淘宝网站"},
+		{"tool": "send_command", "project_path": "/p", "prompt": "go"},
+		{"tool": "retry_steps", "project_path": "/p", "step_ids": []string{"T1"}},
+	} {
+		called = false
+		_, err := (localRelayModule{}).InvokeTool(context.Background(), turn, localTaskToolName, args)
+		if err == nil || !strings.Contains(err.Error(), "desktop_node_offline") || called {
+			t.Fatalf("expected %v to be refused while desktop_node_offline, got err=%v called=%v", args["tool"], err, called)
+		}
+	}
+
+	// 2. Read-only calls and stop_task remain allowed.
+	for _, args := range []map[string]any{
+		{"tool": "list_tasks"},
+		{"tool": "knowledge_search", "query": "taobao"},
+		{"tool": "stop_task", "project_path": "/p"},
+	} {
+		called = false
+		if _, err := (localRelayModule{}).InvokeTool(context.Background(), turn, localTaskToolName, args); err != nil || !called {
+			t.Fatalf("expected %v to remain allowed while desktop_node_offline, got err=%v called=%v", args["tool"], err, called)
+		}
+	}
+
+	// 3. After desktop recovers and clears the blocker, create_task works again.
+	desktopClearRunBlockerClasses(runID, "desktop_node_offline", "desktop_unavailable")
+	called = false
+	if _, err := (localRelayModule{}).InvokeTool(context.Background(), turn, localTaskToolName, map[string]any{
+		"tool": "create_task", "prompt": "build",
+	}); err != nil || !called {
+		t.Fatalf("expected create_task allowed after desktop recovery, got err=%v called=%v", err, called)
+	}
+
+	// 4. A no-desktop bot is never blocked by desktop_node_offline.
+	desktopNoteRunBlocker(runID, "desktop_node_offline")
+	in.Instance.Metadata["hub_bot_desktop"] = desktop.BotDesktopModeNone
+	in.Message.Metadata["bot_desktop"] = desktop.BotDesktopModeNone
+	turn.Input = in
+	called = false
+	if _, err := (localRelayModule{}).InvokeTool(context.Background(), turn, localTaskToolName, map[string]any{
+		"tool": "create_task", "prompt": "build",
+	}); err != nil || !called {
+		t.Fatalf("expected no-desktop bot create_task allowed, got err=%v called=%v", err, called)
+	}
+}

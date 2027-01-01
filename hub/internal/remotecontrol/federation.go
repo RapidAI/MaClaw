@@ -189,6 +189,13 @@ func (s *Service) AcceptFederated(ctx context.Context, grantID, secret, targetMa
 	if targetMachineID == "" {
 		return Grant{}, invalid("被控机器无效")
 	}
+	if len(permissions) > 0 && strings.TrimSpace(permissions[0]) != "" {
+		permission, err := normalizePermission(permissions[0])
+		if err != nil {
+			return Grant{}, err
+		}
+		grant.Permission = permission
+	}
 	s.activateMu.Lock()
 	now := time.Now().UTC()
 	grant.TargetMachineID = targetMachineID

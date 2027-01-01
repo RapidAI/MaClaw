@@ -60,6 +60,12 @@ func (w *WindowsInputBackend) ExecuteAction(_ context.Context, act mrdp.BotActio
 	switch strings.ToLower(strings.TrimSpace(act.Kind)) {
 	case "move":
 		winMoveCursor(act.X, act.Y)
+	case "down":
+		winMoveCursor(act.X, act.Y)
+		_, _, _ = procWinMouseEvent.Call(uintptr(down), 0, 0, 0, 0)
+	case "up":
+		winMoveCursor(act.X, act.Y)
+		_, _, _ = procWinMouseEvent.Call(uintptr(up), 0, 0, 0, 0)
 	case "click":
 		winMoveCursor(act.X, act.Y)
 		_, _, _ = procWinMouseEvent.Call(uintptr(down), 0, 0, 0, 0)

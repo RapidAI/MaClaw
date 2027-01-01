@@ -7,6 +7,7 @@
     security: 'security-tab.js',
     approvalroles: 'security-tab.js',
     'digital-assets': 'digital-assets-tab.js',
+    tools: 'tools-tab.js',
     llmproviders: 'llm-provider-tab.js',
     // Model Services renders the provider list (and the add-provider entry)
     // from llm-provider-tab.js, and its tab handler calls
