@@ -24,6 +24,7 @@ import (
 
 	"github.com/RapidAI/CodeClaw/hub/internal/auth"
 	"github.com/RapidAI/CodeClaw/hub/internal/diagnostics"
+	"github.com/RapidAI/CodeClaw/hub/internal/eventnotify"
 	"github.com/RapidAI/CodeClaw/hub/internal/llmservice"
 	"github.com/RapidAI/CodeClaw/hub/internal/mail"
 	"github.com/RapidAI/CodeClaw/hub/internal/store"
@@ -800,7 +801,13 @@ func validateUserReferralDownloads(downloads UserReferralDownloads) error {
 	return nil
 }
 
-func UpdateUserReferralConfigHandler(system store.SystemSettingsRepository, audit store.AdminAuditRepository) http.HandlerFunc {
+const userReferralsUpdatedTopic = "user_referrals.updated"
+
+func UpdateUserReferralConfigHandler(system store.SystemSettingsRepository, audit store.AdminAuditRepository, publishers ...*eventnotify.Publisher) http.HandlerFunc {
+	var publisher *eventnotify.Publisher
+	if len(publishers) > 0 {
+		publisher = publishers[0]
+	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		var cfg UserReferralConfig
 		if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&cfg); err != nil {
@@ -866,6 +873,7 @@ func UpdateUserReferralConfigHandler(system store.SystemSettingsRepository, audi
 			writeError(w, 500, "USER_REFERRAL_SAVE_FAILED", err.Error())
 			return
 		}
+		publisher.PublishTenant(tenantID, userReferralsUpdatedTopic)
 		if audit != nil && AdminFromContext(r.Context()) != nil {
 			_ = audit.Create(r.Context(), &store.AdminAuditLog{ID: llmservice.NewID("audit"), TenantID: tenantID, AdminUserID: AdminFromContext(r.Context()).ID, Action: "user_referral_config_updated", PayloadJSON: `{"scope":"future_registrations"}`, CreatedAt: time.Now().UTC()})
 		}

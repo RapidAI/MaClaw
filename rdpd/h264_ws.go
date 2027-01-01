@@ -112,8 +112,8 @@ func (s *Server) handleH264WS(w http.ResponseWriter, r *http.Request, authBearer
 	if rawW, err := strconv.Atoi(strings.TrimSpace(q.Get("w"))); err == nil && rawW >= 320 {
 		targetW = rawW
 	}
-	if targetW > 2560 {
-		targetW = 2560
+	if targetW > 3840 {
+		targetW = 3840
 	}
 	targetH := srcH * targetW / srcW
 	if targetH < 240 {
@@ -321,6 +321,8 @@ func (s *Server) handleH264WS(w http.ResponseWriter, r *http.Request, authBearer
 
 func h264BitrateForWidth(w int) string {
 	switch {
+	case w >= 3840:
+		return "20M"
 	case w >= 2560:
 		return "12M"
 	case w >= 1920:

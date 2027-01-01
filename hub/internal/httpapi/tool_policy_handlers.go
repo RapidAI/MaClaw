@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/RapidAI/CodeClaw/hub/internal/auth"
+	"github.com/RapidAI/CodeClaw/hub/internal/eventnotify"
 	"github.com/RapidAI/CodeClaw/hub/internal/store"
 )
 
@@ -138,8 +139,14 @@ func GetTenantToolPoliciesAdminHandler(db *sql.DB) http.HandlerFunc {
 	}
 }
 
+const toolPoliciesUpdatedTopic = "tool_policies.updated"
+
 // PutTenantToolPoliciesAdminHandler updates one or more manageable tool policies for the tenant.
-func PutTenantToolPoliciesAdminHandler(db *sql.DB) http.HandlerFunc {
+func PutTenantToolPoliciesAdminHandler(db *sql.DB, publishers ...*eventnotify.Publisher) http.HandlerFunc {
+	var publisher *eventnotify.Publisher
+	if len(publishers) > 0 {
+		publisher = publishers[0]
+	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		if db == nil {
 			writeError(w, http.StatusServiceUnavailable, "TOOL_POLICY_UNAVAILABLE", "Tool policy store is unavailable")
@@ -206,6 +213,7 @@ func PutTenantToolPoliciesAdminHandler(db *sql.DB) http.HandlerFunc {
 			writeError(w, http.StatusInternalServerError, "TOOL_POLICY_SAVE_FAILED", err.Error())
 			return
 		}
+		publisher.PublishTenant(tenantID, toolPoliciesUpdatedTopic)
 
 		items, disabled, err := loadTenantToolPolicies(r.Context(), db, tenantID)
 		if err != nil {

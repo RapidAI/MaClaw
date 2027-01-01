@@ -42,9 +42,23 @@ function loadAppBindings(): Promise<any | null> {
     return appBindingsPromise;
 }
 
+export const TOOL_POLICIES_UPDATED_EVENT = 'hub:event:tool_policies.updated';
+
+let runtimeBindingsPromise: Promise<any | null> | null = null;
+function loadRuntimeBindings(): Promise<any | null> {
+    if (!runtimeBindingsPromise) {
+        runtimeBindingsPromise = import('../../../wailsjs/runtime').catch(() => {
+            runtimeBindingsPromise = null;
+            return null;
+        });
+    }
+    return runtimeBindingsPromise;
+}
+
 /**
- * Periodically fetches tenant tool visibility policy from Hub while active
- * and visible. Fails open (all tools visible) when unbound or on older Hubs.
+ * Fetches tenant tool visibility policy from Hub while active and visible.
+ * Subscribes to Hub WebSocket push events for near-instant (<1s) refresh and
+ * keeps a 30s foreground poll as fallback. Fails open when unbound or on older Hubs.
  */
 export function useHubToolPolicies(active: boolean): ReadonlySet<string> {
     const [disabledKeys, setDisabledKeys] = useState<ReadonlySet<string>>(() => new Set<string>());
@@ -52,6 +66,7 @@ export function useHubToolPolicies(active: boolean): ReadonlySet<string> {
     useEffect(() => {
         if (!active) return;
         let cancelled = false;
+        let unlisten: (() => void) | undefined;
         const refresh = () => {
             if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
             void loadAppBindings().then((app) => {
@@ -76,9 +91,17 @@ export function useHubToolPolicies(active: boolean): ReadonlySet<string> {
             });
         };
         refresh();
+        void loadRuntimeBindings().then((rt) => {
+            if (cancelled || typeof rt?.EventsOn !== 'function') return;
+            const off = rt.EventsOn(TOOL_POLICIES_UPDATED_EVENT, () => {
+                if (!cancelled) refresh();
+            });
+            if (typeof off === 'function') unlisten = off;
+        });
         const stop = startVisibleInterval(refresh, HUB_TOOL_POLICIES_REFRESH_MS);
         return () => {
             cancelled = true;
+            if (unlisten) unlisten();
             stop();
         };
     }, [active]);

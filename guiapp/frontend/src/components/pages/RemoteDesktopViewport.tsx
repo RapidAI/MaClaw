@@ -123,12 +123,13 @@ function normalizedPointInSurface(el: HTMLElement | null, natW: number, natH: nu
     return { x: nx, y: ny };
 }
 
-type QualityPreset = 'smooth' | 'hd' | 'ultra';
+type QualityPreset = 'smooth' | 'hd' | 'ultra' | '4k';
 
 const QUALITY_PRESETS: Record<QualityPreset, { maxWidth: number; quality: number }> = {
     smooth: { maxWidth: 1280, quality: 68 },
     hd: { maxWidth: 1920, quality: 82 },
     ultra: { maxWidth: 2560, quality: 92 },
+    '4k': { maxWidth: 3840, quality: 94 },
 };
 
 export function RemoteDesktopViewport({
@@ -534,13 +535,15 @@ export function RemoteDesktopViewport({
                                     className="rc-viewport__btn"
                                     data-testid="remote-desktop-quality-toggle"
                                     title={tailText(lang, 'Switch image quality', '切换画面清晰度')}
-                                    onClick={() => setQualityPreset((prev) => (prev === 'hd' ? 'ultra' : prev === 'ultra' ? 'smooth' : 'hd'))}
+                                    onClick={() => setQualityPreset((prev) => (prev === 'hd' ? 'ultra' : prev === 'ultra' ? '4k' : prev === '4k' ? 'smooth' : 'hd'))}
                                 >
-                                    {qualityPreset === 'ultra'
-                                        ? tailText(lang, 'Ultra', '原画')
-                                        : qualityPreset === 'hd'
-                                            ? tailText(lang, 'HD', '高清')
-                                            : tailText(lang, 'Smooth', '流畅')}
+                                    {qualityPreset === '4k'
+                                        ? '4K'
+                                        : qualityPreset === 'ultra'
+                                            ? tailText(lang, 'Ultra', '原画')
+                                            : qualityPreset === 'hd'
+                                                ? tailText(lang, 'HD', '高清')
+                                                : tailText(lang, 'Smooth', '流畅')}
                                 </button>
                                 <button
                                     type="button"

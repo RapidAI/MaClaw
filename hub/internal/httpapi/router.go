@@ -25,6 +25,7 @@ import (
 	"github.com/RapidAI/CodeClaw/hub/internal/config"
 	"github.com/RapidAI/CodeClaw/hub/internal/desktoppool"
 	"github.com/RapidAI/CodeClaw/hub/internal/device"
+	"github.com/RapidAI/CodeClaw/hub/internal/eventnotify"
 	"github.com/RapidAI/CodeClaw/hub/internal/diagnostics"
 	"github.com/RapidAI/CodeClaw/hub/internal/digitalasset"
 	"github.com/RapidAI/CodeClaw/hub/internal/dingtalk"
@@ -602,6 +603,7 @@ func NewRouterWithReadDB(
 	if botSvc != nil {
 		botSvc.StartLLMOAuthKeepAlive(context.Background())
 	}
+	eventPublisher := eventnotify.NewPublisher(deviceSvc)
 	mux.HandleFunc("GET /api/admin/bots/settings", requireTenantAdmin(GetBotSettingsAdminHandler(botSvc)))
 	mux.HandleFunc("PUT /api/admin/bots/settings", requireTenantAdmin(PutBotSettingsAdminHandler(botSvc, adminAudit, helpLLM)))
 	mux.HandleFunc("PATCH /api/admin/bots/settings", requireTenantAdmin(PatchBotSettingsAdminHandler(botSvc, adminAudit)))
@@ -622,15 +624,15 @@ func NewRouterWithReadDB(
 	mux.HandleFunc("GET /api/admin/bots/srv-identity", requireTenantAdmin(GetBotSrvHubIdentityAdminHandler(botSvc)))
 	mux.HandleFunc("PUT /api/admin/bots/srv-identity", requireTenantAdmin(PutBotSrvHubIdentityAdminHandler(botSvc, adminAudit)))
 	mux.HandleFunc("POST /api/admin/bots/connection/test", requireTenantAdmin(TestBotConnectionAdminHandler(botSvc)))
-	mux.HandleFunc("POST /api/admin/bots/grants", requireTenantAdmin(PostBotGrantAdminHandler(botSvc, adminAudit)))
-	mux.HandleFunc("PATCH /api/admin/bots/grants/{id}", requireTenantAdmin(PatchBotGrantAdminHandler(botSvc, adminAudit)))
+	mux.HandleFunc("POST /api/admin/bots/grants", requireTenantAdmin(PostBotGrantAdminHandler(botSvc, adminAudit, eventPublisher)))
+	mux.HandleFunc("PATCH /api/admin/bots/grants/{id}", requireTenantAdmin(PatchBotGrantAdminHandler(botSvc, adminAudit, eventPublisher)))
 	mux.HandleFunc("PUT /api/admin/bots/{id}/desktop-mode", requireTenantAdmin(PutBotDesktopModeAdminHandler(botSvc)))
 	mux.HandleFunc("GET /api/admin/bots/{id}/tasks", requireTenantAdmin(GetBotTasksAdminHandler(botSvc)))
 	mux.HandleFunc("POST /api/admin/bots/{id}/force-delete", requireTenantAdmin(ForceDeleteBotAdminHandler(botSvc, adminAudit)))
 	// Moving a bot to another srv: the bot's agent instance is created
 	// again on the target srv and the bot record is pointed at it.
 	mux.HandleFunc("POST /api/admin/bots/{id}/move", requireTenantAdmin(PostBotMoveAdminHandler(botSvc, adminAudit)))
-	mux.HandleFunc("DELETE /api/admin/bots/grants/{id}", requireTenantAdmin(DeleteBotGrantAdminHandler(botSvc, adminAudit)))
+	mux.HandleFunc("DELETE /api/admin/bots/grants/{id}", requireTenantAdmin(DeleteBotGrantAdminHandler(botSvc, adminAudit, eventPublisher)))
 	mux.HandleFunc("GET /api/admin/help-source", requireGlobalAdmin(GetHelpSharedSourceHandler(system, tenantRepo)))
 	mux.HandleFunc("PUT /api/admin/help-source", requireGlobalAdmin(PutHelpSharedSourceHandler(system, tenantRepo)))
 	mux.HandleFunc("POST /api/admin/help-source/sync", requireGlobalAdmin(PostHelpSharedSourceSyncHandler(system, tenantRepo)))
@@ -1506,7 +1508,7 @@ func NewRouterWithReadDB(
 	// Tenant-scoped MaClaw GUI tool policies (Professional Features -> Tools).
 	if hubDB != nil {
 		mux.HandleFunc("GET /api/admin/tools/policy", requireTenantAdmin(GetTenantToolPoliciesAdminHandler(hubDB)))
-		mux.HandleFunc("PUT /api/admin/tools/policy", requireTenantAdmin(PutTenantToolPoliciesAdminHandler(hubDB)))
+		mux.HandleFunc("PUT /api/admin/tools/policy", requireTenantAdmin(PutTenantToolPoliciesAdminHandler(hubDB, eventPublisher)))
 		if identity != nil {
 			mux.HandleFunc("GET /api/me/tool-policies", GetMyToolPoliciesHandler(identity, hubDB))
 		}
@@ -1519,7 +1521,7 @@ func NewRouterWithReadDB(
 		mux.HandleFunc("GET /api/me/invitations", GetMyUserInvitationsHandler(identity, userReferralRepo, system))
 		mux.HandleFunc("POST /api/me/invitations/rotate", RotateMyUserInvitationHandler(identity, userReferralRepo, system))
 		mux.HandleFunc("GET /api/admin/user-referrals/config", requireTenantAdmin(GetUserReferralConfigHandler(system)))
-		mux.HandleFunc("PUT /api/admin/user-referrals/config", requireTenantAdmin(UpdateUserReferralConfigHandler(system, adminAudit)))
+		mux.HandleFunc("PUT /api/admin/user-referrals/config", requireTenantAdmin(UpdateUserReferralConfigHandler(system, adminAudit, eventPublisher)))
 		mux.HandleFunc("GET /api/admin/user-referrals", requireTenantAdmin(ListUserReferralInvitersHandler(userReferralRepo, system)))
 		mux.HandleFunc("GET /api/admin/user-referrals/metrics", requireTenantAdmin(GetUserReferralMetricsHandler(userReferralRepo, system)))
 		mux.HandleFunc("GET /api/admin/user-referrals/review-queue", requireTenantAdmin(ListReservedUserReferralsHandler(userReferralRepo)))

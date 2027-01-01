@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"regexp"
@@ -328,7 +329,12 @@ func (a *App) BubaoCasualChat(req BubaoCasualChatRequest) BubaoCasualChatResult 
 	}
 	systemPrompt := bubaoCasualChatSystemPrompt(basePrompt, req.Lang)
 
-	messages := bubaoCasualChatMessages(systemPrompt, req.History, text)
+	var messages []interface{}
+	if req.ForceChat {
+		messages = bubaoCasualChatMessages(systemPrompt, req.History, text)
+	} else {
+		messages = bubaoCasualChatDecideMessages(systemPrompt, req.History, text)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), bubaoCasualChatTotalTimeout)
 	defer cancel()
 	traceCtx := llm.WithRequestTrace(ctx, llm.RequestTrace{Caller: "bubao-casual-chat"})
@@ -363,6 +369,24 @@ func (a *App) BubaoCasualChat(req BubaoCasualChatRequest) BubaoCasualChatResult 
 	}
 
 	decision := parseBubaoCasualChatDecision(raw)
+	if decision.ParseFailed && ctx.Err() == nil && !isBubaoCasualChatPrimaryCoolingDown(cfg) {
+		if fallback, hasFallback := bubaoCasualChatFallbackConfig(a, cfg); hasFallback {
+			log.Printf("[bubao] casual chat parse_failed retry failover from=%s model=%s to=%s model=%s %s",
+				cfg.URL, cfg.Model, fallback.URL, fallback.Model, formatBubaoCasualChatParseStats(raw))
+			fbCtx, fbCancel := context.WithTimeout(traceCtx, bubaoCasualChatFallbackTimeout)
+			fbClient := &http.Client{Timeout: bubaoCasualChatFallbackTimeout}
+			fbResp, fbErr := bubaoCasualChatDoRequest(fbCtx, fallback, messages, fbClient, bubaoCasualChatFallbackTimeout)
+			fbCancel()
+			if fbErr == nil && fbResp != nil && strings.TrimSpace(fbResp.Content) != "" {
+				fbDecision := parseBubaoCasualChatDecision(fbResp.Content)
+				if !fbDecision.ParseFailed {
+					raw = fbResp.Content
+					decision = fbDecision
+					markBubaoCasualChatPrimaryCooldown(cfg)
+				}
+			}
+		}
+	}
 	switch decision.Mode {
 	case "chat", "quick_answer":
 		if decision.Reply == "" {
@@ -384,18 +408,17 @@ func (a *App) BubaoCasualChat(req BubaoCasualChatRequest) BubaoCasualChatResult 
 			Source:  source,
 		}
 	default:
-		reason := "not chat"
-		logReason := "not_chat"
 		if decision.ParseFailed {
+			stats := formatBubaoCasualChatParseStats(raw)
 			if bubaoCasualChatLocalIsChat(a, text, req.History) {
-				log.Printf("[bubao] casual chat decision force=false mode=%s handled=true source=fallback reason=local_chat_parse_failed", decision.Mode)
+				log.Printf("[bubao] casual chat decision force=false mode=%s handled=true source=fallback reason=local_chat_parse_failed %s", decision.Mode, stats)
 				return BubaoCasualChatResult{Handled: true, Source: "fallback", Reason: "local chat fallback"}
 			}
-			reason = "parse error"
-			logReason = "parse_failed"
+			log.Printf("[bubao] casual chat decision force=false mode=%s handled=false reason=parse_failed %s", decision.Mode, stats)
+			return BubaoCasualChatResult{Handled: false, Reason: "parse error"}
 		}
-		log.Printf("[bubao] casual chat decision force=false mode=%s handled=false reason=%s", decision.Mode, logReason)
-		return BubaoCasualChatResult{Handled: false, Reason: reason}
+		log.Printf("[bubao] casual chat decision force=false mode=%s handled=false reason=not_chat", decision.Mode)
+		return BubaoCasualChatResult{Handled: false, Reason: "not chat"}
 	}
 }
 
@@ -445,6 +468,56 @@ func bubaoCasualChatMessages(systemPrompt string, history []BubaoCasualChatTurn,
 	return messages
 }
 
+// bubaoCasualChatDecideMessages keeps prior turns inside a delimited user
+// transcript instead of raw assistant messages, so plain-text casual replies
+// from earlier turns never prime the model to drop the JSON wrapper required
+// in decide mode.
+func bubaoCasualChatDecideMessages(systemPrompt string, history []BubaoCasualChatTurn, currentText string) []interface{} {
+	var b strings.Builder
+	start := 0
+	if len(history) > bubaoCasualChatMaxHistory {
+		start = len(history) - bubaoCasualChatMaxHistory
+	}
+	hasHistory := false
+	for _, turn := range history[start:] {
+		role := strings.ToLower(strings.TrimSpace(turn.Role))
+		if role != "user" && role != "assistant" {
+			continue
+		}
+		content := strings.TrimSpace(turn.Text)
+		if content == "" {
+			continue
+		}
+		if utf8.RuneCountInString(content) > bubaoCasualChatMaxTurnRunes {
+			content = clipBubaoRunes(content, bubaoCasualChatMaxTurnRunes)
+		}
+		if !hasHistory {
+			b.WriteString("<conversation_history>\n")
+			hasHistory = true
+		}
+		b.WriteString(role)
+		b.WriteString(": ")
+		b.WriteString(content)
+		b.WriteString("\n")
+	}
+	if hasHistory {
+		b.WriteString("</conversation_history>\n\n")
+	}
+	b.WriteString("<latest_user_message>\n")
+	b.WriteString(currentText)
+	b.WriteString("\n</latest_user_message>\n\n只输出一行合法 JSON：{\"mode\":\"chat|quick_answer|task\",\"reply\":\"\"}")
+	return []interface{}{
+		map[string]string{
+			"role":    "system",
+			"content": systemPrompt,
+		},
+		map[string]string{
+			"role":    "user",
+			"content": b.String(),
+		},
+	}
+}
+
 type bubaoCasualChatDecisionPayload struct {
 	Mode  string `json:"mode"`
 	Chat  *bool  `json:"chat,omitempty"`
@@ -457,13 +530,23 @@ type bubaoCasualChatDecision struct {
 	ParseFailed bool
 }
 
-var bubaoThinkBlockRe = regexp.MustCompile(`(?is)<think>.*?(?:</think>|$)`)
+var bubaoThinkBlockRe = regexp.MustCompile(`(?is)<think>.*?(?:</think>|$)|<thinking>.*?(?:</thinking>|$)|<reasoning>.*?(?:</reasoning>|$)`)
 
-// stripBubaoThinkBlocks removes <think>...</think> reasoning tags emitted by
-// thinking models so braces or reasoning prose never pollute JSON parsing or
-// user-visible replies.
+// stripBubaoThinkBlocks removes <think>/<thinking>/<reasoning> reasoning tags
+// emitted by thinking models so braces or reasoning prose never pollute JSON
+// parsing or user-visible replies.
 func stripBubaoThinkBlocks(raw string) string {
 	return strings.TrimSpace(bubaoThinkBlockRe.ReplaceAllString(raw, ""))
+}
+
+func formatBubaoCasualChatParseStats(raw string) string {
+	stripped := stripBubaoThinkBlocks(raw)
+	return fmt.Sprintf("raw_runes=%d stripped_runes=%d has_open=%t has_close=%t has_mode=%t",
+		utf8.RuneCountInString(raw),
+		utf8.RuneCountInString(stripped),
+		strings.Contains(stripped, "{"),
+		strings.Contains(stripped, "}"),
+		strings.Contains(stripped, `"mode"`))
 }
 
 func unmarshalBubaoJSON[T any](text string, accept func(T) bool) (T, bool) {

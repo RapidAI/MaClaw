@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/RapidAI/CodeClaw/hub/internal/eventnotify"
 	"github.com/RapidAI/CodeClaw/hub/internal/store/sqlite"
 )
 
@@ -29,10 +30,22 @@ func openToolPolicyTestDB(t *testing.T) *sql.DB {
 	return provider.Write
 }
 
+type recordingToolPolicyBroadcaster struct {
+	frames [][]byte
+}
+
+func (r *recordingToolPolicyBroadcaster) BroadcastAllOnlineRaw(rawJSON []byte) int {
+	cp := make([]byte, len(rawJSON))
+	copy(cp, rawJSON)
+	r.frames = append(r.frames, cp)
+	return 1
+}
+
 func TestTenantToolPoliciesDefaultAndUpdate(t *testing.T) {
 	db := openToolPolicyTestDB(t)
+	broadcaster := &recordingToolPolicyBroadcaster{}
 	getHandler := GetTenantToolPoliciesAdminHandler(db)
-	putHandler := PutTenantToolPoliciesAdminHandler(db)
+	putHandler := PutTenantToolPoliciesAdminHandler(db, eventnotify.NewPublisher(broadcaster))
 
 	// Default: all 7 manageable tools enabled.
 	req := httptest.NewRequest(http.MethodGet, "/api/admin/tools/policy", nil)
@@ -74,6 +87,19 @@ func TestTenantToolPoliciesDefaultAndUpdate(t *testing.T) {
 	}
 	if len(got.DisabledTools) != 2 || got.DisabledTools[0] != "mcp-server" || got.DisabledTools[1] != "bot-node" {
 		t.Fatalf("unexpected disabled_tools: %v", got.DisabledTools)
+	}
+	if len(broadcaster.frames) != 1 {
+		t.Fatalf("expected 1 broadcast frame on save, got %d", len(broadcaster.frames))
+	}
+	var pushEvent struct {
+		Type    string            `json:"type"`
+		Payload eventnotify.Event `json:"payload"`
+	}
+	if err := json.Unmarshal(broadcaster.frames[0], &pushEvent); err != nil {
+		t.Fatalf("decode broadcast frame: %v", err)
+	}
+	if pushEvent.Type != eventnotify.WireType || pushEvent.Payload.Topic != toolPoliciesUpdatedTopic || pushEvent.Payload.Scope != eventnotify.ScopeTenant || pushEvent.Payload.TenantID != "tenant_alpha" {
+		t.Fatalf("unexpected broadcast event: %+v", pushEvent)
 	}
 
 	// Other tenant remains unaffected (all enabled).

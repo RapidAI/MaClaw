@@ -4,6 +4,7 @@ package rdpd
 
 import (
 	"fmt"
+	"log"
 	"strings"
 	"sync"
 	"syscall"
@@ -29,7 +30,10 @@ var (
 	procRegisterServiceCtrlHandlerEx = winAdvapi32.NewProc("RegisterServiceCtrlHandlerExW")
 	procSetServiceStatus             = winAdvapi32.NewProc("SetServiceStatus")
 	procDuplicateTokenEx             = winAdvapi32.NewProc("DuplicateTokenEx")
+	procOpenProcessToken             = winAdvapi32.NewProc("OpenProcessToken")
+	procSetTokenInformation          = winAdvapi32.NewProc("SetTokenInformation")
 	procCreateProcessAsUserW         = winAdvapi32.NewProc("CreateProcessAsUserW")
+	procGetCurrentProcess            = winKernel32.NewProc("GetCurrentProcess")
 
 	procWTSGetActiveConsoleSessionId = winKernel32.NewProc("WTSGetActiveConsoleSessionId")
 	procWTSQueryUserToken            = winWtsapi32.NewProc("WTSQueryUserToken")
@@ -57,6 +61,7 @@ const (
 	securityImpersonation = 2
 	tokenPrimary          = 1
 	tokenAllAccess        = 0xF01FF
+	tokenSessionIDClass   = 12
 	createUnicodeEnv      = 0x00000400
 	createNoWindow        = 0x08000000
 )
@@ -288,32 +293,66 @@ func winServiceMain(argc uint32, argv **uint16) uintptr {
 }
 
 // LaunchWorkerInActiveSession spawns a Session 1+ interactive worker process
-// from the Session 0 NT Service using WTSQueryUserToken + CreateProcessAsUser.
-// Returns the spawned process handle (caller should close when done).
+// from the Session 0 NT Service. It prefers duplicating the service's own
+// LocalSystem token and binding TokenSessionId to the active console session
+// (so SendInput and capture work even across elevated windows, services.msc,
+// and UAC), falling back to WTSQueryUserToken when not running as LocalSystem.
 func LaunchWorkerInActiveSession(exePath, args string) (syscall.Handle, uint32, error) {
 	sessID, _, _ := procWTSGetActiveConsoleSessionId.Call()
-	if uint32(sessID) == 0xFFFFFFFF {
+	activeSess := uint32(sessID)
+	if activeSess == 0xFFFFFFFF {
 		return 0, 0, fmt.Errorf("no active interactive console session")
 	}
 
-	var userToken syscall.Handle
-	ok, _, err := procWTSQueryUserToken.Call(sessID, uintptr(unsafe.Pointer(&userToken)))
-	if ok == 0 {
-		return 0, 0, fmt.Errorf("WTSQueryUserToken(session=%d) failed: %v", uint32(sessID), err)
-	}
-	defer syscall.CloseHandle(userToken)
-
 	var primaryToken syscall.Handle
-	ok, _, err = procDuplicateTokenEx.Call(
-		uintptr(userToken),
-		tokenAllAccess,
-		0,
-		securityImpersonation,
-		tokenPrimary,
-		uintptr(unsafe.Pointer(&primaryToken)),
-	)
-	if ok == 0 {
-		return 0, 0, fmt.Errorf("DuplicateTokenEx failed: %v", err)
+	// Preferred: LocalSystem token bound to active interactive session.
+	var selfToken syscall.Handle
+	currProc, _, _ := procGetCurrentProcess.Call()
+	if ok, _, _ := procOpenProcessToken.Call(currProc, tokenAllAccess, uintptr(unsafe.Pointer(&selfToken))); ok != 0 {
+		var dup syscall.Handle
+		if ok2, _, _ := procDuplicateTokenEx.Call(
+			uintptr(selfToken),
+			tokenAllAccess,
+			0,
+			securityImpersonation,
+			tokenPrimary,
+			uintptr(unsafe.Pointer(&dup)),
+		); ok2 != 0 {
+			if ok3, _, _ := procSetTokenInformation.Call(
+				uintptr(dup),
+				tokenSessionIDClass,
+				uintptr(unsafe.Pointer(&activeSess)),
+				unsafe.Sizeof(activeSess),
+			); ok3 != 0 {
+				primaryToken = dup
+				log.Printf("[maclaw-rdpd-svc] LaunchWorkerInActiveSession using LocalSystem token bound to session=%d", activeSess)
+			} else {
+				_ = syscall.CloseHandle(dup)
+			}
+		}
+		_ = syscall.CloseHandle(selfToken)
+	}
+
+	// Fallback: logged-on user token via WTSQueryUserToken.
+	if primaryToken == 0 {
+		var userToken syscall.Handle
+		ok, _, err := procWTSQueryUserToken.Call(sessID, uintptr(unsafe.Pointer(&userToken)))
+		if ok == 0 {
+			return 0, 0, fmt.Errorf("WTSQueryUserToken(session=%d) failed: %v", activeSess, err)
+		}
+		defer syscall.CloseHandle(userToken)
+
+		ok, _, err = procDuplicateTokenEx.Call(
+			uintptr(userToken),
+			tokenAllAccess,
+			0,
+			securityImpersonation,
+			tokenPrimary,
+			uintptr(unsafe.Pointer(&primaryToken)),
+		)
+		if ok == 0 {
+			return 0, 0, fmt.Errorf("DuplicateTokenEx failed: %v", err)
+		}
 	}
 	defer syscall.CloseHandle(primaryToken)
 
@@ -335,7 +374,7 @@ func LaunchWorkerInActiveSession(exePath, args string) (syscall.Handle, uint32, 
 	si.Desktop = desktopPtr
 	var pi syscall.ProcessInformation
 
-	ok, _, err = procCreateProcessAsUserW.Call(
+	ok, _, err := procCreateProcessAsUserW.Call(
 		uintptr(primaryToken),
 		0,
 		uintptr(unsafe.Pointer(cmdPtr)),

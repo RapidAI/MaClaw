@@ -14,6 +14,7 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/desktopbot"
 	"github.com/RapidAI/CodeClaw/hub/internal/auth"
 	"github.com/RapidAI/CodeClaw/hub/internal/botmgmt"
+	"github.com/RapidAI/CodeClaw/hub/internal/eventnotify"
 	"github.com/RapidAI/CodeClaw/hub/internal/store"
 )
 
@@ -471,7 +472,13 @@ func TestBotConnectionAdminHandler(svc *botmgmt.Service) http.HandlerFunc {
 }
 
 // PostBotGrantAdminHandler POST /api/admin/bots/grants
-func PostBotGrantAdminHandler(svc *botmgmt.Service, audit store.AdminAuditRepository) http.HandlerFunc {
+const botAccessUpdatedTopic = "bot_access.updated"
+
+func PostBotGrantAdminHandler(svc *botmgmt.Service, audit store.AdminAuditRepository, publishers ...*eventnotify.Publisher) http.HandlerFunc {
+	var publisher *eventnotify.Publisher
+	if len(publishers) > 0 {
+		publisher = publishers[0]
+	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		if svc == nil {
 			writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "MBot settings store is unavailable")
@@ -487,6 +494,7 @@ func PostBotGrantAdminHandler(svc *botmgmt.Service, audit store.AdminAuditReposi
 			writeBotError(w, err)
 			return
 		}
+		publisher.PublishTenant(botTenantID(r), botAccessUpdatedTopic)
 		// A grant decides who may use bots, so who got access is part of the
 		// record of what this admin did.
 		writeAdminAuditLog(r.Context(), audit, adminAuditUserID(r), "bot.grant.create", map[string]any{
@@ -501,7 +509,11 @@ func PostBotGrantAdminHandler(svc *botmgmt.Service, audit store.AdminAuditReposi
 // PatchBotGrantAdminHandler PATCH /api/admin/bots/grants/{id}
 // {"desktop_bot_limit": n} sets the cap. {"desktop_bot_limit": null} clears it.
 // A body that omits the field is rejected, so a partial patch cannot clear it.
-func PatchBotGrantAdminHandler(svc *botmgmt.Service, audit store.AdminAuditRepository) http.HandlerFunc {
+func PatchBotGrantAdminHandler(svc *botmgmt.Service, audit store.AdminAuditRepository, publishers ...*eventnotify.Publisher) http.HandlerFunc {
+	var publisher *eventnotify.Publisher
+	if len(publishers) > 0 {
+		publisher = publishers[0]
+	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		if svc == nil {
 			writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "MBot settings store is unavailable")
@@ -522,6 +534,7 @@ func PatchBotGrantAdminHandler(svc *botmgmt.Service, audit store.AdminAuditRepos
 			writeBotError(w, err)
 			return
 		}
+		publisher.PublishTenant(botTenantID(r), botAccessUpdatedTopic)
 		writeAdminAuditLog(r.Context(), audit, adminAuditUserID(r), "bot.grant.update", map[string]any{
 			"grant_id": grant.ID,
 		})
@@ -641,7 +654,11 @@ func ForceDeleteBotAdminHandler(svc *botmgmt.Service, audit store.AdminAuditRepo
 }
 
 // DeleteBotGrantAdminHandler DELETE /api/admin/bots/grants/{id}
-func DeleteBotGrantAdminHandler(svc *botmgmt.Service, audit store.AdminAuditRepository) http.HandlerFunc {
+func DeleteBotGrantAdminHandler(svc *botmgmt.Service, audit store.AdminAuditRepository, publishers ...*eventnotify.Publisher) http.HandlerFunc {
+	var publisher *eventnotify.Publisher
+	if len(publishers) > 0 {
+		publisher = publishers[0]
+	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		if svc == nil {
 			writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "MBot settings store is unavailable")
@@ -652,6 +669,7 @@ func DeleteBotGrantAdminHandler(svc *botmgmt.Service, audit store.AdminAuditRepo
 			writeBotError(w, err)
 			return
 		}
+		publisher.PublishTenant(botTenantID(r), botAccessUpdatedTopic)
 		writeAdminAuditLog(r.Context(), audit, adminAuditUserID(r), "bot.grant.delete", map[string]any{
 			"grant_id": grantID,
 		})

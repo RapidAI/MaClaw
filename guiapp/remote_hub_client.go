@@ -2258,6 +2258,8 @@ func (c *RemoteHubClient) readLoop() {
 			go c.app.handleAgentShareStatusChanged(msg.Payload)
 		case hubInboundMessageAgentShareModelsUpdated:
 			go c.app.handleAgentShareModelsUpdated(msg.Payload)
+		case hubInboundMessageEvent:
+			go c.handleHubEvent(msg.Payload)
 		case hubInboundMessageRemoteControlExec:
 			go c.handleRemoteControlExec(msg)
 		case hubInboundMessageRemoteControlStream:

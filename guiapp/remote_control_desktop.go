@@ -65,8 +65,8 @@ func (a *App) remoteControlDesktopFrame(body json.RawMessage) (any, error) {
 	if req.MaxWidth < 320 {
 		req.MaxWidth = 320
 	}
-	if req.MaxWidth > 2560 {
-		req.MaxWidth = 2560
+	if req.MaxWidth > 3840 {
+		req.MaxWidth = 3840
 	}
 	if req.Quality <= 0 {
 		req.Quality = 82
@@ -74,37 +74,44 @@ func (a *App) remoteControlDesktopFrame(body json.RawMessage) (any, error) {
 	if req.Quality < 30 {
 		req.Quality = 30
 	}
-	if req.Quality > 95 {
-		req.Quality = 95
+	if req.Quality > 98 {
+		req.Quality = 98
 	}
 	start := time.Now()
+	if req.Mode == "tiles" {
+		res, err := captureDesktopTileFrame(req.MaxWidth, req.Quality, req.SinceSeq == 0)
+		if err == nil {
+			if rcDiagAllow(&rcDiagLastFrame, 10*time.Second) {
+				log.Printf("[rc-desktop] frame source=builtin_tiles since_seq=%d dur_ms=%d ok=true", req.SinceSeq, time.Since(start).Milliseconds())
+			}
+			return res, nil
+		}
+		if frame, ok := defaultRDPDBridge.tryFrame(req.MaxWidth, req.Quality); ok {
+			if rcDiagAllow(&rcDiagLastFrame, 10*time.Second) {
+				log.Printf("[rc-desktop] frame source=rdpd_fallback mode=%s mime=%s size=%dx%d b64_len=%d dur_ms=%d",
+					req.Mode, frame.MIME, frame.Width, frame.Height, len(frame.JPEGBase64), time.Since(start).Milliseconds())
+			}
+			return frame, nil
+		}
+		log.Printf("[rc-desktop] frame source=builtin_tiles since_seq=%d dur_ms=%d err=%v", req.SinceSeq, time.Since(start).Milliseconds(), err)
+		return nil, err
+	}
+	res, err := captureDesktopFrameJPEG(req.MaxWidth, req.Quality)
+	if err == nil {
+		if rcDiagAllow(&rcDiagLastFrame, 10*time.Second) {
+			log.Printf("[rc-desktop] frame source=builtin_jpeg size=%dx%d b64_len=%d dur_ms=%d", res.Width, res.Height, len(res.JPEGBase64), time.Since(start).Milliseconds())
+		}
+		return res, nil
+	}
 	if frame, ok := defaultRDPDBridge.tryFrame(req.MaxWidth, req.Quality); ok {
 		if rcDiagAllow(&rcDiagLastFrame, 10*time.Second) {
-			log.Printf("[rc-desktop] frame source=rdpd mode=%s mime=%s size=%dx%d b64_len=%d dur_ms=%d",
+			log.Printf("[rc-desktop] frame source=rdpd_fallback mode=%s mime=%s size=%dx%d b64_len=%d dur_ms=%d",
 				req.Mode, frame.MIME, frame.Width, frame.Height, len(frame.JPEGBase64), time.Since(start).Milliseconds())
 		}
 		return frame, nil
 	}
-	if req.Mode == "tiles" {
-		res, err := captureDesktopTileFrame(req.MaxWidth, req.Quality, req.SinceSeq == 0)
-		if err != nil {
-			log.Printf("[rc-desktop] frame source=builtin_tiles since_seq=%d dur_ms=%d err=%v", req.SinceSeq, time.Since(start).Milliseconds(), err)
-			return nil, err
-		}
-		if rcDiagAllow(&rcDiagLastFrame, 10*time.Second) {
-			log.Printf("[rc-desktop] frame source=builtin_tiles since_seq=%d dur_ms=%d ok=true", req.SinceSeq, time.Since(start).Milliseconds())
-		}
-		return res, nil
-	}
-	res, err := captureDesktopFrameJPEG(req.MaxWidth, req.Quality)
-	if err != nil {
-		log.Printf("[rc-desktop] frame source=builtin_jpeg dur_ms=%d err=%v", time.Since(start).Milliseconds(), err)
-		return nil, err
-	}
-	if rcDiagAllow(&rcDiagLastFrame, 10*time.Second) {
-		log.Printf("[rc-desktop] frame source=builtin_jpeg size=%dx%d b64_len=%d dur_ms=%d", res.Width, res.Height, len(res.JPEGBase64), time.Since(start).Milliseconds())
-	}
-	return res, nil
+	log.Printf("[rc-desktop] frame source=builtin_jpeg dur_ms=%d err=%v", time.Since(start).Milliseconds(), err)
+	return nil, err
 }
 
 type desktopAudioResult struct {

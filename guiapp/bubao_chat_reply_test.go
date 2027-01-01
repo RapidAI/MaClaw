@@ -317,14 +317,19 @@ func TestBubaoCasualChatDecidePromptRequiresConcreteTaskAndSupportsClarifyMode(t
 
 func TestBubaoCasualChatStripsThinkBlocksAndReportsParseError(t *testing.T) {
 	origCfg := bubaoCasualChatConfig
+	origFallback := bubaoCasualChatFallbackConfig
 	origAsk := bubaoCasualChatAskLLM
 	t.Cleanup(func() {
 		bubaoCasualChatConfig = origCfg
+		bubaoCasualChatFallbackConfig = origFallback
 		bubaoCasualChatAskLLM = origAsk
 	})
 
 	bubaoCasualChatConfig = func(_ *App, _ string) (corelib.MaclawLLMConfig, bool) {
 		return corelib.MaclawLLMConfig{URL: "http://example.invalid", Model: "test"}, true
+	}
+	bubaoCasualChatFallbackConfig = func(_ *App, _ corelib.MaclawLLMConfig) (corelib.MaclawLLMConfig, bool) {
+		return corelib.MaclawLLMConfig{}, false
 	}
 
 	app := &App{}
@@ -452,16 +457,21 @@ func TestBubaoCasualChatFailsOverOnPrimaryTimeoutToBackupEndpoint(t *testing.T) 
 
 func TestBubaoCasualChatLocalHeadPreventsTaskFallbackOnModelErrorOnly(t *testing.T) {
 	origCfg := bubaoCasualChatConfig
+	origFallback := bubaoCasualChatFallbackConfig
 	origAsk := bubaoCasualChatAskLLM
 	origLocal := bubaoCasualChatLocalIsChat
 	t.Cleanup(func() {
 		bubaoCasualChatConfig = origCfg
+		bubaoCasualChatFallbackConfig = origFallback
 		bubaoCasualChatAskLLM = origAsk
 		bubaoCasualChatLocalIsChat = origLocal
 	})
 
 	bubaoCasualChatConfig = func(_ *App, _ string) (corelib.MaclawLLMConfig, bool) {
 		return corelib.MaclawLLMConfig{URL: "http://example.invalid", Model: "auto"}, true
+	}
+	bubaoCasualChatFallbackConfig = func(_ *App, _ corelib.MaclawLLMConfig) (corelib.MaclawLLMConfig, bool) {
+		return corelib.MaclawLLMConfig{}, false
 	}
 	bubaoCasualChatLocalIsChat = func(_ *App, _ string, _ []BubaoCasualChatTurn) bool {
 		return true
@@ -533,5 +543,145 @@ func TestBubaoCasualChatUsesFallbackConfigWhenBubaoConfigUnavailable(t *testing.
 	res := app.BubaoCasualChat(BubaoCasualChatRequest{Text: "今天怎样？", ForceChat: false})
 	if !res.Handled || res.Source != "model" || gotModel != "gemini-helium" {
 		t.Fatalf("expected fallback primary model to answer when Bubao config missing, got res=%+v model=%q", res, gotModel)
+	}
+}
+
+func TestBubaoCasualChatDecideModeIsolatesPlainTextHistory(t *testing.T) {
+	origCfg := bubaoCasualChatConfig
+	origAsk := bubaoCasualChatAskLLM
+	t.Cleanup(func() {
+		bubaoCasualChatConfig = origCfg
+		bubaoCasualChatAskLLM = origAsk
+	})
+
+	bubaoCasualChatConfig = func(_ *App, _ string) (corelib.MaclawLLMConfig, bool) {
+		return corelib.MaclawLLMConfig{URL: "http://example.invalid", Model: "auto"}, true
+	}
+
+	var gotMessages []interface{}
+	bubaoCasualChatAskLLM = func(_ context.Context, _ *App, _ corelib.MaclawLLMConfig, messages []interface{}, _ *http.Client) (string, error) {
+		gotMessages = messages
+		return `{"mode":"chat","reply":"哎呀对，今天确实是元旦节！刚说顺嘴了，新年快乐呀。"}`, nil
+	}
+
+	app := &App{}
+	res := app.BubaoCasualChat(BubaoCasualChatRequest{
+		Text:      "今天不是元旦节吗？",
+		ForceChat: false,
+		History: []BubaoCasualChatTurn{
+			{Role: "user", Text: "你好唠点"},
+			{Role: "assistant", Text: "嗨！2027年1月1日，新年好呀。今天星期五，新年第一个工作日，感觉咋样？"},
+		},
+	})
+	if !res.Handled || res.Source != "model" {
+		t.Fatalf("expected multi-turn follow-up to stay in chat, got %+v", res)
+	}
+	if len(gotMessages) != 2 {
+		t.Fatalf("expected system + single user message in decide mode, got %d messages", len(gotMessages))
+	}
+	for _, msg := range gotMessages {
+		if m, ok := msg.(map[string]string); ok && m["role"] == "assistant" {
+			t.Fatalf("decide mode must not include raw plain-text assistant turn, got %+v", gotMessages)
+		}
+	}
+	userMsg, ok := gotMessages[1].(map[string]string)
+	if !ok {
+		t.Fatalf("expected user message map, got %T", gotMessages[1])
+	}
+	for _, want := range []string{"<conversation_history>", "你好唠点", "新年好呀", "<latest_user_message>", "今天不是元旦节吗？"} {
+		if !strings.Contains(userMsg["content"], want) {
+			t.Fatalf("expected decide user prompt to contain %q, got:\n%s", want, userMsg["content"])
+		}
+	}
+}
+
+func TestBubaoCasualChatStripsExtendedReasoningTags(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{
+			name: "thinking tag",
+			raw:  "<thinking>draft {\"mode\":\"task\"}</thinking>\n{\"mode\":\"chat\",\"reply\":\"对呀，元旦快乐！\"}",
+			want: "对呀，元旦快乐！",
+		},
+		{
+			name: "reasoning tag",
+			raw:  "<reasoning>context check</reasoning>\n{\"mode\":\"chat\",\"reply\":\"新年好呀！\"}",
+			want: "新年好呀！",
+		},
+	}
+	for _, tc := range cases {
+		d := parseBubaoCasualChatDecision(tc.raw)
+		if d.ParseFailed || d.Mode != "chat" || d.Reply != tc.want {
+			t.Fatalf("%s: expected chat reply %q, got %+v", tc.name, tc.want, d)
+		}
+	}
+}
+
+func TestBubaoCasualChatRetriesFallbackOnParseError(t *testing.T) {
+	origCfg := bubaoCasualChatConfig
+	origFallback := bubaoCasualChatFallbackConfig
+	origAsk := bubaoCasualChatAskLLM
+	origDoReq := bubaoCasualChatDoRequest
+	origLocal := bubaoCasualChatLocalIsChat
+	primaryCfg := corelib.MaclawLLMConfig{URL: "https://hub.example.invalid/v1", Model: "auto"}
+	clearBubaoCasualChatPrimaryCooldown(primaryCfg)
+	t.Cleanup(func() {
+		clearBubaoCasualChatPrimaryCooldown(primaryCfg)
+		bubaoCasualChatConfig = origCfg
+		bubaoCasualChatFallbackConfig = origFallback
+		bubaoCasualChatAskLLM = origAsk
+		bubaoCasualChatDoRequest = origDoReq
+		bubaoCasualChatLocalIsChat = origLocal
+	})
+
+	bubaoCasualChatLocalIsChat = func(_ *App, _ string, _ []BubaoCasualChatTurn) bool { return false }
+	bubaoCasualChatConfig = func(_ *App, _ string) (corelib.MaclawLLMConfig, bool) {
+		return primaryCfg, true
+	}
+	bubaoCasualChatFallbackConfig = func(_ *App, _ corelib.MaclawLLMConfig) (corelib.MaclawLLMConfig, bool) {
+		return corelib.MaclawLLMConfig{URL: "https://primary.example.invalid/v1", Model: "deepseek-flash"}, true
+	}
+	bubaoCasualChatAskLLM = func(_ context.Context, _ *App, _ corelib.MaclawLLMConfig, _ []interface{}, _ *http.Client) (string, error) {
+		return "嗨，对呀，今天确实是元旦节！", nil
+	}
+	fallbackCalls := 0
+	bubaoCasualChatDoRequest = func(_ context.Context, cfg corelib.MaclawLLMConfig, _ []interface{}, _ *http.Client, _ time.Duration) (*llmSimpleResponse, error) {
+		fallbackCalls++
+		if cfg.Model != "deepseek-flash" {
+			t.Fatalf("expected fallback model deepseek-flash, got %q", cfg.Model)
+		}
+		return &llmSimpleResponse{Content: `{"mode":"chat","reply":"对呀，今天是元旦节！刚嘴瓢了，新年快乐～"}`}, nil
+	}
+
+	app := &App{}
+	res := app.BubaoCasualChat(BubaoCasualChatRequest{
+		Text:      "今天不是元旦节吗？",
+		ForceChat: false,
+	})
+	if fallbackCalls != 1 {
+		t.Fatalf("expected exactly 1 fallback endpoint retry on parse error, got %d", fallbackCalls)
+	}
+	if !res.Handled || res.Source != "model" || res.Reply != "对呀，今天是元旦节！刚嘴瓢了，新年快乐～" {
+		t.Fatalf("expected retry on fallback to handle chat turn, got %+v", res)
+	}
+	if !isBubaoCasualChatPrimaryCoolingDown(primaryCfg) {
+		t.Fatalf("expected successful parse_failed failover to arm primary cooldown")
+	}
+
+	// While cooling down (meaning bubaoCasualChatAskLLM already targeted fallback),
+	// a parse error must not double-call fallback.
+	fallbackCalls = 0
+	res = app.BubaoCasualChat(BubaoCasualChatRequest{
+		Text:      "今天不是元旦节吗？",
+		ForceChat: false,
+	})
+	if res.Handled || res.Reason != "parse error" {
+		t.Fatalf("expected parse error without double-calling fallback during cooldown, got %+v", res)
+	}
+	if fallbackCalls != 0 {
+		t.Fatalf("expected 0 extra fallback retries during cooldown, got %d", fallbackCalls)
 	}
 }

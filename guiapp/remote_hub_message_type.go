@@ -33,6 +33,7 @@ const (
 	hubInboundMessageGitHubRepoMaint           hubInboundMessageType = "github.repo_maint"
 	hubInboundMessageAgentShareStatusChanged   hubInboundMessageType = "agent_share.status_changed"
 	hubInboundMessageAgentShareModelsUpdated   hubInboundMessageType = "agent_share.models_updated"
+	hubInboundMessageEvent                     hubInboundMessageType = "hub.event"
 	hubInboundMessageVEEvent                   hubInboundMessageType = "ve_event" // sentinel for all ve:* events
 )
 
@@ -91,6 +92,8 @@ func normalizeHubInboundMessageType(messageType string) hubInboundMessageType {
 		return hubInboundMessageAgentShareStatusChanged
 	case hubInboundMessageAgentShareModelsUpdated:
 		return hubInboundMessageAgentShareModelsUpdated
+	case hubInboundMessageEvent:
+		return hubInboundMessageEvent
 	default:
 		return hubInboundMessageUnknown
 	}

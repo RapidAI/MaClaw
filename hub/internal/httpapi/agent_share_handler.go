@@ -21,6 +21,7 @@ import (
 	"github.com/RapidAI/CodeClaw/hub/internal/agentshare"
 	"github.com/RapidAI/CodeClaw/hub/internal/auth"
 	"github.com/RapidAI/CodeClaw/hub/internal/device"
+	"github.com/RapidAI/CodeClaw/hub/internal/eventnotify"
 	"github.com/RapidAI/CodeClaw/hub/internal/notification"
 	"github.com/RapidAI/CodeClaw/hub/internal/store"
 )
@@ -199,11 +200,25 @@ func (b agentShareBroadcaster) BroadcastToUser(ctx context.Context, userID, msgT
 		"ts":      time.Now().Unix(),
 		"payload": payload,
 	}
+	// Dual-emit unified hub.event alongside the legacy envelope for rolling
+	// compatibility with older clients that only understand msgType directly.
+	unifiedEnv := map[string]any{
+		"type": eventnotify.WireType,
+		"ts":   time.Now().UTC().Format(time.RFC3339),
+		"payload": eventnotify.Event{
+			Topic:  strings.TrimSpace(msgType),
+			Scope:  eventnotify.ScopeUser,
+			UserID: strings.TrimSpace(userID),
+		},
+	}
 	for _, m := range machines {
 		if m.MachineID == "" || !b.devices.IsMachineOnline(m.MachineID) {
 			continue
 		}
 		_ = b.devices.SendToOnlineMachine(m.MachineID, env)
+		if strings.TrimSpace(msgType) != "" {
+			_ = b.devices.SendToOnlineMachine(m.MachineID, unifiedEnv)
+		}
 	}
 }
 
