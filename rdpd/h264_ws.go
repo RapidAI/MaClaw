@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/mrdp"
@@ -237,6 +238,10 @@ func (s *Server) handleH264WS(w http.ResponseWriter, r *http.Request, authBearer
 		}
 	}()
 
+	var liveSrcW, liveSrcH atomic.Int64
+	liveSrcW.Store(int64(srcW))
+	liveSrcH.Store(int64(srcH))
+
 	// Push lightweight local cursor position updates (~30Hz, only on change)
 	// for observer/view sessions; operate sessions use the controller's 0ms native cursor.
 	if !(role == RoleHumanTakeover && canInput) {
@@ -251,7 +256,7 @@ func (s *Server) handleH264WS(w http.ResponseWriter, r *http.Request, authBearer
 				case <-ctx.Done():
 					return
 				case <-ticker.C:
-					nx, ny, vis := CurrentCursorNormalized(srcW, srcH)
+					nx, ny, vis := CurrentCursorNormalized(int(liveSrcW.Load()), int(liveSrcH.Load()))
 					if hasSent && vis == lastVis && (!vis || (nx == lastX && ny == lastY)) {
 						continue
 					}
@@ -313,6 +318,10 @@ func (s *Server) handleH264WS(w http.ResponseWriter, r *http.Request, authBearer
 						src = img
 					}
 					b := src.Bounds()
+					if b.Dx() > 0 && b.Dy() > 0 {
+						liveSrcW.Store(int64(b.Dx()))
+						liveSrcH.Store(int64(b.Dy()))
+					}
 					if b.Dx() == targetW && b.Dy() == targetH {
 						draw.Draw(scaled, scaled.Bounds(), src, b.Min, draw.Src)
 					} else {
@@ -383,11 +392,12 @@ func (s *Server) handleH264WS(w http.ResponseWriter, r *http.Request, authBearer
 				continue
 			}
 			scaleXY := func(rawX, rawY float64) (float64, float64) {
-				if rawX >= 0 && rawX <= 1 && rawY >= 0 && rawY <= 1 && srcW > 1 && srcH > 1 {
-					return rawX * float64(srcW-1), rawY * float64(srcH-1)
+				sw, sh := int(liveSrcW.Load()), int(liveSrcH.Load())
+				if rawX >= 0 && rawX <= 1 && rawY >= 0 && rawY <= 1 && sw > 1 && sh > 1 {
+					return rawX * float64(sw-1), rawY * float64(sh-1)
 				}
-				if targetW > 0 && targetH > 0 && (targetW != srcW || targetH != srcH) {
-					return rawX * float64(srcW) / float64(targetW), rawY * float64(srcH) / float64(targetH)
+				if targetW > 0 && targetH > 0 && (targetW != sw || targetH != sh) {
+					return rawX * float64(sw) / float64(targetW), rawY * float64(sh) / float64(targetH)
 				}
 				return rawX, rawY
 			}

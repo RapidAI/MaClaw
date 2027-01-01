@@ -108,10 +108,9 @@ const (
 	mftEnumFlagSortAndFilter = 0x00000040
 )
 
-// createBestH264MFT prefers a synchronous GPU hardware H.264 encoder MFT
-// (Intel QSV / NVIDIA NVENC / AMD AMF via MFTEnumEx) and falls back cleanly
-// to Microsoft's built-in CMSH264EncoderMFT when no hardware MFT is available.
-func createBestH264MFT() (uintptr, bool, error) {
+// enumHardwareH264MFTs returns all synchronous GPU hardware H.264 encoder
+// activation objects reported by MFTEnumEx (caller must comRelease each).
+func enumHardwareH264MFTs() []uintptr {
 	outTypeInfo := mftRegisterTypeInfo{
 		GuidMajorType: mfMediaTypeVideo,
 		GuidSubtype:   mfVideoFmtH264,
@@ -126,39 +125,18 @@ func createBestH264MFT() (uintptr, bool, error) {
 		uintptr(unsafe.Pointer(&ppActivate)),
 		uintptr(unsafe.Pointer(&count)),
 	)
-	if uint32(hrEnum) == sOK && ppActivate != 0 && count > 0 {
-		activates := unsafe.Slice((*uintptr)(unsafe.Pointer(ppActivate)), count)
-		var mft uintptr
-		for _, act := range activates {
-			if act == 0 {
-				continue
-			}
-			if mft == 0 {
-				// IMFActivate::ActivateObject is vtable slot 33 (IUnknown 0-2, IMFAttributes 3-32).
-				hrAct, _, _ := syscall.SyscallN(comMethod(act, 33), act, uintptr(unsafe.Pointer(&iidIMFTransform)), uintptr(unsafe.Pointer(&mft)))
-				if uint32(hrAct) != sOK {
-					mft = 0
-				}
-			}
-			comRelease(act)
-		}
-		_, _, _ = procCoTaskMemFree.Call(ppActivate)
-		if mft != 0 {
-			return mft, true, nil
+	if uint32(hrEnum) != sOK || ppActivate == 0 || count == 0 {
+		return nil
+	}
+	defer procCoTaskMemFree.Call(ppActivate)
+	raw := unsafe.Slice((*uintptr)(unsafe.Pointer(ppActivate)), count)
+	out := make([]uintptr, 0, len(raw))
+	for _, a := range raw {
+		if a != 0 {
+			out = append(out, a)
 		}
 	}
-	var mft uintptr
-	hr, _, _ := procCoCreateInstance.Call(
-		uintptr(unsafe.Pointer(&clsidCMSH264EncoderMFT)),
-		0,
-		clsCtxInprocServer,
-		uintptr(unsafe.Pointer(&iidIMFTransform)),
-		uintptr(unsafe.Pointer(&mft)),
-	)
-	if uint32(hr) != sOK || mft == 0 {
-		return 0, false, fmt.Errorf("CoCreateInstance(CMSH264EncoderMFT): 0x%x", uint32(hr))
-	}
-	return mft, false, nil
+	return out
 }
 
 // probeMFH264Encoder verifies that Windows Media Foundation and an H.264 encoder MFT
@@ -310,11 +288,8 @@ func (b *mfH264Backend) runThread(initErr chan<- error) {
 	}
 	defer procMFShutdown.Call()
 
-	mft, isHW, mftErr := createBestH264MFT()
-	if mftErr != nil {
-		initErr <- mftErr
-		return
-	}
+	var mft uintptr
+	var isHW bool
 	defer func() {
 		if mft != 0 {
 			comRelease(mft)
@@ -393,10 +368,26 @@ func (b *mfH264Backend) runThread(initErr chan<- error) {
 		return outType, inType, nil
 	}
 
-	outType, inType, cfgErr := configure(mft)
-	if cfgErr != nil && isHW {
-		log.Printf("[rdpd-mf] hardware MFT configure failed (%v), falling back to CMSH264EncoderMFT", cfgErr)
-		comRelease(mft)
+	var outType, inType uintptr
+	// Try every enumerated hardware H.264 MFT before falling back to software.
+	for i, act := range enumHardwareH264MFTs() {
+		if mft == 0 {
+			var cand uintptr
+			hrAct, _, _ := syscall.SyscallN(comMethod(act, 33), act, uintptr(unsafe.Pointer(&iidIMFTransform)), uintptr(unsafe.Pointer(&cand)))
+			if uint32(hrAct) == sOK && cand != 0 {
+				ot, it, err := configure(cand)
+				if err == nil {
+					mft, outType, inType, isHW = cand, ot, it, true
+					log.Printf("[rdpd-mf] activated hardware H.264 MFT #%d", i)
+				} else {
+					log.Printf("[rdpd-mf] hardware MFT #%d rejected (%v)", i, err)
+					comRelease(cand)
+				}
+			}
+		}
+		comRelease(act)
+	}
+	if mft == 0 {
 		var swMFT uintptr
 		hrSW, _, _ := procCoCreateInstance.Call(
 			uintptr(unsafe.Pointer(&clsidCMSH264EncoderMFT)),
@@ -409,13 +400,14 @@ func (b *mfH264Backend) runThread(initErr chan<- error) {
 			initErr <- fmt.Errorf("CoCreateInstance(CMSH264EncoderMFT): 0x%x", uint32(hrSW))
 			return
 		}
+		var cfgErr error
 		mft = swMFT
 		isHW = false
 		outType, inType, cfgErr = configure(mft)
-	}
-	if cfgErr != nil {
-		initErr <- cfgErr
-		return
+		if cfgErr != nil {
+			initErr <- cfgErr
+			return
+		}
 	}
 	defer comRelease(outType)
 	defer comRelease(inType)

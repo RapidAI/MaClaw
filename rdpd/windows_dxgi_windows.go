@@ -222,7 +222,7 @@ func (d *DXGIDuplicator) CaptureRGBA(maxWidth int) (*image.RGBA, int, int, error
 		}
 		return nil, 0, 0, fmt.Errorf("AcquireNextFrame timeout (no initial frame)")
 	}
-	if hrCode == dxgiErrorAccessLost || hrCode == dxgiErrorInvalidCall || hrCode == winErrAccessDeniedHR {
+	if hrCode == dxgiErrorAccessLost || hrCode == dxgiErrorInvalidCall || hrCode == winErrAccessDeniedHR || hrCode == 0x8000ffff {
 		d.releaseLocked()
 		return nil, 0, 0, fmt.Errorf("IDXGIOutputDuplication reset (hr=0x%x)", hrCode)
 	}

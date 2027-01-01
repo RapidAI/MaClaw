@@ -3,8 +3,11 @@
 package rdpd
 
 import (
+	"runtime"
+	"syscall"
 	"testing"
 	"time"
+	"unsafe"
 )
 
 func TestMFH264EncoderProducesAnnexBKeyframe(t *testing.T) {
@@ -66,4 +69,67 @@ func TestMFH264EncoderProducesAnnexBKeyframe(t *testing.T) {
 	if !gotKey {
 		t.Log("warning: first emitted unit was not marked keyframe")
 	}
+}
+
+func TestProbeHardwareH264MFT(t *testing.T) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		hrCo, _, _ := procCoInitializeEx.Call(0, coInitMultithreaded)
+		if uint32(hrCo) == sOK || uint32(hrCo) == sFalse {
+			defer procCoUninitialize.Call()
+		}
+		if hr, _, _ := procMFStartup.Call(mfVersion, mfStartupLite); uint32(hr) != sOK {
+			t.Errorf("MFStartup: 0x%x", uint32(hr))
+			return
+		}
+		defer procMFShutdown.Call()
+
+		outInfo := mftRegisterTypeInfo{GuidMajorType: mfMediaTypeVideo, GuidSubtype: mfVideoFmtH264}
+		for _, mode := range []struct {
+			name  string
+			flags uintptr
+		}{
+			{"HW+SYNC", mftEnumFlagHardware | mftEnumFlagSyncMFT | mftEnumFlagSortAndFilter},
+			{"HW+ASYNC", mftEnumFlagHardware | 0x2 | mftEnumFlagSortAndFilter},
+		} {
+			var ppAct uintptr
+			var count uint32
+			hr, _, _ := procMFTEnumEx.Call(
+				uintptr(unsafe.Pointer(&mftCategoryVideoEncoder)),
+				mode.flags,
+				0,
+				uintptr(unsafe.Pointer(&outInfo)),
+				uintptr(unsafe.Pointer(&ppAct)),
+				uintptr(unsafe.Pointer(&count)),
+			)
+			t.Logf("%s: hr=0x%x count=%d", mode.name, uint32(hr), count)
+			if uint32(hr) != sOK || ppAct == 0 || count == 0 {
+				continue
+			}
+			acts := unsafe.Slice((*uintptr)(unsafe.Pointer(ppAct)), count)
+			// MFT_FRIENDLY_NAME_Attribute = {314ffbae-5b41-4c95-9c19-4e7d586face3}
+			friendlyKey := winGUID{0x314ffbae, 0x5b41, 0x4c95, [8]byte{0x9c, 0x19, 0x4e, 0x7d, 0x58, 0x6f, 0xac, 0xe3}}
+			for i, act := range acts {
+				if act == 0 {
+					continue
+				}
+				var pStr uintptr
+				var strLen uint32
+				// IMFAttributes::GetAllocatedString is slot 14.
+				hrS, _, _ := syscall.SyscallN(comMethod(act, 14), act, uintptr(unsafe.Pointer(&friendlyKey)), uintptr(unsafe.Pointer(&pStr)), uintptr(unsafe.Pointer(&strLen)))
+				name := "<unknown>"
+				if uint32(hrS) == sOK && pStr != 0 {
+					name = syscall.UTF16ToString(unsafe.Slice((*uint16)(unsafe.Pointer(pStr)), strLen))
+					procCoTaskMemFree.Call(pStr)
+				}
+				t.Logf("  [%d] %s", i, name)
+				comRelease(act)
+			}
+			procCoTaskMemFree.Call(ppAct)
+		}
+	}()
+	<-done
 }

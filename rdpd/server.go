@@ -363,6 +363,25 @@ func (s *Server) Handler() http.Handler {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
+		// Direct RGBA -> JPEG fast path (avoids PNG encode + decode roundtrip).
+		if strings.EqualFold(strings.TrimSpace(body.Format), "jpeg") && len(snap.PNG) == 0 && snap.Width > 0 && snap.Height > 0 && len(snap.RGBA) >= snap.Width*snap.Height*4 {
+			src := &image.RGBA{
+				Pix:    snap.RGBA[:snap.Width*snap.Height*4],
+				Stride: snap.Width * 4,
+				Rect:   image.Rect(0, 0, snap.Width, snap.Height),
+			}
+			jpegBytes, dw, dh, jErr := encodeRGBAJPEG(src, body.MaxWidth, body.Quality)
+			if jErr == nil && len(jpegBytes) > 0 {
+				writeJSON(w, http.StatusOK, map[string]any{
+					"seq":      snap.Seq,
+					"width":    dw,
+					"height":   dh,
+					"jpeg_b64": base64.StdEncoding.EncodeToString(jpegBytes),
+					"mime":     "image/jpeg",
+				})
+				return
+			}
+		}
 		pngBytes := snap.PNG
 		if len(pngBytes) == 0 && snap.Width > 0 && snap.Height > 0 && len(snap.RGBA) >= snap.Width*snap.Height*4 {
 			img := &image.RGBA{
@@ -465,17 +484,21 @@ func transcodePNGToJPEG(pngBytes []byte, maxWidth, quality int) ([]byte, int, in
 	if err != nil {
 		return nil, 0, 0, err
 	}
+	return encodeRGBAJPEG(src, maxWidth, quality)
+}
+
+func encodeRGBAJPEG(src image.Image, maxWidth, quality int) ([]byte, int, int, error) {
 	b := src.Bounds()
 	sw, sh := b.Dx(), b.Dy()
 	if sw <= 0 || sh <= 0 {
 		return nil, 0, 0, errors.New("empty frame")
 	}
 	if quality <= 0 {
-		quality = 62
+		quality = 82
 	} else if quality < 30 {
 		quality = 30
-	} else if quality > 90 {
-		quality = 90
+	} else if quality > 98 {
+		quality = 98
 	}
 	dw, dh := sw, sh
 	if maxWidth > 0 && sw > maxWidth {
