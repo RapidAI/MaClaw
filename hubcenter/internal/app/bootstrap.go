@@ -231,6 +231,7 @@ func Bootstrap(cfg *config.Config) (*App, error) {
 		DataDir:        dataDir,
 		PetStoreMailer: mailer,
 		HubVerifier:    hubService,
+		HubSecrets:     hubService,
 	}
 	if haSvc != nil {
 		// Assign only a live recorder: a typed-nil *ha.Service stored in the

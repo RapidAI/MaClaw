@@ -661,11 +661,18 @@ func (c *SkillMarketClient) EnsureAccount(ctx context.Context, email string) (*A
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if auth := c.skillMarketAuthHeader(); auth != "" {
+		req.Header.Set("Authorization", auth)
+	}
 	resp, err := c.client.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return nil, fmt.Errorf("ensure account failed (%d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
 	var info AccountInfo
 	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil {
 		return nil, err
@@ -693,6 +700,9 @@ func (c *SkillMarketClient) SubmitRating(ctx context.Context, skillID, email str
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if auth := c.skillMarketAuthHeader(); auth != "" {
+		req.Header.Set("Authorization", auth)
+	}
 	resp, err := c.client.Do(req)
 	if err != nil {
 		return err

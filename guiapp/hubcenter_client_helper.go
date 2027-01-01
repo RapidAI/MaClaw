@@ -176,6 +176,7 @@ func (a *App) getHubCenterJSONFromCandidates(ctx context.Context, client *http.C
 				cancel()
 				return "", nil, err
 			}
+			a.attachSkillMarketSession(req, path)
 			resp, err := client.Do(req)
 			if err != nil {
 				cancel()
@@ -257,6 +258,7 @@ func (a *App) getHubCenterBytesFromCandidates(ctx context.Context, client *http.
 			cancel()
 			return "", nil, nil, err
 		}
+		a.attachSkillMarketSession(req, path)
 		resp, err := client.Do(req)
 		if err != nil {
 			cancel()
@@ -384,6 +386,37 @@ func readLimitedHubCenterBodyWithLength(body io.Reader, contentLength, limit int
 
 func readHubCenterJSONBody(body io.Reader, limit int64) ([]byte, error) {
 	return skill.ReadLimitedHTTPBody(body, -1, limit)
+}
+
+// attachSkillMarketSession sends the signed-in SkillMarket session on the
+// account and paid-download routes. Those routes no longer accept a bare email.
+func (a *App) attachSkillMarketSession(req *http.Request, path string) {
+	if a == nil || req == nil || !skillMarketSessionPath(path) {
+		return
+	}
+	cfg, err := a.LoadConfig()
+	if err != nil {
+		return
+	}
+	token := strings.TrimSpace(cfg.SkillMarketSessionToken)
+	if token == "" {
+		return
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+}
+
+func skillMarketSessionPath(path string) bool {
+	path = strings.TrimSpace(path)
+	if i := strings.IndexByte(path, '?'); i >= 0 {
+		path = path[:i]
+	}
+	if strings.HasPrefix(path, "/api/v1/account/") {
+		return true
+	}
+	if strings.HasPrefix(path, "/api/v1/skillmarket/") && strings.HasSuffix(path, "/download") && !strings.Contains(path, "/suites/") {
+		return true
+	}
+	return strings.HasPrefix(path, "/api/capability-market/capabilities/") && strings.HasSuffix(path, "/download")
 }
 
 func isUnexpectedEOFError(err error) bool {

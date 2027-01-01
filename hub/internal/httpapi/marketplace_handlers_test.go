@@ -3753,8 +3753,9 @@ func TestAdminMCPMarketplaceUpsertCreatesCapabilityAndSecrets(t *testing.T) {
 }
 
 type fakeCapabilityMarketCenterStatus struct {
-	state *center.RegistrationState
-	err   error
+	state  *center.RegistrationState
+	err    error
+	secret string
 }
 
 func (f fakeCapabilityMarketCenterStatus) Status(ctx context.Context) (*center.RegistrationState, error) {
@@ -3762,6 +3763,21 @@ func (f fakeCapabilityMarketCenterStatus) Status(ctx context.Context) (*center.R
 		return nil, f.err
 	}
 	return f.state, nil
+}
+
+func (f fakeCapabilityMarketCenterStatus) HubCenterCredentials(context.Context) (string, string, error) {
+	hubID := ""
+	if f.state != nil {
+		hubID = strings.TrimSpace(f.state.HubID)
+	}
+	secret := strings.TrimSpace(f.secret)
+	if secret == "" {
+		secret = "hub-secret"
+	}
+	if hubID == "" {
+		hubID = "hub-test"
+	}
+	return hubID, secret, nil
 }
 
 func TestAdminBillingCustomerAccountAndLicenses(t *testing.T) {
@@ -4671,6 +4687,9 @@ func TestAdminCapabilityApprovePaidHubCenterSkillCompletesPurchaseAndImport(t *t
 			purchaseCalled = true
 			if r.URL.Query().Get("email") != "admin@example.com" {
 				t.Fatalf("email=%q", r.URL.Query().Get("email"))
+			}
+			if r.Header.Get("X-Hub-ID") != "hub-paid" || r.Header.Get("Authorization") != "Bearer hub-secret" {
+				t.Fatalf("purchase auth hub=%q auth=%q", r.Header.Get("X-Hub-ID"), r.Header.Get("Authorization"))
 			}
 			writeJSON(w, http.StatusOK, map[string]any{"skill_id": "paid-skill", "amount_paid": 9900, "encrypted_data": "secret-package"})
 		case "/api/v1/skills/paid-skill":

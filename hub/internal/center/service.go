@@ -562,6 +562,24 @@ func (s *Service) RefreshStatus(ctx context.Context) (*RegistrationState, error)
 	return s.Status(ctx)
 }
 
+// HubCenterCredentials returns the registered Hub id and secret for outbound
+// HubCenter calls. The secret is not part of the public Status payload.
+func (s *Service) HubCenterCredentials(ctx context.Context) (string, string, error) {
+	if s == nil {
+		return "", "", errors.New("center service is unavailable")
+	}
+	record, err := s.loadRegistration(ctx)
+	if err != nil {
+		return "", "", err
+	}
+	hubID := strings.TrimSpace(record.HubID)
+	secret := strings.TrimSpace(record.HubSecret)
+	if hubID == "" || secret == "" {
+		return "", "", errors.New("hub is not registered with hubcenter")
+	}
+	return hubID, secret, nil
+}
+
 func (s *Service) Status(ctx context.Context) (*RegistrationState, error) {
 	baseURLs, err := s.centerBaseURLs(ctx)
 	if err != nil {

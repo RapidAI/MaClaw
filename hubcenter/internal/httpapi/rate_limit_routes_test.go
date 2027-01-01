@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"net/http"
@@ -106,7 +107,7 @@ func TestAdminSetupRateLimitedByIP(t *testing.T) {
 }
 
 func TestAccountEndpointsRateLimitedByIP(t *testing.T) {
-	newEnv := func(t *testing.T) *hubCenterHTTPTestServices {
+	newEnv := func(t *testing.T, email string) (*hubCenterHTTPTestServices, string) {
 		t.Helper()
 		db, err := sql.Open("sqlite", ":memory:")
 		if err != nil {
@@ -117,44 +118,60 @@ func TestAccountEndpointsRateLimitedByIP(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		userSvc := skillmarket.NewUserService(smStore, nil)
+		authSvc := skillmarket.NewAuthService(smStore, nil, "")
+		user, err := userSvc.EnsureAccount(context.Background(), email)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sess, err := authSvc.CreateSessionForUser(context.Background(), user.ID, user.Email)
+		if err != nil {
+			t.Fatal(err)
+		}
 		handlers := NewSkillMarketHandlers(SkillMarketConfig{
 			Store:   smStore,
-			UserSvc: skillmarket.NewUserService(smStore, nil),
-			AuthSvc: skillmarket.NewAuthService(smStore, nil, ""),
+			UserSvc: userSvc,
+			AuthSvc: authSvc,
 			DataDir: t.TempDir(),
 		})
 		svc := newHubCenterHTTPTestServices(t)
 		svc.handler = NewRouter(svc.admins, svc.hubs, svc.entry, nil, nil, svc.store.FailureLogs, nil, nil, handlers, svc.store.System, svc.store.News, nil)
-		return svc
+		return svc, sess.Token
 	}
 
 	t.Run("ensure", func(t *testing.T) {
-		svc := newEnv(t)
+		svc, token := newEnv(t, "rate-enum@example.test")
 		for i := 0; i < 60; i++ {
 			rec := doJSONRequest(t, svc.handler, http.MethodPost, "/api/v1/account/ensure", map[string]any{
 				"email": "rate-enum@example.test",
-			}, "")
+			}, token)
 			if rec.Code == http.StatusTooManyRequests {
 				t.Fatalf("request #%d unexpectedly rate limited: %s", i+1, rec.Body.String())
+			}
+			if rec.Code != http.StatusOK {
+				t.Fatalf("request #%d status = %d, want 200; body=%s", i+1, rec.Code, rec.Body.String())
 			}
 		}
 		rec := doJSONRequest(t, svc.handler, http.MethodPost, "/api/v1/account/ensure", map[string]any{
 			"email": "rate-enum@example.test",
-		}, "")
+		}, token)
 		if rec.Code != http.StatusTooManyRequests {
 			t.Fatalf("61st ensure status = %d, want 429; body=%s", rec.Code, rec.Body.String())
 		}
 	})
 
 	t.Run("get", func(t *testing.T) {
-		svc := newEnv(t)
+		svc, token := newEnv(t, "missing@example.test")
 		for i := 0; i < 60; i++ {
-			rec := doJSONRequest(t, svc.handler, http.MethodGet, "/api/v1/account/missing@example.test", nil, "")
+			rec := doJSONRequest(t, svc.handler, http.MethodGet, "/api/v1/account/missing@example.test", nil, token)
 			if rec.Code == http.StatusTooManyRequests {
 				t.Fatalf("request #%d unexpectedly rate limited: %s", i+1, rec.Body.String())
 			}
+			if rec.Code != http.StatusOK {
+				t.Fatalf("request #%d status = %d, want 200; body=%s", i+1, rec.Code, rec.Body.String())
+			}
 		}
-		rec := doJSONRequest(t, svc.handler, http.MethodGet, "/api/v1/account/missing@example.test", nil, "")
+		rec := doJSONRequest(t, svc.handler, http.MethodGet, "/api/v1/account/missing@example.test", nil, token)
 		if rec.Code != http.StatusTooManyRequests {
 			t.Fatalf("61st get status = %d, want 429; body=%s", rec.Code, rec.Body.String())
 		}
