@@ -52,6 +52,7 @@ func TestWindowsRunArgsUsesWindowsIsolation(t *testing.T) {
 		"--volume " + WindowsPocketNTDir + ":" + WindowsPocketNTDir + ":ro",
 		"127.0.0.1:3389:6080/tcp",
 		"--cap-add SYS_ADMIN",
+		"--security-opt apparmor=unconfined",
 		"--env MACLAW_WINDOWS_KEY=" + resolved.Key,
 		"--env MACLAW_WINDOWS_DISPLAY=:20",
 		"--env MACLAW_DESKTOP_GEOMETRY=1280x800x24",
@@ -75,7 +76,7 @@ func TestWindowsRunArgsUsesWindowsIsolation(t *testing.T) {
 		t.Fatalf("image command must be only the key: %s", joined)
 	}
 	for _, banned := range []string{
-		"--isolation", "--cpu-count", "--security-opt", "--init", "/usr/bin/tini",
+		"--isolation", "--cpu-count", "--security-opt seccomp", "--security-opt apparmor=docker-default", "--init", "/usr/bin/tini",
 		"maclaw-windows-entry", "--shm-size", "--privileged",
 		"seccomp=unconfined", "seccomp=default", "SYS_PTRACE", "--userns", "/home/", DefaultImage, LegacyImage,
 	} {

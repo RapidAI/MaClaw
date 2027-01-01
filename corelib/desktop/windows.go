@@ -204,6 +204,10 @@ func NormalizeWindowsIsolation(raw string) (string, error) {
 // environment pairs to the entrypoint instead of to the runtime.
 // Privileged mode, an unconfined seccomp profile, and ptrace stay refused.
 // SYS_ADMIN is added so the supervisor can mount the per-user overlay.
+// Ubuntu 24.04's docker-default AppArmor profile still denies that mount
+// (cannot mount overlay read-only) while enforced. apparmor=unconfined
+// lifts only that profile. The default seccomp profile stays on: this is
+// not --privileged, seccomp=unconfined, or SYS_PTRACE.
 // The host PocketNT tree is mounted read-only at /opt/pocketnt.
 func WindowsRunArgs(r WindowsResolved, bind string) ([]string, error) {
 	if err := windowsName(r.Container); err != nil {
@@ -260,11 +264,14 @@ func WindowsRunArgs(r WindowsResolved, bind string) ([]string, error) {
 		"--label", "maclaw.display=" + r.Spec.Display,
 		"--volume", r.Volume + ":" + WindowsStateDir,
 		"--volume", root + ":" + WindowsPocketNTDir + ":ro",
-		// SYS_ADMIN is the overlay mount capability. Do not pass
-		// --privileged, seccomp=unconfined, or SYS_PTRACE. Omitting
-		// --security-opt keeps Docker's default seccomp profile;
-		// seccomp=default is a file path, not a profile name.
+		// SYS_ADMIN is the overlay mount capability. docker-default on
+		// Ubuntu 24.04 still denies mount -t overlay unless AppArmor is
+		// unconfined for this container. Do not pass --privileged,
+		// seccomp=unconfined, or SYS_PTRACE. Leaving seccomp unset keeps
+		// Docker's default seccomp profile; seccomp=default is a file
+		// path, not a profile name.
 		"--cap-add", "SYS_ADMIN",
+		"--security-opt", "apparmor=unconfined",
 	}
 	if r.Spec.Display == "rdp" {
 		args = append(args, "--publish", bind+":"+strconv.Itoa(r.RDPPort)+":"+WindowsRDPPort+"/tcp")
