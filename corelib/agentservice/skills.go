@@ -1073,7 +1073,11 @@ func (s *Service) GetSkillMarketAccount(ctx context.Context, p Principal, baseUR
 	if email == "" {
 		return nil, fmt.Errorf("email is required")
 	}
-	return fetchSkillMarketAccountCandidates(ctx, baseURLs, email)
+	cfg, err := s.store.GetUserConfig(p.TenantID, p.UserID)
+	if err != nil && !errors.Is(err, ErrUserConfigNotFound) {
+		return nil, err
+	}
+	return fetchSkillMarketAccountCandidates(ctx, baseURLs, email, s, p, cfg)
 }
 
 func (s *Service) ensureUserSkillsRoot(p Principal) (string, error) {
@@ -2409,9 +2413,13 @@ func fetchSkillSubmissionStatusCandidates(ctx context.Context, baseURLs []string
 	return nil, fmt.Errorf("skill market url is required")
 }
 
-func fetchSkillMarketAccount(ctx context.Context, baseURL, email string) (*SkillMarketAccount, error) {
+func fetchSkillMarketAccount(ctx context.Context, baseURL, email, authToken string) (*SkillMarketAccount, error) {
 	endpoint := strings.TrimRight(baseURL, "/") + "/api/v1/account/" + url.PathEscape(email)
-	body, err := doJSONRequest(ctx, http.MethodGet, endpoint, nil, nil, 1<<20)
+	headers := map[string]string{}
+	if strings.TrimSpace(authToken) != "" {
+		headers["Authorization"] = "Bearer " + strings.TrimSpace(authToken)
+	}
+	body, err := doJSONRequest(ctx, http.MethodGet, endpoint, nil, headers, 1<<20)
 	if err != nil {
 		return nil, err
 	}
@@ -2422,10 +2430,14 @@ func fetchSkillMarketAccount(ctx context.Context, baseURL, email string) (*Skill
 	return &payload, nil
 }
 
-func fetchSkillMarketAccountCandidates(ctx context.Context, baseURLs []string, email string) (*SkillMarketAccount, error) {
+func fetchSkillMarketAccountCandidates(ctx context.Context, baseURLs []string, email string, svc *Service, p Principal, cfg UserConfig) (*SkillMarketAccount, error) {
 	var lastErr error
 	for _, baseURL := range remote.NormalizeHubCenterURLs(baseURLs) {
-		account, err := fetchSkillMarketAccount(ctx, baseURL, email)
+		authToken := ""
+		if svc != nil {
+			authToken = svc.skillMarketAuthToken(ctx, p, cfg, baseURL, email)
+		}
+		account, err := fetchSkillMarketAccount(ctx, baseURL, email, authToken)
 		if err == nil {
 			return account, nil
 		}

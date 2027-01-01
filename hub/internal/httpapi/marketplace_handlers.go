@@ -4638,6 +4638,27 @@ func importHubCenterSkillMarketplaceEntry(ctx context.Context, svc *capability.S
 	})
 }
 
+type hubCenterCredentialProvider interface {
+	HubCenterCredentials(ctx context.Context) (string, string, error)
+}
+
+func hubCenterPurchaseCredentials(ctx context.Context, centerStatus capabilityMarketCenterStatusProvider) (string, string, error) {
+	provider, ok := centerStatus.(hubCenterCredentialProvider)
+	if !ok || provider == nil {
+		return "", "", errors.New("hubcenter purchase requires the registered hub secret")
+	}
+	hubID, secret, err := provider.HubCenterCredentials(ctx)
+	if err != nil {
+		return "", "", err
+	}
+	hubID = strings.TrimSpace(hubID)
+	secret = strings.TrimSpace(secret)
+	if hubID == "" || secret == "" {
+		return "", "", errors.New("hubcenter purchase requires the registered hub secret")
+	}
+	return hubID, secret, nil
+}
+
 func purchaseAndImportHubCenterSkillMarketplaceEntry(ctx context.Context, svc *capability.Service, settings store.SystemSettingsRepository, centerStatus capabilityMarketCenterStatusProvider, req capability.AcquisitionRequest) (*capability.CapabilitySummary, string, error) {
 	baseURL, err := hubCenterMarketplaceBaseURL(ctx, centerStatus)
 	if err != nil {
@@ -4655,6 +4676,12 @@ func purchaseAndImportHubCenterSkillMarketplaceEntry(ctx context.Context, svc *c
 	if err != nil {
 		return nil, "", err
 	}
+	hubID, hubSecret, credErr := hubCenterPurchaseCredentials(ctx, centerStatus)
+	if credErr != nil {
+		return nil, "", credErr
+	}
+	httpReq.Header.Set("X-Hub-ID", hubID)
+	httpReq.Header.Set("Authorization", "Bearer "+hubSecret)
 	client := &http.Client{Timeout: 30 * time.Second}
 	resp, err := client.Do(httpReq)
 	if err != nil {
