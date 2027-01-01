@@ -128,6 +128,30 @@ func Handler(svc *Service, token, stateDir string, proxyKeys *ProxyKeySource, eg
 		}
 		writeJSON(w, http.StatusOK, rep)
 	})
+	mux.HandleFunc("GET /v1/windows/pocketnt", func(w http.ResponseWriter, r *http.Request) {
+		if !authOK(r) {
+			writeErr(w, http.StatusUnauthorized, "unauthorized")
+			return
+		}
+		status, err := svc.PocketNTCheck(r.Context())
+		if err != nil {
+			writeServiceErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, status)
+	})
+	mux.HandleFunc("POST /v1/windows/pocketnt/update", func(w http.ResponseWriter, r *http.Request) {
+		if !authOK(r) {
+			writeErr(w, http.StatusUnauthorized, "unauthorized")
+			return
+		}
+		status, err := svc.PocketNTUpdate(r.Context())
+		if err != nil {
+			writeServiceErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, status)
+	})
 	mux.HandleFunc("POST /v1/desktops", func(w http.ResponseWriter, r *http.Request) {
 		if !authOK(r) {
 			writeErr(w, http.StatusUnauthorized, "unauthorized")
@@ -719,12 +743,20 @@ func Handler(svc *Service, token, stateDir string, proxyKeys *ProxyKeySource, eg
 				// Kind is the reset kind: software (default), system or
 				// factory. An unknown kind is a 400. Restart ignores it.
 				Kind string `json:"kind"`
+				// DesktopType keeps a Windows request off the owner's Linux
+				// container. Restart and reset of a PocketNT desktop are not
+				// this Linux path.
+				DesktopType string `json:"desktop_type"`
 			}
 			if !decodeBody(w, r, &in) {
 				return
 			}
 			spec := Spec{TenantID: in.TenantID, UserID: in.UserID, Image: in.Image,
-				Memory: in.Memory, CPUs: in.CPUs, ShmSize: in.ShmSize}
+				Memory: in.Memory, CPUs: in.CPUs, ShmSize: in.ShmSize, DesktopType: in.DesktopType}
+			if desktop.BotDesktopTypeIsWindows(in.DesktopType) {
+				writeErr(w, http.StatusBadRequest, "windows desktop restart and reset are not a linux container operation")
+				return
+			}
 			var (
 				out ComputerResult
 				err error
@@ -750,13 +782,14 @@ func Handler(svc *Service, token, stateDir string, proxyKeys *ProxyKeySource, eg
 			return
 		}
 		var in struct {
-			TenantID string `json:"tenant_id"`
-			UserID   string `json:"user_id"`
+			TenantID    string `json:"tenant_id"`
+			UserID      string `json:"user_id"`
+			DesktopType string `json:"desktop_type"`
 		}
 		if !decodeBody(w, r, &in) {
 			return
 		}
-		desktop, err := svc.Stop(r.Context(), in.TenantID, in.UserID)
+		desktop, err := svc.StopKind(r.Context(), in.TenantID, in.UserID, in.DesktopType)
 		if err != nil {
 			writeServiceErr(w, err)
 			return

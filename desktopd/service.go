@@ -68,6 +68,17 @@ type Service struct {
 	redroidRefreshMu      sync.Mutex
 	redroidRefreshPending bool
 	Run                   Runner
+	// Windows replaces docker for PocketNT lifecycle tests. Nil uses Run.
+	Windows WindowsRuntime
+	// PocketNT replaces the GitHub release client in tests. Nil uses the
+	// official everettjf/PocketNT latest release.
+	PocketNT PocketNTFetcher
+	// PocketNTRoot is the shared lower layer. Empty is /opt/pocketnt.
+	PocketNTRoot string
+	// PocketNTSmoke replaces the version smoke test. Nil runs the bundled
+	// binary with --help, then cmd.exe /c ver inside that tree.
+	PocketNTSmoke    func(ctx context.Context, root, version string) error
+	pocketNTUpdateMu sync.Mutex
 	// redroidGPU replaces host GPU detection for a new redroid container.
 	// Nil reads this host. Tests inject a node so creation does not depend
 	// on a real DRM device.
@@ -442,7 +453,8 @@ type Spec struct {
 	ShmSize string
 	// DesktopType is empty for the Linux remote desktop. android_tablet and
 	// android_phone name a per-bot redroid container. They never share the
-	// owner's Linux container or its :20 / 6080 / 19020 ports.
+	// owner's Linux container or its :20 / 6080 / 19020 ports. windows names
+	// a PocketNT container and never shares those ports either.
 	DesktopType string
 	// Orientation is the requested redroid rotation. Empty is the device's
 	// natural orientation. Linux sessions ignore it.
@@ -705,7 +717,23 @@ func labelValue(value string) string {
 }
 
 func (s *Service) Stop(ctx context.Context, tenantID, userID string) (Desktop, error) {
-	spec, err := normalize(Spec{TenantID: tenantID, UserID: userID})
+	return s.StopKind(ctx, tenantID, userID, "")
+}
+
+// StopKind stops one desktop of the named kind. Empty kind is the Linux
+// container. windows stops the PocketNT container and keeps its volume.
+func (s *Service) StopKind(ctx context.Context, tenantID, userID, desktopType string) (Desktop, error) {
+	if desktop.BotDesktopTypeIsWindows(desktopType) {
+		stopped, err := s.StopWindows(ctx, tenantID, userID)
+		if err != nil {
+			return Desktop{}, err
+		}
+		return Desktop{
+			TenantID: stopped.TenantID, UserID: stopped.UserID, Container: stopped.Container,
+			Image: stopped.Image, Status: stopped.Status,
+		}, nil
+	}
+	spec, err := normalize(Spec{TenantID: tenantID, UserID: userID, DesktopType: desktopType})
 	if err != nil {
 		return Desktop{}, err
 	}
@@ -825,6 +853,11 @@ func (s *Service) OpenSession(ctx context.Context, spec Spec) (Session, error) {
 	if desktop.BotDesktopTypeIsAndroid(spec.DesktopType) {
 		return s.flightSession(sessionFlightKey(spec), ctx, func(ctx context.Context) (Session, error) {
 			return s.openRedroidSession(ctx, spec)
+		})
+	}
+	if desktop.BotDesktopTypeIsWindows(spec.DesktopType) {
+		return s.flightSession(sessionFlightKey(spec), ctx, func(ctx context.Context) (Session, error) {
+			return s.openWindowsSession(ctx, spec)
 		})
 	}
 	// One screen, one Restore. A concurrent open of another screen waits, then
@@ -1882,6 +1915,13 @@ func normalize(spec Spec) (Spec, error) {
 	}
 	if !desktop.ValidUserID(spec.UserID) {
 		return Spec{}, fmt.Errorf("%w: %s", ErrInvalid, desktopbot.MissingIdentityNextStep("user"))
+	}
+	// Windows is a PocketNT container, not a Linux GUI container. Resource
+	// defaults below would rewrite its image to maclaw-gui:2, so identity is
+	// the only check here. EnsureWindows owns image, memory, and ports.
+	if desktop.BotDesktopTypeIsWindows(spec.DesktopType) {
+		spec.DesktopType = desktop.BotDesktopTypeWindows
+		return spec, nil
 	}
 	if choice := panelResourceChoice(); choice != nil {
 		spec.Memory = choice.Memory

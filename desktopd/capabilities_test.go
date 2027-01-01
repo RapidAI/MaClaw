@@ -25,6 +25,7 @@ func capabilitiesService(t *testing.T, dockerRun Runner, hostRun Runner, mounts 
 	return &Service{Run: dockerRun, RunHost: hostRun, ImageSources: map[string]string{
 		DefaultImage:         testSource,
 		desktop.RedroidImage: DefaultRedroidImageSource,
+		desktop.WindowsImage: DefaultWindowsImageSource,
 	}}
 }
 
@@ -55,7 +56,7 @@ func TestCapabilitiesNameTheMissingAndroidPrerequisites(t *testing.T) {
 }
 
 func TestCapabilitiesReportAFullyEquippedAndroidHost(t *testing.T) {
-	f := newPullDocker(desktop.RedroidImage, DefaultImage)
+	f := newPullDocker(desktop.RedroidImage, DefaultImage, desktop.WindowsImage)
 	svc := capabilitiesService(t, f.run, func(context.Context, ...string) (string, error) {
 		return "Android Debug Bridge version 1.0.41\nVersion 34.0.5-debian\n", nil
 	}, "none /dev/binderfs binder rw,relatime 0 0\n")

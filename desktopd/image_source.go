@@ -35,6 +35,10 @@ const DefaultImageSource = "ghcr.io/rapidai/maclaw-gui:2"
 // desktop source and is never used to start a Linux desktop.
 const DefaultRedroidImageSource = desktop.RedroidImageSource
 
+// DefaultWindowsImageSource is the public PocketNT desktop image a missing
+// maclaw-win:1 is pulled from. It is never used to start a Linux desktop.
+const DefaultWindowsImageSource = "ghcr.io/rapidai/maclaw-win:1"
+
 // DefaultImagePullTimeout bounds one source pull. The image is ~800 MB
 // compressed; slow uplinks (mainland China to ghcr.io) need the margin.
 const DefaultImagePullTimeout = 30 * time.Minute
@@ -65,6 +69,18 @@ func imageContractScript(image string) string {
 		// The Linux desktop tools must not be required here.
 		return `test -x /init && test -d /system && echo redroid-contract-ok`
 	}
+	if image == desktop.WindowsImage {
+		// PocketNT is installed after start, so the image contract is the
+		// overlay, entrypoint, and display tools. Linux desktop programs
+		// such as chromium must not be required here.
+		return `test -x /usr/local/bin/maclaw-windows-entry && ` +
+			`test -f /usr/local/lib/maclaw/windows_supervisor.py && ` +
+			`test -d /opt/pocketnt && test -d /var/lib/maclaw/windows/state && ` +
+			`test ! -e /opt/pocketnt/pocketnt-desktop && ` +
+			`for tool in python3 Xvfb x11vnc websockify mount tini xclip xdotool; do ` +
+			`command -v "$tool" >/dev/null || { echo "Image is missing $tool. This is not the Windows desktop image. Change DESKTOPD_IMAGE_SOURCE and pull again. Do not tag it as ` + image + `."; exit 1; }; done && ` +
+			`python3 /usr/local/lib/maclaw/windows_supervisor.py contract`
+	}
 	return `test -f /desktop_supervisor.py && test -f /usr/share/novnc/vnc.html && ` +
 		`for tool in python3 Xvfb x11vnc websockify xdotool chromium startxfce4 dbus-launch import; do ` +
 		`command -v "$tool" >/dev/null || { echo "Image is missing $tool. This is not a desktop image. Change DESKTOPD_IMAGE_SOURCE and pull again. Do not tag it as ` + image + `."; exit 1; }; done`
@@ -72,9 +88,9 @@ func imageContractScript(image string) string {
 
 // ParseImageSources reads DESKTOPD_IMAGE_SOURCE:
 //
-//	""                         -> maclaw-gui:2 and maclaw-redroid:12 from their defaults
+//	""                         -> maclaw-gui:2, maclaw-redroid:12, and maclaw-win:1 from their defaults
 //	"off" / "none" / "0"       -> no source pulls (build the image on the host)
-//	"<ref>"                    -> maclaw-gui:2 from <ref>; redroid keeps its default
+//	"<ref>"                    -> maclaw-gui:2 from <ref>; redroid and Windows keep their defaults
 //	"<local>=<ref>[,...]"      -> each local image name from its own ref
 //
 // A present local image, Linux or Android, is never pulled over. The Android
@@ -113,10 +129,13 @@ func ParseImageSources(raw string) (map[string]string, error) {
 	if len(out) == 0 {
 		return nil, nil
 	}
-	// A Linux-only override must not drop the Android image from the same
-	// inventory. An explicit maclaw-redroid entry still wins.
+	// A Linux-only override must not drop the Android or Windows image from
+	// the same inventory. An explicit entry for either still wins.
 	if _, ok := out[desktop.RedroidImage]; !ok {
 		out[desktop.RedroidImage] = DefaultRedroidImageSource
+	}
+	if _, ok := out[desktop.WindowsImage]; !ok {
+		out[desktop.WindowsImage] = DefaultWindowsImageSource
 	}
 	return out, nil
 }
@@ -125,6 +144,7 @@ func defaultImageSources() map[string]string {
 	return map[string]string{
 		DefaultImage:         DefaultImageSource,
 		desktop.RedroidImage: DefaultRedroidImageSource,
+		desktop.WindowsImage: DefaultWindowsImageSource,
 	}
 }
 

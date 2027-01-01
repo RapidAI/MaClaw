@@ -42,6 +42,10 @@ const (
 	BotDesktopTypeLinux         = ""
 	BotDesktopTypeAndroidTablet = "android_tablet"
 	BotDesktopTypeAndroidPhone  = "android_phone"
+	// BotDesktopTypeWindows is a Windows container desktop. It is not the
+	// Linux XFCE image and it is not a redroid device: docker starts it with
+	// Windows isolation, not Linux cgroup flags.
+	BotDesktopTypeWindows = "windows"
 )
 
 // GUI device kinds.
@@ -102,6 +106,12 @@ func BotDesktopTypeIsAndroid(kind string) bool {
 	return false
 }
 
+// BotDesktopTypeIsWindows reports whether kind is the Windows container
+// desktop. Linux and the redroid kinds are not.
+func BotDesktopTypeIsWindows(kind string) bool {
+	return strings.TrimSpace(kind) == BotDesktopTypeWindows
+}
+
 // NormalizeDesktopType canonicalizes a stored or requested desktop kind.
 // Empty and "linux" both read as the Linux kind (empty). Anything else must
 // be a known Android kind.
@@ -113,8 +123,10 @@ func NormalizeDesktopType(kind string) (string, error) {
 		return BotDesktopTypeAndroidTablet, nil
 	case BotDesktopTypeAndroidPhone:
 		return BotDesktopTypeAndroidPhone, nil
+	case BotDesktopTypeWindows:
+		return BotDesktopTypeWindows, nil
 	}
-	return "", fmt.Errorf("%w: desktop_type must be linux, android_tablet, or android_phone", ErrInvalid)
+	return "", fmt.Errorf("%w: desktop_type must be linux, android_tablet, android_phone, or windows", ErrInvalid)
 }
 
 // BotDesktopTypeMetadataKey is the instance metadata Hub writes so MaClawSrv
@@ -134,6 +146,8 @@ func BotDesktopTypeLabel(kind string) string {
 		return "tablet"
 	case BotDesktopTypeAndroidPhone:
 		return "phone"
+	case BotDesktopTypeWindows:
+		return "windows"
 	default:
 		return "linux"
 	}
@@ -147,6 +161,8 @@ func BotDesktopTypeName(kind string) string {
 		return "Android 平板"
 	case BotDesktopTypeAndroidPhone:
 		return "手机"
+	case BotDesktopTypeWindows:
+		return "Windows 电脑桌面"
 	default:
 		return "Linux 电脑桌面"
 	}
@@ -199,7 +215,7 @@ func SplitDesktopUser(desktopUser string) (string, string) {
 		return desktopUser, ""
 	}
 	owner, bot := desktopUser[:i], desktopUser[i+len(BotUserSep):]
-	if owner == "" || !ValidBotID(bot) {
+	if owner == "" || !ValidBotID(bot) || strings.Contains(bot, "..") || strings.Contains(bot, BotUserSep) {
 		return desktopUser, ""
 	}
 	return owner, bot
@@ -214,7 +230,7 @@ func BotKey(tenantID, userID, botID string) (string, error) {
 		return "", err
 	}
 	botID = strings.TrimSpace(botID)
-	if !ValidBotID(botID) {
+	if !ValidBotID(botID) || strings.Contains(botID, "..") {
 		return "", fmt.Errorf("%w: bot is invalid", ErrInvalid)
 	}
 	sum := sha256.Sum256([]byte(botID))

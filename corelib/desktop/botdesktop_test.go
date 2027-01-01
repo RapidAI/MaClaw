@@ -1,6 +1,9 @@
 package desktop
 
-import "testing"
+import (
+	"errors"
+	"testing"
+)
 
 func TestBotDesktopUserRoundTrip(t *testing.T) {
 	u := BotDesktopUser("alice", "bot-1")
@@ -65,5 +68,31 @@ func TestBotKeyBelongsToOwner(t *testing.T) {
 	}
 	if _, err := BotKey("t", "alice", "bad id"); err == nil {
 		t.Fatal("invalid bot id accepted")
+	}
+}
+
+func TestBotDesktopUserRejectsNestedAndInvalidBot(t *testing.T) {
+	if got := BotDesktopUser("alice::desk::bot-1", "bot-2"); got != "alice::desk::bot-2" {
+		t.Fatalf("nested owner = %q", got)
+	}
+	if got := BotDesktopUser("alice", "../escape"); got != "alice::desk::../escape" {
+		t.Fatalf("caller must still receive the raw join, got %q", got)
+	}
+	if _, err := BotKey("tenant", "alice", "../escape"); err == nil || !errors.Is(err, ErrInvalid) {
+		t.Fatal("path-like bot id accepted")
+	}
+	if _, err := BotKey("tenant", "alice", "bot 2"); err == nil {
+		t.Fatal("spaced bot id accepted")
+	}
+	malformed, err := DesktopKey("tenant", "alice::desk::../escape")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(malformed) != 16 || !ValidUserKey(malformed) {
+		t.Fatalf("malformed desktop user opened a bot key: %q", malformed)
+	}
+	owner, bot := SplitDesktopUser("alice::desk::../escape")
+	if owner != "alice::desk::../escape" || bot != "" {
+		t.Fatalf("malformed split = %q %q", owner, bot)
 	}
 }

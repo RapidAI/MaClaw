@@ -250,6 +250,11 @@ func (s *Service) Ensure(ctx context.Context, spec Spec) error {
 		_, err := s.openRedroidSession(ctx, spec)
 		return err
 	}
+	// Windows is its own PocketNT container. Ensure must not docker start
+	// the owner's Linux container or publish its 6080 / 19020 ports.
+	if desktop.BotDesktopTypeIsWindows(spec.DesktopType) {
+		return s.ensureWindows(ctx, spec)
+	}
 	// Announce before the user lock. Snapshot and Restore already run under
 	// that lock, and sleep holds it for the whole stop. An Ensure that waited
 	// to announce would be seen only after the machine had stopped. Waiters

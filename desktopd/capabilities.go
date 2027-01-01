@@ -63,8 +63,8 @@ func (s *Service) dockerCapability(ctx context.Context) DockerCapability {
 // imageCapabilities reports every image this service runs containers from.
 func (s *Service) imageCapabilities(ctx context.Context) []ImageCapability {
 	states := s.ImagePullStatuses()
-	out := make([]ImageCapability, 0, 2)
-	for _, name := range []string{DefaultImage, desktop.RedroidImage} {
+	out := make([]ImageCapability, 0, 3)
+	for _, name := range []string{DefaultImage, desktop.RedroidImage, desktop.WindowsImage} {
 		item := ImageCapability{Name: name, Present: s.imagePresent(ctx, name)}
 		if source, ok := s.imageSource(name); ok {
 			item.Source = source
@@ -119,18 +119,26 @@ func (s *Service) binderCapability() BinderCapability {
 func desktopTypeCapabilities(c desktop.Capabilities) []DesktopTypeCapability {
 	linux := ImageCapability{Name: DefaultImage}
 	android := ImageCapability{Name: desktop.RedroidImage}
+	windows := ImageCapability{Name: desktop.WindowsImage}
 	for _, item := range c.Images {
 		switch item.Name {
 		case DefaultImage:
 			linux = item
 		case desktop.RedroidImage:
 			android = item
+		case desktop.WindowsImage:
+			windows = item
 		}
 	}
 	out := []DesktopTypeCapability{{Type: "linux", Supported: linux.Present}}
 	if !linux.Present {
 		out[0].Reason = "桌面镜像 " + DefaultImage + " 不在这台机器上"
 	}
+	windowsCap := DesktopTypeCapability{Type: desktop.BotDesktopTypeWindows, Supported: windows.Present}
+	if !windows.Present {
+		windowsCap.Reason = "Windows 镜像 " + desktop.WindowsImage + " 不在这台机器上"
+	}
+	out = append(out, windowsCap)
 	for _, kind := range []string{desktop.BotDesktopTypeAndroidTablet, desktop.BotDesktopTypeAndroidPhone} {
 		item := DesktopTypeCapability{Type: kind}
 		switch {

@@ -1,0 +1,5 @@
+#!/bin/sh
+# Container entrypoint for maclaw-win:1. desktopd passes one user key.
+# The supervisor mounts the per-user overlay and starts PocketNT.
+set -eu
+exec python3 /usr/local/lib/maclaw/windows_supervisor.py "$@"

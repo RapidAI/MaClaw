@@ -356,6 +356,9 @@ func main() {
 		// Background only: /v1/health and the admin panel answer while it runs.
 		go svc.PrefetchImages(ctx)
 	}
+	// PocketNT checks stay off the create path. A create waits at most five
+	// seconds and otherwise keeps the local current tree.
+	svc.StartPocketNTUpdater(ctx, desktopd.PocketNTCheckInterval)
 	if strings.EqualFold(strings.TrimSpace(os.Getenv("DESKTOPD_BOOT_WATCH")), "off") {
 		log.Printf("[desktopd] boot watch disabled (DESKTOPD_BOOT_WATCH=off)")
 	} else {

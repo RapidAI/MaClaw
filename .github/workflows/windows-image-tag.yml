@@ -1,0 +1,20 @@
+name: Windows Image tag (maclaw-win:1)
+
+# Tag-only companion of windows-image.yml. A tag push has no changed-file list,
+# so it cannot share that workflow's branch path filter.
+on:
+  push:
+    tags:
+      - 'maclaw-win-v*'
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: windows-image-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    uses: ./.github/workflows/windows-image.yml

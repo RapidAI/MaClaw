@@ -20,12 +20,21 @@ import (
 // ReleaseBot gives one bot's display number back. A bot that is busy (a run
 // or a person on it) is refused with ErrDesktopBusy.
 func (s *Service) ReleaseBot(ctx context.Context, tenantID, userID string) (map[string]any, error) {
-	spec, err := normalize(Spec{TenantID: tenantID, UserID: userID})
+	return s.ReleaseBotKind(ctx, tenantID, userID, "")
+}
+
+// ReleaseBotKind releases one bot display. A Windows bot has no Linux display
+// number, so that kind returns without exec into the owner's container.
+func (s *Service) ReleaseBotKind(ctx context.Context, tenantID, userID, desktopType string) (map[string]any, error) {
+	spec, err := normalize(Spec{TenantID: tenantID, UserID: userID, DesktopType: desktopType})
 	if err != nil {
 		return nil, err
 	}
 	if spec.BotID == "" {
 		return nil, fmt.Errorf("%w: bot_id is required", ErrInvalid)
+	}
+	if desktop.BotDesktopTypeIsWindows(spec.DesktopType) {
+		return map[string]any{"released": false, "desktop_type": desktop.BotDesktopTypeWindows}, nil
 	}
 	if !s.dockerRuntime() {
 		return map[string]any{"released": false}, nil
@@ -97,13 +106,14 @@ func registerBotRelease(mux *http.ServeMux, svc *Service, authOK func(*http.Requ
 			return
 		}
 		var in struct {
-			TenantID string `json:"tenant_id"`
-			UserID   string `json:"user_id"`
+			TenantID    string `json:"tenant_id"`
+			UserID      string `json:"user_id"`
+			DesktopType string `json:"desktop_type"`
 		}
 		if !decodeBody(w, r, &in) {
 			return
 		}
-		out, err := svc.ReleaseBot(r.Context(), in.TenantID, in.UserID)
+		out, err := svc.ReleaseBotKind(r.Context(), in.TenantID, in.UserID, in.DesktopType)
 		if err != nil {
 			writeServiceErr(w, err)
 			return

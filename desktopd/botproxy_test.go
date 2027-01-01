@@ -116,6 +116,18 @@ func TestBotProxyEntrySurvivesARestart(t *testing.T) {
 	}
 }
 
+func TestWindowsBotDoesNotOpenALinuxProxyEntry(t *testing.T) {
+	svc := &Service{DesktopProxyURL: "http://127.0.0.1:18083"}
+	bot := "alice" + desktop.BotUserSep + "bot1"
+	applied, reason, proxyURL := svc.applyBotNetwork(context.Background(), "t1", bot, desktop.BotDesktopTypeWindows)
+	if !applied || reason != "" || proxyURL != "" {
+		t.Fatalf("windows proxy = %v %q %q", applied, reason, proxyURL)
+	}
+	if svc.botProxyURL(bot) != "" {
+		t.Fatal("a PocketNT bot opened a Linux proxy entry")
+	}
+}
+
 // TestBotChainFollowsTheAccountRoute checks that a bot that follows the
 // account leaves the machine by the account's current route: the account's
 // route may change while the bot keeps the one it chose.

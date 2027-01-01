@@ -1,0 +1,65 @@
+# maclaw-win:1: PocketNT Windows desktop for desktopd.
+# It is a Linux container. PocketNT is a user-mode NT kernel, not a Windows
+# Server container. desktopd starts it as:
+#   /usr/bin/tini -- /usr/local/bin/maclaw-windows-entry <user-key>
+# and mounts the per-user state volume at /var/lib/maclaw/windows/state.
+# The shared PocketNT install is /opt/pocketnt. The updater replaces that
+# lower layer; this image does not bake a PocketNT tarball or any Windows
+# files. Per-user overlay upper/work live only on the state volume.
+#
+# Build from the repository root:
+#   docker build -f desktopd/image/Dockerfile.windows -t maclaw-win:1 desktopd/image
+# Hosts without Docker Hub access:
+#   docker build -f desktopd/image/Dockerfile.windows \
+#     --build-arg BASE_IMAGE=mirror.ccs.tencentyun.com/library/debian:bookworm \
+#     --build-arg APT_MIRROR=mirrors.tencentyun.com \
+#     -t maclaw-win:1 desktopd/image
+ARG BASE_IMAGE=debian:bookworm
+ARG APT_MIRROR=
+
+FROM ${BASE_IMAGE}
+ARG APT_MIRROR
+ENV DEBIAN_FRONTEND=noninteractive \
+    TZ=Asia/Shanghai \
+    LANG=C.UTF-8 \
+    MACLAW_DESKTOP_GEOMETRY=1280x800x24 \
+    MACLAW_WINDOWS_DISPLAY=:20 \
+    MACLAW_WINDOWS_WEB_PORT=6080 \
+    POCKETNT_GPU=0
+
+RUN set -eux; \
+    if [ -n "$APT_MIRROR" ]; then \
+      case "$APT_MIRROR" in \
+        *[!A-Za-z0-9.-]*|.*|*.|*.) echo "APT_MIRROR must be a hostname" >&2; exit 2;; \
+      esac; \
+      sed -i "s|deb.debian.org|${APT_MIRROR}|g" /etc/apt/sources.list.d/debian.sources; \
+    fi; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+      xvfb x11vnc novnc python3 python3-websockify \
+      tini xclip xdotool \
+      ca-certificates curl tar gzip xz-utils \
+      mount util-linux procps \
+      fonts-noto-cjk fonts-liberation2 \
+      libvulkan1 mesa-vulkan-drivers \
+      pulseaudio pulseaudio-utils; \
+    if [ -n "$APT_MIRROR" ]; then \
+      sed -i "s|${APT_MIRROR}|deb.debian.org|g" /etc/apt/sources.list.d/debian.sources; \
+    fi; \
+    rm -rf /var/lib/apt/lists/*; \
+    mkdir -p /opt/pocketnt /var/lib/maclaw/windows/state /usr/local/lib/maclaw /usr/share/novnc
+
+COPY windows_supervisor.py /usr/local/lib/maclaw/windows_supervisor.py
+COPY maclaw-windows-entry /usr/local/bin/maclaw-windows-entry
+RUN chmod 755 /usr/local/lib/maclaw/windows_supervisor.py /usr/local/bin/maclaw-windows-entry \
+ && python3 /usr/local/lib/maclaw/windows_supervisor.py contract \
+ && test -x /usr/local/bin/maclaw-windows-entry \
+ && command -v Xvfb >/dev/null && command -v x11vnc >/dev/null && command -v websockify >/dev/null \
+ && command -v tini >/dev/null && command -v xclip >/dev/null && command -v xdotool >/dev/null
+
+USER root
+VOLUME ["/var/lib/maclaw/windows/state", "/opt/pocketnt"]
+EXPOSE 6080 3389
+# tini is PID 1 so Xvfb, x11vnc, and pocketnt-desktop children are reaped.
+# desktopd starts this image with Docker's default seccomp profile.
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/maclaw-windows-entry"]

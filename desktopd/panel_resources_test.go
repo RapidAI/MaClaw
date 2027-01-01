@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/RapidAI/CodeClaw/corelib/desktop"
 	"github.com/RapidAI/CodeClaw/corelib/edgelink"
 )
 
@@ -35,6 +36,16 @@ func TestPanelResourcesOverrideTheRequestedSize(t *testing.T) {
 	}
 	if spec.Memory != "3g" || spec.CPUs != "1.5" {
 		t.Fatalf("cleared size = %+v", spec)
+	}
+}
+
+func TestNormalizeKeepsWindowsKindOffTheLinuxImage(t *testing.T) {
+	spec, err := normalize(Spec{TenantID: "tenant-a", UserID: "alice", DesktopType: desktop.BotDesktopTypeWindows})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if spec.DesktopType != desktop.BotDesktopTypeWindows || spec.Image != "" {
+		t.Fatalf("windows spec = %+v", spec)
 	}
 }
 

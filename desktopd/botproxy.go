@@ -291,8 +291,10 @@ func (s *Service) botProxyGateway(desktopType string) string {
 //
 // The reason is empty when the route is in effect.
 func (s *Service) applyBotNetwork(ctx context.Context, tenantID, botUser, desktopType string) (bool, string, string) {
-	if desktop.BotDesktopTypeIsAndroid(desktopType) {
-		// The phone's own address reads the bot's route.
+	if desktop.BotDesktopTypeIsAndroid(desktopType) || desktop.BotDesktopTypeIsWindows(desktopType) {
+		// The phone or PocketNT desktop has its own container, so the host
+		// reads the bot's route from that container. A Linux proxy entry
+		// would be injected into the owner's browser.
 		s.dropBotProxy(botUser)
 		return true, "", ""
 	}
