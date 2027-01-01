@@ -4143,6 +4143,15 @@ func AdminBillingLicensesHandler(settings store.SystemSettingsRepository, center
 			writeError(w, http.StatusInternalServerError, "BILLING_LICENSES_REQUEST_FAILED", err.Error())
 			return
 		}
+		// HubCenter now authenticates the licenses endpoint as the Hub that owns
+		// the records, so the Hub has to present its registered hub secret.
+		hubID, hubSecret, credErr := hubCenterPurchaseCredentials(r.Context(), centerStatus)
+		if credErr != nil {
+			writeError(w, http.StatusBadGateway, "HUBCENTER_LICENSES_CREDENTIALS_MISSING", "HubCenter licenses require the registered hub secret")
+			return
+		}
+		req.Header.Set("X-Hub-ID", hubID)
+		req.Header.Set("Authorization", "Bearer "+hubSecret)
 		client := &http.Client{Timeout: 15 * time.Second}
 		resp, err := client.Do(req)
 		if err != nil {

@@ -687,7 +687,7 @@ GET  /api/capability-market/search
 GET  /api/capability-market/capabilities/{id}
 GET  /api/capability-market/capabilities/{id}/versions/{version}
 GET  /api/capability-market/customer-account
-GET  /api/capability-market/billing/licenses
+GET  /api/capability-market/billing/licenses        # 需要 X-Hub-ID + Hub secret，只能读本 Hub 的 license
 POST /api/capability-market/acquisitions
 GET  /api/capability-market/acquisitions/{id}
 POST /api/capability-market/acquisitions/{id}/purchase

@@ -207,6 +207,66 @@ func TestCapabilityMarketCustomerAccountFallsBackToAdminEmail(t *testing.T) {
 		t.Fatalf("fallback account without hub tenant context should not invent tenant id: %+v", account)
 	}
 }
+
+// dialingHubSecrets authenticates the Hub that owns the license records in
+// these tests ("hub-1" with secret "hub-secret").
+func dialingHubSecrets() hubSecretVerifier {
+	return stubHubSecrets{hubID: "hub-1", secret: "hub-secret"}
+}
+
+func newHubLicenseRequest(target string) *http.Request {
+	req := httptest.NewRequest(http.MethodGet, target, nil)
+	req.Header.Set("X-Hub-ID", "hub-1")
+	req.Header.Set("Authorization", "Bearer hub-secret")
+	return req
+}
+
+func TestCapabilityMarketBillingLicensesRequiresHubAuthentication(t *testing.T) {
+	settings := &capabilityMarketSettingsRepo{values: map[string]string{}}
+	// Seed a purchase so a leak would be visible in the response body.
+	upsertReq := httptest.NewRequest(http.MethodPost, "/api/admin/capability-market/mcp", bytes.NewReader([]byte(`{"capability_id":"paid-mcp","display_name":"Paid MCP","pricing":{"mode":"paid"},"mcp":{"endpoint_url":"https://paid.example.com/mcp"}}`)))
+	AdminCapabilityMarketMCPUpsertHandler(settings)(httptest.NewRecorder(), upsertReq)
+	purchaseReq := httptest.NewRequest(http.MethodPost, "/api/capability-market/mcp/paid-mcp/purchase", bytes.NewReader([]byte(`{"hub_id":"hub-1","tenant_id":"tenant-a","admin_email":"admin@example.com","request_id":"req-auth"}`)))
+	purchaseReq.SetPathValue("id", "paid-mcp")
+	purchaseRec := httptest.NewRecorder()
+	CapabilityMarketMCPPurchaseHandler(settings)(purchaseRec, purchaseReq)
+	if purchaseRec.Code != http.StatusOK {
+		t.Fatalf("seed purchase failed: %s", purchaseRec.Body.String())
+	}
+
+	cases := []struct {
+		name     string
+		headers  map[string]string
+		target   string
+		deps     []any
+		wantCode int
+	}{
+		{name: "anonymous with hub_id", target: "/api/capability-market/billing/licenses?hub_id=hub-1", headers: nil, deps: []any{settings, dialingHubSecrets()}, wantCode: http.StatusUnauthorized},
+		{name: "anonymous unscoped", target: "/api/capability-market/billing/licenses", headers: nil, deps: []any{settings, dialingHubSecrets()}, wantCode: http.StatusUnauthorized},
+		{name: "hub id without secret", target: "/api/capability-market/billing/licenses?hub_id=hub-1", headers: map[string]string{"X-Hub-ID": "hub-1"}, deps: []any{settings, dialingHubSecrets()}, wantCode: http.StatusUnauthorized},
+		{name: "wrong hub secret", target: "/api/capability-market/billing/licenses?hub_id=hub-1", headers: map[string]string{"X-Hub-ID": "hub-1", "Authorization": "Bearer nope"}, deps: []any{settings, dialingHubSecrets()}, wantCode: http.StatusUnauthorized},
+		{name: "authenticated hub asks for another hub", target: "/api/capability-market/billing/licenses?hub_id=hub-2", headers: map[string]string{"X-Hub-ID": "hub-1", "Authorization": "Bearer hub-secret"}, deps: []any{settings, dialingHubSecrets()}, wantCode: http.StatusForbidden},
+		{name: "no hub verifier configured", target: "/api/capability-market/billing/licenses?hub_id=hub-1", headers: map[string]string{"X-Hub-ID": "hub-1", "Authorization": "Bearer hub-secret"}, deps: []any{settings}, wantCode: http.StatusServiceUnavailable},
+		{name: "authenticated hub without hub_id is scoped to itself", target: "/api/capability-market/billing/licenses", headers: map[string]string{"X-Hub-ID": "hub-1", "Authorization": "Bearer hub-secret"}, deps: []any{settings, dialingHubSecrets()}, wantCode: http.StatusOK},
+	}
+	for _, tc := range cases {
+		req := httptest.NewRequest(http.MethodGet, tc.target, nil)
+		for k, v := range tc.headers {
+			req.Header.Set(k, v)
+		}
+		rec := httptest.NewRecorder()
+		CapabilityMarketBillingLicensesHandler(tc.deps...)(rec, req)
+		if rec.Code != tc.wantCode {
+			t.Fatalf("%s: status=%d want=%d body=%s", tc.name, rec.Code, tc.wantCode, rec.Body.String())
+		}
+		if tc.wantCode == http.StatusUnauthorized || tc.wantCode == http.StatusForbidden || tc.wantCode == http.StatusServiceUnavailable {
+			if strings.Contains(rec.Body.String(), "paid-mcp") || strings.Contains(rec.Body.String(), "admin@example.com") {
+				t.Fatalf("%s: rejected request leaked license records: %s", tc.name, rec.Body.String())
+			}
+		}
+	}
+}
+
 func TestCapabilityMarketMCPPurchaseRequiresAdminEmailForPaid(t *testing.T) {
 	settings := &capabilityMarketSettingsRepo{values: map[string]string{}}
 	upsertReq := httptest.NewRequest(http.MethodPost, "/api/admin/capability-market/mcp", bytes.NewReader([]byte(`{"capability_id":"paid-mcp","display_name":"Paid MCP","pricing":{"mode":"paid","amount_cents":9900},"mcp":{"endpoint_url":"https://paid.example.com/mcp"}}`)))
@@ -238,9 +298,9 @@ func TestCapabilityMarketMCPPurchaseRequiresAdminEmailForPaid(t *testing.T) {
 	if resp["status"] != "purchased" || resp["admin_email"] != "admin@example.com" || resp["tenant_id"] != "tenant-a" {
 		t.Fatalf("unexpected purchase response: %+v", resp)
 	}
-	licensesReq := httptest.NewRequest(http.MethodGet, "/api/capability-market/billing/licenses?hub_id=hub-1&tenant_id=tenant-a", nil)
+	licensesReq := newHubLicenseRequest("/api/capability-market/billing/licenses?hub_id=hub-1&tenant_id=tenant-a")
 	licensesRec := httptest.NewRecorder()
-	CapabilityMarketBillingLicensesHandler(settings)(licensesRec, licensesReq)
+	CapabilityMarketBillingLicensesHandler(settings, dialingHubSecrets())(licensesRec, licensesReq)
 	if licensesRec.Code != http.StatusOK {
 		t.Fatalf("licenses status=%d body=%s", licensesRec.Code, licensesRec.Body.String())
 	}
@@ -253,9 +313,9 @@ func TestCapabilityMarketMCPPurchaseRequiresAdminEmailForPaid(t *testing.T) {
 	if len(licenses.Items) != 1 || licenses.Items[0].CapabilityID != "paid-mcp" || licenses.Items[0].HubID != "hub-1" || licenses.Items[0].TenantID != "tenant-a" {
 		t.Fatalf("unexpected licenses: %+v", licenses.Items)
 	}
-	otherTenantReq := httptest.NewRequest(http.MethodGet, "/api/capability-market/billing/licenses?hub_id=hub-1&tenant_id=tenant-b", nil)
+	otherTenantReq := newHubLicenseRequest("/api/capability-market/billing/licenses?hub_id=hub-1&tenant_id=tenant-b")
 	otherTenantRec := httptest.NewRecorder()
-	CapabilityMarketBillingLicensesHandler(settings)(otherTenantRec, otherTenantReq)
+	CapabilityMarketBillingLicensesHandler(settings, dialingHubSecrets())(otherTenantRec, otherTenantReq)
 	var otherTenant struct {
 		Items []CapabilityMarketMCPPurchaseRecord `json:"items"`
 	}
@@ -266,9 +326,9 @@ func TestCapabilityMarketMCPPurchaseRequiresAdminEmailForPaid(t *testing.T) {
 		t.Fatalf("expected tenant-b to be isolated from tenant-a purchase, got %+v", otherTenant.Items)
 	}
 	skillProvider := fakeSkillLicenseProvider{items: []CapabilityMarketLicenseRecord{{CapabilityType: corelib.CapabilityTypeSkill, CapabilityID: "paid-skill", Source: corelib.CapabilitySourceHubCenter, PurchaseID: "pur-skill", BuyerEmail: "admin@example.com", AdminEmail: "admin@example.com", Status: "active"}}}
-	combinedReq := httptest.NewRequest(http.MethodGet, "/api/capability-market/billing/licenses?hub_id=hub-1&tenant_id=tenant-a&admin_email=admin@example.com", nil)
+	combinedReq := newHubLicenseRequest("/api/capability-market/billing/licenses?hub_id=hub-1&tenant_id=tenant-a&admin_email=admin@example.com")
 	combinedRec := httptest.NewRecorder()
-	CapabilityMarketBillingLicensesHandler(settings, skillProvider)(combinedRec, combinedReq)
+	CapabilityMarketBillingLicensesHandler(settings, skillProvider, dialingHubSecrets())(combinedRec, combinedReq)
 	if combinedRec.Code != http.StatusOK {
 		t.Fatalf("combined licenses status=%d body=%s", combinedRec.Code, combinedRec.Body.String())
 	}
@@ -311,9 +371,9 @@ func TestCapabilityMarketMCPPurchaseRequestIDIsTenantScoped(t *testing.T) {
 		}
 	}
 
-	licensesReq := httptest.NewRequest(http.MethodGet, "/api/capability-market/billing/licenses?hub_id=hub-1", nil)
+	licensesReq := newHubLicenseRequest("/api/capability-market/billing/licenses?hub_id=hub-1")
 	licensesRec := httptest.NewRecorder()
-	CapabilityMarketBillingLicensesHandler(settings)(licensesRec, licensesReq)
+	CapabilityMarketBillingLicensesHandler(settings, dialingHubSecrets())(licensesRec, licensesReq)
 	var licenses struct {
 		Items []CapabilityMarketMCPPurchaseRecord `json:"items"`
 	}
@@ -352,10 +412,10 @@ func TestCapabilityMarketMCPPurchaseNormalizesDefaultTenant(t *testing.T) {
 		t.Fatalf("purchase response should expose tenant_default, body=%s", purchaseRec.Body.String())
 	}
 
-	licensesReq := httptest.NewRequest(http.MethodGet, "/api/capability-market/billing/licenses?hub_id=hub-1&tenant_id=tenant_default", nil)
+	licensesReq := newHubLicenseRequest("/api/capability-market/billing/licenses?hub_id=hub-1&tenant_id=tenant_default")
 	licensesRec := httptest.NewRecorder()
 	skillProvider := fakeSkillLicenseProvider{items: []CapabilityMarketLicenseRecord{{CapabilityType: corelib.CapabilityTypeSkill, CapabilityID: "paid-skill", Source: corelib.CapabilitySourceHubCenter, PurchaseID: "pur-skill", BuyerEmail: "admin@example.com", AdminEmail: "admin@example.com", Status: "active"}}}
-	CapabilityMarketBillingLicensesHandler(settings, skillProvider)(licensesRec, licensesReq)
+	CapabilityMarketBillingLicensesHandler(settings, skillProvider, dialingHubSecrets())(licensesRec, licensesReq)
 	if licensesRec.Code != http.StatusOK {
 		t.Fatalf("licenses status=%d body=%s", licensesRec.Code, licensesRec.Body.String())
 	}
@@ -382,9 +442,9 @@ func TestCapabilityMarketBillingLicensesFiltersGenericSkillLicensesByTenant(t *t
 		{CapabilityType: corelib.CapabilityTypeSkill, CapabilityID: "tenant-b-skill", Source: corelib.CapabilitySourceHubCenter, PurchaseID: "pur-b", HubID: "hub-1", TenantID: "tenant-b", BuyerEmail: "admin@example.com", AdminEmail: "admin@example.com", Status: "active"},
 		{CapabilityType: corelib.CapabilityTypeSkill, CapabilityID: "unscoped-skill", Source: corelib.CapabilitySourceHubCenter, PurchaseID: "pur-unscoped", BuyerEmail: "admin@example.com", AdminEmail: "admin@example.com", Status: "active"},
 	}}
-	req := httptest.NewRequest(http.MethodGet, "/api/capability-market/billing/licenses?hub_id=hub-1&tenant_id=tenant-a&admin_email=admin@example.com", nil)
+	req := newHubLicenseRequest("/api/capability-market/billing/licenses?hub_id=hub-1&tenant_id=tenant-a&admin_email=admin@example.com")
 	rec := httptest.NewRecorder()
-	CapabilityMarketBillingLicensesHandler(settings, skillProvider)(rec, req)
+	CapabilityMarketBillingLicensesHandler(settings, skillProvider, dialingHubSecrets())(rec, req)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())

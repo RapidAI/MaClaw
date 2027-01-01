@@ -135,6 +135,7 @@ func CapabilityMarketBillingLicensesHandler(deps ...any) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var repo store.SystemSettingsRepository
 		var skillLicenses capabilityMarketSkillLicenseProvider
+		var hubSecrets hubSecretVerifier
 		for _, dep := range deps {
 			if v, ok := dep.(store.SystemSettingsRepository); ok {
 				repo = v
@@ -142,27 +143,53 @@ func CapabilityMarketBillingLicensesHandler(deps ...any) http.HandlerFunc {
 			if v, ok := dep.(capabilityMarketSkillLicenseProvider); ok {
 				skillLicenses = v
 			}
+			if v, ok := dep.(hubSecretVerifier); ok && v != nil {
+				hubSecrets = v
+			}
+			if sm, ok := dep.(*SkillMarketHandlers); ok && sm != nil && sm.hubSecrets != nil {
+				hubSecrets = sm.hubSecrets
+			}
+		}
+		// License records expose the buyer, the hub, the tenant and the license
+		// payload, so the caller has to prove it is the Hub that owns them:
+		// X-Hub-ID plus the hub secret as a Bearer token. Query parameters alone
+		// are not authentication — without this gate any anonymous caller could
+		// read (and enumerate) every hub's licenses by guessing a hub_id.
+		authenticatedHubID := strings.TrimSpace(r.Header.Get("X-Hub-ID"))
+		if authenticatedHubID == "" {
+			writeError(w, http.StatusUnauthorized, "HUB_AUTH_REQUIRED", "X-Hub-ID header and hub secret are required")
+			return
+		}
+		if hubSecrets == nil {
+			writeError(w, http.StatusServiceUnavailable, "HUB_AUTH_UNAVAILABLE", "hub authentication is not configured")
+			return
+		}
+		hubSecret := extractSessionToken(r)
+		if hubSecret == "" {
+			writeError(w, http.StatusUnauthorized, "HUB_AUTH_REQUIRED", "hub secret is required")
+			return
+		}
+		if err := hubSecrets.VerifyHubSecret(r.Context(), authenticatedHubID, hubSecret); err != nil {
+			writeError(w, http.StatusUnauthorized, "HUB_AUTH_REJECTED", "hub secret was rejected")
+			return
 		}
 		purchases, err := loadCapabilityMarketMCPPurchases(r.Context(), repo)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "MCP_PURCHASES_LOAD_FAILED", err.Error())
 			return
 		}
-		hubID := strings.TrimSpace(r.URL.Query().Get("hub_id"))
+		if requestedHubID := strings.TrimSpace(r.URL.Query().Get("hub_id")); requestedHubID != "" && requestedHubID != authenticatedHubID {
+			writeError(w, http.StatusForbidden, "HUB_SCOPE_FORBIDDEN", "hub_id does not match the authenticated hub")
+			return
+		}
+		// The authenticated hub is the outer scope; tenant_id and admin_email
+		// only narrow inside it. The endpoint is documented as "for Hub tenant
+		// admins", never as a full-platform export.
+		hubID := authenticatedHubID
 		rawTenantID := strings.TrimSpace(r.URL.Query().Get("tenant_id"))
 		tenantID := capabilityMarketInternalTenantID(rawTenantID)
 		tenantFilterSet := rawTenantID != ""
 		adminEmail := strings.TrimSpace(firstCapabilityMarketNonEmpty(r.URL.Query().Get("admin_email"), r.URL.Query().Get("buyer_email"), r.URL.Query().Get("email")))
-		// P0 (2026-09-09 review): every filter above is "skip when empty", so a
-		// request with no query parameters returned the license records of
-		// EVERY tenant — purchase ids, hub ids, tenant ids, admin emails and
-		// license payloads — from an endpoint that has no authentication at
-		// all. Callers must now scope the query; the endpoint is documented as
-		// "for Hub tenant admins", never as a full-platform export.
-		if hubID == "" && !tenantFilterSet && adminEmail == "" {
-			writeError(w, http.StatusBadRequest, "SCOPE_REQUIRED", "hub_id, tenant_id or admin_email query parameter is required")
-			return
-		}
 		items := make([]CapabilityMarketLicenseRecord, 0, len(purchases.Items))
 		for _, item := range purchases.Items {
 			if hubID != "" && item.HubID != hubID {

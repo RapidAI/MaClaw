@@ -3800,6 +3800,10 @@ func TestAdminBillingCustomerAccountAndLicenses(t *testing.T) {
 			if r.URL.Query().Get("hub_id") != "hub-1" || r.URL.Query().Get("admin_email") != "admin@example.com" {
 				t.Fatalf("unexpected query: %s", r.URL.RawQuery)
 			}
+			// HubCenter authenticates the licenses endpoint as the owning Hub.
+			if r.Header.Get("X-Hub-ID") != "hub-1" || r.Header.Get("Authorization") != "Bearer hub-secret" {
+				t.Fatalf("licenses request did not present the registered hub secret: hub=%q auth=%q", r.Header.Get("X-Hub-ID"), r.Header.Get("Authorization"))
+			}
 			writeJSON(w, http.StatusOK, map[string]any{"items": []any{map[string]any{"capability_type": "mcp", "capability_id": "paid-mcp"}}})
 		default:
 			t.Fatalf("unexpected path: %s", r.URL.Path)
