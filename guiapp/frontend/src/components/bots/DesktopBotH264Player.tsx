@@ -75,6 +75,7 @@ type Badge = { text: string; cls: string };
 
 export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, onFrame, onStopped, onUnsupported, onStreamFailed, silentFallbackMs = 0, wheelEnabled = true }: Props) {
     const surfaceRef = useRef<HTMLCanvasElement | HTMLVideoElement | null>(null);
+    const localCursorRef = useRef<HTMLDivElement | null>(null);
     const [statusText, setStatusText] = useState('连接中…');
     const [badge, setBadge] = useState<Badge>({ text: '连接中…', cls: '' });
     const renegotiateRef = useRef<(w: number) => void>(() => undefined);
@@ -350,7 +351,7 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
                 status('桌面视频流异常，正在重连\n桌面本身可能仍在运行');
                 return;
             }
-            diag('connect', { mse: useMSE, rdp: preferMSE === true, input: wantInput, w: streamW, path: (() => { try { return new URL(sockURL).pathname.replace(/[0-9a-f]{16,}/g, '<t>'); } catch { return ''; } })() });
+            diag('connect', { mse: useMSE, rdp: preferMSE === true, input: wantInput, w: streamW, host: (() => { try { return new URL(sockURL).host; } catch { return ''; } })(), path: (() => { try { return new URL(sockURL).pathname.replace(/[0-9a-f]{16,}/g, '<t>'); } catch { return ''; } })() });
             opened = false;
             const sock = new WebSocket(sockURL);
             ws = sock;
@@ -444,7 +445,7 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
             try { ws?.close(); } catch { /* already closing */ }
         };
         const cursorCache = new Map<string, string>();
-        const control = (m: { type?: string; proto?: string; input?: boolean; display_state?: string; state?: string; holder?: string; text?: string; image_base64?: string; name?: string; path?: string; code?: string; expected?: number; width?: number; height?: number; device_width?: number; device_height?: number; device_name?: string; cursor_id?: string; hotspot_x?: number; hotspot_y?: number; data_url?: string; visible?: boolean }) => {
+        const control = (m: { type?: string; proto?: string; input?: boolean; display_state?: string; state?: string; holder?: string; text?: string; image_base64?: string; name?: string; path?: string; code?: string; expected?: number; width?: number; height?: number; device_width?: number; device_height?: number; device_name?: string; cursor_id?: string; hotspot_x?: number; hotspot_y?: number; data_url?: string; visible?: boolean; x?: number; y?: number }) => {
             if (m.type === 'hello') {
                 diag('hello', { proto: mrdpIsHelloAck(m) ? 'mrdp/2' : 'maclaw-h264/1' });
                 helloRef.current?.({
@@ -488,10 +489,38 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
                     if (oldest !== undefined) cursorCache.delete(oldest);
                 }
             } else if (m.type === 'cursor_set') {
-                // During live takeover the video stream already renders the remote
-                // cursor; keep the local cursor hidden to avoid double cursors.
-                if (params.wantInput || m.visible === false) surface.style.cursor = 'none';
+                // In operate mode keep the controller's 0ms native OS cursor (or remote shape)
+                // instead of hiding it, preventing double cursors and cursor lag.
+                if (m.visible === false && !params.wantInput) surface.style.cursor = 'none';
                 else if (typeof m.cursor_id === 'string') surface.style.cursor = cursorCache.get(m.cursor_id) || 'auto';
+                else surface.style.cursor = 'auto';
+            } else if (m.type === 'cursor_pos' && typeof m.x === 'number' && typeof m.y === 'number') {
+                const el = localCursorRef.current;
+                if (el) {
+                    if (params.wantInput || m.visible === false) {
+                        el.style.display = 'none';
+                    } else {
+                        const nx = Math.max(0, Math.min(1, m.x));
+                        const ny = Math.max(0, Math.min(1, m.y));
+                        const r = surface.getBoundingClientRect();
+                        const natW = surface instanceof HTMLVideoElement ? surface.videoWidth : (surface as HTMLCanvasElement).width;
+                        const natH = surface instanceof HTMLVideoElement ? surface.videoHeight : (surface as HTMLCanvasElement).height;
+                        let px = nx * r.width;
+                        let py = ny * r.height;
+                        if (r.width > 0 && r.height > 0 && natW > 0 && natH > 0) {
+                            const scale = Math.min(r.width / natW, r.height / natH);
+                            const drawW = natW * scale;
+                            const drawH = natH * scale;
+                            const offX = (r.width - drawW) / 2;
+                            const offY = (r.height - drawH) / 2;
+                            px = offX + nx * drawW;
+                            py = offY + ny * drawH;
+                        }
+                        el.style.display = 'block';
+                        el.style.left = `${px}px`;
+                        el.style.top = `${py}px`;
+                    }
+                }
             } else if (m.type === 'input_error' && m.code === 'sequence_gap' && typeof m.expected === 'number') {
                 seq = m.expected;
             }
@@ -738,8 +767,29 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
             ) : (
                 <canvas ref={surfaceRef as React.RefObject<HTMLCanvasElement>} className={surfaceClass} tabIndex={0} />
             )}
+            <div
+                ref={localCursorRef}
+                data-testid="desktop-h264-local-cursor"
+                style={{
+                    display: 'none',
+                    position: 'absolute',
+                    left: 0,
+                    top: 0,
+                    width: 14,
+                    height: 20,
+                    pointerEvents: 'none',
+                    zIndex: 4,
+                    filter: 'drop-shadow(0 1px 2px rgba(0,0,0,0.6))',
+                }}
+            >
+                <svg viewBox="0 0 14 20" width="14" height="20" aria-hidden="true">
+                    <path d="M1 1 L1 17 L5 13 L8 19 L10.2 18 L7.3 12 L12.5 12 Z" fill="#fff" stroke="#000" strokeWidth="1.2" strokeLinejoin="round" />
+                </svg>
+            </div>
             {statusText ? <div className="desktop-h264__status">{statusText}</div> : null}
-            <div className={'desktop-h264__badge' + (badge.cls ? ' is-' + badge.cls : '')}>{badge.text}</div>
+            {badge.text && badge.text !== statusText ? (
+                <div className={'desktop-h264__badge' + (badge.cls ? ' is-' + badge.cls : '')}>{badge.text}</div>
+            ) : null}
         </div>
     );
 }

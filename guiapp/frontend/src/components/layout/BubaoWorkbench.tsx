@@ -4697,7 +4697,7 @@ export function BubaoWorkbench({
         if (!path) return;
         // 这一跳是从布宝这边过去的：任务顶上要留一条回来找布宝的路。
         noteBubaoReturnTask(path);
-        EventsEmit(EVENT_PROJECT_TASK_ACTIVATE, { projectPath: path, local: true });
+        EventsEmit(EVENT_PROJECT_TASK_ACTIVATE, { projectPath: path });
         onOpenTask(path);
         onClose();
     }, [onOpenTask, onClose]);
@@ -4724,7 +4724,7 @@ export function BubaoWorkbench({
         if (!path) return;
         // 这一跳是从布宝这边过去的：任务顶上要留一条回来找布宝的路。
         noteBubaoReturnTask(path);
-        EventsEmit(EVENT_PROJECT_TASK_ACTIVATE, { projectPath: path, local: true });
+        EventsEmit(EVENT_PROJECT_TASK_ACTIVATE, { projectPath: path });
         onOpenTask(path);
         onClose();
     }

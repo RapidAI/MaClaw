@@ -47,7 +47,7 @@ func TestTenantToolPoliciesDefaultAndUpdate(t *testing.T) {
 	getHandler := GetTenantToolPoliciesAdminHandler(db)
 	putHandler := PutTenantToolPoliciesAdminHandler(db, eventnotify.NewPublisher(broadcaster))
 
-	// Default: all 7 manageable tools enabled.
+	// Default: all 5 manageable tools enabled.
 	req := httptest.NewRequest(http.MethodGet, "/api/admin/tools/policy", nil)
 	req = req.WithContext(WithTenantAdmin(req.Context(), "tenant_alpha"))
 	rec := httptest.NewRecorder()
@@ -66,8 +66,8 @@ func TestTenantToolPoliciesDefaultAndUpdate(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatalf("decode GET response: %v", err)
 	}
-	if len(got.Items) != 7 {
-		t.Fatalf("expected 7 manageable tools, got %d", len(got.Items))
+	if len(got.Items) != 5 {
+		t.Fatalf("expected 5 manageable tools, got %d", len(got.Items))
 	}
 	if len(got.DisabledTools) != 0 {
 		t.Fatalf("expected 0 disabled tools by default, got %v", got.DisabledTools)
@@ -128,6 +128,8 @@ func TestTenantToolPoliciesRejectExemptTools(t *testing.T) {
 		"meeting",
 		"github-repo-maint",
 		"survey",
+		"vscode",
+		"vscode-ext",
 	}
 	for _, key := range exemptKeys {
 		body, _ := json.Marshal(map[string]any{"key": key, "enabled": false})

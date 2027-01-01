@@ -1,0 +1,19 @@
+//go:build !windows
+
+package rdpd
+
+import "errors"
+
+func probeMFH264Encoder() (string, error) {
+	return "", errors.New("media foundation unavailable on non-Windows host")
+}
+
+func startMFH264Encoder(_ H264EncoderConfig) (*mfH264Backend, error) {
+	return nil, errors.New("media foundation unavailable on non-Windows host")
+}
+
+type mfH264Backend struct{}
+
+func (b *mfH264Backend) writeRGBA([]byte) error       { return errors.New("unsupported") }
+func (b *mfH264Backend) output() <-chan H264AccessUnit { return nil }
+func (b *mfH264Backend) close() error                 { return nil }

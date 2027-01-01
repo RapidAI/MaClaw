@@ -4,11 +4,11 @@ package guiapp
 
 import "errors"
 
-func captureDesktopFrameJPEG(maxWidth, quality int) (desktopFrameResult, error) {
+func captureDesktopFrameJPEG(maxWidth, quality int, showCursor bool) (desktopFrameResult, error) {
 	return desktopFrameResult{}, errors.New("当前平台暂不支持远控画面采集")
 }
 
-func captureDesktopTileFrame(maxWidth, quality int, forceFull bool) (any, error) {
+func captureDesktopTileFrame(maxWidth, quality int, forceFull, showCursor bool) (any, error) {
 	return nil, errors.New("当前平台暂不支持远控画面采集")
 }
 

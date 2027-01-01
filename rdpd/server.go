@@ -157,22 +157,65 @@ func (s *Server) Handler() http.Handler {
 		writeJSON(w, http.StatusOK, wk.ActAndSettle(r.Context(), body.Request))
 	})
 
+	mux.HandleFunc("POST /v1/mrdp/input", func(w http.ResponseWriter, r *http.Request) {
+		if !auth(r) {
+			writeJSON(w, http.StatusUnauthorized, mrdp.ErrorPayload{Code: mrdp.ErrUnauthorized})
+			return
+		}
+		var body struct {
+			DisplayID string         `json:"display_id"`
+			Role      string         `json:"role,omitempty"`
+			SessionID string         `json:"session_id,omitempty"`
+			Action    mrdp.BotAction `json:"action"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, mrdp.ErrorPayload{Code: mrdp.ErrPreconditionFailed, Detail: err.Error()})
+			return
+		}
+		role := DesktopSessionRole(strings.TrimSpace(body.Role))
+		if role == "" {
+			role = RoleHumanTakeover
+		}
+		authz := s.controlGate.AuthorizeInput(role, strings.TrimSpace(body.SessionID), true)
+		if !authz.Allowed {
+			writeJSON(w, http.StatusForbidden, mrdp.ErrorPayload{Code: authz.Code, Detail: authz.Message})
+			return
+		}
+		wk, err := s.worker(body.DisplayID)
+		if err != nil {
+			writeJSON(w, http.StatusNotFound, mrdp.ErrorPayload{Code: mrdp.ErrDisplayUnavailable, Detail: err.Error()})
+			return
+		}
+		if wk.input == nil {
+			writeJSON(w, http.StatusServiceUnavailable, mrdp.ErrorPayload{Code: mrdp.ErrDisplayUnavailable, Detail: "input backend unavailable"})
+			return
+		}
+		if err := wk.input.ExecuteAction(r.Context(), body.Action, nil); err != nil {
+			writeJSON(w, http.StatusInternalServerError, mrdp.ErrorPayload{Code: "INPUT_FAILED", Detail: err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	})
+
 	mux.HandleFunc("GET /v1/mrdp/h264/probe", func(w http.ResponseWriter, r *http.Request) {
 		if !auth(r) {
 			writeJSON(w, http.StatusUnauthorized, mrdp.ErrorPayload{Code: mrdp.ErrUnauthorized})
 			return
 		}
 		_, codec, err := ProbeH264Encoder()
+		vdd := IsParsecVDDInstalled()
 		if err != nil {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-				"available": false,
-				"reason":    err.Error(),
+				"available":     false,
+				"vdd_installed": vdd,
+				"reason":        err.Error(),
 			})
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"available": true,
-			"codec":     codec,
+			"available":     true,
+			"codec":         codec,
+			"vdd_installed": vdd,
 		})
 	})
 
@@ -316,12 +359,28 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		snap := wk.capture.LatestFrame()
-		if snap == nil || len(snap.PNG) == 0 {
+		if snap == nil || (len(snap.PNG) == 0 && len(snap.RGBA) == 0) {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		pngBytes := snap.PNG
+		if len(pngBytes) == 0 && snap.Width > 0 && snap.Height > 0 && len(snap.RGBA) >= snap.Width*snap.Height*4 {
+			img := &image.RGBA{
+				Pix:    snap.RGBA[:snap.Width*snap.Height*4],
+				Stride: snap.Width * 4,
+				Rect:   image.Rect(0, 0, snap.Width, snap.Height),
+			}
+			var buf bytes.Buffer
+			if err := png.Encode(&buf, img); err == nil {
+				pngBytes = buf.Bytes()
+			}
+		}
+		if len(pngBytes) == 0 {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
 		if strings.EqualFold(strings.TrimSpace(body.Format), "jpeg") {
-			jpegBytes, dw, dh, jErr := transcodePNGToJPEG(snap.PNG, body.MaxWidth, body.Quality)
+			jpegBytes, dw, dh, jErr := transcodePNGToJPEG(pngBytes, body.MaxWidth, body.Quality)
 			if jErr == nil && len(jpegBytes) > 0 {
 				writeJSON(w, http.StatusOK, map[string]any{
 					"seq":      snap.Seq,
@@ -337,7 +396,7 @@ func (s *Server) Handler() http.Handler {
 			"seq":     snap.Seq,
 			"width":   snap.Width,
 			"height":  snap.Height,
-			"png_b64": base64.StdEncoding.EncodeToString(snap.PNG),
+			"png_b64": base64.StdEncoding.EncodeToString(pngBytes),
 			"mime":    "image/png",
 		})
 	})

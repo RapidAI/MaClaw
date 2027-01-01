@@ -13149,6 +13149,22 @@ export namespace main {
 	        this.hub_url = source["hub_url"];
 	    }
 	}
+	export class HubToolPolicies {
+	    tenant_id?: string;
+	    disabled_tools: string[];
+	    error?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new HubToolPolicies(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.tenant_id = source["tenant_id"];
+	        this.disabled_tools = source["disabled_tools"];
+	        this.error = source["error"];
+	    }
+	}
 	export class HubUserRanking {
 	    total_tokens: number;
 	    duration_seconds: number;

@@ -1,7 +1,10 @@
 import { useEffect, useState } from 'react';
+import { GetHubToolPolicies } from '../../../wailsjs/go/main/App';
+import { EventsOn } from '../../../wailsjs/runtime';
 import { startVisibleInterval } from '../../utils/visibleInterval';
 
 const HUB_TOOL_POLICIES_REFRESH_MS = 30_000;
+const HUB_TOOL_POLICIES_FOCUS_COOLDOWN_MS = 1_500;
 
 /**
  * Tools that are always displayed in MaClaw GUI regardless of Hub policy.
@@ -13,6 +16,8 @@ export const ALWAYS_ENABLED_TOOL_KEYS = new Set<string>([
     'survey',
     'meeting',
     'browser-extension',
+    'vscode',
+    'vscode-ext',
 ]);
 
 export function sanitizeDisabledToolKeys(rawKeys: readonly string[] | null | undefined): Set<string> {
@@ -31,28 +36,14 @@ export function isToolDisabledByPolicy(key: string, disabledKeys: ReadonlySet<st
     return disabledKeys.has(key);
 }
 
-let appBindingsPromise: Promise<any | null> | null = null;
-function loadAppBindings(): Promise<any | null> {
-    if (!appBindingsPromise) {
-        appBindingsPromise = import('../../../wailsjs/go/main/App').catch(() => {
-            appBindingsPromise = null;
-            return null;
-        });
-    }
-    return appBindingsPromise;
-}
-
 export const TOOL_POLICIES_UPDATED_EVENT = 'hub:event:tool_policies.updated';
 
-let runtimeBindingsPromise: Promise<any | null> | null = null;
-function loadRuntimeBindings(): Promise<any | null> {
-    if (!runtimeBindingsPromise) {
-        runtimeBindingsPromise = import('../../../wailsjs/runtime').catch(() => {
-            runtimeBindingsPromise = null;
-            return null;
-        });
+function invokeGetHubToolPolicies(): Promise<{ disabled_tools?: string[]; error?: string } | undefined> {
+    try {
+        return Promise.resolve(GetHubToolPolicies());
+    } catch {
+        return Promise.resolve(undefined);
     }
-    return runtimeBindingsPromise;
 }
 
 /**
@@ -66,15 +57,18 @@ export function useHubToolPolicies(active: boolean): ReadonlySet<string> {
     useEffect(() => {
         if (!active) return;
         let cancelled = false;
-        let unlisten: (() => void) | undefined;
-        const refresh = () => {
-            if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-            void loadAppBindings().then((app) => {
-                const fn = app?.GetHubToolPolicies;
-                if (typeof fn !== 'function') return;
-                return fn();
-            }).then((res: { disabled_tools?: string[]; error?: string } | undefined) => {
-                if (cancelled || !res || res.error) return;
+        let reqSeq = 0;
+        let lastRefreshAt = 0;
+        const refresh = (force = false, bypassCooldown = false) => {
+            if (!force && typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+            const now = Date.now();
+            if (!bypassCooldown && lastRefreshAt > 0 && now - lastRefreshAt < HUB_TOOL_POLICIES_FOCUS_COOLDOWN_MS) {
+                return;
+            }
+            lastRefreshAt = now;
+            const seq = ++reqSeq;
+            void invokeGetHubToolPolicies().then((res) => {
+                if (cancelled || seq !== reqSeq || !res || res.error) return;
                 const next = sanitizeDisabledToolKeys(res.disabled_tools);
                 setDisabledKeys((prev) => {
                     if (prev.size === next.size) {
@@ -90,18 +84,36 @@ export function useHubToolPolicies(active: boolean): ReadonlySet<string> {
                 // Keep the previous policy on transient network failures.
             });
         };
-        refresh();
-        void loadRuntimeBindings().then((rt) => {
-            if (cancelled || typeof rt?.EventsOn !== 'function') return;
-            const off = rt.EventsOn(TOOL_POLICIES_UPDATED_EVENT, () => {
-                if (!cancelled) refresh();
-            });
-            if (typeof off === 'function') unlisten = off;
-        });
-        const stop = startVisibleInterval(refresh, HUB_TOOL_POLICIES_REFRESH_MS);
+        refresh(true, true);
+        const off = typeof EventsOn === 'function'
+            ? EventsOn(TOOL_POLICIES_UPDATED_EVENT, () => {
+                if (!cancelled) refresh(true, true);
+            })
+            : undefined;
+        const onVisible = () => {
+            if (!cancelled && document.visibilityState === 'visible') {
+                refresh(true, false);
+            }
+        };
+        const onFocus = () => {
+            if (!cancelled) refresh(true, false);
+        };
+        if (typeof document !== 'undefined') {
+            document.addEventListener('visibilitychange', onVisible);
+        }
+        if (typeof window !== 'undefined') {
+            window.addEventListener('focus', onFocus);
+        }
+        const stop = startVisibleInterval(() => refresh(false), HUB_TOOL_POLICIES_REFRESH_MS);
         return () => {
             cancelled = true;
-            if (unlisten) unlisten();
+            if (typeof off === 'function') off();
+            if (typeof document !== 'undefined') {
+                document.removeEventListener('visibilitychange', onVisible);
+            }
+            if (typeof window !== 'undefined') {
+                window.removeEventListener('focus', onFocus);
+            }
             stop();
         };
     }, [active]);

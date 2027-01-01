@@ -52,8 +52,16 @@
       descEn: 'Install Hub from source over SSH and register with Hub Center'
     },
     {
-      key: 'vscode',
+      key: 'bot-node',
       manageable: true,
+      zh: 'MBot\u53caMaClawSrv\u5b89\u88c5',
+      en: 'MBot and MaClawSrv Install',
+      descZh: '\u5b89\u88c5 desktopd \u4e0e MBot \u8282\u70b9\uff0c\u53ef\u9009 MaClawSrv \u5e76\u6ce8\u518c',
+      descEn: 'Install desktopd and MBot node with optional MaClawSrv registration'
+    },
+    {
+      key: 'vscode',
+      manageable: false,
       zh: '\u542f\u52a8 VS Code',
       en: 'Launch VS Code',
       descZh: '\u81ea\u52a8\u5f00\u542f Gateway\u3001\u914d\u7f6e ACP Bridge\uff0c\u5728 VS Code \u4e2d\u8c03\u7528',
@@ -61,19 +69,11 @@
     },
     {
       key: 'vscode-ext',
-      manageable: true,
+      manageable: false,
       zh: '\u542f\u52a8 VS Code\uff08\u6269\u5c55\uff09',
       en: 'Launch VS Code (Extension)',
       descZh: '\u5b89\u88c5 MaClaw \u4e00\u65b9\u6269\u5c55\uff0c\u804a\u5929\u56fa\u5b9a\u5728 VS Code \u5e95\u90e8\u9762\u677f',
       descEn: 'Install the MaClaw extension with chat docked in the VS Code bottom panel'
-    },
-    {
-      key: 'bot-node',
-      manageable: true,
-      zh: 'MBot\u53caMaClawSrv\u5b89\u88c5',
-      en: 'MBot and MaClawSrv Install',
-      descZh: '\u5b89\u88c5 desktopd \u4e0e MBot \u8282\u70b9\uff0c\u53ef\u9009 MaClawSrv \u5e76\u6ce8\u518c',
-      descEn: 'Install desktopd and MBot node with optional MaClawSrv registration'
     },
     {
       key: 'virtual-repository',
@@ -222,41 +222,47 @@
     var style = global.document.createElement('style');
     style.id = 'toolsTabStyles';
     style.textContent = [
-      '.tools-policy-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:14px 0 18px}',
-      '@media (max-width:900px){.tools-policy-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}',
-      '.tools-policy-metric{padding:12px 14px;border:1px solid var(--line,#eceef2);border-radius:12px;background:var(--soft,#f7f8fa)}',
-      '.tools-policy-metric-label{font-size:11px;font-weight:700;color:var(--muted,#6b7280);letter-spacing:.04em;text-transform:uppercase}',
-      '.tools-policy-metric-value{margin-top:4px;font-size:22px;font-weight:700;color:var(--text,#111827);line-height:1.1}',
-      '.tools-policy-metric-value.is-ok{color:var(--ok,#15803d)}',
-      '.tools-policy-metric-value.is-danger{color:var(--danger,#dc2626)}',
-      '.tools-policy-section{margin-top:18px}',
-      '.tools-policy-section-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:10px;padding-bottom:8px;border-bottom:1px solid var(--line,#eceef2)}',
-      '.tools-policy-section-title{font-size:14px;font-weight:700;color:var(--text,#111827)}',
-      '.tools-policy-section-desc{font-size:12px;color:var(--muted,#6b7280)}',
-      '.tools-policy-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}',
-      '@media (max-width:980px){.tools-policy-grid{grid-template-columns:1fr}}',
-      '.tools-policy-card{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;padding:15px 16px;border:1px solid #e5e8ef;border-radius:14px;background:#fff;transition:border-color .16s ease,box-shadow .16s ease,background .16s ease}',
-      '.tools-policy-card:hover{border-color:#d4d9e3;box-shadow:0 6px 18px rgba(17,24,39,.045)}',
-      '.tools-policy-card.is-disabled{background:#fcfcfd;border-color:#eceef2}',
-      '.tools-policy-card.is-readonly{background:var(--soft,#f7f8fa);border-color:#e9ecf2}',
-      '.tools-policy-card.is-readonly:hover{box-shadow:none;border-color:#e1e5ee}',
-      '.tools-policy-main{min-width:0;display:flex;align-items:flex-start;gap:12px}',
-      '.tools-policy-icon{flex:0 0 36px;width:36px;height:36px;border-radius:10px;display:flex;align-items:center;justify-content:center;background:#f3f4f6;border:1px solid #e5e7eb;color:#111827}',
-      '.tools-policy-card.is-disabled .tools-policy-icon{background:#f7f8fa;border-color:#eceef2;color:#9ca3af}',
-      '.tools-policy-card.is-readonly .tools-policy-icon{background:#fff;border-color:#e5e8ef;color:#4b5563}',
-      '.tools-policy-info{min-width:0;display:grid;gap:4px}',
-      '.tools-policy-title{font-size:14px;font-weight:650;color:#1f2937;line-height:1.3}',
-      '.tools-policy-card.is-disabled .tools-policy-title{color:#6b7280}',
-      '.tools-policy-desc{font-size:12px;color:var(--muted,#6b7280);line-height:1.5}',
-      '.tools-policy-meta{font-size:11px;color:#8a93a0;font-family:Consolas,monospace}',
-      '.tools-policy-ctrl{flex:0 0 auto;display:flex;align-items:center;gap:8px;padding-top:2px}',
-      '.tools-policy-switch{position:relative;display:inline-flex;align-items:center;width:44px;height:24px;border-radius:999px;border:1px solid #d1d5db;background:#e5e7eb;padding:2px;cursor:pointer;transition:background .16s ease,border-color .16s ease}',
-      '.tools-policy-switch:hover:not(:disabled){border-color:#9ca3af}',
-      '.tools-policy-switch:focus-visible{outline:none;box-shadow:0 0 0 3px rgba(17,24,39,.12)}',
-      '.tools-policy-switch.is-on{background:var(--primary,#111827);border-color:var(--primary,#111827)}',
-      '.tools-policy-switch:disabled{opacity:.6;cursor:wait}',
-      '.tools-policy-switch-knob{width:18px;height:18px;border-radius:999px;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.18);transition:transform .16s ease;transform:translateX(0)}',
-      '.tools-policy-switch.is-on .tools-policy-switch-knob{transform:translateX(20px)}'
+      '#tab-tools .tools-policy-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:14px 0 20px}',
+      '@media (max-width:900px){#tab-tools .tools-policy-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}',
+      '#tab-tools .tools-policy-metric{padding:13px 16px;border:1px solid var(--line,#e6e9f0);border-radius:12px;background:#fff;box-shadow:0 1px 2px rgba(15,23,42,.03)}',
+      '#tab-tools .tools-policy-metric-label{font-size:11px;font-weight:600;color:var(--muted,#64748b);letter-spacing:.02em}',
+      '#tab-tools .tools-policy-metric-value{margin-top:6px;font-size:24px;font-weight:700;font-variant-numeric:tabular-nums;color:var(--text,#0f172a);line-height:1.1}',
+      '#tab-tools .tools-policy-metric-value.is-ok{color:#15803d}',
+      '#tab-tools .tools-policy-metric-value.is-danger{color:#dc2626}',
+      '#tab-tools .tools-policy-metric-value.is-info{color:#2563eb}',
+      '#tab-tools .tools-policy-section{margin-top:22px}',
+      '#tab-tools .tools-policy-section-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:12px;padding-bottom:8px;border-bottom:1px solid var(--line,#e8ecf2)}',
+      '#tab-tools .tools-policy-section-title{font-size:14px;font-weight:700;color:var(--text,#0f172a)}',
+      '#tab-tools .tools-policy-section-desc{font-size:12px;color:var(--muted,#64748b)}',
+      '#tab-tools .tools-policy-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}',
+      '@media (max-width:980px){#tab-tools .tools-policy-grid{grid-template-columns:1fr}}',
+      '#tab-tools .tools-policy-card{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:14px 16px;border:1px solid #e5e9f0;border-radius:12px;background:#fff;transition:border-color .16s ease,box-shadow .16s ease,background-color .16s ease}',
+      '#tab-tools .tools-policy-card:hover{border-color:#cfd7e3;box-shadow:0 4px 14px rgba(15,23,42,.05)}',
+      '#tab-tools .tools-policy-card.is-disabled{background:#fafbfc;border-color:#eaedf2}',
+      '#tab-tools .tools-policy-card.is-disabled:hover{box-shadow:0 2px 8px rgba(15,23,42,.03)}',
+      '#tab-tools .tools-policy-card.is-readonly{background:#f8fafc;border-color:#e8edf4}',
+      '#tab-tools .tools-policy-card.is-readonly:hover{box-shadow:none;border-color:#dce3ee}',
+      '#tab-tools .tools-policy-main{min-width:0;flex:1 1 auto;display:flex;align-items:flex-start;gap:12px}',
+      '#tab-tools .tools-policy-icon{flex:0 0 38px;width:38px;height:38px;border-radius:10px;display:flex;align-items:center;justify-content:center;background:#f1f5f9;border:1px solid #e2e8f0;color:#1e293b;margin-top:1px}',
+      '#tab-tools .tools-policy-card.is-disabled .tools-policy-icon{background:#f5f6f8;border-color:#eceff3;color:#94a3b8}',
+      '#tab-tools .tools-policy-card.is-readonly .tools-policy-icon{background:#fff;border-color:#e2e8f0;color:#475569}',
+      '#tab-tools .tools-policy-info{min-width:0;display:grid;gap:3px}',
+      '#tab-tools .tools-policy-title{font-size:14px;font-weight:650;color:#0f172a;line-height:1.35}',
+      '#tab-tools .tools-policy-card.is-disabled .tools-policy-title{color:#64748b}',
+      '#tab-tools .tools-policy-desc{font-size:12px;color:#64748b;line-height:1.48}',
+      '#tab-tools .tools-policy-card.is-disabled .tools-policy-desc{color:#94a3b8}',
+      '#tab-tools .tools-policy-meta{margin-top:2px;font-size:11px;color:#94a3b8;font-family:Consolas,monospace}',
+      '#tab-tools .tools-policy-ctrl{flex:0 0 auto;display:inline-flex;align-items:center;gap:10px}',
+      '#tab-tools .tools-policy-ctrl .badge{font-size:11px;font-weight:600;padding:3px 9px;line-height:1.3;white-space:nowrap}',
+      '#tab-tools button.tools-policy-switch{position:relative;display:inline-flex;align-items:center;justify-content:flex-start;box-sizing:border-box;width:40px;min-width:40px;height:22px;min-height:22px;padding:0;margin:0;border:0;border-radius:999px;background:#cbd5e1;cursor:pointer;box-shadow:inset 0 1px 2px rgba(15,23,42,.12);transition:background-color .18s ease,box-shadow .18s ease;transform:none}',
+      '#tab-tools button.tools-policy-switch:hover,#tab-tools button.tools-policy-switch:active{transform:none}',
+      '#tab-tools button.tools-policy-switch:hover:not(:disabled){background:#94a3b8}',
+      '#tab-tools button.tools-policy-switch.is-on{background:#16a34a;box-shadow:inset 0 1px 2px rgba(21,128,61,.2)}',
+      '#tab-tools button.tools-policy-switch.is-on:hover:not(:disabled){background:#15803d}',
+      '#tab-tools button.tools-policy-switch:focus-visible{outline:none;box-shadow:0 0 0 3px rgba(22,163,74,.22)}',
+      '#tab-tools button.tools-policy-switch:disabled{opacity:.55;cursor:wait}',
+      '#tab-tools .tools-policy-switch-knob{position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(15,23,42,.22);transition:transform .18s cubic-bezier(.4,0,.2,1);transform:translateX(0);pointer-events:none}',
+      '#tab-tools button.tools-policy-switch.is-on .tools-policy-switch-knob{transform:translateX(18px)}'
     ].join('\n');
     global.document.head.appendChild(style);
   }
@@ -346,7 +352,7 @@
     html += '<div class="tools-policy-metric"><div class="tools-policy-metric-label">' + esc(t('metricTotal')) + '</div><div class="tools-policy-metric-value">' + TOOL_CATALOG.length + '</div></div>';
     html += '<div class="tools-policy-metric"><div class="tools-policy-metric-label">' + esc(t('metricEnabled')) + '</div><div class="tools-policy-metric-value is-ok">' + enabledCount + '</div></div>';
     html += '<div class="tools-policy-metric"><div class="tools-policy-metric-label">' + esc(t('metricDisabled')) + '</div><div class="tools-policy-metric-value' + (disabledCount > 0 ? ' is-danger' : '') + '">' + disabledCount + '</div></div>';
-    html += '<div class="tools-policy-metric"><div class="tools-policy-metric-label">' + esc(t('metricBuiltin')) + '</div><div class="tools-policy-metric-value">' + builtin.length + '</div></div>';
+    html += '<div class="tools-policy-metric"><div class="tools-policy-metric-label">' + esc(t('metricBuiltin')) + '</div><div class="tools-policy-metric-value is-info">' + builtin.length + '</div></div>';
     html += '</div>';
 
     html += '<div class="tools-policy-section">';
@@ -443,10 +449,13 @@
   }
 
   function enableAllTools() {
-    if (typeof global.api !== 'function' || savingAll) return;
+    if (typeof global.api !== 'function' || savingAll || Object.keys(savingKeys).length > 0) return;
     var items = TOOL_CATALOG
-      .filter(function(item) { return item.manageable; })
+      .filter(function(item) {
+        return item.manageable && policyState[item.key] && policyState[item.key].enabled === false;
+      })
       .map(function(item) { return { key: item.key, enabled: true }; });
+    if (!items.length) return;
     savingAll = true;
     render();
     global.api('/api/admin/tools/policy', {

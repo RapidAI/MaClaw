@@ -23,6 +23,8 @@ var exemptToolKeys = map[string]struct{}{
 	"survey":             {},
 	"meeting":            {},
 	"browser-extension":  {},
+	"vscode":             {},
+	"vscode-ext":         {},
 }
 
 func filterExemptToolKeys(keys []string) []string {

@@ -2267,6 +2267,10 @@ export function GetHubSecurityPolicy() {
   return window['go']['main']['App']['GetHubSecurityPolicy']();
 }
 
+export function GetHubToolPolicies() {
+  return window['go']['main']['App']['GetHubToolPolicies']();
+}
+
 export function GetHubUserRanking() {
   return window['go']['main']['App']['GetHubUserRanking']();
 }

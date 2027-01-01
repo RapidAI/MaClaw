@@ -2035,7 +2035,7 @@ describe('布宝工作台', () => {
         const named = await taskByGoal('只有名字');
         expect(named).toHaveAttribute('data-host-authored', 'false');
         fireEvent.click(named);
-        expect(eventsEmitMock).toHaveBeenCalledWith(EVENT_PROJECT_TASK_ACTIVATE, { projectPath: 'D:/catalog/named', local: true });
+        expect(eventsEmitMock).toHaveBeenCalledWith(EVENT_PROJECT_TASK_ACTIVATE, { projectPath: 'D:/catalog/named' });
         // 这一跳是从布宝这边过去的：任务顶上要留一条「归家」的路。
         expect(getBubaoReturnTask()).toBe('d:/catalog/named');
         expect(onOpenTask).toHaveBeenCalledWith('D:/catalog/named');

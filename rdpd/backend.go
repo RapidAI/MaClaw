@@ -33,6 +33,7 @@ type FrameSnapshot struct {
 	Width     int
 	Height    int
 	PNG       []byte
+	RGBA      []byte // optional raw RGBA pixels (Width*Height*4) for zero-PNG H.264 encoding
 	DirtyRect mrdp.Rect
 }
 

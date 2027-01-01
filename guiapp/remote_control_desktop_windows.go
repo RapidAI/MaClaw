@@ -260,18 +260,97 @@ func captureDesktopRGBAViaPrintWindow(maxWidth int) (*image.RGBA, int, int, erro
 	return dst, srcW, srcH, nil
 }
 
-func captureDesktopTileFrame(maxWidth, quality int, forceFull bool) (any, error) {
-	img, _, _, err := captureDesktopRGBA(maxWidth)
+// drawRemoteCursorOverlay composites a crisp arrow cursor at the current
+// hardware cursor position so PrintWindow/DXGI frames always show the pointer.
+func drawRemoteCursorOverlay(img *image.RGBA, srcW, srcH int) {
+	if img == nil {
+		return
+	}
+	nx, ny, vis := rdpd.CurrentCursorNormalized(srcW, srcH)
+	if !vis {
+		return
+	}
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if w <= 1 || h <= 1 {
+		return
+	}
+	cx := b.Min.X + int(math.Round(nx*float64(w-1)))
+	cy := b.Min.Y + int(math.Round(ny*float64(h-1)))
+	// 12x17 classic pointer bitmap: .=transparent, 1=black outline, 2=white fill.
+	const ptr = "" +
+		"1..........." +
+		"11.........." +
+		"121........." +
+		"1221........" +
+		"12221......." +
+		"122221......" +
+		"1222221....." +
+		"12222221...." +
+		"122222221..." +
+		"1222222221.." +
+		"12222211111." +
+		"1221221....." +
+		"121.1221...." +
+		"11..1221...." +
+		"1....1221..." +
+		".....1221..." +
+		"......11...."
+	const pw = 12
+	rows := len(ptr) / pw
+	scale := 1
+	if w > 1920 {
+		scale = 2
+	}
+	for ry := 0; ry < rows; ry++ {
+		for rx := 0; rx < pw; rx++ {
+			ch := ptr[ry*pw+rx]
+			if ch == '.' {
+				continue
+			}
+			var r, g, bl uint8
+			if ch == '2' {
+				r, g, bl = 255, 255, 255
+			}
+			for sy := 0; sy < scale; sy++ {
+				py := cy + ry*scale + sy
+				if py < b.Min.Y || py >= b.Max.Y {
+					continue
+				}
+				for sx := 0; sx < scale; sx++ {
+					px := cx + rx*scale + sx
+					if px < b.Min.X || px >= b.Max.X {
+						continue
+					}
+					off := img.PixOffset(px, py)
+					img.Pix[off] = r
+					img.Pix[off+1] = g
+					img.Pix[off+2] = bl
+					img.Pix[off+3] = 255
+				}
+			}
+		}
+	}
+}
+
+func captureDesktopTileFrame(maxWidth, quality int, forceFull, showCursor bool) (any, error) {
+	img, srcW, srcH, err := captureDesktopRGBA(maxWidth)
 	if err != nil {
 		return nil, err
+	}
+	if showCursor {
+		drawRemoteCursorOverlay(img, srcW, srcH)
 	}
 	return rcTileDiffer.Diff(img, quality, forceFull), nil
 }
 
-func captureDesktopFrameJPEG(maxWidth, quality int) (desktopFrameResult, error) {
+func captureDesktopFrameJPEG(maxWidth, quality int, showCursor bool) (desktopFrameResult, error) {
 	img, srcW, srcH, err := captureDesktopRGBA(maxWidth)
 	if err != nil {
 		return desktopFrameResult{}, err
+	}
+	if showCursor {
+		drawRemoteCursorOverlay(img, srcW, srcH)
 	}
 	b := img.Bounds()
 	var buf bytes.Buffer

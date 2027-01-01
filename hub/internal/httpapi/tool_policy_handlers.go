@@ -17,7 +17,8 @@ import (
 // ToolPolicyDescriptor describes one MaClaw GUI tool card that a tenant
 // administrator can enable or disable. Tools intentionally excluded from this
 // catalog (browser-extension, virtual-repository, meeting, github-repo-maint,
-// survey) are always enabled and cannot be disabled through the API.
+// survey, vscode, vscode-ext) are always enabled and cannot be disabled
+// through the API.
 type ToolPolicyDescriptor struct {
 	Key string `json:"key"`
 }
@@ -29,8 +30,6 @@ var ManageableToolCatalog = []ToolPolicyDescriptor{
 	{Key: "desktop-env"},
 	{Key: "remote-control"},
 	{Key: "hub-deploy"},
-	{Key: "vscode"},
-	{Key: "vscode-ext"},
 	{Key: "bot-node"},
 }
 

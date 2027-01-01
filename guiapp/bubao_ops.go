@@ -232,6 +232,11 @@ func (a *App) BubaoOpsTurn(req BubaoOpsTurnRequest) (result BubaoOpsTurnResult) 
 		if round == 1 && (plan.Handled == nil || !*plan.Handled) {
 			return BubaoOpsTurnResult{Handled: false, Status: bubaoOpsStatusNotHandled}
 		}
+		if round > 1 && plan.Handled != nil && !*plan.Handled && !bubaoOpsStepsHaveWrite(result.Steps) {
+			// 先做了只读探测，再判断需要新开业务任务：只要还没落过任何写操作，
+			// 就交回宿主创建新任务，而不是把模型拒绝句当成“已办完”回给用户。
+			return BubaoOpsTurnResult{Handled: false, Status: bubaoOpsStatusNotHandled}
+		}
 		if reply := strings.TrimSpace(plan.Reply); reply != "" {
 			lastReply = reply
 		}
@@ -288,7 +293,7 @@ func (a *App) BubaoOpsTurn(req BubaoOpsTurnRequest) (result BubaoOpsTurnResult) 
 		}
 		messages = append(messages,
 			map[string]string{"role": "assistant", "content": raw},
-			map[string]string{"role": "user", "content": "动作执行结果：\n" + strings.Join(observations, "\n") + "\n\n如果没有下一步，就只输出最终回复（actions 为空数组）；还有下一步就继续给动作。"},
+			map[string]string{"role": "user", "content": "动作执行结果：\n" + strings.Join(observations, "\n") + "\n\n如果没有下一步，就只输出最终回复（handled 为 true，actions 为空数组）；如果查完发现需要新开 Agent 执行业务任务（且还没做过写操作），就输出 {\"handled\": false, \"actions\": []} 交回宿主创建新任务，不要回复没有新建任务权限；还有下一步就继续给动作。"},
 		)
 	}
 	// 轮数用完：照实说办到哪了，能总结的总结，不能的如实说没做完。
@@ -377,7 +382,7 @@ func bubaoOpsSystemPrompt() string {
 	b.WriteString("- 如果用户消息附带了「用户通过 @ 明确指定了以下任务」，必须 handled=true 并直接针对这些指定任务的 id 执行相应 task.* 动作（继续/恢复用 task.resume，发新指令/要求用 task.command，运行中插话/改方向/抢占/下一轮用 task.steer，暂停用 task.pause，停止用 task.stop，重试用 task.retry，改进用 task.improve，查详情/进度用 task.read 或 task.progress，改名用 task.rename，改配置用 task.edit，删除用 task.delete），绝不要返回 handled=false 去新建任务，也不要操作未指定的其他任务。\n")
 	b.WriteString("- task.list 返回每件任务的 id、name、status、messages（聊天消息数）、empty_chat（true 表示没有聊天记录的空任务）、pinned、created、updated、project；查找空任务或按条件筛选/批量停止/删除任务时，先调 task.list 再基于真实结果回复或继续调 task.stop / task.delete。\n")
 	b.WriteString("- 停止任务用 task.stop，步骤边界暂停用 task.pause，恢复/继续用 task.resume；如涉及定时/周期任务可一并查 schedule.list 并按需调 schedule.pause。如果筛选后没有正在运行或启用的相关任务，如实告诉用户即可，不要编造已经停止。\n")
-	b.WriteString("- 每轮只给这一步要做的动作；动作执行结果会在下一轮告诉你。没有下一步时 actions 留空数组，reply 写最终一句。\n")
+	b.WriteString("- 每轮只给这一步要做的动作；动作执行结果会在下一轮告诉你。没有下一步时 actions 留空数组，reply 写最终一句；如果只读查询后发现没有对应现有任务、需要新开 Agent 干业务活（写代码、开发游戏、查天气、写报告等），请返回 {\"handled\": false, \"actions\": []} 交回宿主创建新任务，不要回复没有新建任务权限。\n")
 	b.WriteString("- 动作字段：action（必填）, id, query, limit, detail, targets, name, description, working_dir, provider, model, ssh_host, ssh_user, ssh_port, ssh_work_dir, content, tags, category, fields, entry, kind。task.progress 可用 targets 一次查多件（最多 8 件，超出折叠）。\n")
 	b.WriteString("- 知识库操作：检索内容用 knowledge.search（query 填关键词）；找图/看图用 knowledge.image_search（宿主会自动把找到的缩略图附到回复里，无需你手写图片编码）；看某份资料正文用 knowledge.get（id 填资料 ID）；存文字用 knowledge.save（content 填正文，name 填标题，tags 填标签）；存网址用 knowledge.save_url（content 填网址）；导入本地文件/图片/目录用 knowledge.import_file（targets 填路径列表）。\n")
 	b.WriteString("- 改配置用 config.patch，fields 里是「配置键: 值」；键必须是 config.schema 里 patchable 为 true 的。不确定当前值就先 config.read（可用 query 过滤键）。\n")
@@ -743,6 +748,15 @@ func bubaoOpsStepsAllOK(steps []BubaoOpsStepResult) bool {
 		}
 	}
 	return true
+}
+
+func bubaoOpsStepsHaveWrite(steps []BubaoOpsStepResult) bool {
+	for _, s := range steps {
+		if s.Mode == "write" {
+			return true
+		}
+	}
+	return false
 }
 
 // bubaoOpsStepsSummary 把动作结果收成一句给人看的话。

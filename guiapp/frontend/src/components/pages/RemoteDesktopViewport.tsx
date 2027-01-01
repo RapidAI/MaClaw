@@ -148,6 +148,8 @@ export function RemoteDesktopViewport({
     const [qualityPreset, setQualityPreset] = useState<QualityPreset>('hd');
     const [h264URL, setH264URL] = useState('');
     const [h264Disabled, setH264Disabled] = useState(false);
+    const h264CandidatesRef = useRef<string[]>([]);
+    const h264IdxRef = useRef(0);
     const [frameSrc, setFrameSrc] = useState('');
     const [hasTileFrame, setHasTileFrame] = useState(false);
     const [streamError, setStreamError] = useState('');
@@ -213,6 +215,14 @@ export function RemoteDesktopViewport({
         return () => window.removeEventListener('keydown', onKeyDown);
     }, [fullscreen]);
 
+    // Reset H.264 probe state when switching to a different remote grant.
+    useEffect(() => {
+        h264CandidatesRef.current = [];
+        h264IdxRef.current = 0;
+        setH264URL('');
+        setH264Disabled(false);
+    }, [grant.id]);
+
     // Probe direct H.264 stream capability (only when no pre-resolved streamURL is provided).
     // If unavailable (e.g., no ffmpeg or NAT blocked), seamlessly falls back to dirty-tile JPEG.
     useEffect(() => {
@@ -223,12 +233,28 @@ export function RemoteDesktopViewport({
         void op(grant.id, 'desktop_h264_stream', '{}')
             .then((raw) => {
                 if (cancelled) return;
-                const parsed = JSON.parse(raw || '{}') as { available?: boolean; url?: string };
-                if (parsed.available && parsed.url) {
-                    const u = resolveStreamURL(parsed.url, isOperate);
-                    if (u && !u.includes('127.0.0.1') && !u.includes('localhost')) {
-                        setH264URL(u);
-                    }
+                const parsed = JSON.parse(raw || '{}') as { available?: boolean; url?: string; direct_urls?: string[] };
+                if (!parsed.available) return;
+                const rawList = Array.isArray(parsed.direct_urls) && parsed.direct_urls.length > 0
+                    ? parsed.direct_urls
+                    : (parsed.url ? [parsed.url] : []);
+                const candidates = rawList
+                    .map((item) => {
+                        const resolved = resolveStreamURL(item, isOperate);
+                        if (!resolved) return '';
+                        try {
+                            const u = new URL(resolved);
+                            u.searchParams.set('session_id', `guiapp-${grant.id}`);
+                            return u.toString();
+                        } catch {
+                            return resolved;
+                        }
+                    })
+                    .filter((u) => u && !u.includes('127.0.0.1') && !u.includes('localhost'));
+                if (candidates.length > 0) {
+                    h264CandidatesRef.current = candidates;
+                    h264IdxRef.current = 0;
+                    setH264URL(candidates[0]);
                 }
             })
             .catch(() => undefined);
@@ -285,6 +311,9 @@ export function RemoteDesktopViewport({
                     quality: preset.quality,
                     mode: 'tiles',
                     since_seq: lastFrameSeqRef.current,
+                    // In operate mode the controller displays its own 0ms native OS cursor
+                    // (no fake cursor burned into the frame, zero double cursors).
+                    show_cursor: !isOperate,
                 });
                 const raw = await op(grant.id, 'desktop_frame', reqBody);
                 if (cancelled) return;
@@ -355,7 +384,7 @@ export function RemoteDesktopViewport({
                 window.clearTimeout(timer);
             }
         };
-    }, [grant.id, resolvedURL, h264URL, lang, retryTick, qualityPreset]);
+    }, [grant.id, resolvedURL, h264URL, lang, retryTick, qualityPreset, isOperate]);
 
     // Optional remote audio polling via RemoteControlOp("desktop_audio") when user unmutes.
     // Queues WAV chunks sequentially (capped at 3 to bound latency) so jitter never clips playback.
@@ -471,7 +500,7 @@ export function RemoteDesktopViewport({
     const handleMouseMove = (e: React.MouseEvent<HTMLElement>) => {
         if (!isOperate) return;
         const now = Date.now();
-        if (now - lastMoveAtRef.current < 120) return;
+        if (now - lastMoveAtRef.current < 50) return;
         lastMoveAtRef.current = now;
         const pt = pointFromEvent(e.currentTarget, e.clientX, e.clientY);
         if (!pt) return;
@@ -604,8 +633,19 @@ export function RemoteDesktopViewport({
                         <DesktopBotH264Player
                             url={h264URL}
                             streamWidth={QUALITY_PRESETS[qualityPreset].maxWidth}
+                            silentFallbackMs={8000}
                             onUnsupported={() => { setH264URL(''); setH264Disabled(true); }}
-                            onStreamFailed={() => { setH264URL(''); setH264Disabled(true); }}
+                            onStreamFailed={() => {
+                                const nextIdx = h264IdxRef.current + 1;
+                                const list = h264CandidatesRef.current;
+                                if (nextIdx < list.length) {
+                                    h264IdxRef.current = nextIdx;
+                                    setH264URL(list[nextIdx]);
+                                } else {
+                                    setH264URL('');
+                                    setH264Disabled(true);
+                                }
+                            }}
                         />
                     ) : hasTileFrame ? (
                         <canvas

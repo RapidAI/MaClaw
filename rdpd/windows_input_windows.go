@@ -4,7 +4,10 @@ package rdpd
 
 import (
 	"context"
+	"fmt"
+	"log"
 	"math"
+	"runtime"
 	"strings"
 	"unicode/utf16"
 	"unsafe"
@@ -20,6 +23,7 @@ var (
 )
 
 const (
+	winMouseMove       = 0x0001
 	winMouseLeftDown   = 0x0002
 	winMouseLeftUp     = 0x0004
 	winMouseRightDown  = 0x0008
@@ -27,12 +31,30 @@ const (
 	winMouseMiddleDown = 0x0020
 	winMouseMiddleUp   = 0x0040
 	winMouseWheel      = 0x0800
+	winMouseAbsolute   = 0x8000
 
 	winKeyExtended = 0x0001
 	winKeyUp       = 0x0002
 	winKeyUnicode  = 0x0004
+	winInputMouse  = 0
 	winInputKeybd  = 1
 )
+
+type winMouseInput struct {
+	Dx          int32
+	Dy          int32
+	MouseData   uint32
+	DwFlags     uint32
+	Time        uint32
+	_           uint32
+	DwExtraInfo uintptr
+}
+
+type winMouseInputWrap struct {
+	Type uint32
+	_    uint32
+	Mi   winMouseInput
+}
 
 type winKeybdInput struct {
 	WVk         uint16
@@ -55,31 +77,109 @@ type WindowsInputBackend struct{}
 // NewWindowsInputBackend constructs a WindowsInputBackend.
 func NewWindowsInputBackend() *WindowsInputBackend { return &WindowsInputBackend{} }
 
+func withWinInputDesktop(fn func()) string {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	tid, _, _ := procWinGetCurrentTID.Call()
+	prevDesk, _, _ := procWinGetThreadDesktop.Call(tid)
+	const desktopAllAccess = 0x01FF
+	var diag string
+	hInput, _, openErr := procWinOpenInputDesktop.Call(0, 0, desktopAllAccess)
+	if hInput == 0 {
+		hInput, _, openErr = procWinOpenInputDesktop.Call(0, 0, winDesktopReadObject|winDesktopWriteObj)
+	}
+	if hInput != 0 {
+		if ok, _, setErr := procWinSetThreadDesktop.Call(hInput); ok != 0 {
+			if prevDesk != 0 {
+				defer procWinSetThreadDesktop.Call(prevDesk)
+			}
+		} else {
+			diag = fmt.Sprintf("SetThreadDesktop=%v", setErr)
+			log.Printf("[rdpd-input] SetThreadDesktop failed: %v", setErr)
+		}
+		defer procWinCloseDesktop.Call(hInput)
+	} else {
+		diag = fmt.Sprintf("OpenInputDesktop=%v", openErr)
+		log.Printf("[rdpd-input] OpenInputDesktop failed: %v", openErr)
+	}
+	fn()
+	return diag
+}
+
 func (w *WindowsInputBackend) ExecuteAction(_ context.Context, act mrdp.BotAction, _ []mrdp.UINode) error {
+	// 1. Try current worker thread directly first (worker is already launched on
+	// winsta0\default in the WTSActive session).
+	if err := w.executeActionOnDesktop(act); err == nil {
+		return nil
+	} else {
+		// 2. Fallback: attach to active input desktop and retry once.
+		var retryErr error
+		var deskDiag string
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			deskDiag = withWinInputDesktop(func() {
+				retryErr = w.executeActionOnDesktop(act)
+			})
+		}()
+		<-done
+		if retryErr == nil {
+			return nil
+		}
+		if deskDiag != "" {
+			return fmt.Errorf("%v (input_desktop retry [%s]: %v)", err, deskDiag, retryErr)
+		}
+		return fmt.Errorf("%v (input_desktop retry: %v)", err, retryErr)
+	}
+}
+
+func (w *WindowsInputBackend) executeActionOnDesktop(act mrdp.BotAction) error {
 	down, up := winMouseFlags(act.Button)
 	switch strings.ToLower(strings.TrimSpace(act.Kind)) {
 	case "move":
-		winMoveCursor(act.X, act.Y)
+		if err := winMoveCursorErr(act.X, act.Y); err != nil {
+			return fmt.Errorf("move cursor failed at (%.0f, %.0f): %w", act.X, act.Y, err)
+		}
 	case "down":
-		winMoveCursor(act.X, act.Y)
-		_, _, _ = procWinMouseEvent.Call(uintptr(down), 0, 0, 0, 0)
-	case "up":
-		winMoveCursor(act.X, act.Y)
-		_, _, _ = procWinMouseEvent.Call(uintptr(up), 0, 0, 0, 0)
-	case "click":
-		winMoveCursor(act.X, act.Y)
-		_, _, _ = procWinMouseEvent.Call(uintptr(down), 0, 0, 0, 0)
-		_, _, _ = procWinMouseEvent.Call(uintptr(up), 0, 0, 0, 0)
-	case "double_click":
-		winMoveCursor(act.X, act.Y)
-		for i := 0; i < 2; i++ {
+		if err := winMoveCursorErr(act.X, act.Y); err != nil {
+			return fmt.Errorf("move cursor failed before down: %w", err)
+		}
+		if !winSendMouseAbs(act.X, act.Y, down, 0) {
 			_, _, _ = procWinMouseEvent.Call(uintptr(down), 0, 0, 0, 0)
+		}
+	case "up":
+		if err := winMoveCursorErr(act.X, act.Y); err != nil {
+			return fmt.Errorf("move cursor failed before up: %w", err)
+		}
+		if !winSendMouseAbs(act.X, act.Y, up, 0) {
 			_, _, _ = procWinMouseEvent.Call(uintptr(up), 0, 0, 0, 0)
 		}
+	case "click":
+		if err := winMoveCursorErr(act.X, act.Y); err != nil {
+			return fmt.Errorf("move cursor failed before click: %w", err)
+		}
+		if !winSendMouseAbs(act.X, act.Y, down, 0) {
+			_, _, _ = procWinMouseEvent.Call(uintptr(down), 0, 0, 0, 0)
+		}
+		if !winSendMouseAbs(act.X, act.Y, up, 0) {
+			_, _, _ = procWinMouseEvent.Call(uintptr(up), 0, 0, 0, 0)
+		}
+	case "double_click":
+		if err := winMoveCursorErr(act.X, act.Y); err != nil {
+			return fmt.Errorf("move cursor failed before double_click: %w", err)
+		}
+		for i := 0; i < 2; i++ {
+			if !winSendMouseAbs(act.X, act.Y, down, 0) {
+				_, _, _ = procWinMouseEvent.Call(uintptr(down), 0, 0, 0, 0)
+			}
+			if !winSendMouseAbs(act.X, act.Y, up, 0) {
+				_, _, _ = procWinMouseEvent.Call(uintptr(up), 0, 0, 0, 0)
+			}
+		}
 	case "wheel":
-		winMoveCursor(act.X, act.Y)
 		delta := int32(-math.Round(act.DeltaY * 1.2))
-		if delta != 0 {
+		if delta != 0 && !winSendMouseAbs(act.X, act.Y, winMouseWheel, uint32(delta)) {
+			winMoveCursor(act.X, act.Y)
 			_, _, _ = procWinMouseEvent.Call(uintptr(winMouseWheel), 0, 0, uintptr(uint32(delta)), 0)
 		}
 	case "key":
@@ -129,8 +229,59 @@ func (w *WindowsInputBackend) ReleaseAll() error {
 
 func (w *WindowsInputBackend) Close() error { return nil }
 
-func winMoveCursor(x, y float64) {
-	_, _, _ = procWinSetCursorPos.Call(uintptr(int(math.Round(x))), uintptr(int(math.Round(y))))
+func winSendMouseAbs(x, y float64, flags, mouseData uint32) bool {
+	return winSendMouseAbsErr(x, y, flags, mouseData) == nil
+}
+
+func winSendMouseAbsErr(x, y float64, flags, mouseData uint32) error {
+	w, h := winScreenSize()
+	if w <= 1 || h <= 1 {
+		return fmt.Errorf("invalid screen size %dx%d", w, h)
+	}
+	nx := x / float64(w-1)
+	ny := y / float64(h-1)
+	if nx < 0 {
+		nx = 0
+	} else if nx > 1 {
+		nx = 1
+	}
+	if ny < 0 {
+		ny = 0
+	} else if ny > 1 {
+		ny = 1
+	}
+	in := winMouseInputWrap{
+		Type: winInputMouse,
+		Mi: winMouseInput{
+			Dx:        int32(math.Round(nx * 65535)),
+			Dy:        int32(math.Round(ny * 65535)),
+			MouseData: mouseData,
+			DwFlags:   flags | winMouseMove | winMouseAbsolute,
+		},
+	}
+	ret, _, err := procWinSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
+	if ret == 0 {
+		log.Printf("[rdpd-input] SendInput(mouse) failed x=%.0f y=%.0f flags=0x%x err=%v", x, y, flags, err)
+		return err
+	}
+	return nil
+}
+
+func winMoveCursor(x, y float64) bool {
+	return winMoveCursorErr(x, y) == nil
+}
+
+func winMoveCursorErr(x, y float64) error {
+	ret, _, err := procWinSetCursorPos.Call(uintptr(int(math.Round(x))), uintptr(int(math.Round(y))))
+	if ret != 0 {
+		return nil
+	}
+	sendErr := winSendMouseAbsErr(x, y, 0, 0)
+	if sendErr == nil {
+		return nil
+	}
+	log.Printf("[rdpd-input] SetCursorPos(%.0f, %.0f) failed: %v (SendInput: %v)", x, y, err, sendErr)
+	return fmt.Errorf("SetCursorPos=%v SendInput=%v", err, sendErr)
 }
 
 func winMouseFlags(button int) (down, up uint32) {

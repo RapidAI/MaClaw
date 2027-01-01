@@ -225,7 +225,7 @@ describe('RemoteControlPanel', () => {
             const img = screen.getByTestId('remote-desktop-frame') as HTMLImageElement;
             expect(img.getAttribute('src')).toBe('data:image/jpeg;base64,aGVsbG8=');
         });
-        expect(remoteOp).toHaveBeenCalledWith('g-out', 'desktop_frame', JSON.stringify({ max_width: 1920, quality: 82, mode: 'tiles', since_seq: 0 }));
+        expect(remoteOp).toHaveBeenCalledWith('g-out', 'desktop_frame', JSON.stringify({ max_width: 1920, quality: 82, mode: 'tiles', since_seq: 0, show_cursor: false }));
     });
 
     it('lists same-account other machines and allows direct selection alongside multiple cross-account machines', async () => {

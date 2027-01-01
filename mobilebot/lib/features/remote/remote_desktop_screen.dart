@@ -57,6 +57,7 @@ class _RemoteDesktopScreenState extends ConsumerState<RemoteDesktopScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _transformController.addListener(_onTransformChanged);
+    unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky));
     unawaited(_pullFrame());
   }
 
@@ -100,14 +101,13 @@ class _RemoteDesktopScreenState extends ConsumerState<RemoteDesktopScreen>
   Future<void> _toggleFullscreen() async {
     final next = !_fullscreen;
     setState(() => _fullscreen = next);
+    await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
     if (next) {
-      await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
       await SystemChrome.setPreferredOrientations(const [
         DeviceOrientation.landscapeLeft,
         DeviceOrientation.landscapeRight,
       ]);
     } else {
-      await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
       await SystemChrome.setPreferredOrientations(const []);
     }
   }
@@ -351,129 +351,90 @@ class _RemoteDesktopScreenState extends ConsumerState<RemoteDesktopScreen>
 
   @override
   Widget build(BuildContext context) {
-    final peer = widget.grant.title;
-    final modeLabel = _canOperate ? '全功能控制' : '仅查看';
+    final topPad = MediaQuery.paddingOf(context).top;
     return Scaffold(
       backgroundColor: Colors.black,
-      appBar: _fullscreen
-          ? null
-          : AppBar(
-              backgroundColor: const Color(0xFF141417),
-              foregroundColor: Colors.white,
-              titleSpacing: 0,
-              title: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    peer,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  Text(
-                    modeLabel,
-                    style: TextStyle(
-                      fontSize: 11,
-                      color: _canOperate
-                          ? const Color(0xFF4ADE80)
-                          : Colors.white70,
-                    ),
-                  ),
-                ],
-              ),
-              actions: [
-                TextButton(
-                  onPressed: _cycleQuality,
-                  style: TextButton.styleFrom(
-                    foregroundColor: Colors.white,
-                    minimumSize: const Size(0, 36),
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
-                  ),
-                  child: Text(
-                    _quality.label,
-                    style: const TextStyle(fontSize: 13),
-                  ),
-                ),
-                if (_canOperate) ...[
-                  IconButton(
-                    tooltip: _zoomMode ? '切换为触控鼠标' : '切换为缩放平移',
-                    icon: Icon(_zoomMode ? Icons.touch_app : Icons.zoom_in),
-                    onPressed: () => setState(() => _zoomMode = !_zoomMode),
-                  ),
-                  IconButton(
-                    tooltip: '键盘输入',
-                    icon: const Icon(Icons.keyboard_outlined),
-                    onPressed: _openKeyboardSheet,
-                  ),
-                ],
-                IconButton(
-                  tooltip: '全屏横屏控制',
-                  icon: const Icon(Icons.fullscreen),
-                  onPressed: () => unawaited(_toggleFullscreen()),
-                ),
-              ],
-            ),
       body: Stack(
+        fit: StackFit.expand,
         children: [
-          SafeArea(
-            top: !_fullscreen,
-            bottom: !_fullscreen,
-            left: !_fullscreen,
-            right: !_fullscreen,
-            child: _buildStage(),
-          ),
-          if (_fullscreen)
-            Positioned(
-              top: 10,
-              right: 12,
-              child: Material(
-                color: const Color(0xB3141417),
-                borderRadius: BorderRadius.circular(24),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    TextButton(
-                      onPressed: _cycleQuality,
-                      style: TextButton.styleFrom(
-                        foregroundColor: Colors.white,
-                        minimumSize: const Size(0, 36),
-                        padding: const EdgeInsets.symmetric(horizontal: 10),
-                      ),
-                      child: Text(
-                        _quality.label,
-                        style: const TextStyle(fontSize: 12),
-                      ),
-                    ),
-                    if (_canOperate) ...[
-                      IconButton(
-                        tooltip: _zoomMode ? '切换为触控鼠标' : '切换为缩放平移',
-                        iconSize: 20,
-                        color: Colors.white,
-                        icon: Icon(_zoomMode ? Icons.touch_app : Icons.zoom_in),
-                        onPressed: () => setState(() => _zoomMode = !_zoomMode),
-                      ),
-                      IconButton(
-                        tooltip: '键盘输入',
-                        iconSize: 20,
-                        color: Colors.white,
-                        icon: const Icon(Icons.keyboard_outlined),
-                        onPressed: _openKeyboardSheet,
+          _buildStage(),
+          Positioned(
+            top: topPad > 0 ? topPad + 6 : 10,
+            left: 10,
+            child: Material(
+              color: const Color(0x80141417),
+              borderRadius: BorderRadius.circular(20),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(20),
+                onTap: () => Navigator.of(context).maybePop(),
+                child: const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.arrow_back_ios_new, size: 16, color: Colors.white),
+                      SizedBox(width: 4),
+                      Text(
+                        '返回',
+                        style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w500),
                       ),
                     ],
-                    IconButton(
-                      tooltip: '退出全屏',
-                      iconSize: 20,
-                      color: Colors.white,
-                      icon: const Icon(Icons.fullscreen_exit),
-                      onPressed: () => unawaited(_toggleFullscreen()),
-                    ),
-                  ],
+                  ),
                 ),
               ),
             ),
+          ),
+          Positioned(
+            top: topPad > 0 ? topPad + 6 : 10,
+            right: 10,
+            child: Material(
+              color: const Color(0x80141417),
+              borderRadius: BorderRadius.circular(24),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextButton(
+                    onPressed: _cycleQuality,
+                    style: TextButton.styleFrom(
+                      foregroundColor: Colors.white,
+                      minimumSize: const Size(0, 34),
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                    ),
+                    child: Text(
+                      _quality.label,
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                  ),
+                  if (_canOperate) ...[
+                    IconButton(
+                      tooltip: _zoomMode ? '切换为触控鼠标' : '切换为缩放平移',
+                      iconSize: 19,
+                      color: Colors.white,
+                      visualDensity: VisualDensity.compact,
+                      icon: Icon(_zoomMode ? Icons.touch_app : Icons.zoom_in),
+                      onPressed: () => setState(() => _zoomMode = !_zoomMode),
+                    ),
+                    IconButton(
+                      tooltip: '键盘输入',
+                      iconSize: 19,
+                      color: Colors.white,
+                      visualDensity: VisualDensity.compact,
+                      icon: const Icon(Icons.keyboard_outlined),
+                      onPressed: _openKeyboardSheet,
+                    ),
+                  ],
+                  IconButton(
+                    tooltip: _fullscreen ? '退出横屏' : '横屏全屏',
+                    iconSize: 19,
+                    color: Colors.white,
+                    visualDensity: VisualDensity.compact,
+                    icon: Icon(_fullscreen ? Icons.fullscreen_exit : Icons.fullscreen),
+                    onPressed: () => unawaited(_toggleFullscreen()),
+                  ),
+                ],
+              ),
+            ),
+          ),
         ],
       ),
     );

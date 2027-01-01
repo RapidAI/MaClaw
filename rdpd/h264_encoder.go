@@ -213,8 +213,13 @@ type H264EncoderConfig struct {
 // ErrH264EncoderUnavailable is returned when ffmpeg is not present on PATH.
 var ErrH264EncoderUnavailable = errors.New("h264 encoder unavailable: ffmpeg not found")
 
-// ProbeH264Encoder selects the best available H.264 encoder supported by local ffmpeg.
+// ProbeH264Encoder selects the best available H.264 encoder.
+// On Windows, native Media Foundation (h264_mf) is preferred so no external
+// ffmpeg binary is required; ffmpeg is used as fallback (or primary on Linux).
 func ProbeH264Encoder() (ffmpegPath, codec string, err error) {
+	if mfCodec, mfErr := probeMFH264Encoder(); mfErr == nil {
+		return "media_foundation", mfCodec, nil
+	}
 	path, err := exec.LookPath("ffmpeg")
 	if err != nil {
 		return "", "", ErrH264EncoderUnavailable
@@ -232,9 +237,11 @@ func ProbeH264Encoder() (ffmpegPath, codec string, err error) {
 	return path, "libx264", nil
 }
 
-// H264Encoder feeds raw RGBA frames into ffmpeg and streams Annex B H.264 access units.
+// H264Encoder feeds raw RGBA frames into either Windows Media Foundation MFT
+// or ffmpeg and streams Annex B H.264 access units.
 type H264Encoder struct {
 	cfg       H264EncoderConfig
+	mf        *mfH264Backend
 	cmd       *exec.Cmd
 	stdin     io.WriteCloser
 	stdout    io.ReadCloser
@@ -245,12 +252,12 @@ type H264Encoder struct {
 	seq       uint64
 }
 
-// StartH264Encoder starts an ffmpeg subprocess configured for ultra-low-latency Annex B H.264.
+// StartH264Encoder starts an H.264 encoder configured for ultra-low-latency Annex B output.
 func StartH264Encoder(cfg H264EncoderConfig) (*H264Encoder, error) {
 	if cfg.Width <= 0 || cfg.Height <= 0 {
 		return nil, fmt.Errorf("invalid encoder dimensions: %dx%d", cfg.Width, cfg.Height)
 	}
-	// H.264 yuv420p requires even width and height.
+	// H.264 yuv420p/NV12 requires even width and height.
 	cfg.Width -= cfg.Width % 2
 	cfg.Height -= cfg.Height % 2
 	if cfg.FPS <= 0 {
@@ -266,6 +273,17 @@ func StartH264Encoder(cfg H264EncoderConfig) (*H264Encoder, error) {
 	codec := strings.TrimSpace(cfg.Codec)
 	if codec == "" {
 		codec = detected
+	}
+	if codec == "h264_mf" {
+		mf, mfErr := startMFH264Encoder(cfg)
+		if mfErr != nil {
+			return nil, mfErr
+		}
+		return &H264Encoder{
+			cfg:   cfg,
+			mf:    mf,
+			outCh: nil,
+		}, nil
 	}
 
 	args := []string{
@@ -352,7 +370,12 @@ func (e *H264Encoder) readLoop() {
 }
 
 // Output returns the channel of encoded Annex B H.264 access units.
-func (e *H264Encoder) Output() <-chan H264AccessUnit { return e.outCh }
+func (e *H264Encoder) Output() <-chan H264AccessUnit {
+	if e.mf != nil {
+		return e.mf.output()
+	}
+	return e.outCh
+}
 
 // NextHeader builds the next monotonically numbered envelope header.
 func (e *H264Encoder) NextHeader(u H264AccessUnit) H264FrameHeader {
@@ -372,11 +395,14 @@ func (e *H264Encoder) NextHeader(u H264AccessUnit) H264FrameHeader {
 	}
 }
 
-// WriteRGBA pushes one raw RGBA frame (must match cfg.Width x cfg.Height) into ffmpeg.
+// WriteRGBA pushes one raw RGBA frame (must match cfg.Width x cfg.Height) into the encoder.
 func (e *H264Encoder) WriteRGBA(pix []byte) error {
 	expected := e.cfg.Width * e.cfg.Height * 4
 	if len(pix) < expected {
 		return fmt.Errorf("short RGBA frame: got %d, want %d", len(pix), expected)
+	}
+	if e.mf != nil {
+		return e.mf.writeRGBA(pix[:expected])
 	}
 	e.mu.Lock()
 	closed := e.closed
@@ -388,8 +414,11 @@ func (e *H264Encoder) WriteRGBA(pix []byte) error {
 	return err
 }
 
-// Close terminates the encoder subprocess and releases pipes.
+// Close terminates the encoder backend and releases resources.
 func (e *H264Encoder) Close() error {
+	if e.mf != nil {
+		return e.mf.close()
+	}
 	e.mu.Lock()
 	if e.closed {
 		e.mu.Unlock()

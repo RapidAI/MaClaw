@@ -145,15 +145,15 @@ func (b *WindowsCaptureBackend) captureOnce() {
 	var err error
 	if b.dxgi != nil {
 		if img, w, h, dxErr := b.dxgi.CaptureRGBA(0); dxErr == nil && img != nil {
-			var out bytes.Buffer
-			if pErr := png.Encode(&out, img); pErr == nil {
-				snap = &FrameSnapshot{
-					Seq:       seq,
-					Width:     w,
-					Height:    h,
-					PNG:       out.Bytes(),
-					DirtyRect: mrdp.Rect{X: 0, Y: 0, W: w, H: h},
-				}
+			// Skip png.Encode on the hot DXGI capture loop: H.264 consumes raw RGBA
+			// directly (jumping 4K capture from ~3fps to 30+fps), and HTTP /v1/mrdp/frame
+			// encodes PNG/JPEG lazily only when requested.
+			snap = &FrameSnapshot{
+				Seq:       seq,
+				Width:     w,
+				Height:    h,
+				RGBA:      img.Pix,
+				DirtyRect: mrdp.Rect{X: 0, Y: 0, W: w, H: h},
 			}
 		}
 	}

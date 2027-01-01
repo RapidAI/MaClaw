@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -124,7 +127,13 @@ func (b *localRDPDBridge) postJSON(path string, body any, out any) (status int, 
 		return http.StatusNoContent, nil
 	}
 	if resp.StatusCode != http.StatusOK {
-		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode >= 500 {
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		if len(errBody) > 0 && rcDiagAllow(&rcDiagLastInput, 5*time.Second) {
+			log.Printf("[rc-bridge] post %s status=%d body=%s", path, resp.StatusCode, strings.TrimSpace(string(errBody)))
+		}
+		// Only mark the service unhealthy on auth failure or transport error;
+		// a single 500 from /v1/mrdp/input must NOT disable the whole bridge for 10s.
+		if resp.StatusCode == http.StatusUnauthorized || (resp.StatusCode >= 500 && path != "/v1/mrdp/input") {
 			b.markUnhealthy()
 		}
 		return resp.StatusCode, nil
@@ -230,16 +239,43 @@ func (b *localRDPDBridge) tryInput(ev desktopInputEvent) bool {
 	if sid == "" {
 		sid = "guiapp-rc"
 	}
-	status, err := b.postJSON("/v1/mrdp/act", map[string]any{
+	status, err := b.postJSON("/v1/mrdp/input", map[string]any{
 		"display_id": "primary",
 		"role":       "human_takeover",
 		"session_id": sid,
-		"request": map[string]any{
-			"idempotency_key": fmt.Sprintf("rc-%d-%d", time.Now().UnixNano(), rcBridgeInputSeq.Add(1)),
-			"actions":         []any{act},
-		},
+		"action":     act,
 	}, &map[string]any{})
-	return err == nil && status == http.StatusOK
+	if status == http.StatusForbidden {
+		// If MaClawRDPD still holds a stale lease from a prior viewport/restart,
+		// re-acquire under our current session_id and retry once (still keeps MBot paused).
+		if b.acquireTakeover(sid) {
+			status, err = b.postJSON("/v1/mrdp/input", map[string]any{
+				"display_id": "primary",
+				"role":       "human_takeover",
+				"session_id": sid,
+				"action":     act,
+			}, &map[string]any{})
+		}
+	}
+	if status == http.StatusNotFound {
+		// Fallback for older maclaw-rdpd builds that only expose /v1/mrdp/act.
+		status, err = b.postJSON("/v1/mrdp/act", map[string]any{
+			"display_id": "primary",
+			"role":       "human_takeover",
+			"session_id": sid,
+			"request": map[string]any{
+				"idempotency_key": fmt.Sprintf("rc-%d-%d", time.Now().UnixNano(), rcBridgeInputSeq.Add(1)),
+				"actions":         []any{act},
+			},
+		}, &map[string]any{})
+	}
+	if err != nil || status != http.StatusOK {
+		if rcDiagAllow(&rcDiagLastInput, 5*time.Second) {
+			log.Printf("[rc-bridge] input failed status=%d sid=%s err=%v", status, sid, err)
+		}
+		return false
+	}
+	return true
 }
 
 func (b *localRDPDBridge) acquireTakeover(sessionID string) bool {
@@ -283,10 +319,62 @@ func (b *localRDPDBridge) releaseTakeover(sessionID string) bool {
 }
 
 type h264StreamProbeResult struct {
-	Available bool   `json:"available"`
-	Codec     string `json:"codec,omitempty"`
-	URL       string `json:"url,omitempty"`
-	Reason    string `json:"reason,omitempty"`
+	Available    bool     `json:"available"`
+	Codec        string   `json:"codec,omitempty"`
+	URL          string   `json:"url,omitempty"`
+	DirectURLs   []string `json:"direct_urls,omitempty"`
+	VDDInstalled bool     `json:"vdd_installed,omitempty"`
+	Reason       string   `json:"reason,omitempty"`
+}
+
+func discoverLocalLANBaseURLs(baseURL string) []string {
+	u, err := url.Parse(baseURL)
+	if err != nil {
+		return nil
+	}
+	port := u.Port()
+	if port == "" {
+		port = "19100"
+	}
+	var out []string
+	seen := make(map[string]bool)
+	addIP := func(ip net.IP) {
+		ip4 := ip.To4()
+		if ip4 == nil || ip4.IsLoopback() || ip4.IsLinkLocalUnicast() {
+			return
+		}
+		s := fmt.Sprintf("http://%s:%s", ip4.String(), port)
+		if !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	// Prefer the OS default-route IPv4 first (skips WSL/Docker/VMware virtual NICs).
+	if conn, dErr := net.DialTimeout("udp4", "223.5.5.5:80", 150*time.Millisecond); dErr == nil {
+		if la, ok := conn.LocalAddr().(*net.UDPAddr); ok && la.IP != nil {
+			addIP(la.IP)
+		}
+		_ = conn.Close()
+	}
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return out
+	}
+	for _, iface := range ifaces {
+		if (iface.Flags&net.FlagUp) == 0 || (iface.Flags&net.FlagLoopback) != 0 {
+			continue
+		}
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, a := range addrs {
+			if ipNet, ok := a.(*net.IPNet); ok && ipNet.IP != nil {
+				addIP(ipNet.IP)
+			}
+		}
+	}
+	return out
 }
 
 func (b *localRDPDBridge) probeH264Stream() h264StreamProbeResult {
@@ -313,11 +401,23 @@ func (b *localRDPDBridge) probeH264Stream() h264StreamProbeResult {
 		parsed.Available = false
 		return parsed
 	}
-	// Derive the browser-friendly player URL (http(s) -> /v1/mrdp/h264.html semantics).
+	q := "/v1/mrdp/h264.html?view_only=0&w=1920&fps=30&token=" + url.QueryEscape(token)
 	directBase := strings.TrimRight(strings.TrimSpace(os.Getenv("MACLAW_MRDP_DIRECT_URL")), "/")
-	if directBase == "" {
-		directBase = baseURL
+	if directBase != "" {
+		parsed.URL = directBase + q
+		parsed.DirectURLs = []string{parsed.URL}
+		return parsed
 	}
-	parsed.URL = directBase + "/v1/mrdp/h264.html"
+	// Auto-discover local LAN IPv4 addresses so same-LAN controllers connect
+	// directly with zero manual configuration and zero Hub bandwidth.
+	lanBases := discoverLocalLANBaseURLs(baseURL)
+	for _, lb := range lanBases {
+		parsed.DirectURLs = append(parsed.DirectURLs, lb+q)
+	}
+	if len(parsed.DirectURLs) > 0 {
+		parsed.URL = parsed.DirectURLs[0]
+	} else {
+		parsed.URL = baseURL + q
+	}
 	return parsed
 }

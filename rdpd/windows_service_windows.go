@@ -36,6 +36,8 @@ var (
 	procGetCurrentProcess            = winKernel32.NewProc("GetCurrentProcess")
 
 	procWTSGetActiveConsoleSessionId = winKernel32.NewProc("WTSGetActiveConsoleSessionId")
+	procWTSEnumerateSessionsW        = winWtsapi32.NewProc("WTSEnumerateSessionsW")
+	procWTSFreeMemory                = winWtsapi32.NewProc("WTSFreeMemory")
 	procWTSQueryUserToken            = winWtsapi32.NewProc("WTSQueryUserToken")
 	procCreateEnvironmentBlock       = winUserenv.NewProc("CreateEnvironmentBlock")
 	procDestroyEnvironmentBlock      = winUserenv.NewProc("DestroyEnvironmentBlock")
@@ -292,16 +294,43 @@ func winServiceMain(argc uint32, argv **uint16) uintptr {
 	return 0
 }
 
+type wtsSessionInfoW struct {
+	SessionID      uint32
+	WinStationName *uint16
+	State          uint32
+}
+
+const wtsStateActive = 0
+
+// ActiveInteractiveSessionID returns the real active user session ID
+// (supports both physical console and active RDP sessions, unlike
+// WTSGetActiveConsoleSessionId which stays on a disconnected console).
+func ActiveInteractiveSessionID() uint32 {
+	var pInfo uintptr
+	var count uint32
+	if ok, _, _ := procWTSEnumerateSessionsW.Call(0, 0, 1, uintptr(unsafe.Pointer(&pInfo)), uintptr(unsafe.Pointer(&count))); ok != 0 && pInfo != 0 && count > 0 {
+		defer procWTSFreeMemory.Call(pInfo)
+		sessions := unsafe.Slice((*wtsSessionInfoW)(unsafe.Pointer(pInfo)), count)
+		for _, s := range sessions {
+			if s.SessionID != 0 && s.State == wtsStateActive {
+				return s.SessionID
+			}
+		}
+	}
+	sessID, _, _ := procWTSGetActiveConsoleSessionId.Call()
+	return uint32(sessID)
+}
+
 // LaunchWorkerInActiveSession spawns a Session 1+ interactive worker process
 // from the Session 0 NT Service. It prefers duplicating the service's own
-// LocalSystem token and binding TokenSessionId to the active console session
+// LocalSystem token and binding TokenSessionId to the active interactive session
 // (so SendInput and capture work even across elevated windows, services.msc,
-// and UAC), falling back to WTSQueryUserToken when not running as LocalSystem.
+// RDP sessions, and UAC), falling back to WTSQueryUserToken when not running as LocalSystem.
 func LaunchWorkerInActiveSession(exePath, args string) (syscall.Handle, uint32, error) {
-	sessID, _, _ := procWTSGetActiveConsoleSessionId.Call()
-	activeSess := uint32(sessID)
+	activeSess := ActiveInteractiveSessionID()
+	sessID := uintptr(activeSess)
 	if activeSess == 0xFFFFFFFF {
-		return 0, 0, fmt.Errorf("no active interactive console session")
+		return 0, 0, fmt.Errorf("no active interactive session")
 	}
 
 	var primaryToken syscall.Handle

@@ -395,6 +395,32 @@ func TestBubaoOpsTurnRoundOneWithoutActionsIsNotHandled(t *testing.T) {
 	}
 }
 
+func TestBubaoOpsTurnRoundTwoDeclinesAfterReadOnlyProbeReturnsNotHandled(t *testing.T) {
+	app := newBubaoOpsTestApp(t)
+	// 第一轮只做了只读查询，第二轮明确返回 handled=false：应交回宿主创建新任务。
+	stubBubaoOpsLLM(t, []string{
+		`{"handled":true,"reply":"","actions":[{"action":"config.read","query":"check_update"}]}`,
+		`{"handled":false,"reply":"开发贪吃蛇小游戏需要新开任务。","actions":[]}`,
+	})
+	res := app.BubaoOpsTurn(BubaoOpsTurnRequest{Text: "帮我开发个贪吃蛇小游戏?"})
+	if res.Handled || res.Status != bubaoOpsStatusNotHandled {
+		t.Fatalf("ops result = %#v, want not_handled", res)
+	}
+}
+
+func TestBubaoOpsTurnRoundTwoDeclinesAfterWriteStaysHandled(t *testing.T) {
+	app := newBubaoOpsTestApp(t)
+	// 已经执行过写动作后不能再交回宿主新建业务任务。
+	stubBubaoOpsLLM(t, []string{
+		`{"handled":true,"reply":"","actions":[{"action":"config.patch","fields":{"check_update_on_startup":false}}]}`,
+		`{"handled":false,"reply":"已经改完。","actions":[]}`,
+	})
+	res := app.BubaoOpsTurn(BubaoOpsTurnRequest{Text: "把启动检查关掉"})
+	if !res.Handled || res.Status != bubaoOpsStatusDone {
+		t.Fatalf("ops result = %#v, want handled done", res)
+	}
+}
+
 func TestBubaoWatchEmitRecordsAndResolvesTaskIncident(t *testing.T) {
 	app, _ := newBubaoTestApp(t)
 	path := "D:/tasks/watch-incident"

@@ -53,6 +53,14 @@ export function h264SocketURL(pageURL: string, useMSE: boolean, wantInput: boole
     if (fps > 0) out.set('fps', String(fps));
     const ticket = q.get('ticket');
     if (ticket) out.set('ticket', ticket);
+    const token = q.get('token');
+    if (token) out.set('token', token);
+    const sessionID = q.get('session_id');
+    if (sessionID) out.set('session_id', sessionID);
+    const relay = q.get('relay');
+    if (relay) out.set('relay', relay);
+    const bitrate = q.get('bitrate');
+    if (bitrate) out.set('bitrate', bitrate);
     u.search = out.toString();
     return u.toString();
 }

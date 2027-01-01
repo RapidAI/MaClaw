@@ -145,7 +145,7 @@ func (d *DXGIDuplicator) initLocked() error {
 	)
 	if hr != 0 || d.device == 0 || d.ctx == 0 {
 		d.releaseLocked()
-		d.initFailUntil = time.Now().Add(5 * time.Second)
+		d.initFailUntil = time.Now().Add(1500 * time.Millisecond)
 		return fmt.Errorf("D3D11CreateDevice: 0x%x", hr)
 	}
 
@@ -153,7 +153,7 @@ func (d *DXGIDuplicator) initLocked() error {
 	hr, _, _ = syscall.SyscallN(comMethod(d.device, 0), d.device, uintptr(unsafe.Pointer(&iidIDXGIDevice)), uintptr(unsafe.Pointer(&dxgiDev)))
 	if hr != 0 || dxgiDev == 0 {
 		d.releaseLocked()
-		d.initFailUntil = time.Now().Add(5 * time.Second)
+		d.initFailUntil = time.Now().Add(1500 * time.Millisecond)
 		return fmt.Errorf("QueryInterface(IDXGIDevice): 0x%x", hr)
 	}
 	defer comRelease(dxgiDev)
@@ -162,7 +162,7 @@ func (d *DXGIDuplicator) initLocked() error {
 	hr, _, _ = syscall.SyscallN(comMethod(dxgiDev, 7), dxgiDev, uintptr(unsafe.Pointer(&adapter)))
 	if hr != 0 || adapter == 0 {
 		d.releaseLocked()
-		d.initFailUntil = time.Now().Add(5 * time.Second)
+		d.initFailUntil = time.Now().Add(1500 * time.Millisecond)
 		return fmt.Errorf("IDXGIDevice.GetAdapter: 0x%x", hr)
 	}
 	defer comRelease(adapter)
@@ -171,7 +171,7 @@ func (d *DXGIDuplicator) initLocked() error {
 	hr, _, _ = syscall.SyscallN(comMethod(adapter, 7), adapter, 0, uintptr(unsafe.Pointer(&output)))
 	if hr != 0 || output == 0 {
 		d.releaseLocked()
-		d.initFailUntil = time.Now().Add(5 * time.Second)
+		d.initFailUntil = time.Now().Add(1500 * time.Millisecond)
 		return fmt.Errorf("IDXGIAdapter.EnumOutputs(0): 0x%x", hr)
 	}
 	defer comRelease(output)
@@ -180,7 +180,7 @@ func (d *DXGIDuplicator) initLocked() error {
 	hr, _, _ = syscall.SyscallN(comMethod(output, 0), output, uintptr(unsafe.Pointer(&iidIDXGIOutput1)), uintptr(unsafe.Pointer(&output1)))
 	if hr != 0 || output1 == 0 {
 		d.releaseLocked()
-		d.initFailUntil = time.Now().Add(5 * time.Second)
+		d.initFailUntil = time.Now().Add(1500 * time.Millisecond)
 		return fmt.Errorf("QueryInterface(IDXGIOutput1): 0x%x", hr)
 	}
 	defer comRelease(output1)
@@ -188,7 +188,7 @@ func (d *DXGIDuplicator) initLocked() error {
 	hr, _, _ = syscall.SyscallN(comMethod(output1, 22), output1, d.device, uintptr(unsafe.Pointer(&d.dupl)))
 	if hr != 0 || d.dupl == 0 {
 		d.releaseLocked()
-		d.initFailUntil = time.Now().Add(5 * time.Second)
+		d.initFailUntil = time.Now().Add(1500 * time.Millisecond)
 		return fmt.Errorf("IDXGIOutput1.DuplicateOutput: 0x%x", hr)
 	}
 	d.initFailUntil = time.Time{}

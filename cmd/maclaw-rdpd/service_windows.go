@@ -55,6 +55,7 @@ func superviseSessionWorker(exePath, workerArgs string, stop <-chan struct{}) {
 			return
 		default:
 		}
+		launchedSess := rdpd.ActiveInteractiveSessionID()
 		proc, pid, err := rdpd.LaunchWorkerInActiveSession(exePath, args)
 		if err != nil {
 			log.Printf("[maclaw-rdpd-svc] launch session worker failed: %v", err)
@@ -65,8 +66,10 @@ func superviseSessionWorker(exePath, workerArgs string, stop <-chan struct{}) {
 			}
 			continue
 		}
-		log.Printf("[maclaw-rdpd-svc] session worker started pid=%d", pid)
-		// Poll wait so SCM stop terminates the worker promptly.
+		log.Printf("[maclaw-rdpd-svc] session worker started pid=%d session=%d", pid, launchedSess)
+		// Poll wait so SCM stop terminates the worker promptly, and restart if
+		// the active interactive session changes (e.g. RDP connect / user switch).
+		ticks := 0
 		for {
 			select {
 			case <-stop:
@@ -79,6 +82,16 @@ func superviseSessionWorker(exePath, workerArgs string, stop <-chan struct{}) {
 			if event == syscall.WAIT_OBJECT_0 {
 				_ = syscall.CloseHandle(proc)
 				break
+			}
+			ticks++
+			if ticks >= 4 { // check every ~2s
+				ticks = 0
+				if curr := rdpd.ActiveInteractiveSessionID(); curr != 0xFFFFFFFF && curr != launchedSess {
+					log.Printf("[maclaw-rdpd-svc] active session changed %d -> %d; restarting worker", launchedSess, curr)
+					_ = syscall.TerminateProcess(proc, 0)
+					_ = syscall.CloseHandle(proc)
+					break
+				}
 			}
 		}
 		select {

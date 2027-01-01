@@ -55,18 +55,28 @@ RequestExecutionLevel admin
 
 Section "Install"
     SetOutPath "$INSTDIR"
-    # Stop existing NT Service and any stale process before replacing the binary.
-    IfFileExists "$INSTDIR\${PRODUCT_EXECUTABLE}" 0 +3
-      nsExec::ExecToLog '"$INSTDIR\${PRODUCT_EXECUTABLE}" --service-stop'
-      nsExec::ExecToLog '"$INSTDIR\${PRODUCT_EXECUTABLE}" --service-uninstall'
-    nsExec::ExecToLog 'taskkill /IM ${PRODUCT_EXECUTABLE} /F'
+    # Unconditionally stop and delete any existing MaClawRDPD service (even if
+    # it was originally registered under C:\Program Files\RapidAI\MaClaw\) and
+    # wait for SCM to release the handle before installing the new binary.
+    nsExec::Exec 'sc.exe stop MaClawRDPD'
+    Pop $0
+    nsExec::Exec 'taskkill /IM ${PRODUCT_EXECUTABLE} /F'
+    Pop $0
+    Sleep 1000
+    nsExec::Exec 'sc.exe delete MaClawRDPD'
+    Pop $0
+    Sleep 1000
     DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "MaClawRDPD"
 
     File "/oname=${PRODUCT_EXECUTABLE}" "${ARG_RDPD_AMD64_BINARY}"
 
     # Register and start as an auto-start Windows NT Service (Session 0 supervisor
-    # spawns a Session 1+ interactive worker to avoid Session 0 black screens).
-    nsExec::ExecToLog '"$INSTDIR\${PRODUCT_EXECUTABLE}" --service-install --listen 127.0.0.1:19100'
+    # spawns a Session 1+ interactive worker bound to the real WTSActive session).
+    nsExec::ExecToLog '"$INSTDIR\${PRODUCT_EXECUTABLE}" --service-install --listen 0.0.0.0:19100'
+    nsExec::Exec 'netsh advfirewall firewall delete rule name="MaClawRDPD LAN 19100"'
+    Pop $0
+    nsExec::Exec 'netsh advfirewall firewall add rule name="MaClawRDPD LAN 19100" dir=in action=allow protocol=TCP localport=19100 profile=any remoteip=localsubnet'
+    Pop $0
     nsExec::ExecToLog '"$INSTDIR\${PRODUCT_EXECUTABLE}" --service-start'
     WriteUninstaller "$INSTDIR\uninstall.exe"
 
@@ -80,6 +90,8 @@ Section "Uninstall"
     IfFileExists "$INSTDIR\${PRODUCT_EXECUTABLE}" 0 +3
       nsExec::ExecToLog '"$INSTDIR\${PRODUCT_EXECUTABLE}" --service-stop'
       nsExec::ExecToLog '"$INSTDIR\${PRODUCT_EXECUTABLE}" --service-uninstall'
+    nsExec::Exec 'netsh advfirewall firewall delete rule name="MaClawRDPD LAN 19100"'
+    Pop $0
     nsExec::ExecToLog 'taskkill /IM ${PRODUCT_EXECUTABLE} /F'
     DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "MaClawRDPD"
     DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\${INFO_PRODUCTNAME}"

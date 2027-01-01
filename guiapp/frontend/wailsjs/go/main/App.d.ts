@@ -1143,6 +1143,8 @@ export function GetHubRecommendedCapabilities():Promise<Array<main.HubCapability
 
 export function GetHubSecurityPolicy():Promise<main.HubSecurityPolicy>;
 
+export function GetHubToolPolicies():Promise<main.HubToolPolicies>;
+
 export function GetHubUserRanking():Promise<main.HubUserRanking>;
 
 export function GetHubUserInvitations():Promise<main.HubUserInvitation>;

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"strings"
 	"sync"
 	"time"
 )
@@ -28,10 +29,11 @@ func rcDiagAllow(slot *time.Time, interval time.Duration) bool {
 }
 
 type desktopFrameRequest struct {
-	MaxWidth int    `json:"max_width,omitempty"`
-	Quality  int    `json:"quality,omitempty"`
-	Mode     string `json:"mode,omitempty"`      // "" (legacy full JPEG) | "tiles"
-	SinceSeq uint64 `json:"since_seq,omitempty"` // 0 forces a full tile frame
+	MaxWidth   int    `json:"max_width,omitempty"`
+	Quality    int    `json:"quality,omitempty"`
+	Mode       string `json:"mode,omitempty"`        // "" (legacy full JPEG) | "tiles"
+	SinceSeq   uint64 `json:"since_seq,omitempty"`   // 0 forces a full tile frame
+	ShowCursor *bool  `json:"show_cursor,omitempty"` // nil/false in operate mode (controller uses native 0ms cursor)
 }
 
 type desktopFrameResult struct {
@@ -77,9 +79,10 @@ func (a *App) remoteControlDesktopFrame(body json.RawMessage) (any, error) {
 	if req.Quality > 98 {
 		req.Quality = 98
 	}
+	showCursor := req.ShowCursor != nil && *req.ShowCursor
 	start := time.Now()
 	if req.Mode == "tiles" {
-		res, err := captureDesktopTileFrame(req.MaxWidth, req.Quality, req.SinceSeq == 0)
+		res, err := captureDesktopTileFrame(req.MaxWidth, req.Quality, req.SinceSeq == 0, showCursor)
 		if err == nil {
 			if rcDiagAllow(&rcDiagLastFrame, 10*time.Second) {
 				log.Printf("[rc-desktop] frame source=builtin_tiles since_seq=%d dur_ms=%d ok=true", req.SinceSeq, time.Since(start).Milliseconds())
@@ -96,7 +99,7 @@ func (a *App) remoteControlDesktopFrame(body json.RawMessage) (any, error) {
 		log.Printf("[rc-desktop] frame source=builtin_tiles since_seq=%d dur_ms=%d err=%v", req.SinceSeq, time.Since(start).Milliseconds(), err)
 		return nil, err
 	}
-	res, err := captureDesktopFrameJPEG(req.MaxWidth, req.Quality)
+	res, err := captureDesktopFrameJPEG(req.MaxWidth, req.Quality, showCursor)
 	if err == nil {
 		if rcDiagAllow(&rcDiagLastFrame, 10*time.Second) {
 			log.Printf("[rc-desktop] frame source=builtin_jpeg size=%dx%d b64_len=%d dur_ms=%d", res.Width, res.Height, len(res.JPEGBase64), time.Since(start).Milliseconds())
@@ -142,14 +145,20 @@ func (a *App) remoteControlDesktopInput(body json.RawMessage) (any, error) {
 		log.Printf("[rc-desktop] input decode_err=%v", err)
 		return nil, errors.New("远控输入事件无效")
 	}
-	if err := applyRemoteDesktopInput(ev); err != nil {
-		if defaultRDPDBridge.tryInput(ev) {
-			return map[string]any{"ok": true, "via": "rdpd"}, nil
+	// Prefer MaClawRDPD (LocalSystem bound to the real WTSActive session via
+	// <1ms POST /v1/mrdp/input), which works across elevated windows and RDP
+	// sessions where non-elevated MaClaw.exe SendInput/mouse_event is denied.
+	if defaultRDPDBridge.tryInput(ev) {
+		if rcDiagAllow(&rcDiagLastInput, 10*time.Second) {
+			log.Printf("[rc-desktop] input via=rdpd kind=%s ok=true", ev.Kind)
 		}
-		log.Printf("[rc-desktop] input kind=%s err=%v", ev.Kind, err)
+		return map[string]any{"ok": true, "via": "rdpd"}, nil
+	}
+	if err := applyRemoteDesktopInput(ev); err != nil {
+		log.Printf("[rc-desktop] input via=builtin kind=%s err=%v", ev.Kind, err)
 		return nil, err
 	}
-	return map[string]any{"ok": true}, nil
+	return map[string]any{"ok": true, "via": "builtin"}, nil
 }
 
 func (a *App) remoteControlDesktopLease(body json.RawMessage) (any, error) {
@@ -178,6 +187,21 @@ func (a *App) remoteControlDesktopLease(body json.RawMessage) (any, error) {
 	}
 }
 
+func redactQueryToken(raw string) string {
+	idx := strings.Index(raw, "token=")
+	if idx < 0 {
+		return raw
+	}
+	end := strings.IndexByte(raw[idx:], '&')
+	if end < 0 {
+		return raw[:idx] + "token=<redacted>"
+	}
+	return raw[:idx] + "token=<redacted>" + raw[idx+end:]
+}
+
 func (a *App) remoteControlDesktopH264Stream(_ json.RawMessage) (any, error) {
-	return defaultRDPDBridge.probeH264Stream(), nil
+	res := defaultRDPDBridge.probeH264Stream()
+	log.Printf("[rc-desktop] h264_probe available=%v codec=%s vdd_installed=%v url=%s reason=%s",
+		res.Available, res.Codec, res.VDDInstalled, redactQueryToken(res.URL), res.Reason)
+	return res, nil
 }

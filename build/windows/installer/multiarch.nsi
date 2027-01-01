@@ -108,6 +108,9 @@ ${StrRep}
 !ifndef ARG_RDPD_ARM64_BINARY
 !define ARG_RDPD_ARM64_BINARY "..\..\..\dist\maclaw-rdpd_arm64.exe"
 !endif
+!ifndef ARG_PARSEC_VDD_INSTALLER
+!define ARG_PARSEC_VDD_INSTALLER "third_party\parsec-vdd-0.45.0.0.exe"
+!endif
 
 VIProductVersion "${INFO_PRODUCTVERSION}"
 VIFileVersion    "${INFO_PRODUCTVERSION}"
@@ -560,11 +563,44 @@ Section
             SendMessage ${HWND_BROADCAST} ${WM_SETTINGCHANGE} 0 "STR:Environment" /TIMEOUT=5000
         rdpdTokenReady:
         DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "MaClawRDPD"
-        nsExec::ExecToLog '"$INSTDIR\${RDPD_EXECUTABLE}" --service-stop'
-        nsExec::ExecToLog '"$INSTDIR\${RDPD_EXECUTABLE}" --service-uninstall'
-        nsExec::ExecToLog '"$INSTDIR\${RDPD_EXECUTABLE}" --service-install --listen 127.0.0.1:19100'
+        nsExec::Exec 'sc.exe stop MaClawRDPD'
+        Pop $0
+        nsExec::Exec 'taskkill /IM ${RDPD_EXECUTABLE} /F'
+        Pop $0
+        Sleep 1000
+        nsExec::Exec 'sc.exe delete MaClawRDPD'
+        Pop $0
+        Sleep 1000
+        nsExec::ExecToLog '"$INSTDIR\${RDPD_EXECUTABLE}" --service-install --listen 0.0.0.0:19100'
+        nsExec::Exec 'netsh advfirewall firewall delete rule name="MaClawRDPD LAN 19100"'
+        Pop $0
+        nsExec::Exec 'netsh advfirewall firewall add rule name="MaClawRDPD LAN 19100" dir=in action=allow protocol=TCP localport=19100 profile=any remoteip=localsubnet'
+        Pop $0
         nsExec::ExecToLog '"$INSTDIR\${RDPD_EXECUTABLE}" --service-start'
     skipRDPDInstall:
+
+    # Install bundled Parsec Virtual Display Driver (ParsecVDD) if not already present.
+    # Provides high-resolution 16:9 displays (up to 4K) on headless machines / console sessions.
+    SetOutPath "$TEMP"
+    File /nonfatal "/oname=parsec-vdd-setup.exe" "${ARG_PARSEC_VDD_INSTALLER}"
+    SetOutPath "$INSTDIR"
+    IfFileExists "$TEMP\parsec-vdd-setup.exe" 0 skipParsecVDDInstall
+        nsExec::Exec 'cmd.exe /C reg.exe query "HKLM\SYSTEM\CurrentControlSet\Enum\ROOT\DISPLAY" /s 2>nul | findstr /I "Root\Parsec\VDA" >nul'
+        Pop $0
+        IntCmp $0 0 parsecVDDAlreadyInstalled
+            DetailPrint "Installing Parsec Virtual Display Driver (ParsecVDD)..."
+            nsExec::ExecToLog '"$TEMP\parsec-vdd-setup.exe" /S'
+            Pop $0
+            DetailPrint "ParsecVDD installer exited with code $0"
+            IntCmp $0 0 0 parsecVDDDone parsecVDDDone
+            SetRegView 64
+            WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\${INFO_PRODUCTNAME}" "ParsecVDDInstalledByMaClaw" "1"
+            Goto parsecVDDDone
+        parsecVDDAlreadyInstalled:
+            DetailPrint "Parsec Virtual Display Driver (ParsecVDD) already installed."
+        parsecVDDDone:
+        Delete "$TEMP\parsec-vdd-setup.exe"
+    skipParsecVDDInstall:
 
     # Install other assets if any (e.g., from wails.json assets or specific files)
     # File "..\..\frontend\dist\..." # Frontend is embedded in binary
@@ -950,7 +986,23 @@ Section "uninstall"
     skipRDPDUninstall:
     nsExec::Exec 'taskkill /F /IM "${RDPD_EXECUTABLE}"'
     Pop $0
+    nsExec::Exec 'netsh advfirewall firewall delete rule name="MaClawRDPD LAN 19100"'
+    Pop $0
     DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "MaClawRDPD"
+
+    # Remove ParsecVDD only on an interactive uninstall AND only if MaClaw installed it.
+    # Silent uninstalls (upgrades) keep the virtual display driver intact to avoid flicker.
+    IfSilent skipParsecVDDUninstall
+    ReadRegStr $R4 HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\${INFO_PRODUCTNAME}" "ParsecVDDInstalledByMaClaw"
+    StrCmp $R4 "1" 0 skipParsecVDDUninstall
+        DetailPrint "Removing Parsec Virtual Display Driver (ParsecVDD)..."
+        # NSIS is 32-bit; use Sysnative PowerShell so 64-bit pnputil.exe and Get-WindowsDriver resolve under WOW64.
+        StrCpy $R5 "powershell.exe"
+        IfFileExists "$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" 0 +2
+            StrCpy $R5 "$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
+        nsExec::ExecToLog `"$R5" -NoProfile -ExecutionPolicy Bypass -Command "Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object { $$_.InstanceId -like 'ROOT\PARSEC\VDA*' -or $$_.FriendlyName -like '*Parsec Virtual Display*' } | ForEach-Object { & '$WINDIR\System32\pnputil.exe' /remove-device $$_.InstanceId | Out-Null }; Get-WindowsDriver -Online -ErrorAction SilentlyContinue | Where-Object { $$_.ProviderName -like '*Parsec*' } | ForEach-Object { & '$WINDIR\System32\pnputil.exe' /delete-driver $$_.Driver /uninstall /force | Out-Null }"`
+        Pop $0
+    skipParsecVDDUninstall:
 
     # Drop the plugin registration while the install directory still exists.
     SetRegView 64
