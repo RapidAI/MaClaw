@@ -41,6 +41,7 @@ type skydiveActionPayload struct {
 	DeltaY int                    `json:"delta_y"`
 	Say    string                 `json:"say"`
 	Reason string                 `json:"reason"`
+	Plan   string                 `json:"plan"`
 	Done   bool                   `json:"done"`
 	Args   map[string]interface{} `json:"args"`
 }
@@ -113,6 +114,7 @@ func skydiveDecodeActionPayloadMap(m map[string]interface{}) (skydiveActionPaylo
 	p.Title = skydiveArgString(m, "title")
 	p.Say = skydiveArgString(m, "say")
 	p.Reason = skydiveArgString(m, "reason")
+	p.Plan = skydiveArgString(m, "plan")
 	p.Size = skydiveArgString(m, "size")
 	if b, ok := skydiveCheckBool(m["done"]); ok {
 		p.Done = b
@@ -359,7 +361,7 @@ func skydiveActionFromPayload(payload skydiveActionPayload) skydiveToolCall {
 	if tool == "" {
 		tool = "none"
 	}
-	return skydiveToolCall{Tool: tool, Args: args, Done: payload.Done, Say: skydiveParseSay(payload.Say), Reason: skydiveParseReason(payload.Reason)}
+	return skydiveToolCall{Tool: tool, Args: args, Done: payload.Done, Say: skydiveParseSay(payload.Say), Reason: skydiveParseReason(payload.Reason), Plan: skydiveParseShortPlan(payload.Plan)}
 }
 
 // skydiveStripCodeFence removes a single outer markdown code fence
@@ -425,42 +427,49 @@ func skydiveParseEmbeddedJSONActions(text string) []skydiveToolCall {
 }
 
 // skydiveParseActions parses a model reply into one or more actions.
-// A leading '{' keeps the single-object JSON path, a leading '[' parses a
-// JSON array (A10 batch), and anything else goes through the row DSL when
-// enabled. A DSL failure records a diagnostic naming the bad line and
-// yields no actions.
+// It stays pure and keeps returning nil on parse failure so existing DSL
+// tests and M2 watch-fill keep their contract.
 func skydiveParseActions(raw string) []skydiveToolCall {
+	calls, _ := skydiveParseActionsWithStatus(raw)
+	return calls
+}
+
+// skydiveParseActionsWithStatus is the pure parser behind skydiveParseActions
+// that also reports whether a non-empty reply failed to parse (distinct from
+// an intentional `none` / `{"tool":"none"}` reply).
+func skydiveParseActionsWithStatus(raw string) ([]skydiveToolCall, bool) {
 	text := skydiveStripCodeFence(raw)
 	if text == "" {
-		return nil
+		return nil, false
 	}
 	switch {
 	case strings.HasPrefix(text, "["):
 		payloads, ok := skydiveDecodeActionArrayJSON(text)
 		if !ok {
-			return nil
+			return nil, true
 		}
 		out := make([]skydiveToolCall, 0, len(payloads))
 		for _, p := range payloads {
 			out = append(out, skydiveActionFromPayload(p))
 		}
-		return out
+		return out, false
 	case strings.HasPrefix(text, "{"):
-		if call := skydiveParseAction(text); call.Tool != "" {
-			return []skydiveToolCall{call}
+		payload, ok := skydiveDecodeActionJSON(text)
+		if !ok {
+			return nil, true
 		}
-		return nil
+		return []skydiveToolCall{skydiveActionFromPayload(payload)}, false
 	case skydiveDSLEnabled():
 		calls, badLine := skydiveParseRowDSL(text)
 		if badLine > 0 {
 			if embedded := skydiveParseEmbeddedJSONActions(text); len(embedded) > 0 {
 				log.Printf("[skydive] parse fallback=embedded_json calls=%d", len(embedded))
-				return embedded
+				return embedded, false
 			}
 			if fenced := skydiveExtractFencedBlock(text); fenced != "" {
 				if fencedCalls, fencedBad := skydiveParseRowDSL(fenced); fencedBad == 0 && len(fencedCalls) > 0 {
 					log.Printf("[skydive] parse fallback=embedded_fence calls=%d", len(fencedCalls))
-					return fencedCalls
+					return fencedCalls, false
 				}
 			}
 			// Models occasionally omit the "say " prefix on a brief single-line
@@ -476,7 +485,7 @@ func skydiveParseActions(raw string) []skydiveToolCall {
 							restCalls[0].Say = skydiveParseSay(cand.lead)
 						}
 						log.Printf("[skydive] parse fallback=implicit_say calls=%d", len(restCalls))
-						return restCalls
+						return restCalls, false
 					}
 				}
 				// When the model replies with a brief plain Chinese sentence
@@ -485,12 +494,12 @@ func skydiveParseActions(raw string) []skydiveToolCall {
 				// feedback on the work card instead of silent failure.
 				if say := skydivePlainChineseSay(text); say != "" {
 					log.Printf("[skydive] parse fallback=plain_say len=%d", len(say))
-					return []skydiveToolCall{{Tool: "none", Args: map[string]interface{}{}, Say: say}}
+					return []skydiveToolCall{{Tool: "none", Args: map[string]interface{}{}, Say: say}}, false
 				}
 			}
 			if lenient := skydiveParseRowDSLLenient(text); len(lenient) > 0 {
 				log.Printf("[skydive] parse fallback=lenient_dsl calls=%d", len(lenient))
-				return lenient
+				return lenient, false
 			}
 			badLineText := ""
 			if lines := strings.Split(text, "\n"); badLine-1 >= 0 && badLine-1 < len(lines) {
@@ -499,19 +508,19 @@ func skydiveParseActions(raw string) []skydiveToolCall {
 			preview := skydiveTruncateRunes(skydiveOneLine(redactCredentialText(text)), 160)
 			log.Printf("[skydive] dsl_parse_error line=%d len=%d bad_line=%q preview=%q", badLine, len(text), badLineText, preview)
 			skydiveDiagRecord(skydiveDiagEntry{Phase: "parse", Reason: "dsl_parse_error", Tool: "line " + strconv.Itoa(badLine)})
-			return nil
+			return nil, true
 		}
-		return calls
+		return calls, false
 	}
 	// JSON-only mode keeps the old tolerance for prose wrapped around a
-	// JSON object; a genuine "none" or an unparseable reply yields no
-	// actions either way.
+	// JSON object; a genuine "none" yields no parse error.
 	if !skydiveDSLEnabled() {
-		if call := skydiveParseAction(text); call.Tool != "" && call.Tool != "none" {
-			return []skydiveToolCall{call}
+		if embedded := skydiveParseEmbeddedJSONActions(text); len(embedded) > 0 {
+			return embedded, false
 		}
+		return nil, true
 	}
-	return nil
+	return nil, false
 }
 
 // skydiveFirstAction parses one model reply and returns its first action,
@@ -552,12 +561,19 @@ func skydiveParseRowDSLLenient(raw string) []skydiveToolCall {
 	}
 	var out []skydiveToolCall
 	pendingSay := ""
+	pendingPlan := ""
 	for _, line := range lines {
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 			continue
 		}
 		if calls, bad := skydiveParseRowDSL(trimmed); bad == 0 && len(calls) > 0 {
+			// A standalone "plan ..." line became Tool:"none"+Plan; keep it as
+			// pendingPlan so it attaches to the next real action.
+			if len(calls) == 1 && calls[0].Tool == "none" && calls[0].Plan != "" && !strings.HasPrefix(strings.ToLower(trimmed), "none") {
+				pendingPlan = calls[0].Plan
+				continue
+			}
 			// A standalone "say ..." line became Tool:"none"+Say; keep it as
 			// pendingSay so it attaches to the next real action.
 			if len(calls) == 1 && calls[0].Tool == "none" && calls[0].Say != "" && !strings.HasPrefix(strings.ToLower(trimmed), "none") {
@@ -567,6 +583,10 @@ func skydiveParseRowDSLLenient(raw string) []skydiveToolCall {
 			if pendingSay != "" && calls[0].Say == "" {
 				calls[0].Say = skydiveParseSay(pendingSay)
 				pendingSay = ""
+			}
+			if pendingPlan != "" && calls[0].Plan == "" {
+				calls[0].Plan = skydiveParseShortPlan(pendingPlan)
+				pendingPlan = ""
 			}
 			out = append(out, calls...)
 			continue
@@ -581,6 +601,9 @@ func skydiveParseRowDSLLenient(raw string) []skydiveToolCall {
 	}
 	if len(out) == 0 {
 		return nil
+	}
+	if pendingPlan != "" && out[len(out)-1].Plan == "" {
+		out[len(out)-1].Plan = skydiveParseShortPlan(pendingPlan)
 	}
 	return out
 }
@@ -632,7 +655,7 @@ func skydiveLeadingProseDSLCandidates(text string) []skydiveProseDSLCandidate {
 	verbs := []string{
 		"computer_focus ", "computer_open ", "computer_launch ", "computer_click ",
 		"computer_type ", "computer_key ", "computer_scroll ", "computer_drag ",
-		"say ", "focus ", "open ", "launch ", "click ", "type ", "key ", "scroll ", "drag ", "select ", "zoom ", "zoom_at ", "point ",
+		"say ", "plan ", "focus ", "open ", "launch ", "click ", "type ", "key ", "scroll ", "drag ", "select ", "zoom ", "zoom_at ", "point ",
 	}
 	lower := strings.ToLower(firstLine)
 	bestIdx := -1
@@ -734,10 +757,15 @@ func skydiveSplitDSLLines(raw string) []string {
 func skydiveParseRowDSL(raw string) ([]skydiveToolCall, int) {
 	var out []skydiveToolCall
 	pendingSay := ""
+	pendingPlan := ""
 	flushSay := func(call *skydiveToolCall) {
 		if pendingSay != "" && call != nil {
 			call.Say = skydiveParseSay(pendingSay)
 			pendingSay = ""
+		}
+		if pendingPlan != "" && call != nil {
+			call.Plan = skydiveParseShortPlan(pendingPlan)
+			pendingPlan = ""
 		}
 	}
 	for idx, line := range skydiveSplitDSLLines(raw) {
@@ -758,6 +786,15 @@ func skydiveParseRowDSL(raw string) ([]skydiveToolCall, int) {
 				rest = suffix
 			}
 			verb = "say"
+		}
+		if strings.HasPrefix(verb, "plan:") || strings.HasPrefix(verb, "plan：") {
+			suffix := strings.TrimPrefix(strings.TrimPrefix(rawVerb[4:], ":"), "：")
+			if suffix != "" && rest != "" {
+				rest = suffix + " " + rest
+			} else if suffix != "" {
+				rest = suffix
+			}
+			verb = "plan"
 		}
 		if len(verb) > 4 && strings.HasPrefix(verb, "none") {
 			afterNone := strings.TrimLeft(rawVerb[4:], "，,。.:：;；—- ")
@@ -843,6 +880,11 @@ func skydiveParseRowDSL(raw string) ([]skydiveToolCall, int) {
 				return nil, lineNo
 			}
 			pendingSay = rest
+		case "plan":
+			if rest == "" {
+				return nil, lineNo
+			}
+			pendingPlan = rest
 		case "click":
 			call, ok := skydiveDSLClick(rest)
 			if !ok {
@@ -950,6 +992,13 @@ func skydiveParseRowDSL(raw string) ([]skydiveToolCall, int) {
 			out[len(out)-1].Say = skydiveParseSay(pendingSay)
 		} else {
 			out = append(out, skydiveToolCall{Tool: "none", Args: map[string]interface{}{}, Say: skydiveParseSay(pendingSay)})
+		}
+	}
+	if pendingPlan != "" {
+		if len(out) > 0 {
+			out[len(out)-1].Plan = skydiveParseShortPlan(pendingPlan)
+		} else {
+			out = append(out, skydiveToolCall{Tool: "none", Args: map[string]interface{}{}, Plan: skydiveParseShortPlan(pendingPlan)})
 		}
 	}
 	return out, 0

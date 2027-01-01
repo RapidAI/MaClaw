@@ -91,6 +91,10 @@ type skydiveDiagEntry struct {
 	WatchItemsAfter  int `json:"watch_items_after,omitempty"`
 	// N5: marks a beat/zoom diagnostic entry that used local screenshot zoom.
 	ZoomUsed bool `json:"zoom_used,omitempty"`
+	// SC5: SkyCUA-inspired dual-speed observability (structured enums only).
+	SpeedMode    string `json:"speed_mode,omitempty"`
+	RescueReason string `json:"rescue_reason,omitempty"`
+	PlanActive   bool   `json:"plan_active,omitempty"`
 }
 
 // skydiveRectString renders a nonzero changed rect as "x,y,w,h" for the
@@ -201,6 +205,7 @@ func skydiveResetMemoryLocked() {
 	skydiveRT.scrollBlockedFrame = skydiveFrame{}
 	skydiveRT.scrollBlockedUntil = time.Time{}
 	skydiveRT.protectedFrameNotified = false
+	skydiveResetDualSpeedLocked()
 }
 
 // skydiveRecordBeatOutcome stores one dispatched action in the bounded

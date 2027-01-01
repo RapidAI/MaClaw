@@ -140,7 +140,11 @@ func skydiveAskModelBatchRequest(ctx context.Context, a *App, prompt, observeTex
 	if resp == nil {
 		return nil, errSkydiveEmptyResponse
 	}
-	return skydiveParseActions(resp.Content), nil
+	calls, parseFailed := skydiveParseActionsWithStatus(resp.Content)
+	if parseFailed {
+		skydiveMarkContextParseFailed(ctx)
+	}
+	return calls, nil
 }
 
 var skydiveAskModelBatchProd = func(ctx context.Context, a *App, prompt, observeText, image string, visionW, visionH int, reference string) ([]skydiveToolCall, error) {

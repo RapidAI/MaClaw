@@ -145,6 +145,7 @@ func withSkydiveArmHooks(t *testing.T) string {
 		skydiveRT.escalated = false
 		skydiveRT.pausedUntil = time.Time{}
 		skydiveRT.diagRing = nil
+		skydiveResetDualSpeedLocked()
 		skydiveRT.mu.Unlock()
 		skydiveResetPartials()
 		skydiveQuiet.Store(false)

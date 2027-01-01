@@ -79,7 +79,7 @@ func skydiveDoctorCheckModel(a *App) SkydiveDoctorCheck {
 	return SkydiveDoctorCheck{
 		ID:      "model_service",
 		Status:  skydiveDoctorOK,
-		Message: "模型服务已就绪",
+		Message: "模型服务已就绪" + skydiveDualSpeedDoctorNote(a),
 	}
 }
 

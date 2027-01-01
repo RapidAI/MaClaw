@@ -296,7 +296,20 @@ func skydiveEffectRecord(beat *skydiveBeat, call skydiveToolCall, sig, verdict s
 	skydiveRT.noEffectStreak++
 	skydiveRT.lastNoEffect = true
 	streak := skydiveRT.noEffectStreak
+	needRescueWake := false
+	rescueApp := skydiveRT.app
+	// SC3: on the first unchanged action from a fast beat, arm a single slow
+	// rescue step before the second unchanged action disarms the session.
+	if streak == 1 && streak < skydiveEffectDisarmStreak &&
+		(beat == nil || (beat.source != skydiveSourcePartial && beat.routeMode != skydiveSpeedSlow)) {
+		if skydiveArmSlowRescueLocked(skydiveRescueNoEffect) && beat != nil && beat.source == skydiveSourceWake && beat.bound() {
+			needRescueWake = true
+		}
+	}
 	skydiveRT.mu.Unlock()
+	if needRescueWake {
+		skydiveMarkPendingWakeSince(beat.epoch, beat.cancelSeq, rescueApp)
+	}
 	log.Printf("[skydive] effect tool=%s verdict=%s streak=%d/%d local=%t", call.Tool, verdict, streak, skydiveEffectDisarmStreak, call.Local)
 	if streak >= skydiveEffectDisarmStreak {
 		skydiveDisarmControl(skydiveReasonNoEffect)

@@ -26,6 +26,7 @@ type skydiveToolCall struct {
 	Done   bool
 	Say    string
 	Reason string
+	Plan   string
 	// Local marks a call produced by the local command table (A6). The
 	// action signature ignores it (signatures compare Tool+Args only),
 	// but the repeat and no-effect guards exempt local calls.
@@ -64,6 +65,11 @@ type skydiveBeat struct {
 	// that has since been replaced.
 	utterance   string
 	utteranceAt time.Time
+	// SC1/SC3: per-beat control sequence, active route mode, and oscillation
+	// marker so skydiveAskCheck keeps its signature unchanged.
+	cancelSeq        uint64
+	checkOscillation bool
+	routeMode        skydiveSpeedMode
 }
 
 // bound reports that the beat carries a concrete arm epoch. Unit tests that
@@ -318,7 +324,7 @@ var (
 // foreground/assistant chain the rail feature always rode on. Tests that
 // exercise the unconfigured path replace it instead of depending on the
 // machine's real config store.
-var skydiveLLMConfig = func(a *App) corelib.MaclawLLMConfig {
+var skydiveLLMConfigProd = func(a *App) corelib.MaclawLLMConfig {
 	if a == nil {
 		return corelib.MaclawLLMConfig{}
 	}
@@ -329,6 +335,8 @@ var skydiveLLMConfig = func(a *App) corelib.MaclawLLMConfig {
 	}
 	return a.aiAssistantUpstreamLLMConfig()
 }
+
+var skydiveLLMConfig = skydiveLLMConfigProd
 
 // skydiveAskModel asks the current assistant model for one action.
 // The playbook is already in the prompt. Tests replace it. A missing model
@@ -355,7 +363,11 @@ func skydiveApplyFastReasoningEffort(cfg corelib.MaclawLLMConfig) corelib.Maclaw
 }
 
 func skydiveRequestModelRaw(ctx context.Context, a *App, prompt, observeText, image string, visionW, visionH int, reference string) (*llmSimpleResponse, error) {
-	cfg := skydiveApplyFastReasoningEffort(skydiveLLMConfig(a))
+	route := skydiveRouteFromContext(ctx)
+	speedSetting := skydiveModelSpeedFor(a)
+	hasImage := strings.TrimSpace(image) != "" && visionW > 0 && visionH > 0
+	baseCfg, dualModelUsed := skydiveLLMConfigForRoute(a, route.Mode, hasImage)
+	cfg := skydiveApplySpeedProfile(baseCfg, speedSetting, route.Mode)
 	if strings.TrimSpace(cfg.URL) == "" || strings.TrimSpace(cfg.Model) == "" {
 		return nil, errSkydiveModelNotConfigured
 	}
@@ -369,9 +381,9 @@ func skydiveRequestModelRaw(ctx context.Context, a *App, prompt, observeText, im
 		}
 	})
 	skydiveRecordImageDrop(drop)
-	timeout := skydiveModelTimeoutForSpeed(skydiveModelSpeedFor(a), skydiveModelTimeoutWake)
-	log.Printf("[skydive] llm_req model=%q url=%q vision=%t img_len=%d drop=%q ref=%t prompt_len=%d obs_len=%d timeout=%s",
-		cfg.Model, cfg.URL, cfg.SupportsVision, len(image), drop, reference != "", len(prompt), len(observeText), timeout)
+	timeout := skydiveModelTimeoutForRoute(speedSetting, route.Mode, skydiveModelTimeoutWake)
+	log.Printf("[skydive] llm_req model=%q url=%q vision=%t img_len=%d drop=%q ref=%t prompt_len=%d obs_len=%d timeout=%s speed_mode=%s dual_model=%t",
+		cfg.Model, cfg.URL, cfg.SupportsVision, len(image), drop, reference != "", len(prompt), len(observeText), timeout, route.Mode, dualModelUsed)
 	callCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	resp, err := doSimpleLLMRequest(callCtx, cfg, messages, &http.Client{Timeout: timeout}, timeout)
@@ -394,7 +406,14 @@ func skydiveAskModelRequest(ctx context.Context, a *App, prompt, observeText, im
 	if err != nil {
 		return skydiveToolCall{}, err
 	}
-	return skydiveFirstAction(resp.Content), nil
+	calls, parseFailed := skydiveParseActionsWithStatus(resp.Content)
+	if parseFailed {
+		skydiveMarkContextParseFailed(ctx)
+	}
+	if len(calls) > 0 {
+		return calls[0], nil
+	}
+	return skydiveToolCall{Tool: "none"}, nil
 }
 
 var skydiveAskModelProd = func(ctx context.Context, a *App, prompt, observeText, image string, visionW, visionH int) (skydiveToolCall, error) {
@@ -623,10 +642,14 @@ var skydiveAskCheck = func(a *App, beat *skydiveBeat, observed, image string, vi
 	// A valid check answer is a successful model call: clear the consecutive
 	// failure streak so only *consecutive* failures reach backoff/disarm.
 	skydiveRecordModelSuccess()
-	skydiveConsumeCheck(a, raw, hasReasoning, actorGen, observeGen)
+	skydiveConsumeCheckForBeat(a, beat, raw, hasReasoning, actorGen, observeGen)
 }
 
 func skydiveConsumeCheck(a *App, raw string, hasReasoning bool, actorGen, observeGen uint64) {
+	skydiveConsumeCheckForBeat(a, nil, raw, hasReasoning, actorGen, observeGen)
+}
+
+func skydiveConsumeCheckForBeat(a *App, beat *skydiveBeat, raw string, hasReasoning bool, actorGen, observeGen uint64) {
 	raw = strings.TrimSpace(raw)
 	skydiveRT.mu.Lock()
 	// The answer is consumed only while the actor that asked the check is
@@ -713,7 +736,18 @@ func skydiveConsumeCheck(a *App, raw string, hasReasoning bool, actorGen, observ
 	}
 	// A "continue" check verdict clears any stale "done" reason left over
 	// from an earlier completed round so the status accurately reflects that
-	// work is still ongoing.
+	// work is still ongoing. SC2: capture verdict.Next into the short plan slot.
+	if label != "escalate" && verdict.Next != "" && (unverifiedDone || (!verdict.Done && (!verdict.ContinueSet || verdict.Continue))) {
+		skydiveSetShortPlan(verdict.Next)
+	}
+	// SC3: when an oscillation check returns continue, arm a slow rescue step
+	// and wake so the next beat breaks the loop instead of repeating fast path.
+	if beat != nil && beat.checkOscillation && label != "escalate" && !unverifiedDone &&
+		(!verdict.Done && (!verdict.ContinueSet || verdict.Continue)) {
+		if skydiveArmSlowRescue(skydiveRescueOscillation) && beat.source == skydiveSourceWake && beat.bound() {
+			skydiveMarkPendingWakeSince(beat.epoch, beat.cancelSeq, a)
+		}
+	}
 	skydiveRT.mu.Lock()
 	if skydiveRT.armed && skydiveRT.reason == skydiveReasonDone {
 		skydiveRT.reason = ""
@@ -744,6 +778,7 @@ func skydiveCompleteRound(a *App) {
 	skydiveRT.pendingWake = false
 	skydiveRT.noEffectStreak = 0
 	skydiveRT.lastNoEffect = false
+	skydiveResetDualSpeedLocked()
 	skydiveRT.reason = skydiveReasonDone
 	skydiveRT.lastOutcome = skydiveOutcomeForReason(skydiveReasonDone)
 	if a == nil {
@@ -884,6 +919,7 @@ func skydiveWakePromptWithVision(hasImage bool) string {
 		b.WriteString("\n需要人工接手时回答 {\"tool\":\"escalate\",\"reason\":\"...\",\"say\":\"...\"}，这一轮不会再点击。")
 	}
 	b.WriteString(skydiveRecentBeatsPrompt())
+	b.WriteString(skydiveShortPlanPromptBlock())
 	b.WriteString(skydiveWatchPromptBlock())
 	if hasImage && skydiveZoomEnabled() {
 		if skydiveDSLEnabled() {
@@ -1105,6 +1141,9 @@ func skydiveCommitAction(beat *skydiveBeat, call skydiveToolCall) (string, bool,
 	if skydiveRepeatedFailedSig(sig) {
 		log.Printf("[skydive] commit refused source=%s tool=%s args=%s reason=%s", source, call.Tool, skydiveSafeArgsSummary(call.Args), skydiveReasonRepeatFailed)
 		skydiveSetReason(skydiveReasonRepeatFailed)
+		if beat == nil || (beat.source != skydiveSourcePartial && beat.routeMode != skydiveSpeedSlow) {
+			skydiveArmSlowRescue(skydiveRescueRepeatFailed)
+		}
 		return "", false, ""
 	}
 	if skydiveNoEffectBlocked(sig, call.Local) {
@@ -1441,6 +1480,7 @@ func skydiveCommitLocked(beat *skydiveBeat, call skydiveToolCall, sig string) (o
 	// mid-task question now answers read-only instead of becoming a command.
 	skydiveRT.taskActive = true
 	skydiveRT.actionCount++
+	skydiveDecrementShortPlanLocked()
 	if beat != nil {
 		beat.actions++
 		if beat.source == skydiveSourcePartial {
@@ -1539,9 +1579,11 @@ func skydiveCallModel(beat *skydiveBeat, parent context.Context, a *App, source,
 		skydiveDiagRecord(skydiveDiagEntry{Phase: "skip", Source: source, Reason: skydiveReasonBackoff})
 		return []skydiveToolCall{{Tool: "none"}}, errSkydiveBackoff
 	}
-	timeout := skydiveModelTimeoutForSpeed(skydiveModelSpeedFor(a), skydiveModelTimeoutWake)
+	route := skydiveRouteFromContext(parent)
+	speedSetting := skydiveModelSpeedFor(a)
+	timeout := skydiveModelTimeoutForRoute(speedSetting, route.Mode, skydiveModelTimeoutWake)
 	if source == skydiveSourcePartial {
-		timeout = skydiveModelTimeoutForSpeed(skydiveModelSpeedFor(a), skydiveModelTimeoutPartial)
+		timeout = skydiveModelTimeoutForSpeed(speedSetting, skydiveModelTimeoutPartial)
 	}
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
@@ -1612,16 +1654,26 @@ func skydiveCallModel(beat *skydiveBeat, parent context.Context, a *App, source,
 		ImageIncluded: image != "" && drop == "",
 		DropReason:    drop,
 		DiffRatio:     skydiveCurrentDiffRatio(),
+		SpeedMode:     string(route.Mode),
+		RescueReason:  route.RescueReason,
+		PlanActive:    skydiveActiveShortPlan() != "",
 	})
 	if err != nil {
-		log.Printf("[skydive] model_call failed source=%s reason=%s elapsed_ms=%d drop=%q err=%v", source, modelReason, elapsed.Milliseconds(), drop, err)
+		log.Printf("[skydive] model_call failed source=%s reason=%s speed=%s elapsed_ms=%d drop=%q err=%v", source, modelReason, route.Mode, elapsed.Milliseconds(), drop, err)
 		if skydiveCallFailureCounts(parent, beat, err) {
 			skydiveRecordModelFailure(a)
 		}
 		return nil, err
 	}
-	log.Printf("[skydive] model_call ok source=%s elapsed_ms=%d img=%t drop=%q actions=%s",
-		source, elapsed.Milliseconds(), image != "" && drop == "", drop, skydiveCallsSummary(calls))
+	if route.Mode == skydiveSpeedSlow {
+		epoch := uint64(0)
+		if beat != nil {
+			epoch = beat.epoch
+		}
+		skydiveConsumeSlowRescue(epoch)
+	}
+	log.Printf("[skydive] model_call ok source=%s speed=%s elapsed_ms=%d img=%t drop=%q actions=%s",
+		source, route.Mode, elapsed.Milliseconds(), image != "" && drop == "", drop, skydiveCallsSummary(calls))
 	skydiveRecordModelSuccess()
 	return calls, nil
 }
@@ -1856,6 +1908,7 @@ func skydiveVoicePromptWithVision(text string, hasImage bool) string {
 		b.WriteString("\n需要人工接手时回答 {\"tool\":\"escalate\",\"reason\":\"...\",\"say\":\"...\"}，这一句不会再点击。")
 	}
 	b.WriteString(skydiveRecentBeatsPrompt())
+	b.WriteString(skydiveShortPlanPromptBlock())
 	if hasImage && skydiveZoomEnabled() {
 		if skydiveDSLEnabled() {
 			b.WriteString("\n画面细节太小看不清时，可先只读输出 zoom_at CX CY small|medium|large（推荐）或 zoom X Y W H 放大局部区域一次（不消耗动作）。")
@@ -1999,6 +2052,7 @@ func skydiveRunVoiceBeatImpl(a *App, epoch uint64, text string) {
 		text = strings.TrimSpace(skydiveRT.voicePendingText)
 		skydiveRT.voicePendingText = ""
 		skydiveRT.voicePendingHas = false
+		skydiveResetDualSpeedLocked()
 		skydiveRT.mu.Unlock()
 		skydiveDiagRecord(skydiveDiagEntry{Phase: "coalesce", Source: skydiveSourceVoice, Reason: "observe_reused"})
 	} else if skydiveRT.partialHas || skydiveRT.partialGen != skydiveRT.voicePartialGen {
@@ -2024,6 +2078,7 @@ func skydiveRunVoiceBeatImpl(a *App, epoch uint64, text string) {
 	if obsRoot == 0 {
 		obsRoot, obsRect = skydiveSnapshotForeground()
 	}
+	routeMode, rescueReason := skydivePeekSpeedRoute(skydiveSourceVoice)
 	beat := &skydiveBeat{
 		epoch:          epoch,
 		actorGen:       actorGen,
@@ -2034,11 +2089,28 @@ func skydiveRunVoiceBeatImpl(a *App, epoch uint64, text string) {
 		window:         window,
 		foregroundRoot: obsRoot,
 		observedRect:   obsRect,
+		cancelSeq:      voiceSeq,
+		routeMode:      routeMode,
 	}
-	voicePrompt := skydiveVoicePromptWithVision(text, strings.TrimSpace(image) != "" && visionW > 0 && visionH > 0)
+	ctx = skydiveContextWithRoute(ctx, routeMode, rescueReason)
+	hasVoiceImg := strings.TrimSpace(image) != "" && visionW > 0 && visionH > 0
+	buildVoicePrompt := func(m skydiveSpeedMode) string {
+		return skydiveVoicePromptWithVision(text, hasVoiceImg) + skydiveDualSpeedPromptSuffix(m)
+	}
+	voicePrompt := buildVoicePrompt(routeMode)
 	calls, err := skydiveCallModel(beat, ctx, a, skydiveSourceVoice, voicePrompt, skydiveUntrustedObserve(observed), image, visionW, visionH)
+	if nextCalls, nextMode, nextCtx, nextErr := skydiveMaybeRescueParseFallback(beat, ctx, a, skydiveSourceVoice, routeMode, observed, image, visionW, visionH, buildVoicePrompt, calls, err); nextMode != routeMode {
+		calls, routeMode, ctx, err = nextCalls, nextMode, nextCtx, nextErr
+		voicePrompt = buildVoicePrompt(routeMode)
+	}
+	if err == nil && len(calls) > 0 && calls[0].Plan != "" {
+		skydiveSetShortPlan(calls[0].Plan)
+	}
 	if err == nil && len(calls) > 0 && calls[0].Tool == "zoom" {
 		calls, _, err = skydiveResolveZoom(beat, ctx, a, skydiveSourceVoice, voicePrompt, observed, image, visionW, visionH, calls)
+		if err == nil && len(calls) > 0 && calls[0].Plan != "" {
+			skydiveSetShortPlan(calls[0].Plan)
+		}
 	}
 	if err != nil {
 		skydiveStashHandoffOnSpeechCancel(epoch, voiceSeq, ctx, err, window, observed, image, visionW, visionH, obsRoot, obsRect, observeAt)
@@ -2371,6 +2443,7 @@ func skydiveRunWakeBeat(a *App, epoch uint64) {
 	if obsRoot == 0 {
 		obsRoot, obsRect = skydiveSnapshotForeground()
 	}
+	routeMode, rescueReason := skydivePeekSpeedRoute(skydiveSourceWake)
 	beat := &skydiveBeat{
 		epoch:          epoch,
 		actorGen:       actorGen,
@@ -2382,11 +2455,28 @@ func skydiveRunWakeBeat(a *App, epoch uint64) {
 		observedRect:   obsRect,
 		utterance:      beatUtterance,
 		utteranceAt:    beatUtteranceAt,
+		cancelSeq:      wakeSeq,
+		routeMode:      routeMode,
 	}
-	wakePrompt := skydiveWakePromptWithVision(strings.TrimSpace(image) != "" && visionW > 0 && visionH > 0)
+	ctx = skydiveContextWithRoute(ctx, routeMode, rescueReason)
+	hasWakeImg := strings.TrimSpace(image) != "" && visionW > 0 && visionH > 0
+	buildWakePrompt := func(m skydiveSpeedMode) string {
+		return skydiveWakePromptWithVision(hasWakeImg) + skydiveDualSpeedPromptSuffix(m)
+	}
+	wakePrompt := buildWakePrompt(routeMode)
 	calls, err := skydiveCallModel(beat, ctx, a, skydiveSourceWake, wakePrompt, skydiveUntrustedObserve(observed), image, visionW, visionH)
+	if nextCalls, nextMode, nextCtx, nextErr := skydiveMaybeRescueParseFallback(beat, ctx, a, skydiveSourceWake, routeMode, observed, image, visionW, visionH, buildWakePrompt, calls, err); nextMode != routeMode {
+		calls, routeMode, ctx, err = nextCalls, nextMode, nextCtx, nextErr
+		wakePrompt = buildWakePrompt(routeMode)
+	}
+	if err == nil && len(calls) > 0 && calls[0].Plan != "" {
+		skydiveSetShortPlan(calls[0].Plan)
+	}
 	if err == nil && len(calls) > 0 && calls[0].Tool == "zoom" {
 		calls, _, err = skydiveResolveZoom(beat, ctx, a, skydiveSourceWake, wakePrompt, observed, image, visionW, visionH, calls)
+		if err == nil && len(calls) > 0 && calls[0].Plan != "" {
+			skydiveSetShortPlan(calls[0].Plan)
+		}
 	}
 	if err != nil {
 		skydiveStashHandoffOnSpeechCancel(epoch, wakeSeq, ctx, err, window, observed, image, visionW, visionH, obsRoot, obsRect, observeAt)
@@ -2421,6 +2511,7 @@ func skydiveRunWakeBeat(a *App, epoch uint64) {
 			// M2: a repeat is a "no action" judgement; a Done verdict
 			// is not a pending watch and never fills.
 			skydiveWatchFill(beat)
+			beat.checkOscillation = true
 		}
 		skydiveRecordNoop()
 		skydiveAskCheck(a, beat, observed, image, visionW, visionH)
@@ -2445,6 +2536,15 @@ func skydiveRunWakeBeat(a *App, epoch uint64) {
 			skydiveMarkPendingWakeSince(epoch, wakeSeq, a)
 		}
 	} else if !blocked {
+		// SC3: if repeat_failed armed a slow rescue step on this wake beat,
+		// queue the follow-up wake so the rescue actually runs.
+		skydiveRT.mu.Lock()
+		repeatRescue := skydiveRT.reason == skydiveReasonRepeatFailed && skydiveRT.slowRescueArmed
+		skydiveRT.mu.Unlock()
+		if repeatRescue {
+			skydiveMarkPendingWakeSince(epoch, wakeSeq, a)
+			return
+		}
 		// A UIPI refusal is an environment fact, not a no-op beat: it
 		// must not advance the noop streak toward backoff.
 		skydiveRecordNoop()

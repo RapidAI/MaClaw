@@ -415,7 +415,12 @@ func skydiveResolveZoom(beat *skydiveBeat, ctx context.Context, a *App, source, 
 	if (beat != nil && !beat.commitAllowed()) || (ctx != nil && ctx.Err() != nil) {
 		return nil, true, nil
 	}
-	zoomTimeout := skydiveModelTimeoutForSpeed(skydiveModelSpeedFor(a), skydiveModelTimeoutPartial)
+	route := skydiveRouteFromContext(ctx)
+	zoomBase := skydiveModelTimeoutPartial
+	if route.Mode == skydiveSpeedSlow {
+		zoomBase = skydiveModelTimeoutWake
+	}
+	zoomTimeout := skydiveModelTimeoutForRoute(skydiveModelSpeedFor(a), route.Mode, zoomBase)
 	zoomCtx := ctx
 	if zoomCtx == nil {
 		zoomCtx = context.Background()
@@ -430,7 +435,7 @@ func skydiveResolveZoom(beat *skydiveBeat, ctx context.Context, a *App, source, 
 		elapsed = 0
 	}
 	if err != nil {
-		skydiveDiagRecord(skydiveDiagEntry{Phase: "zoom", Source: source, Reason: "error", ModelMs: elapsed.Milliseconds(), ZoomUsed: true})
+		skydiveDiagRecord(skydiveDiagEntry{Phase: "zoom", Source: source, Reason: "error", ModelMs: elapsed.Milliseconds(), ZoomUsed: true, SpeedMode: string(route.Mode)})
 		if skydiveCallFailureCounts(ctx, beat, err) {
 			skydiveRecordModelFailure(a)
 		}
@@ -439,7 +444,7 @@ func skydiveResolveZoom(beat *skydiveBeat, ctx context.Context, a *App, source, 
 	skydiveRecordModelSuccess()
 	if len(followCalls) == 0 || followCalls[0].Tool == "zoom" {
 		// Hard anti-recursion cap: a second zoom is downgraded to none.
-		skydiveDiagRecord(skydiveDiagEntry{Phase: "zoom", Source: source, Reason: "recursive_zoom_blocked", ModelMs: elapsed.Milliseconds(), ZoomUsed: true})
+		skydiveDiagRecord(skydiveDiagEntry{Phase: "zoom", Source: source, Reason: "recursive_zoom_blocked", ModelMs: elapsed.Milliseconds(), ZoomUsed: true, SpeedMode: string(route.Mode)})
 		return []skydiveToolCall{{Tool: "none"}}, true, nil
 	}
 	remapped := make([]skydiveToolCall, 0, len(followCalls))
@@ -453,8 +458,8 @@ func skydiveResolveZoom(beat *skydiveBeat, ctx context.Context, a *App, source, 
 	if len(remapped) > 0 {
 		toolName = remapped[0].Tool
 	}
-	log.Printf("[skydive] zoom resolved source=%s crop=(%d,%d,%d,%d)->%dx%d elapsed_ms=%d tool=%s",
-		source, cropRect.X, cropRect.Y, cropRect.W, cropRect.H, outW, outH, elapsed.Milliseconds(), toolName)
+	log.Printf("[skydive] zoom resolved source=%s crop=(%d,%d,%d,%d)->%dx%d elapsed_ms=%d tool=%s speed=%s",
+		source, cropRect.X, cropRect.Y, cropRect.W, cropRect.H, outW, outH, elapsed.Milliseconds(), toolName, route.Mode)
 	skydiveDiagRecord(skydiveDiagEntry{
 		Phase:         "zoom",
 		Source:        source,
@@ -463,6 +468,7 @@ func skydiveResolveZoom(beat *skydiveBeat, ctx context.Context, a *App, source, 
 		ImageIncluded: true,
 		ResultOK:      toolName != "" && toolName != "none",
 		ZoomUsed:      true,
+		SpeedMode:     string(route.Mode),
 	})
 	return remapped, true, nil
 }

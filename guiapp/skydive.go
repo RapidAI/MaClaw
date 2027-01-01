@@ -291,7 +291,14 @@ type skydiveRuntime struct {
 	scrollBlockedUntil time.Time
 	// S4a: rate-limits the protected black-frame toast to once per arm epoch.
 	protectedFrameNotified bool
-	app                    *App
+	// SC1/SC2: SkyCUA-inspired dual-speed routing and bounded short plan.
+	slowRescueArmed       bool
+	slowRescueReason      string
+	slowRescueUsedInRound int
+	shortPlan             string
+	shortPlanStepsLeft    int
+	shortPlanSetAt        time.Time
+	app                   *App
 	cancel            context.CancelFunc
 	actorCancel       context.CancelFunc
 	actorCtx          context.Context

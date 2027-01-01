@@ -528,6 +528,7 @@ func (a *App) SkydiveFinishUtterance(text string) error {
 		// one-off commands (PR-6) skip this write at their own interception point.
 		if !isNoise && !localHit && skydiveQuestionIntent(text) == skydiveQuestionNone {
 			skydiveRT.goal = skydiveTruncateRunes(text, 200)
+			skydiveResetDualSpeedLocked()
 		}
 	}
 	skydiveRT.utteranceAt = skydiveNowFn()
@@ -571,6 +572,7 @@ func (a *App) SkydiveFinishUtterance(text string) error {
 		skydiveRT.pointerBaseSet = false
 		skydiveRT.noEffectStreak = 0
 		skydiveRT.lastNoEffect = false
+		skydiveResetDualSpeedLocked()
 		if skydiveRT.reason == skydiveReasonDone {
 			skydiveRT.reason = ""
 		}
