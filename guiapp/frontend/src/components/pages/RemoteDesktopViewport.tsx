@@ -282,19 +282,28 @@ export function RemoteDesktopViewport({
             try {
                 const u = new URL(h264URL, window.location.href);
                 u.searchParams.set('display_id', mon.id);
+                if (!u.searchParams.get('session_id')) {
+                    u.searchParams.set('session_id', `guiapp-${grant.id}`);
+                }
+                const popURL = new URL(window.location.href);
+                popURL.search = '';
+                popURL.hash = '';
+                popURL.searchParams.set('rc_popout_stream', u.toString());
+                popURL.searchParams.set('rc_popout_display', mon.id);
+                popURL.searchParams.set('rc_popout_w', String(QUALITY_PRESETS[qualityPreset].maxWidth));
                 const isPortrait = mon.height > mon.width;
                 const w = hostScreen ? hostScreen.availWidth : (isPortrait ? 720 : 1280);
                 const h = hostScreen ? hostScreen.availHeight : (isPortrait ? 1180 : 760);
                 const left = hostScreen ? hostScreen.availLeft : (window.screenX + 60 + idx * 40);
                 const top = hostScreen ? hostScreen.availTop : (window.screenY + 60 + idx * 40);
                 const features = `popup=yes,left=${left},top=${top},width=${w},height=${h}`;
-                const win = window.open(u.toString(), `maclaw-rc-mon-${grant.id}-${mon.id}`, features);
+                const win = window.open(popURL.toString(), `maclaw-rc-mon-${grant.id}-${mon.id}`, features);
                 if (win) popoutWinsRef.current.push(win);
             } catch {
                 // Ignore popup blocker errors.
             }
         });
-    }, [closePopoutScreens, grant.id, h264URL, monitors, selectedDisplayId]);
+    }, [closePopoutScreens, grant.id, h264URL, monitors, qualityPreset, selectedDisplayId]);
 
     useEffect(() => {
         const wasFullscreen = prevFullscreenRef.current;
@@ -976,6 +985,9 @@ export function RemoteDesktopViewport({
                                     try {
                                         const u = new URL(h264URL, window.location.href);
                                         u.searchParams.set('display_id', mon.id);
+                                        if (!u.searchParams.get('session_id')) {
+                                            u.searchParams.set('session_id', `guiapp-${grant.id}`);
+                                        }
                                         return u.toString();
                                     } catch {
                                         return h264URL;

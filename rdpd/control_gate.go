@@ -32,9 +32,10 @@ type DesktopInputAuthz struct {
 //   - mbot_agent (canInput == true): allowed ONLY when no active human_takeover
 //     lease is held on this desktop.
 type DesktopControlGate struct {
-	mu               sync.Mutex
-	activeHumanID    string
-	activeMBotID     string
+	mu            sync.Mutex
+	activeHumanID string
+	humanRefs     int
+	activeMBotID  string
 }
 
 // NewDesktopControlGate constructs a DesktopControlGate.
@@ -43,21 +44,34 @@ func NewDesktopControlGate() *DesktopControlGate {
 }
 
 // AcquireHumanTakeover grants exclusive human input control and pauses MBot input.
+// Repeated acquisitions with the same sessionID (e.g. multi-monitor concurrent
+// streams of one remote-control session) are ref-counted so closing a secondary
+// monitor window never revokes the primary monitor's lease.
 func (g *DesktopControlGate) AcquireHumanTakeover(sessionID string, canInput bool) DesktopInputAuthz {
 	if !canInput {
 		return DesktopInputAuthz{Allowed: false, Code: "PERMISSION_DENIED", Message: "当前权限仅支持查看"}
 	}
 	g.mu.Lock()
-	g.activeHumanID = sessionID
+	if g.activeHumanID == sessionID && g.humanRefs > 0 {
+		g.humanRefs++
+	} else {
+		g.activeHumanID = sessionID
+		g.humanRefs = 1
+	}
 	g.mu.Unlock()
 	return DesktopInputAuthz{Allowed: true}
 }
 
-// ReleaseHumanTakeover releases the human takeover lock so MBot may resume.
+// ReleaseHumanTakeover releases one ref of the human takeover lock; MBot may
+// resume only after the last stream for that session closes.
 func (g *DesktopControlGate) ReleaseHumanTakeover(sessionID string) {
 	g.mu.Lock()
 	if g.activeHumanID == sessionID {
-		g.activeHumanID = ""
+		g.humanRefs--
+		if g.humanRefs <= 0 {
+			g.activeHumanID = ""
+			g.humanRefs = 0
+		}
 	}
 	g.mu.Unlock()
 }

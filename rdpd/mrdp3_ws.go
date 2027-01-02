@@ -445,13 +445,21 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 	// Bound incoming WS message size (1 MiB) so oversized frames cannot OOM the worker.
 	conn.SetReadLimit(1 << 20)
 
+	// Keep leaseID shared across multi-monitor streams of the same grant so
+	// AcquireHumanTakeover ref-counts them together, while suffixing sessionID
+	// for non-primary displays so WebRTC peers never collide across monitors.
+	leaseID := sessionID
+	if displayID != "" && !strings.EqualFold(displayID, "primary") && displayID != "0" {
+		sessionID = sessionID + ":disp-" + displayID
+	}
+
 	if role == RoleHumanTakeover && canInput {
-		authz := s.controlGate.AcquireHumanTakeover(sessionID, true)
+		authz := s.controlGate.AcquireHumanTakeover(leaseID, true)
 		if !authz.Allowed {
 			role = RoleObserver
 			canInput = false
 		} else {
-			defer s.controlGate.ReleaseHumanTakeover(sessionID)
+			defer s.controlGate.ReleaseHumanTakeover(leaseID)
 		}
 	}
 
@@ -1353,7 +1361,7 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 			}
 		case mrdp.MRDP3MsgInputBatch:
 			lastInputNano.Store(time.Now().UnixNano())
-			authz := s.controlGate.AuthorizeInput(role, sessionID, canInput)
+			authz := s.controlGate.AuthorizeInput(role, leaseID, canInput)
 			if !authz.Allowed {
 				_ = writeCtrl(map[string]any{"type": "error", "code": authz.Code, "message": authz.Message})
 				return
@@ -1391,7 +1399,7 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 			}
 		case mrdp.MRDP3MsgTextCommit:
 			lastInputNano.Store(time.Now().UnixNano())
-			if authz := s.controlGate.AuthorizeInput(role, sessionID, canInput); authz.Allowed && wk.input != nil && len(payload) > 0 {
+			if authz := s.controlGate.AuthorizeInput(role, leaseID, canInput); authz.Allowed && wk.input != nil && len(payload) > 0 {
 				_ = wk.input.TextCommit(ctx, mrdp.TextCommit{TextUTF8: string(payload)})
 			}
 		case mrdp.MRDP3MsgControlJSON:

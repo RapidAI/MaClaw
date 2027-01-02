@@ -31,3 +31,26 @@ func TestResolveMonitorAndVirtualCoords(t *testing.T) {
 		t.Fatalf("monitor 0 right edge -> %d, want 65535", ax2)
 	}
 }
+
+func TestControlGateMultiMonitorRefCount(t *testing.T) {
+	g := NewDesktopControlGate()
+	if !g.AcquireHumanTakeover("grant-1", true).Allowed {
+		t.Fatal("mon0 acquire failed")
+	}
+	if !g.AcquireHumanTakeover("grant-1", true).Allowed {
+		t.Fatal("mon1 acquire failed")
+	}
+	// Closing secondary monitor must keep primary monitor's lease active (blocking MBot).
+	g.ReleaseHumanTakeover("grant-1")
+	if g.AuthorizeInput(RoleMBotAgent, "mbot", true).Allowed {
+		t.Fatal("MBot should remain paused while primary monitor stream is open")
+	}
+	if !g.AuthorizeInput(RoleHumanTakeover, "grant-1", true).Allowed {
+		t.Fatal("primary monitor should still be authorized")
+	}
+	// Closing primary monitor releases the lease so MBot resumes.
+	g.ReleaseHumanTakeover("grant-1")
+	if !g.AuthorizeInput(RoleMBotAgent, "mbot", true).Allowed {
+		t.Fatal("MBot should resume after all human monitor streams close")
+	}
+}

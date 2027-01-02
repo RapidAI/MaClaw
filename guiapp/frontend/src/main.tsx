@@ -24,6 +24,7 @@ const SkydiveWorkWindow = React.lazy(() => import('./components/skydive/SkydiveW
 const SkydiveTextInputWindow = React.lazy(() => import('./components/skydive/SkydiveTextInputWindow'))
 const SkydiveLabelWindow = React.lazy(() => import('./components/skydive/SkydiveLabelWindow'))
 const SkydivePaintCanvas = React.lazy(() => import('./components/skydive/SkydivePaintCanvas'))
+const RemoteMonitorPopoutWindow = React.lazy(() => import('./components/pages/RemoteMonitorPopoutWindow'))
 const isFileCompanionWindow = readFileCompanionBootFlag()
 // The Skydive work card shares the bundle; its boot flag picks the compact
 // always-on-top surface instead of the workbench.
@@ -31,7 +32,14 @@ const isSkydiveWorkWindow = readSkydiveWorkBootFlag()
 const isSkydiveTextInputWindow = readSkydiveTextInputBootFlag()
 const isSkydiveLabelWindow = readSkydiveLabelBootFlag()
 const isSkydivePaintWindow = readSkydivePaintBootFlag()
-const isAuxiliaryWindow = isFileCompanionWindow || isSkydiveWorkWindow || isSkydiveTextInputWindow || isSkydiveLabelWindow || isSkydivePaintWindow
+const isRCPopoutWindow = (() => {
+    try {
+        return new URLSearchParams(window.location.search).has('rc_popout_stream')
+    } catch {
+        return false
+    }
+})()
+const isAuxiliaryWindow = isFileCompanionWindow || isSkydiveWorkWindow || isSkydiveTextInputWindow || isSkydiveLabelWindow || isSkydivePaintWindow || isRCPopoutWindow
 // Warm the two main-window chunks in parallel to eliminate the serial
 // main -> App -> AIAssistantPanel dynamic import waterfall.
 if (!isAuxiliaryWindow) {
@@ -49,7 +57,7 @@ applyHostPlatformAttributes()
 // boot publishes no config write of its own. The main window publishes the
 // same stored choice now, before its own bundle loads, so a companion opened
 // during that gap does not keep the previous file.
-if (isFileCompanionWindow || isSkydiveWorkWindow || isSkydiveTextInputWindow || isSkydiveLabelWindow || isSkydivePaintWindow) applyCompanionBootTheme()
+if (isAuxiliaryWindow) applyCompanionBootTheme()
 else publishStoredUIAppearance()
 
 installWindowDragHandler()
@@ -178,6 +186,7 @@ function renderApp() {
                             }>
                                 {isFileCompanionWindow
                                     ? <FileCompanionWindow />
+                                    : isRCPopoutWindow ? <RemoteMonitorPopoutWindow />
                                     : isSkydiveTextInputWindow ? <SkydiveTextInputWindow />
                                     : isSkydiveLabelWindow ? <SkydiveLabelWindow />
                                     : isSkydivePaintWindow ? <SkydivePaintCanvas />
