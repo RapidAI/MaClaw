@@ -889,6 +889,13 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 				}
 				if abr.evictStale(relMS(), staleMS) > 0 {
 					_, rttMS, inflight = abr.snapshot()
+					// After UDP packet loss eviction, immediately request a reliable IDR
+					// keyframe so the next frame recovers cleanly with zero visual artifacts.
+					if activePeer.Load() != nil {
+						if cur := activeEnc.Load(); cur != nil {
+							cur.RequestKeyFrame()
+						}
+					}
 				}
 			}
 			if !force && inflight >= maxInflightFor(fps, rttMS) {
