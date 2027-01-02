@@ -325,10 +325,14 @@ var (
 )
 
 func wakeDisplayAfterVDDAttach() {
-	time.Sleep(450 * time.Millisecond)
+	// ParsecVDD PnP enumeration + DWM mode-set typically completes ~800-950ms
+	// after AddDisplay(). Firing too early (e.g. 450ms) misses the new monitor.
+	time.Sleep(950 * time.Millisecond)
 	const (
 		esSystemRequired  = 0x00000001
 		esDisplayRequired = 0x00000002
+		vkShift           = 0x10
+		keyEventFKeyUp    = 0x0002
 	)
 	if procWinSetThreadExecutionState.Find() == nil {
 		_, _, _ = procWinSetThreadExecutionState.Call(esSystemRequired | esDisplayRequired)
@@ -337,11 +341,17 @@ func wakeDisplayAfterVDDAttach() {
 	defer runtime.UnlockOSThread()
 	prevDesk, hDesk := attachCurrentThreadToInputDesktop()
 	defer detachCurrentThreadFromInputDesktop(prevDesk, hDesk)
-	// Gentle relative mouse nudge + Space key wake prompts Windows Lock Screen
-	// / LogonUI to repaint at the new 1920x1080 virtual monitor dimensions.
-	_, _, _ = procWinMouseEvent.Call(0x0001, 1, 0, 0, 0) // MOUSEEVENTF_MOVE (+1, 0)
-	time.Sleep(30 * time.Millisecond)
-	_, _, _ = procWinMouseEvent.Call(0x0001, ^uintptr(0), 0, 0, 0) // MOUSEEVENTF_MOVE (-1, 0)
+	// A harmless Shift tap + gentle mouse nudge dismisses the Windows Lock Screen
+	// curtain so LogonUI immediately repaints at the full virtual monitor size,
+	// while remaining a complete no-op on an already-unlocked desktop.
+	_, _, _ = procWinMouseEvent.Call(0x0001, 2, 0, 0, 0) // MOUSEEVENTF_MOVE (+2, 0)
+	time.Sleep(25 * time.Millisecond)
+	_, _, _ = procWinMouseEvent.Call(0x0001, ^uintptr(1), 0, 0, 0) // MOUSEEVENTF_MOVE (-2, 0)
+	if procWinKeybdEvent.Find() == nil {
+		_, _, _ = procWinKeybdEvent.Call(vkShift, 0, 0, 0)
+		time.Sleep(20 * time.Millisecond)
+		_, _, _ = procWinKeybdEvent.Call(vkShift, 0, keyEventFKeyUp, 0)
+	}
 }
 
 type winDevModeW struct {

@@ -793,6 +793,7 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 		defer statsTicker.Stop()
 
 		curTargetW, curTargetH := targetW, targetH
+		lastVDDReqW := 0
 		scaled := image.NewRGBA(image.Rect(0, 0, curTargetW, curTargetH))
 		var gridHash tileGridHasher
 		var pendingPolishDirty image.Rectangle
@@ -939,8 +940,24 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 						// changed): automatically reconfigure the encoder to match the
 						// new aspect ratio and desired width without reconnecting.
 						select {
-						case reconfigCh <- desiredW:
+						case <-reconfigCh:
 						default:
+						}
+						reconfigCh <- desiredW
+						nextW := desiredW
+						if nextW > snap.Width {
+							nextW = snap.Width
+						}
+						nextH := snap.Height * nextW / snap.Width
+						if nextH < 240 {
+							nextH = 240
+						}
+						nextW -= nextW % 2
+						nextH -= nextH % 2
+						if nextW != curTargetW || nextH != curTargetH {
+							// Skip throwaway scaling/encoding on the transition frame;
+							// reconfigCh will rebuild the encoder on the next select tick.
+							return true
 						}
 					}
 					rawPix := snap.RGBA[:snap.Width*snap.Height*4]
@@ -1128,22 +1145,30 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 					default:
 						wantW, wantH = 1280, 720
 					}
-					if wantW != sw || wantH != sh {
+					if (wantW != sw || wantH != sh) && wantW != lastVDDReqW {
+						lastVDDReqW = wantW
 						if actW, actH, err := SetPrimaryDisplayResolution(wantW, wantH); err == nil {
-							// Align desiredW to the actual native mode chosen (e.g. 1366x768
-							// when 1280x720 isn't in the driver table) so we never loop or
-							// software-downscale 1366->1280.
-							desiredW = actW
+							// If the driver picked a close native mode (e.g. 1366x768 or
+							// 1600x900 for 1280x720, within 30% of requested width), align
+							// desiredW to actW for razor-sharp 1:1 native text. If the
+							// smallest mode is much wider (e.g. 1920x1080), still switch
+							// the virtual monitor down to cut downscale ratio while keeping
+							// desiredW=newW to honor the lower-bandwidth preset.
+							if actW <= newW*13/10 {
+								desiredW = actW
+								newW = actW
+							}
 							if actW != sw || actH != sh {
 								// Wait for capture to deliver real frames at (actW, actH);
 								// pushFrame will detect snap.Width==actW and auto-reconfigure.
 								continue
 							}
-							newW = actW
 						} else {
 							log.Printf("[rdpd-mrdp3] virtual display resize to %dx%d skipped: %v", wantW, wantH, err)
 						}
 					}
+				} else if newW == sw {
+					lastVDDReqW = 0
 				}
 				if newW > sw {
 					newW = sw
