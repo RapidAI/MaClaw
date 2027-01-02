@@ -77,6 +77,27 @@ type WindowsInputBackend struct{}
 // NewWindowsInputBackend constructs a WindowsInputBackend.
 func NewWindowsInputBackend() *WindowsInputBackend { return &WindowsInputBackend{} }
 
+func attachCurrentThreadToInputDesktop() uintptr {
+	const desktopAllAccess = 0x01FF
+	hInput, _, _ := procWinOpenInputDesktop.Call(0, 0, desktopAllAccess)
+	if hInput == 0 {
+		hInput, _, _ = procWinOpenInputDesktop.Call(0, 0, winDesktopReadObject|winDesktopWriteObj)
+	}
+	if hInput != 0 {
+		if ok, _, _ := procWinSetThreadDesktop.Call(hInput); ok == 0 {
+			_, _, _ = procWinCloseDesktop.Call(hInput)
+			return 0
+		}
+	}
+	return hInput
+}
+
+func closeDesktopHandle(h uintptr) {
+	if h != 0 {
+		_, _, _ = procWinCloseDesktop.Call(h)
+	}
+}
+
 func withWinInputDesktop(fn func()) string {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()

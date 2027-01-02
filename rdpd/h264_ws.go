@@ -720,30 +720,51 @@ func scaleRGBAParallel(src, dst *image.RGBA) {
 	if srcW <= 0 || srcH <= 0 || dstW <= 0 || dstH <= 0 {
 		return
 	}
-	// Precompute horizontal indices once for all rows.
-	// Replaces slow float ApproxBiLinear (124ms at 4K->2K) with integer row indexing (~15ms).
-	xIdx := make([]int, dstW)
+	// Fast 8-bit integer bilinear (zero float) so non-integer ratios like
+	// 4K -> 2K (1.5x) keep even, sharp text strokes without nearest-neighbor aliasing.
+	x0s := make([]int, dstW)
+	x1s := make([]int, dstW)
+	xws := make([]int, dstW)
 	for x := 0; x < dstW; x++ {
-		sx := x * srcW / dstW
-		if sx >= srcW {
-			sx = srcW - 1
+		fx := ((x*2 + 1) * srcW * 128) / dstW - 128
+		if fx < 0 {
+			fx = 0
 		}
-		xIdx[x] = sx * 4
+		x0 := fx >> 8
+		if x0 >= srcW-1 {
+			x0 = srcW - 1
+			x0s[x], x1s[x], xws[x] = x0*4, x0*4, 0
+		} else {
+			x0s[x], x1s[x], xws[x] = x0*4, (x0+1)*4, fx&0xff
+		}
 	}
 	scaleRows := func(dy0, dy1 int) {
 		for dy := dy0; dy < dy1; dy++ {
-			sy := dy * srcH / dstH
-			if sy >= srcH {
-				sy = srcH - 1
+			fy := ((dy*2 + 1) * srcH * 128) / dstH - 128
+			if fy < 0 {
+				fy = 0
 			}
-			sRow := src.Pix[sy*src.Stride : sy*src.Stride+srcW*4]
+			y0 := fy >> 8
+			y1 := y0 + 1
+			wy := fy & 0xff
+			if y0 >= srcH-1 {
+				y0, y1, wy = srcH-1, srcH-1, 0
+			}
+			wy0 := 256 - wy
+			r0 := src.Pix[y0*src.Stride : y0*src.Stride+srcW*4]
+			r1 := src.Pix[y1*src.Stride : y1*src.Stride+srcW*4]
 			dRow := dst.Pix[dy*dst.Stride : dy*dst.Stride+dstW*4]
 			for x := 0; x < dstW; x++ {
-				sp := xIdx[x]
+				sp0, sp1, wx := x0s[x], x1s[x], xws[x]
+				wx0 := 256 - wx
+				w00 := wx0 * wy0
+				w10 := wx * wy0
+				w01 := wx0 * wy
+				w11 := wx * wy
 				dp := x * 4
-				dRow[dp] = sRow[sp]
-				dRow[dp+1] = sRow[sp+1]
-				dRow[dp+2] = sRow[sp+2]
+				dRow[dp] = byte((int(r0[sp0])*w00 + int(r0[sp1])*w10 + int(r1[sp0])*w01 + int(r1[sp1])*w11 + 32768) >> 16)
+				dRow[dp+1] = byte((int(r0[sp0+1])*w00 + int(r0[sp1+1])*w10 + int(r1[sp0+1])*w01 + int(r1[sp1+1])*w11 + 32768) >> 16)
+				dRow[dp+2] = byte((int(r0[sp0+2])*w00 + int(r0[sp1+2])*w10 + int(r1[sp0+2])*w01 + int(r1[sp1+2])*w11 + 32768) >> 16)
 				dRow[dp+3] = 255
 			}
 		}

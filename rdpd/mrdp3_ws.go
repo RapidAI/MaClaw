@@ -11,6 +11,7 @@ import (
 	"log"
 	"math"
 	"net/http"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -162,29 +163,6 @@ func (a *mrdp3ABR) snapshot() (bps uint32, rttMS int64, inflight int) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.curBPS, a.lastRTTMS, a.inflight
-}
-
-func sampleRGBASig(pix []byte) uint64 {
-	// FNV-1a over 256 evenly spaced 4-byte pixels (<5µs at 4K) to detect static GDI frames.
-	const (
-		offset64 = 14695981039346656037
-		prime64  = 1099511628211
-	)
-	n := len(pix)
-	if n < 4 {
-		return 0
-	}
-	step := n / 256
-	if step < 4 {
-		step = 4
-	}
-	step -= step % 4
-	h := uint64(offset64)
-	for i := 0; i+4 <= n; i += step {
-		h ^= uint64(pix[i]) | uint64(pix[i+1])<<8 | uint64(pix[i+2])<<16
-		h *= prime64
-	}
-	return h
 }
 
 func parseBitrateStringBPS(s string) uint32 {
@@ -602,6 +580,10 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 	inputCh := make(chan inputTask, 256)
 	inputWakeCh := make(chan struct{}, 1)
 	go func() {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		hDesk := attachCurrentThreadToInputDesktop()
+		defer closeDesktopHandle(hDesk)
 		for {
 			select {
 			case <-ctx.Done():
@@ -676,8 +658,6 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 		curTargetW, curTargetH := targetW, targetH
 		scaled := image.NewRGBA(image.Rect(0, 0, curTargetW, curTargetH))
 		var lastSnap *FrameSnapshot
-		var lastSig uint64
-		var hasSig bool
 		var lastSentAt time.Time
 		var lastPolishedSeq uint32
 		var polishBackoffUntil time.Time
@@ -687,8 +667,9 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 			if !hasFrame || !gotFirstOutput.Load() || lastSnap == nil {
 				return
 			}
-			// Full-frame PNG at 2K/4K takes >550ms and produces 4-8MB (>600KB limit).
-			if curTargetW*curTargetH > 1920*1080 {
+			// Full-frame PNG at 1080p/2K/4K is 2-8MB (>600KB limit) and burns 280-570ms
+			// on the encoder goroutine. Limit full-frame polish to <=720p.
+			if curTargetW*curTargetH > 1280*720 {
 				return
 			}
 			now := time.Now()
@@ -757,20 +738,7 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 			if !force && inflight >= maxInflightFor(fps, rttMS) {
 				return true // BDP-scaled backpressure: pause until client catches up
 			}
-			// Under GDI capture, every tick produces a new FrameSnapshot pointer even
-			// when the screen is completely static. Compute a fast sampled content hash
-			// (<5µs) so static screens skip redundant H.264 re-encodes AND trigger
-			// idle lossless PolishRect for razor-sharp text.
-			var curSig uint64
-			sigValid := false
 			sameContent := snap == lastSnap
-			if !sameContent && snap.Width > 0 && snap.Height > 0 && len(snap.RGBA) >= snap.Width*snap.Height*4 {
-				curSig = sampleRGBASig(snap.RGBA[:snap.Width*snap.Height*4])
-				sigValid = true
-				if hasSig && curSig == lastSig {
-					sameContent = true
-				}
-			}
 			if !force && hasFrame && gotFirstOutput.Load() && sameContent {
 				if now.Sub(lastSentAt) >= 500*time.Millisecond {
 					trySendPolish()
@@ -834,15 +802,6 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 					}
 				}
 				lastSnap = snap
-				if sigValid {
-					lastSig = curSig
-					hasSig = true
-				} else if snap.Width > 0 && snap.Height > 0 && len(snap.RGBA) >= snap.Width*snap.Height*4 {
-					lastSig = sampleRGBASig(snap.RGBA[:snap.Width*snap.Height*4])
-					hasSig = true
-				} else {
-					hasSig = false
-				}
 				hasFrame = true
 			} else if snap.Width == curTargetW && snap.Height == curTargetH && len(snap.RGBA) >= curTargetW*curTargetH*4 {
 				// Native-resolution frames skip copying into scaled.Pix; point directly
@@ -931,7 +890,6 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 				scaled = &image.RGBA{}
 				hasFrame = false
 				lastSnap = nil
-				hasSig = false
 				lastPolishedSeq = 0
 				polishBackoffUntil = time.Time{}
 				gotFirstOutput.Store(false)
