@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"log"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -186,6 +187,7 @@ type WindowsCaptureBackend struct {
 
 	lastCapMS     atomic.Int64
 	lastCapMethod atomic.Value // string: "dxgi", "gdi", "printwindow"
+	lastDXGILog   atomic.Int64
 
 	notifyMu sync.Mutex
 	notifyCh chan struct{}
@@ -287,7 +289,8 @@ func (b *WindowsCaptureBackend) captureOnce() bool {
 	usedDXGI := false
 	method := ""
 	if b.dxgi != nil {
-		if img, w, h, changed, dxErr := b.dxgi.CaptureRGBADirty(0); dxErr == nil && img != nil {
+		img, w, h, changed, dxErr := b.dxgi.CaptureRGBADirty(0)
+		if dxErr == nil && img != nil {
 			usedDXGI = true
 			if !changed && b.buf.Load() != nil {
 				// Desktop unchanged during AcquireNextFrame wait: skip duplicate snapshot.
@@ -302,6 +305,9 @@ func (b *WindowsCaptureBackend) captureOnce() bool {
 				RGBA:      img.Pix,
 				DirtyRect: mrdp.Rect{X: 0, Y: 0, W: w, H: h},
 			}
+		} else if dxErr != nil && b.lastDXGILog.Add(0) <= time.Now().Add(-10*time.Second).UnixNano() {
+			b.lastDXGILog.Store(time.Now().UnixNano())
+			log.Printf("[rdpd-cap] dxgi unavailable, falling back to gdi: %v", dxErr)
 		}
 	}
 	if snap == nil {

@@ -164,6 +164,29 @@ func (a *mrdp3ABR) snapshot() (bps uint32, rttMS int64, inflight int) {
 	return a.curBPS, a.lastRTTMS, a.inflight
 }
 
+func sampleRGBASig(pix []byte) uint64 {
+	// FNV-1a over 256 evenly spaced 4-byte pixels (<5µs at 4K) to detect static GDI frames.
+	const (
+		offset64 = 14695981039346656037
+		prime64  = 1099511628211
+	)
+	n := len(pix)
+	if n < 4 {
+		return 0
+	}
+	step := n / 256
+	if step < 4 {
+		step = 4
+	}
+	step -= step % 4
+	h := uint64(offset64)
+	for i := 0; i+4 <= n; i += step {
+		h ^= uint64(pix[i]) | uint64(pix[i+1])<<8 | uint64(pix[i+2])<<16
+		h *= prime64
+	}
+	return h
+}
+
 func parseBitrateStringBPS(s string) uint32 {
 	t := strings.TrimSpace(strings.ToUpper(s))
 	if t == "" {
@@ -649,6 +672,8 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 		curTargetW, curTargetH := targetW, targetH
 		scaled := image.NewRGBA(image.Rect(0, 0, curTargetW, curTargetH))
 		var lastSnap *FrameSnapshot
+		var lastSig uint64
+		var hasSig bool
 		var lastSentAt time.Time
 		var lastPolishedSeq uint32
 		hasFrame := false
@@ -719,7 +744,21 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 			if !force && inflight >= maxInflightFor(fps, rttMS) {
 				return true // BDP-scaled backpressure: pause until client catches up
 			}
-			if !force && hasFrame && gotFirstOutput.Load() && snap == lastSnap {
+			// Under GDI capture, every tick produces a new FrameSnapshot pointer even
+			// when the screen is completely static. Compute a fast sampled content hash
+			// (<5µs) so static screens skip redundant H.264 re-encodes AND trigger
+			// idle lossless PolishRect for razor-sharp text.
+			var curSig uint64
+			sigValid := false
+			sameContent := snap == lastSnap
+			if !sameContent && snap.Width > 0 && snap.Height > 0 && len(snap.RGBA) >= snap.Width*snap.Height*4 {
+				curSig = sampleRGBASig(snap.RGBA[:snap.Width*snap.Height*4])
+				sigValid = true
+				if hasSig && curSig == lastSig {
+					sameContent = true
+				}
+			}
+			if !force && hasFrame && gotFirstOutput.Load() && sameContent {
 				if now.Sub(lastSentAt) >= 500*time.Millisecond {
 					trySendPolish()
 				}
@@ -729,12 +768,12 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 			if now.UnixNano()-lastInputNano.Load() < int64(1500*time.Millisecond) && pace > 16*time.Millisecond {
 				pace = 16 * time.Millisecond
 			}
-			if !force && hasFrame && gotFirstOutput.Load() && snap != lastSnap && now.Sub(lastSentAt) < pace {
+			if !force && hasFrame && gotFirstOutput.Load() && !sameContent && now.Sub(lastSentAt) < pace {
 				return true
 			}
 
 			framePix := scaled.Pix
-			if snap != lastSnap || !hasFrame {
+			if !sameContent || !hasFrame {
 				if snap.Width > 0 && snap.Height > 0 && len(snap.RGBA) >= snap.Width*snap.Height*4 {
 					liveSrcW.Store(int64(snap.Width))
 					liveSrcH.Store(int64(snap.Height))
@@ -782,6 +821,15 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 					}
 				}
 				lastSnap = snap
+				if sigValid {
+					lastSig = curSig
+					hasSig = true
+				} else if snap.Width > 0 && snap.Height > 0 && len(snap.RGBA) >= snap.Width*snap.Height*4 {
+					lastSig = sampleRGBASig(snap.RGBA[:snap.Width*snap.Height*4])
+					hasSig = true
+				} else {
+					hasSig = false
+				}
 				hasFrame = true
 			} else if snap.Width == curTargetW && snap.Height == curTargetH && len(snap.RGBA) >= curTargetW*curTargetH*4 {
 				// Native-resolution frames skip copying into scaled.Pix; point directly
@@ -870,6 +918,7 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 				scaled = &image.RGBA{}
 				hasFrame = false
 				lastSnap = nil
+				hasSig = false
 				lastPolishedSeq = 0
 				gotFirstOutput.Store(false)
 				_ = writeCtrl(map[string]any{

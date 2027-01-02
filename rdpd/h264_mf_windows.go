@@ -516,8 +516,10 @@ func (b *mfH264Backend) runThread(initErr chan<- error) {
 			// 4s GOP (over reliable TCP WS) avoids 1s 4K I-frame spikes while keeping text razor-sharp.
 			setCodecU32("GOPSize", &codecAPIMPAGOPSize, fps*4)
 			// Bias encoder toward lowest latency (fast mode) for interactive desktop.
-			// Balanced quality/speed for sharp desktop text edges without losing low latency.
-			setCodecU32("QualityVsSpeed", &codecAPIQualityVsSpeed, 40)
+			// Measured on DESKTOP-IOJ9BTN: QVS=15 encodes 1080p in ~18ms vs ~80ms at QVS=40.
+			// Keep QVS=15 for low latency and rely on higher LAN bitrate (6M/10M/16M) +
+			// idle lossless PolishRect for razor-sharp desktop text.
+			setCodecU32("QualityVsSpeed", &codecAPIQualityVsSpeed, 15)
 			comRelease(codecAPI)
 		}
 		setOutProfile := func(profile uint32) (uintptr, uint32) {
