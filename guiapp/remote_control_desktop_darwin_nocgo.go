@@ -90,6 +90,10 @@ func captureDesktopFrameJPEG(maxWidth, quality int, _ bool, displayID string) (d
 		return desktopFrameResult{}, err
 	}
 	b := img.Bounds()
+	did := strings.TrimSpace(displayID)
+	if did == "" || strings.EqualFold(did, "primary") {
+		did = "0"
+	}
 	return desktopFrameResult{
 		JPEGBase64: base64.StdEncoding.EncodeToString(buf.Bytes()),
 		Width:      b.Dx(),
@@ -97,6 +101,7 @@ func captureDesktopFrameJPEG(maxWidth, quality int, _ bool, displayID string) (d
 		SrcWidth:   srcW,
 		SrcHeight:  srcH,
 		MIME:       "image/jpeg",
+		DisplayID:  did,
 	}, nil
 }
 

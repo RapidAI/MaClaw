@@ -46,18 +46,18 @@ var (
 )
 
 const (
-	rcStretchHalftone   = 4
-	rcCaptureBlt        = 0x40000000
-	rcDesktopReadObject = 0x0001
-	rcDesktopWriteObj   = 0x0080
-	rcErrAccessDenied   = syscall.Errno(5)
-	rcMouseEventFMove       = 0x0001
-	rcMouseEventFLeftDown   = 0x0002
-	rcMouseEventFLeftUp     = 0x0004
-	rcMouseEventFRightDown  = 0x0008
-	rcMouseEventFRightUp    = 0x0010
-	rcMouseEventFMiddleDown = 0x0020
-	rcMouseEventFMiddleUp   = 0x0040
+	rcStretchHalftone        = 4
+	rcCaptureBlt             = 0x40000000
+	rcDesktopReadObject      = 0x0001
+	rcDesktopWriteObj        = 0x0080
+	rcErrAccessDenied        = syscall.Errno(5)
+	rcMouseEventFMove        = 0x0001
+	rcMouseEventFLeftDown    = 0x0002
+	rcMouseEventFLeftUp      = 0x0004
+	rcMouseEventFRightDown   = 0x0008
+	rcMouseEventFRightUp     = 0x0010
+	rcMouseEventFMiddleDown  = 0x0020
+	rcMouseEventFMiddleUp    = 0x0040
 	rcMouseEventFWheel       = 0x0800
 	rcMouseEventFVirtualDesk = 0x4000
 	rcMouseEventFAbsolute    = 0x8000
@@ -521,6 +521,14 @@ func captureDesktopMonitorRGBA(mon mrdp.Monitor, maxWidth int) (*image.RGBA, int
 	if mon.Width <= 0 || mon.Height <= 0 {
 		return captureDesktopRGBA(maxWidth)
 	}
+	// If GDI BitBlt recently failed on this host (WDDM/RDP), jump straight to
+	// PrintWindow cropped to the target monitor to avoid wasted GDI syscalls.
+	if until := rcGDIFailUntil.Load(); until > 0 && time.Now().UnixNano() < until {
+		if img, sw, sh, pwErr := captureDesktopRGBAViaPrintWindowForMonitor(maxWidth, &mon); pwErr == nil {
+			return img, sw, sh, nil
+		}
+		rcGDIFailUntil.Store(0)
+	}
 	// Try direct GDI BitBlt from the monitor's virtual desktop rect first.
 	hDC, _, dcErr := procRCGetDC.Call(0)
 	if hDC != 0 {
@@ -938,6 +946,9 @@ func applyRemoteDesktopInput(ev desktopInputEvent) error {
 		}
 		return nil
 	case "wheel":
+		if math.IsNaN(ev.DeltaY) || math.IsInf(ev.DeltaY, 0) {
+			return nil
+		}
 		// Browser wheel deltaY > 0 scrolls down; Win32 WHEEL_DELTA negative scrolls down.
 		delta := int32(-math.Round(ev.DeltaY * 1.2))
 		if delta == 0 {
@@ -963,10 +974,11 @@ func applyRemoteDesktopInput(ev desktopInputEvent) error {
 		_, _, _ = procRCKeybdEvent.Call(uintptr(vk), 0, uintptr(flags), 0)
 		return nil
 	case "text":
-		if ev.Text == "" {
+		text := rcTruncateInputRunes(ev.Text, 4096)
+		if text == "" {
 			return nil
 		}
-		units := utf16.Encode([]rune(ev.Text))
+		units := utf16.Encode([]rune(text))
 		if len(units) == 0 {
 			return nil
 		}

@@ -368,11 +368,13 @@ type desktopAudioResult struct {
 }
 
 func (a *App) remoteControlDesktopAudio(_ json.RawMessage) (any, error) {
-	if chunk, ok := defaultRDPDBridge.tryAudio(); ok {
-		if rcDiagAllow(&rcDiagLastAudio, 10*time.Second) {
-			log.Printf("[rc-desktop] audio source=rdpd seq=%d wav_b64_len=%d", chunk.Seq, len(chunk.WAVBase64))
+	if runtime.GOOS == "windows" {
+		if chunk, ok := defaultRDPDBridge.tryAudio(); ok {
+			if rcDiagAllow(&rcDiagLastAudio, 10*time.Second) {
+				log.Printf("[rc-desktop] audio source=rdpd seq=%d wav_b64_len=%d", chunk.Seq, len(chunk.WAVBase64))
+			}
+			return chunk, nil
 		}
-		return chunk, nil
 	}
 	chunk := captureDesktopAudioChunk()
 	if rcDiagAllow(&rcDiagLastAudio, 10*time.Second) {
@@ -387,11 +389,11 @@ func (a *App) remoteControlDesktopInput(body json.RawMessage) (any, error) {
 		log.Printf("[rc-desktop] input decode_err=%v", err)
 		return nil, errors.New("远控输入事件无效")
 	}
-	// Prefer MaClawRDPD (LocalSystem bound to the real WTSActive session via
-	// <1ms POST /v1/mrdp/input), which works across elevated windows and RDP
-	// sessions where non-elevated MaClaw.exe SendInput/mouse_event is denied.
+	// Prefer MaClawRDPD on Windows (LocalSystem bound to the real WTSActive
+	// session via <1ms POST /v1/mrdp/input), which works across elevated windows
+	// and RDP sessions where non-elevated MaClaw.exe SendInput/mouse_event is denied.
 	isPrimaryInput := strings.TrimSpace(ev.DisplayID) == "" || strings.EqualFold(strings.TrimSpace(ev.DisplayID), "primary") || strings.TrimSpace(ev.DisplayID) == "0"
-	if isPrimaryInput && defaultRDPDBridge.tryInput(ev) {
+	if runtime.GOOS == "windows" && isPrimaryInput && defaultRDPDBridge.tryInput(ev) {
 		if rcDiagAllow(&rcDiagLastInput, 10*time.Second) {
 			log.Printf("[rc-desktop] input via=rdpd kind=%s ok=true", ev.Kind)
 		}
@@ -415,6 +417,16 @@ func (a *App) remoteControlDesktopLease(body json.RawMessage) (any, error) {
 	sid := req.SessionID
 	if sid == "" {
 		sid = "guiapp-rc"
+	}
+	if runtime.GOOS != "windows" {
+		switch req.Action {
+		case "acquire":
+			return map[string]any{"ok": true, "rdpd_paused_mbot": false}, nil
+		case "release":
+			return map[string]any{"ok": true, "rdpd_resumed_mbot": false}, nil
+		default:
+			return nil, errors.New("不支持的租约动作")
+		}
 	}
 	switch req.Action {
 	case "acquire":
