@@ -170,6 +170,9 @@ func (s *Service) ReadFile(ctx context.Context, tenantID, userID, filePath strin
 	if err != nil {
 		return "", err
 	}
+	if text, handled, verr := s.volumeReadFile(ctx, spec, filePath); handled {
+		return text, verr
+	}
 	var output string
 	var exitCode int
 	var container string
@@ -229,6 +232,9 @@ func (s *Service) readEncodedFile(ctx context.Context, tenantID, userID, filePat
 	if err != nil {
 		return "", err
 	}
+	if encoded, handled, verr := s.volumeReadBytes(ctx, spec, filePath, op == "link"); handled {
+		return encoded, verr
+	}
 	var output string
 	var exitCode int
 	var container string
@@ -273,6 +279,9 @@ func (s *Service) WriteFile(ctx context.Context, tenantID, userID, filePath, con
 	if err != nil {
 		return "", err
 	}
+	if msg, handled, verr := s.volumeWriteFile(ctx, spec, filePath, content); handled {
+		return msg, verr
+	}
 	var exitCode int
 	var output string
 	var container string
@@ -313,6 +322,9 @@ func (s *Service) EditFile(ctx context.Context, tenantID, userID, filePath, old,
 	spec, err := normalize(Spec{TenantID: tenantID, UserID: userID})
 	if err != nil {
 		return "", err
+	}
+	if msg, handled, verr := s.volumeEditFile(ctx, spec, filePath, old, new); handled {
+		return msg, verr
 	}
 	var container string
 	var onDesktop bool
@@ -378,6 +390,9 @@ func (s *Service) ListFile(ctx context.Context, tenantID, userID, filePath strin
 	spec, err := normalize(Spec{TenantID: tenantID, UserID: userID})
 	if err != nil {
 		return "", err
+	}
+	if text, handled, verr := s.volumeListFile(ctx, spec, filePath); handled {
+		return text, verr
 	}
 	var output string
 	var exitCode int
@@ -671,6 +686,9 @@ func (s *Service) UploadFile(ctx context.Context, tenantID, userID, filePath str
 	spec, err := normalize(Spec{TenantID: tenantID, UserID: userID})
 	if err != nil {
 		return "", err
+	}
+	if msg, handled, verr := s.volumeUploadFile(ctx, spec, filePath, body, size); handled {
+		return msg, verr
 	}
 	counted := &countingReader{r: io.LimitReader(body, desktop.UploadHardMax+1)}
 	var container string

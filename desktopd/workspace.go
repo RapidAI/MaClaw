@@ -314,6 +314,16 @@ func (s *Service) reapWorkspaces(ctx context.Context, maxIdle time.Duration) {
 		}
 		at, _ := v.(time.Time)
 		if s.now().Sub(at) < maxIdle || s.userBusy(tenantID, userID) {
+			log.Printf("[desktopd] workspace-reap container=%s action=skipped_busy", name)
+			continue
+		}
+		if active, nProcs, topErr := s.workspaceHasActiveProcs(ctx, name); topErr != nil || active {
+			if topErr != nil {
+				log.Printf("[desktopd] workspace-reap container=%s action=skipped_active_procs reason=top_error err=%v", name, topErr)
+			} else {
+				log.Printf("[desktopd] workspace-reap container=%s action=skipped_active_procs procs=%d", name, nProcs)
+			}
+			s.noteWorkspaceUse(name)
 			continue
 		}
 		err := s.withUserContext(ctx, tenantID, userID, func() error {
@@ -330,8 +340,41 @@ func (s *Service) reapWorkspaces(ctx context.Context, maxIdle time.Duration) {
 			continue
 		}
 		s.workspaceUse.Delete(name)
-		log.Printf("[desktopd] stopped idle workspace container=%s", name)
+		log.Printf("[desktopd] workspace-reap container=%s action=stopped procs=0", name)
 	}
+}
+
+// workspaceHasActiveProcs reports whether a headless workspace container has
+// any live process beyond its idle hold shell and sleep infinity. Callers
+// treat a non-nil error as fail-safe (do not reap).
+func (s *Service) workspaceHasActiveProcs(ctx context.Context, name string) (bool, int, error) {
+	out, err := s.docker(ctx, "top", name, "-eo", "pid,comm,args")
+	if err != nil {
+		return false, 0, err
+	}
+	lines := strings.Split(out, "\n")
+	extra := 0
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "PID") {
+			continue
+		}
+		fields := strings.Fields(trimmed)
+		if len(fields) < 2 {
+			continue
+		}
+		pid := fields[0]
+		comm := fields[1]
+		args := strings.Join(fields[2:], " ")
+		if pid == "1" && comm == "sh" && strings.Contains(args, workspaceHold) {
+			continue
+		}
+		if comm == "sleep" && strings.TrimSpace(args) == "sleep infinity" {
+			continue
+		}
+		extra++
+	}
+	return extra > 0, extra, nil
 }
 
 // EnsureTools is what the bash, file and upload routes call before the op.

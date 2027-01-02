@@ -1299,6 +1299,102 @@ func (p *Pool) RunFile(ctx context.Context, tenantID, userID, action, filePath, 
 	return out.Output, nil
 }
 
+// DirEntry is one structured entry returned by desktopd's zero-wake
+// /v1/desktops/file-tree endpoint.
+type DirEntry struct {
+	Name      string `json:"name"`
+	Path      string `json:"path"`
+	IsDir     bool   `json:"is_dir"`
+	Size      int64  `json:"size"`
+	MtimeUnix int64  `json:"mtime_unix"`
+}
+
+// ListDirEntries lists a deliverable directory inside the user's persistent
+// workspace without waking a stopped GUI desktop container.
+func (p *Pool) ListDirEntries(ctx context.Context, tenantID, userID, filePath string) ([]DirEntry, error) {
+	if strings.TrimSpace(filePath) == "" {
+		filePath = desktop.ContainerHome + "/work"
+	}
+	resolved, err := desktop.DeliverableContainerPath(filePath)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %s", ErrInvalidInput, err.Error())
+	}
+	if err := p.ensureOp(ctx, tenantID, userID, WakeFile); err != nil {
+		return nil, err
+	}
+	server, err := p.resolve(ctx, tenantID, userID)
+	if err != nil {
+		return nil, err
+	}
+	var out struct {
+		OK      bool       `json:"ok"`
+		Entries []DirEntry `json:"entries"`
+	}
+	body := map[string]any{
+		"tenant_id": store.NormalizeTenantID(tenantID),
+		"user_id":   strings.TrimSpace(userID),
+		"path":      resolved,
+	}
+	if err := p.call(ctx, server, http.MethodPost, "/v1/desktops/file-tree", body, &out); err != nil {
+		return nil, err
+	}
+	return out.Entries, nil
+}
+
+// ErrStreamUnavailable reports that the remote desktopd does not support
+// zero-wake direct volume streaming (e.g. older build or non-Linux node).
+var ErrStreamUnavailable = errors.New("direct workspace stream unavailable")
+
+// StreamWorkspaceFile streams a deliverable file from desktopd's
+// /v1/desktops/file-stream endpoint without base64 encoding or waking a GUI.
+func (p *Pool) StreamWorkspaceFile(ctx context.Context, tenantID, userID, filePath string) (io.ReadCloser, int64, error) {
+	resolved, err := desktop.DeliverableContainerPath(filePath)
+	if err != nil {
+		return nil, 0, fmt.Errorf("%w: %s", ErrInvalidInput, err.Error())
+	}
+	if err := p.ensureOp(ctx, tenantID, userID, WakeFile); err != nil {
+		return nil, 0, err
+	}
+	server, err := p.resolve(ctx, tenantID, userID)
+	if err != nil {
+		return nil, 0, err
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"tenant_id": store.NormalizeTenantID(tenantID),
+		"user_id":   strings.TrimSpace(userID),
+		"path":      resolved,
+	})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(server.BaseURL, "/")+"/v1/desktops/file-stream", bytes.NewReader(payload))
+	if err != nil {
+		return nil, 0, fmt.Errorf("%w: %s", ErrService, err.Error())
+	}
+	req.Header.Set("Authorization", "Bearer "+server.AccessToken)
+	req.Header.Set("Content-Type", "application/json")
+	client := &http.Client{Timeout: 30 * time.Minute}
+	if strings.TrimSpace(server.NodeID) != "" {
+		client, err = p.withNodeTransport(ctx, server, client)
+		if err != nil {
+			return nil, 0, err
+		}
+	} else if p.HTTP != nil && p.HTTP.Transport != nil {
+		client.Transport = p.HTTP.Transport
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, 0, fmt.Errorf("%w: %s", ErrService, err.Error())
+	}
+	if resp.StatusCode == http.StatusNotImplemented || resp.StatusCode == http.StatusNotFound {
+		_ = resp.Body.Close()
+		return nil, 0, ErrStreamUnavailable
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+		return nil, 0, fmt.Errorf("%w: %s", ErrService, strings.TrimSpace(string(body)))
+	}
+	return resp.Body, resp.ContentLength, nil
+}
+
 // UploadFile streams one material file of size bytes to the user's desktop
 // container. filePath must already be a desktop.MaterialPath.
 func (p *Pool) UploadFile(ctx context.Context, tenantID, userID, filePath string, body io.Reader, size int64) (string, error) {

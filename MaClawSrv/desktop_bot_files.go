@@ -142,10 +142,28 @@ func botFileDecode(payload []byte, status int) (botFileCreated, error) {
 
 // botFileCreate reserves a file for this run's owner.
 func botFileCreate(ctx context.Context, scope agentruntime.Scope, name, mime string, size int64) (botFileCreated, error) {
-	raw, _ := json.Marshal(map[string]any{
-		"tenant_id": strings.TrimSpace(scope.TenantID), "user_id": strings.TrimSpace(scope.UserID),
-		"instance_id": strings.TrimSpace(scope.InstanceID), "name": name, "mime": mime, "size": size,
-	})
+	return botFileCreateWithSource(ctx, scope, name, mime, size, "", "")
+}
+
+// botFileCreateWithSource reserves a file for this run's owner with optional
+// workspace path provenance and file kind ('relay' or 'artifact').
+func botFileCreateWithSource(ctx context.Context, scope agentruntime.Scope, name, mime string, size int64, workspacePath, fileKind string) (botFileCreated, error) {
+	body := map[string]any{
+		"tenant_id":   strings.TrimSpace(scope.TenantID),
+		"user_id":     strings.TrimSpace(scope.UserID),
+		"instance_id": strings.TrimSpace(scope.InstanceID),
+		"run_id":      strings.TrimSpace(scope.RunID),
+		"name":        name,
+		"mime":        mime,
+		"size":        size,
+	}
+	if wp := strings.TrimSpace(workspacePath); wp != "" {
+		body["workspace_path"] = wp
+	}
+	if fk := strings.TrimSpace(fileKind); fk != "" {
+		body["file_kind"] = fk
+	}
+	raw, _ := json.Marshal(body)
 	payload, status, err := botFileHub(ctx, http.MethodPost, "/api/v1/desktop-services/files", map[string]string{"Content-Type": "application/json"}, bytes.NewReader(raw), int64(len(raw)))
 	if err != nil {
 		return botFileCreated{}, err

@@ -344,6 +344,9 @@ func TestIdleWorkspaceIsStopped(t *testing.T) {
 		if a[0] == "ps" {
 			return psLine, nil
 		}
+		if a[0] == "top" {
+			return "PID COMM ARGS\n1 sh sh -c trap 'exit 0' TERM INT; sleep infinity & wait\n7 sleep sleep infinity\n", nil
+		}
 		return base(ctx, a...)
 	}
 	// First sight after a restart: one more idle period.

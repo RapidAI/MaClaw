@@ -525,6 +525,65 @@ func Handler(svc *Service, token, stateDir string, proxyKeys *ProxyKeySource, eg
 		}
 		writeOp(w, text, err)
 	})
+	mux.HandleFunc("POST /v1/desktops/file-tree", func(w http.ResponseWriter, r *http.Request) {
+		if !authOK(r) {
+			writeErr(w, http.StatusUnauthorized, "unauthorized")
+			return
+		}
+		var in struct {
+			TenantID string `json:"tenant_id"`
+			UserID   string `json:"user_id"`
+			Path     string `json:"path"`
+		}
+		if !decodeLimited(w, r, 64<<10, &in) {
+			return
+		}
+		if err := svc.EnsureTools(r.Context(), Spec{TenantID: in.TenantID, UserID: in.UserID}); err != nil {
+			writeServiceErr(w, err)
+			return
+		}
+		entries, err := svc.ListDirEntries(r.Context(), in.TenantID, in.UserID, in.Path)
+		if err != nil {
+			writeOp(w, "", err)
+			return
+		}
+		if entries == nil {
+			entries = []DirEntry{}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": in.Path, "entries": entries})
+	})
+	mux.HandleFunc("POST /v1/desktops/file-stream", func(w http.ResponseWriter, r *http.Request) {
+		if !authOK(r) {
+			writeErr(w, http.StatusUnauthorized, "unauthorized")
+			return
+		}
+		var in struct {
+			TenantID string `json:"tenant_id"`
+			UserID   string `json:"user_id"`
+			Path     string `json:"path"`
+		}
+		if !decodeLimited(w, r, 64<<10, &in) {
+			return
+		}
+		if err := svc.EnsureTools(r.Context(), Spec{TenantID: in.TenantID, UserID: in.UserID}); err != nil {
+			writeServiceErr(w, err)
+			return
+		}
+		rc, size, err := svc.OpenDeliverableStream(r.Context(), in.TenantID, in.UserID, in.Path)
+		if err != nil {
+			if errors.Is(err, ErrNoDirectStream) {
+				writeJSON(w, http.StatusNotImplemented, map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
+			writeOp(w, "", err)
+			return
+		}
+		defer rc.Close()
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.Copy(w, rc)
+	})
 	// Binary upload of one material file. Identity and path ride in the
 	// query; the body is the raw bytes (Content-Length required). The server's
 	// five-minute read/write deadlines are too short for a large video, so the

@@ -53,6 +53,14 @@ func newBotFileStore(mailDir, dataDir string) *botfiles.Store {
 	return s
 }
 
+// CloseBotFileStore closes the global botfiles SQLite database on Hub shutdown.
+func CloseBotFileStore() error {
+	if botFiles == nil {
+		return nil
+	}
+	return botFiles.Close()
+}
+
 func botFileOwner(tenant, user string) (string, string) {
 	owner, _ := desktop.SplitDesktopUser(strings.TrimSpace(user))
 	return store.NormalizeTenantID(tenant), owner
@@ -120,12 +128,15 @@ func PostBotFileCreateHandler(bots *botmgmt.Service) http.HandlerFunc {
 			return
 		}
 		var in struct {
-			TenantID   string `json:"tenant_id"`
-			UserID     string `json:"user_id"`
-			InstanceID string `json:"instance_id"`
-			Name       string `json:"name"`
-			MIME       string `json:"mime"`
-			Size       int64  `json:"size"`
+			TenantID      string `json:"tenant_id"`
+			UserID        string `json:"user_id"`
+			InstanceID    string `json:"instance_id"`
+			RunID         string `json:"run_id"`
+			WorkspacePath string `json:"workspace_path"`
+			FileKind      string `json:"file_kind"`
+			Name          string `json:"name"`
+			MIME          string `json:"mime"`
+			Size          int64  `json:"size"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&in); err != nil {
 			writeError(w, http.StatusBadRequest, "BOT_FILE_INVALID", "invalid file request")
@@ -147,7 +158,11 @@ func PostBotFileCreateHandler(bots *botmgmt.Service) http.HandlerFunc {
 		if ctype == "" {
 			ctype = mime.TypeByExtension(strings.ToLower(filepath.Ext(in.Name)))
 		}
-		m, tok, err := botFiles.Create(tenant, owner, botID, botName, in.Name, ctype, in.Size)
+		m, tok, err := botFiles.CreateWithSource(tenant, owner, botID, botName, in.Name, ctype, in.Size, botfiles.FileSource{
+			RunID:         in.RunID,
+			WorkspacePath: in.WorkspacePath,
+			FileKind:      in.FileKind,
+		})
 		if err != nil {
 			writeBotFileError(w, err, 0)
 			return

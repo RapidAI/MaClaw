@@ -39,6 +39,8 @@ func (s *Service) Capabilities(ctx context.Context) Capabilities {
 	out.ADB = s.adbCapability(ctx)
 	out.Binder = s.binderCapability()
 	out.Isolation = IsolationCapability{Enabled: s.userIsolation()}
+	out.VolumeDirectFS = s.SupportsVolumeDirectFS()
+	out.HeadlessBash = s != nil && s.ToolWorkspace && s.Machines == nil
 	out.Publish = s.PublishStatus()
 	out.DesktopTypes = desktopTypeCapabilities(out.Capabilities)
 	return out

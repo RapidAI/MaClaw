@@ -3,6 +3,10 @@
 // one-file upload token) streams the bytes in; the person's MaClaw app
 // downloads them over HTTP with Range through a short-lived signed URL that
 // also needs that person's own credential. Nothing here is public.
+//
+// Metadata is stored in a strongly typed SQLite table (botfiles.db) in Dir.
+// Legacy per-file meta.json files are imported once on first open and renamed
+// to meta.json.migrated.
 package botfiles
 
 import (
@@ -10,6 +14,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -17,11 +22,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	_ "modernc.org/sqlite"
 )
 
 // Defaults; each has an environment override (see FromEnv).
@@ -32,6 +38,9 @@ const (
 	DefaultURLTTL              = time.Hour
 	// An upload nobody finished is dropped after this long without bytes.
 	StaleUploadAfter = 6 * time.Hour
+
+	FileKindRelay    = "relay"
+	FileKindArtifact = "artifact"
 )
 
 var (
@@ -46,25 +55,28 @@ var (
 
 // Meta is one stored file.
 type Meta struct {
-	ID         string    `json:"id"`
-	Tenant     string    `json:"tenant"`
-	Owner      string    `json:"owner"`
-	BotID      string    `json:"bot_id,omitempty"`
-	BotName    string    `json:"bot_name,omitempty"`
-	Name       string    `json:"name"`
-	MIME       string    `json:"mime,omitempty"`
-	Size       int64     `json:"size"`
-	Received   int64     `json:"received"`
-	SHA256     string    `json:"sha256,omitempty"`
-	Complete   bool      `json:"complete"`
-	Created    time.Time `json:"created"`
-	Updated    time.Time `json:"updated"`
-	Expires    time.Time `json:"expires"`
-	UploadHash string    `json:"upload_hash"`
-	Downloads  int       `json:"downloads,omitempty"`
+	ID            string    `json:"id"`
+	Tenant        string    `json:"tenant"`
+	Owner         string    `json:"owner"`
+	BotID         string    `json:"bot_id,omitempty"`
+	BotName       string    `json:"bot_name,omitempty"`
+	RunID         string    `json:"run_id,omitempty"`
+	WorkspacePath string    `json:"workspace_path,omitempty"`
+	FileKind      string    `json:"file_kind,omitempty"`
+	Name          string    `json:"name"`
+	MIME          string    `json:"mime,omitempty"`
+	Size          int64     `json:"size"`
+	Received      int64     `json:"received"`
+	SHA256        string    `json:"sha256,omitempty"`
+	Complete      bool      `json:"complete"`
+	Created       time.Time `json:"created"`
+	Updated       time.Time `json:"updated"`
+	Expires       time.Time `json:"expires"` // zero means never expires (artifact)
+	UploadHash    string    `json:"upload_hash"`
+	Downloads     int       `json:"downloads,omitempty"`
 }
 
-// Store keeps files under Dir/<id>/{meta.json,data}.
+// Store keeps binary payloads under Dir/<id>/data and metadata in Dir/botfiles.db.
 type Store struct {
 	Dir           string
 	MaxFileBytes  int64
@@ -74,9 +86,45 @@ type Store struct {
 	Now           func() time.Time
 
 	mu      sync.Mutex
+	db      *sql.DB
+	dbDir   string
 	key     []byte
 	writing map[string]bool
 }
+
+const botFilesSchema = `
+CREATE TABLE IF NOT EXISTS bot_files (
+	id              TEXT PRIMARY KEY,
+	tenant_id       TEXT NOT NULL,
+	owner_user_id   TEXT NOT NULL,
+	bot_id          TEXT NOT NULL DEFAULT '',
+	bot_name        TEXT NOT NULL DEFAULT '',
+	run_id          TEXT NOT NULL DEFAULT '',
+	workspace_path  TEXT NOT NULL DEFAULT '',
+	file_kind       TEXT NOT NULL DEFAULT 'relay',
+	file_name       TEXT NOT NULL,
+	mime_type       TEXT NOT NULL DEFAULT '',
+	size_bytes      INTEGER NOT NULL,
+	received_bytes  INTEGER NOT NULL DEFAULT 0,
+	sha256          TEXT NOT NULL DEFAULT '',
+	complete        INTEGER NOT NULL DEFAULT 0,
+	upload_hash     TEXT NOT NULL,
+	downloads       INTEGER NOT NULL DEFAULT 0,
+	created_at      INTEGER NOT NULL,
+	updated_at      INTEGER NOT NULL,
+	expires_at      INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_bot_files_owner
+	ON bot_files(tenant_id, owner_user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_bot_files_bot
+	ON bot_files(tenant_id, bot_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_bot_files_expires
+	ON bot_files(expires_at) WHERE expires_at > 0;
+CREATE INDEX IF NOT EXISTS idx_bot_files_evict
+	ON bot_files(complete, created_at ASC);
+CREATE INDEX IF NOT EXISTS idx_bot_files_stale
+	ON bot_files(complete, updated_at ASC) WHERE complete = 0;
+`
 
 // FromEnv builds the store from the environment. dir is used when
 // MACLAW_HUB_BOT_FILES_DIR is empty.
@@ -98,6 +146,193 @@ func FromEnv(dir string) *Store {
 		s.URLTTL = time.Duration(n) * time.Minute
 	}
 	return s
+}
+
+// Close releases the underlying SQLite connection. Safe to call multiple times
+// or on a nil Store.
+func (s *Store) Close() error {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.db == nil {
+		return nil
+	}
+	err := s.db.Close()
+	s.db = nil
+	s.dbDir = ""
+	return err
+}
+
+func (s *Store) ensureDBLocked() (*sql.DB, error) {
+	if s.db != nil && s.dbDir == s.Dir {
+		return s.db, nil
+	}
+	if s.db != nil {
+		_ = s.db.Close()
+		s.db = nil
+		s.dbDir = ""
+	}
+	if err := os.MkdirAll(s.Dir, 0o700); err != nil {
+		return nil, err
+	}
+	dsn := filepath.Join(s.Dir, "botfiles.db") + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)"
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(botFilesSchema); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	s.db = db
+	s.dbDir = s.Dir
+	s.migrateLegacyJSONLocked(db)
+	return db, nil
+}
+
+// migrateLegacyJSONLocked performs a one-time idempotent import of legacy
+// Dir/<id>/meta.json files into SQLite and renames each imported file to
+// meta.json.migrated.
+func (s *Store) migrateLegacyJSONLocked(db *sql.DB) {
+	entries, err := os.ReadDir(s.Dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if !e.IsDir() || !validID(e.Name()) {
+			continue
+		}
+		metaPath := filepath.Join(s.dirOf(e.Name()), "meta.json")
+		raw, err := os.ReadFile(metaPath)
+		if err != nil {
+			continue
+		}
+		var m Meta
+		if json.Unmarshal(raw, &m) != nil || !validID(m.ID) {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(s.dirOf(m.ID), "data")); err != nil {
+			continue
+		}
+		if m.FileKind == "" {
+			m.FileKind = FileKindRelay
+		}
+		if _, err := upsertMeta(db, m); err != nil {
+			continue
+		}
+		_ = os.Rename(metaPath, metaPath+".migrated")
+	}
+}
+
+func boolToInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+func timeToUnixNano(t time.Time) int64 {
+	if t.IsZero() {
+		return 0
+	}
+	return t.UnixNano()
+}
+
+func unixNanoToTime(ns int64) time.Time {
+	if ns <= 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, ns)
+}
+
+func upsertMeta(db *sql.DB, m Meta) (sql.Result, error) {
+	kind := m.FileKind
+	if kind == "" {
+		kind = FileKindRelay
+	}
+	return db.Exec(`
+		INSERT INTO bot_files (
+			id, tenant_id, owner_user_id, bot_id, bot_name, run_id, workspace_path,
+			file_kind, file_name, mime_type, size_bytes, received_bytes, sha256,
+			complete, upload_hash, downloads, created_at, updated_at, expires_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			file_kind      = excluded.file_kind,
+			run_id         = excluded.run_id,
+			workspace_path = excluded.workspace_path,
+			received_bytes = excluded.received_bytes,
+			sha256         = excluded.sha256,
+			complete       = excluded.complete,
+			downloads      = excluded.downloads,
+			updated_at     = excluded.updated_at,
+			expires_at     = excluded.expires_at
+	`,
+		m.ID, m.Tenant, m.Owner, m.BotID, m.BotName, m.RunID, m.WorkspacePath,
+		kind, m.Name, m.MIME, m.Size, m.Received, m.SHA256,
+		boolToInt(m.Complete), m.UploadHash, m.Downloads,
+		timeToUnixNano(m.Created), timeToUnixNano(m.Updated), timeToUnixNano(m.Expires),
+	)
+}
+
+const selectMetaCols = `
+	id, tenant_id, owner_user_id, bot_id, bot_name, run_id, workspace_path,
+	file_kind, file_name, mime_type, size_bytes, received_bytes, sha256,
+	complete, upload_hash, downloads, created_at, updated_at, expires_at
+`
+
+type rowScanner interface {
+	Scan(dest ...any) error
+}
+
+func scanMeta(r rowScanner) (Meta, error) {
+	var m Meta
+	var complete int
+	var created, updated, expires int64
+	if err := r.Scan(
+		&m.ID, &m.Tenant, &m.Owner, &m.BotID, &m.BotName, &m.RunID, &m.WorkspacePath,
+		&m.FileKind, &m.Name, &m.MIME, &m.Size, &m.Received, &m.SHA256,
+		&complete, &m.UploadHash, &m.Downloads, &created, &updated, &expires,
+	); err != nil {
+		return Meta{}, err
+	}
+	m.Complete = complete != 0
+	m.Created = unixNanoToTime(created)
+	m.Updated = unixNanoToTime(updated)
+	m.Expires = unixNanoToTime(expires)
+	return m, nil
+}
+
+func (s *Store) readMetaLocked(id string) (Meta, error) {
+	if !validID(id) {
+		return Meta{}, ErrNotFound
+	}
+	db, err := s.ensureDBLocked()
+	if err != nil {
+		return Meta{}, err
+	}
+	m, err := scanMeta(db.QueryRow(`SELECT `+selectMetaCols+` FROM bot_files WHERE id = ?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Meta{}, ErrNotFound
+	}
+	return m, err
+}
+
+func (s *Store) readMeta(id string) (Meta, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.readMetaLocked(id)
+}
+
+func (s *Store) writeMetaLocked(m Meta) error {
+	db, err := s.ensureDBLocked()
+	if err != nil {
+		return err
+	}
+	_, err = upsertMeta(db, m)
+	return err
 }
 
 func (s *Store) now() time.Time {
@@ -164,34 +399,6 @@ func validID(id string) bool {
 
 func (s *Store) dirOf(id string) string { return filepath.Join(s.Dir, id) }
 
-func (s *Store) readMeta(id string) (Meta, error) {
-	if !validID(id) {
-		return Meta{}, ErrNotFound
-	}
-	raw, err := os.ReadFile(filepath.Join(s.dirOf(id), "meta.json"))
-	if err != nil {
-		return Meta{}, ErrNotFound
-	}
-	var m Meta
-	if json.Unmarshal(raw, &m) != nil {
-		return Meta{}, ErrNotFound
-	}
-	return m, nil
-}
-
-func (s *Store) writeMeta(m Meta) error {
-	raw, err := json.Marshal(m)
-	if err != nil {
-		return err
-	}
-	p := filepath.Join(s.dirOf(m.ID), "meta.json")
-	tmp := p + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, p)
-}
-
 func cleanName(name string) string {
 	name = strings.TrimSpace(filepath.Base(strings.ReplaceAll(name, "\\", "/")))
 	if name == "." || name == "/" || name == ".." || name == "" {
@@ -203,8 +410,21 @@ func cleanName(name string) string {
 	return name
 }
 
+// FileSource carries optional workspace provenance and storage lifecycle kind.
+type FileSource struct {
+	RunID         string
+	WorkspacePath string
+	FileKind      string // 'relay' (default, expires) or 'artifact' (persistent)
+}
+
 // Create reserves room for one file and returns its meta and upload token.
 func (s *Store) Create(tenant, owner, botID, botName, name, mime string, size int64) (Meta, string, error) {
+	return s.CreateWithSource(tenant, owner, botID, botName, name, mime, size, FileSource{})
+}
+
+// CreateWithSource reserves room for one file with optional run/workspace
+// provenance and lifecycle kind ('relay' or 'artifact').
+func (s *Store) CreateWithSource(tenant, owner, botID, botName, name, mime string, size int64, src FileSource) (Meta, string, error) {
 	name = cleanName(name)
 	tenant, owner = strings.TrimSpace(tenant), strings.TrimSpace(owner)
 	if name == "" || owner == "" || size < 0 {
@@ -213,9 +433,13 @@ func (s *Store) Create(tenant, owner, botID, botName, name, mime string, size in
 	if size > s.maxFile() {
 		return Meta{}, "", fmt.Errorf("%w: %d bytes, the limit is %d bytes", ErrTooLarge, size, s.maxFile())
 	}
+	kind := strings.ToLower(strings.TrimSpace(src.FileKind))
+	if kind != FileKindArtifact {
+		kind = FileKindRelay
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := os.MkdirAll(s.Dir, 0o700); err != nil {
+	if _, err := s.ensureDBLocked(); err != nil {
 		return Meta{}, "", err
 	}
 	s.sweepLocked()
@@ -227,7 +451,27 @@ func (s *Store) Create(tenant, owner, botID, botName, name, mime string, size in
 	}
 	now := s.now()
 	tok := randomHex(32)
-	m := Meta{ID: "bf_" + randomHex(12)[:23], Tenant: tenant, Owner: owner, BotID: strings.TrimSpace(botID), BotName: strings.TrimSpace(botName), Name: name, MIME: strings.TrimSpace(mime), Size: size, Created: now, Updated: now, Expires: now.Add(s.retention()), UploadHash: hashToken(tok)}
+	expires := now.Add(s.retention())
+	if kind == FileKindArtifact {
+		expires = time.Time{}
+	}
+	m := Meta{
+		ID:            "bf_" + randomHex(12)[:23],
+		Tenant:        tenant,
+		Owner:         owner,
+		BotID:         strings.TrimSpace(botID),
+		BotName:       strings.TrimSpace(botName),
+		RunID:         strings.TrimSpace(src.RunID),
+		WorkspacePath: strings.TrimSpace(src.WorkspacePath),
+		FileKind:      kind,
+		Name:          name,
+		MIME:          strings.TrimSpace(mime),
+		Size:          size,
+		Created:       now,
+		Updated:       now,
+		Expires:       expires,
+		UploadHash:    hashToken(tok),
+	}
 	if err := os.MkdirAll(s.dirOf(m.ID), 0o700); err != nil {
 		return Meta{}, "", err
 	}
@@ -238,7 +482,8 @@ func (s *Store) Create(tenant, owner, botID, botName, name, mime string, size in
 		sum := sha256.Sum256(nil)
 		m.Complete, m.SHA256 = true, hex.EncodeToString(sum[:])
 	}
-	if err := s.writeMeta(m); err != nil {
+	if err := s.writeMetaLocked(m); err != nil {
+		_ = os.RemoveAll(s.dirOf(m.ID))
 		return Meta{}, "", err
 	}
 	return m, tok, nil
@@ -276,13 +521,13 @@ func (s *Store) Append(id, tok string, offset int64, body io.Reader) (Meta, erro
 		return m, fmt.Errorf("%w: another upload of this file is running", ErrOffset)
 	}
 	s.writing[id] = true
+	m, _ = s.readMetaLocked(id)
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
 		delete(s.writing, id)
 		s.mu.Unlock()
 	}()
-	m, _ = s.readMeta(id)
 	if offset != m.Received {
 		return m, fmt.Errorf("%w: the server has %d bytes", ErrOffset, m.Received)
 	}
@@ -316,10 +561,15 @@ func (s *Store) Append(id, tok string, offset int64, body io.Reader) (Meta, erro
 			return m, herr
 		}
 		m.SHA256, m.Complete = sum, true
-		m.Expires = s.now().Add(s.retention())
+		if m.FileKind != FileKindArtifact && !m.Expires.IsZero() {
+			m.Expires = s.now().Add(s.retention())
+		}
 	}
-	if err := s.writeMeta(m); err != nil {
-		return m, err
+	s.mu.Lock()
+	werr := s.writeMetaLocked(m)
+	s.mu.Unlock()
+	if werr != nil {
+		return m, werr
 	}
 	return m, cerr
 }
@@ -338,9 +588,7 @@ func fileSHA(p string) (string, error) {
 }
 
 // Lookup returns a file of this owner even when the upload is still in
-// progress. Callers that must refuse incomplete bytes (notify/delegate
-// PreferStore attach) use this and check Complete themselves; Get stays
-// "finished only" for download paths.
+// progress. Zero Expires means persistent artifact (never expires).
 func (s *Store) Lookup(tenant, owner, id string) (Meta, error) {
 	m, err := s.readMeta(id)
 	if err != nil {
@@ -349,7 +597,7 @@ func (s *Store) Lookup(tenant, owner, id string) (Meta, error) {
 	if m.Tenant != strings.TrimSpace(tenant) || m.Owner != strings.TrimSpace(owner) {
 		return Meta{}, ErrNotFound
 	}
-	if s.now().After(m.Expires) {
+	if !m.Expires.IsZero() && s.now().After(m.Expires) {
 		return Meta{}, ErrExpired
 	}
 	return m, nil
@@ -376,10 +624,11 @@ func (s *Store) Open(m Meta) (*os.File, error) {
 func (s *Store) NoteDownload(id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if m, err := s.readMeta(id); err == nil {
-		m.Downloads++
-		_ = s.writeMeta(m)
+	db, err := s.ensureDBLocked()
+	if err != nil {
+		return
 	}
+	_, _ = db.Exec(`UPDATE bot_files SET downloads = downloads + 1 WHERE id = ?`, id)
 }
 
 func (s *Store) signKey() []byte {
@@ -413,7 +662,7 @@ const DownloadPrefix = "/api/v1/bot-files/"
 // SignedPath returns a download path valid until the returned time.
 func (s *Store) SignedPath(m Meta) (string, time.Time) {
 	exp := s.now().Add(s.URLLifetime())
-	if exp.After(m.Expires) {
+	if !m.Expires.IsZero() && exp.After(m.Expires) {
 		exp = m.Expires
 	}
 	e := exp.Unix()
@@ -436,31 +685,13 @@ func (s *Store) CheckSigned(m Meta, expText, sig string) error {
 	return nil
 }
 
-func (s *Store) list() []Meta {
-	entries, err := os.ReadDir(s.Dir)
-	if err != nil {
-		return nil
-	}
-	var out []Meta
-	for _, e := range entries {
-		if !e.IsDir() || !validID(e.Name()) {
-			continue
-		}
-		if m, err := s.readMeta(e.Name()); err == nil {
-			out = append(out, m)
-		} else {
-			// A folder without readable meta is debris.
-			_ = os.RemoveAll(s.dirOf(e.Name()))
-		}
-	}
-	return out
-}
-
 func (s *Store) usedLocked() int64 {
-	var n int64
-	for _, m := range s.list() {
-		n += m.Size
+	db, err := s.ensureDBLocked()
+	if err != nil {
+		return 0
 	}
+	var n int64
+	_ = db.QueryRow(`SELECT COALESCE(SUM(size_bytes), 0) FROM bot_files`).Scan(&n)
 	return n
 }
 
@@ -477,11 +708,29 @@ func (s *Store) DeleteByBot(tenant, botID string) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, m := range s.list() {
-		if m.Tenant != tenant || m.BotID != botID || s.writing[m.ID] {
+	db, err := s.ensureDBLocked()
+	if err != nil {
+		return
+	}
+	rows, err := db.Query(`SELECT id FROM bot_files WHERE tenant_id = ? AND bot_id = ?`, tenant, botID)
+	if err != nil {
+		return
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if rows.Scan(&id) == nil {
+			ids = append(ids, id)
+		}
+	}
+	rows.Close()
+	for _, id := range ids {
+		if s.writing[id] {
 			continue
 		}
-		_ = os.RemoveAll(s.dirOf(m.ID))
+		if _, err := db.Exec(`DELETE FROM bot_files WHERE id = ?`, id); err == nil {
+			_ = os.RemoveAll(s.dirOf(id))
+		}
 	}
 }
 
@@ -493,14 +742,36 @@ func (s *Store) Sweep() int {
 }
 
 func (s *Store) sweepLocked() int {
+	db, err := s.ensureDBLocked()
+	if err != nil {
+		return 0
+	}
 	now := s.now()
+	nowNS := now.UnixNano()
+	staleNS := now.Add(-StaleUploadAfter).UnixNano()
+	rows, err := db.Query(`
+		SELECT id FROM bot_files
+		WHERE (expires_at > 0 AND expires_at < ?)
+		   OR (complete = 0 AND updated_at < ?)
+	`, nowNS, staleNS)
+	if err != nil {
+		return 0
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if rows.Scan(&id) == nil {
+			ids = append(ids, id)
+		}
+	}
+	rows.Close()
 	removed := 0
-	for _, m := range s.list() {
-		if s.writing[m.ID] {
+	for _, id := range ids {
+		if s.writing[id] {
 			continue
 		}
-		if now.After(m.Expires) || (!m.Complete && now.Sub(m.Updated) > StaleUploadAfter) {
-			_ = os.RemoveAll(s.dirOf(m.ID))
+		if _, err := db.Exec(`DELETE FROM bot_files WHERE id = ?`, id); err == nil {
+			_ = os.RemoveAll(s.dirOf(id))
 			removed++
 		}
 	}
@@ -509,17 +780,40 @@ func (s *Store) sweepLocked() int {
 
 // evictLocked frees at least need bytes, finished files oldest first.
 func (s *Store) evictLocked(need int64) {
-	all := s.list()
-	sort.Slice(all, func(i, j int) bool { return all[i].Created.Before(all[j].Created) })
-	for _, m := range all {
+	if need <= 0 {
+		return
+	}
+	db, err := s.ensureDBLocked()
+	if err != nil {
+		return
+	}
+	rows, err := db.Query(`SELECT id, size_bytes FROM bot_files WHERE complete = 1 ORDER BY created_at ASC`)
+	if err != nil {
+		return
+	}
+	type item struct {
+		id   string
+		size int64
+	}
+	var items []item
+	for rows.Next() {
+		var it item
+		if rows.Scan(&it.id, &it.size) == nil {
+			items = append(items, it)
+		}
+	}
+	rows.Close()
+	for _, it := range items {
 		if need <= 0 {
 			return
 		}
-		if !m.Complete || s.writing[m.ID] {
+		if s.writing[it.id] {
 			continue
 		}
-		_ = os.RemoveAll(s.dirOf(m.ID))
-		need -= m.Size
+		if _, err := db.Exec(`DELETE FROM bot_files WHERE id = ?`, it.id); err == nil {
+			_ = os.RemoveAll(s.dirOf(it.id))
+			need -= it.size
+		}
 	}
 }
 

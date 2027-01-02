@@ -20,8 +20,12 @@ func botFilesTestServer(t *testing.T) *httptest.Server {
 	t.Helper()
 	t.Setenv("MACLAW_DESKTOP_API_TOKEN", "files-test-token")
 	old := botFiles
-	botFiles = &botfiles.Store{Dir: t.TempDir()}
-	t.Cleanup(func() { botFiles = old })
+	cur := &botfiles.Store{Dir: t.TempDir()}
+	botFiles = cur
+	t.Cleanup(func() {
+		_ = cur.Close()
+		botFiles = old
+	})
 	ident := convAuth{"alice-tok": "alice", "bob-tok": "bob"}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/v1/desktop-services/files", PostBotFileCreateHandler(nil))
@@ -150,8 +154,11 @@ func TestBotFileStoreDirIsPersistentByDefault(t *testing.T) {
 		t.Fatalf("mail sibling: %q", got)
 	}
 	t.Setenv("MACLAW_HUB_BOT_FILES_DIR", filepath.Join(dataDir, "custom"))
-	if s := newBotFileStore("", runtime); s.Dir != filepath.Join(dataDir, "custom") {
-		t.Fatalf("env dir: %q", s.Dir)
+	if s2 := newBotFileStore("", runtime); s2.Dir != filepath.Join(dataDir, "custom") {
+		_ = s2.Close()
+		t.Fatalf("env dir: %q", s2.Dir)
+	} else {
+		t.Cleanup(func() { _ = s2.Close() })
 	}
 	// Files written there are found again by a new store (a Hub restart).
 	t.Setenv("MACLAW_HUB_BOT_FILES_DIR", "")
@@ -161,7 +168,9 @@ func TestBotFileStoreDirIsPersistentByDefault(t *testing.T) {
 	}
 	s.Append(m.ID, tok, 0, strings.NewReader("abc"))
 	again := botfiles.FromEnv(filepath.Join(dataDir, BotFilesDirName))
+	t.Cleanup(func() { _ = again.Close() })
 	if _, err := again.Get("tenant_default", "alice", m.ID); err != nil {
 		t.Fatalf("after restart: %v", err)
 	}
+	t.Cleanup(func() { _ = s.Close() })
 }

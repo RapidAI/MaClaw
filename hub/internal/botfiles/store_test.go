@@ -12,6 +12,7 @@ import (
 
 func TestUploadResumeCompleteAndOwnerScope(t *testing.T) {
 	s := &Store{Dir: t.TempDir()}
+	t.Cleanup(func() { _ = s.Close() })
 	data := bytes.Repeat([]byte("ab"), 5000)
 	m, tok, err := s.Create("t1", "u1", "b1", "Bot", "../../etc/r.pdf", "application/pdf", int64(len(data)))
 	if err != nil {
@@ -44,6 +45,7 @@ func TestUploadResumeCompleteAndOwnerScope(t *testing.T) {
 
 func TestTooLongAndTooLarge(t *testing.T) {
 	s := &Store{Dir: t.TempDir(), MaxFileBytes: 100}
+	t.Cleanup(func() { _ = s.Close() })
 	if _, _, err := s.Create("t", "u", "", "", "a", "", 101); !errors.Is(err, ErrTooLarge) {
 		t.Fatalf("cap: %v", err)
 	}
@@ -60,6 +62,7 @@ func TestTooLongAndTooLarge(t *testing.T) {
 func TestSignedPathAndExpiry(t *testing.T) {
 	now := time.Now()
 	s := &Store{Dir: t.TempDir(), URLTTL: time.Minute, Retention: time.Hour, Now: func() time.Time { return now }}
+	t.Cleanup(func() { _ = s.Close() })
 	m, tok, _ := s.Create("t", "u", "", "", "a.bin", "", 3)
 	m, _ = s.Append(m.ID, tok, 0, strings.NewReader("abc"))
 	path, _ := s.SignedPath(m)
@@ -95,6 +98,7 @@ func TestSignedPathAndExpiry(t *testing.T) {
 
 func TestDeleteByBotRemovesOnlyThatBotsFiles(t *testing.T) {
 	s := &Store{Dir: t.TempDir()}
+	t.Cleanup(func() { _ = s.Close() })
 	gone, _, err := s.Create("t1", "u1", "b-gone", "Gone", "gone.txt", "text/plain", 0)
 	if err != nil {
 		t.Fatal(err)
@@ -147,6 +151,7 @@ func TestDeleteByBotRemovesOnlyThatBotsFiles(t *testing.T) {
 func TestTotalCapEvictsOldestFinished(t *testing.T) {
 	now := time.Now()
 	s := &Store{Dir: t.TempDir(), MaxTotalBytes: 25, Now: func() time.Time { return now }}
+	t.Cleanup(func() { _ = s.Close() })
 	a, ta, _ := s.Create("t", "u", "", "", "a", "", 10)
 	s.Append(a.ID, ta, 0, strings.NewReader(strings.Repeat("a", 10)))
 	now = now.Add(time.Second)

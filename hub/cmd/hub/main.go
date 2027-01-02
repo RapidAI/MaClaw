@@ -22,6 +22,7 @@ import (
 	"github.com/RapidAI/CodeClaw/hub/internal/backup"
 	"github.com/RapidAI/CodeClaw/hub/internal/buildinfo"
 	"github.com/RapidAI/CodeClaw/hub/internal/config"
+	"github.com/RapidAI/CodeClaw/hub/internal/httpapi"
 	"github.com/RapidAI/CodeClaw/hub/internal/store/sqlite"
 )
 
@@ -193,6 +194,9 @@ func runServer(args []string) error {
 	}
 	if err := a.Close(); err != nil {
 		log.Printf("[hub] shutdown flush failed: %v", err)
+	}
+	if err := httpapi.CloseBotFileStore(); err != nil {
+		log.Printf("[hub] bot files close failed: %v", err)
 	}
 	log.Printf("[hub] shutdown complete")
 	return nil

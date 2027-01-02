@@ -25,6 +25,12 @@ type Capabilities struct {
 	Binder BinderCapability `json:"binder"`
 	// Isolation is the per-user network isolation state.
 	Isolation IsolationCapability `json:"isolation"`
+	// VolumeDirectFS reports whether this desktopd can serve persistent volume
+	// file operations directly without starting a container.
+	VolumeDirectFS bool `json:"volume_direct_fs,omitempty"`
+	// HeadlessBash reports whether this desktopd runs bash in a headless
+	// workspace container while the GUI desktop sleeps.
+	HeadlessBash bool `json:"headless_bash,omitempty"`
 	// At is when this snapshot was taken.
 	At string `json:"at"`
 }

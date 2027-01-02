@@ -430,6 +430,7 @@ func TestForceDeleteBotAdminRemovesTheRowAndAudits(t *testing.T) {
 	svc := botmgmt.NewService(mem)
 	audit := &botAuditMem{}
 	files := &botfiles.Store{Dir: t.TempDir()}
+	t.Cleanup(func() { _ = files.Close() })
 	gone, _, err := files.Create("tenant-a", "alice", "bot_busy", "Busy", "note.txt", "text/plain", 0)
 	if err != nil {
 		t.Fatal(err)

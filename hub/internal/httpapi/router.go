@@ -844,6 +844,8 @@ func NewRouterWithReadDB(
 	mux.HandleFunc("POST /api/v1/desktop-services/files/{id}/link", PostBotFileLinkHandler())
 	mux.HandleFunc("GET /api/v1/bot-files/{id}", GetBotFileHandler(identity))
 	mux.HandleFunc("POST /api/v1/bot-files/{id}/link", PostBotFileRefreshHandler(identity))
+	mux.HandleFunc("GET /api/v1/bots/{bot_id}/workspace/tree", GetBotWorkspaceTreeHandler(identity, desktopPool))
+	mux.HandleFunc("GET /api/v1/bots/{bot_id}/workspace/file", GetBotWorkspaceFileHandler(identity, desktopPool))
 	mux.HandleFunc("POST /api/v1/desktop-services/app", PostDesktopAppHandler(desktopPool))
 	mux.HandleFunc("POST /api/v1/desktop-services/open", PostDesktopOpenHandler(desktopPool))
 	mux.HandleFunc("POST /api/v1/desktop-services/install", PostDesktopInstallHandler(desktopPool))

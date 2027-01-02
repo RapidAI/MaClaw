@@ -21,9 +21,11 @@ const (
 	// expected UX (in-progress desktop step still blocks sleep; mere viewing does not).
 	DesktopIdleDefault = 20 * time.Minute
 	// WorkspaceIdleDefault keeps the headless bash/file workspace around
-	// longer than the GUI desktop. A short desktop sleep must not cull a
-	// workspace that still has packages or files in play.
-	WorkspaceIdleDefault = 24 * time.Hour
+	// after recent shell work without holding idle containers for a full day.
+	// Persistent files live on mounted volumes (accessed directly by
+	// Volume-Direct FS when available), and reapWorkspaces skips any workspace
+	// that still has active background processes.
+	WorkspaceIdleDefault = 15 * time.Minute
 	// WarmStartBudget is how long a tool waits for a stopped container to
 	// accept docker start. Past this the caller gets a retryable error.
 	WarmStartBudget = 25 * time.Second

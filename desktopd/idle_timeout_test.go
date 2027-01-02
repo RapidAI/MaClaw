@@ -9,7 +9,7 @@ func TestDesktopIdleDefaultIsTwentyMinutes(t *testing.T) {
 	if DesktopIdleDefault != 20*time.Minute {
 		t.Fatalf("DesktopIdleDefault=%v", DesktopIdleDefault)
 	}
-	if WorkspaceIdleDefault != 24*time.Hour {
+	if WorkspaceIdleDefault != 15*time.Minute {
 		t.Fatalf("WorkspaceIdleDefault=%v", WorkspaceIdleDefault)
 	}
 }

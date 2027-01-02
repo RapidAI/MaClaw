@@ -287,6 +287,12 @@ type Service struct {
 	// Zero means WorkspaceIdleDefault. It is independent of the desktop
 	// reaper timeout so a 20m desktop sleep does not stop the workspace.
 	WorkspaceMaxIdle time.Duration
+	// VolumeRoot overrides Docker volume mountpoint resolution in tests so
+	// Volume-Direct FS can run on any OS without a real /var/lib/docker.
+	VolumeRoot     string
+	volumeMounts   sync.Map
+	volumeDirtyGen sync.Map
+	lastSyncedGen  sync.Map
 	// VolumeSync copies the four private volumes. Nil means object storage is
 	// not configured, and stage 2 must not docker stop. The bucket, account,
 	// and region are not chosen here. The syncer must not log a token.

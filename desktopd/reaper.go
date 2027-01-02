@@ -55,6 +55,8 @@ func (r *reaper) loop(ctx context.Context, s *Service) {
 			// timeout here used to stop a workspace 20m after the last bash
 			// call whenever the desktop sleep was shortened.
 			s.reapWorkspaces(ctx, s.workspaceIdle())
+			// Flush Stage-2 sleeping volumes modified offline via Volume-Direct FS.
+			s.syncDirtySleepingVolumes(ctx)
 		}
 	}
 }

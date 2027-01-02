@@ -8,19 +8,24 @@ import "strings"
 // computers (display=":gui" / host_kind="gui" / desktop_type="host") and
 // Android containers do not expose those container endpoints.
 type SessionCapabilities struct {
-	SupportsBash          bool `json:"supports_bash"`
-	SupportsContainerFile bool `json:"supports_container_file"`
-	SupportsTrajectory    bool `json:"supports_trajectory"`
-	SupportsTidy          bool `json:"supports_tidy"`
+	SupportsBash           bool `json:"supports_bash"`
+	SupportsContainerFile  bool `json:"supports_container_file"`
+	SupportsTrajectory     bool `json:"supports_trajectory"`
+	SupportsTidy           bool `json:"supports_tidy"`
+	SupportsVolumeDirectFS bool `json:"supports_volume_direct_fs"`
+	SupportsHeadlessBash   bool `json:"supports_headless_bash"`
 }
 
 // DefaultLinuxSessionCapabilities returns the full container desktop capability set.
+// SupportsVolumeDirectFS stays false by default so older desktopd nodes keep
+// backward compatibility until they explicitly advertise it.
 func DefaultLinuxSessionCapabilities() SessionCapabilities {
 	return SessionCapabilities{
 		SupportsBash:          true,
 		SupportsContainerFile: true,
 		SupportsTrajectory:    true,
 		SupportsTidy:          true,
+		SupportsHeadlessBash:  true,
 	}
 }
 
