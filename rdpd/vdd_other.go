@@ -2,7 +2,10 @@
 
 package rdpd
 
-import "errors"
+import (
+	"context"
+	"errors"
+)
 
 // ParsecVDDDevice stub on non-Windows hosts.
 type ParsecVDDDevice struct{}
@@ -14,6 +17,9 @@ func IsParsecVDDInstalled() bool { return false }
 func OpenParsecVDD() (*ParsecVDDDevice, error) {
 	return nil, errors.New("vdd: unavailable on non-Windows host")
 }
+
+// StartHeadlessVDDIfNeeded is a no-op on non-Windows hosts.
+func StartHeadlessVDDIfNeeded(context.Context, int, int) func() { return func() {} }
 
 func (d *ParsecVDDDevice) AddDisplay() (byte, error) { return 0, errors.New("vdd: unsupported") }
 func (d *ParsecVDDDevice) RemoveDisplay(byte) error  { return errors.New("vdd: unsupported") }

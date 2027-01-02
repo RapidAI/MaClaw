@@ -476,6 +476,12 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 
+	// If the host is on a headless local console (<=1024x768) and ParsecVDD is
+	// installed, automatically attach a virtual display for this session so the
+	// user gets a full widescreen DXGI desktop instead of 1024x768.
+	stopVDD := StartHeadlessVDDIfNeeded(ctx, srcW, srcH)
+	defer stopVDD()
+
 	var (
 		gotFirstOutput atomic.Bool
 		lastInputNano  atomic.Int64

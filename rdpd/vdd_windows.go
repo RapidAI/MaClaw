@@ -3,9 +3,13 @@
 package rdpd
 
 import (
+	"context"
 	"errors"
+	"log"
 	"strings"
+	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows/registry"
@@ -183,6 +187,65 @@ func (d *ParsecVDDDevice) Close() error {
 	err := syscall.CloseHandle(d.handle)
 	d.handle = 0
 	return err
+}
+
+// StartHeadlessVDDIfNeeded attaches a ParsecVDD virtual display for the
+// duration of a remote session when the host is on the local console (not an
+// active mstsc RDP session) and stuck at the headless <=1024x768 fallback.
+// It runs the required 100ms IOCTL_UPDATE keepalive and detaches on stop/ctx.Done.
+func StartHeadlessVDDIfNeeded(ctx context.Context, srcW, srcH int) func() {
+	if srcW > 1024 || srcH > 768 {
+		return func() {}
+	}
+	if r, _, _ := procWinGetSystemMetrics.Call(0x1000); r != 0 {
+		return func() {}
+	}
+	dev, err := OpenParsecVDD()
+	if err != nil {
+		if IsParsecVDDInstalled() {
+			log.Printf("[rdpd-vdd] ParsecVDD installed but OpenParsecVDD failed: %v", err)
+		}
+		return func() {}
+	}
+	idx, err := dev.AddDisplay()
+	if err != nil {
+		log.Printf("[rdpd-vdd] ParsecVDD AddDisplay failed: %v", err)
+		_ = dev.Close()
+		return func() {}
+	}
+	log.Printf("[rdpd-vdd] attached ParsecVDD virtual display index=%d (was headless %dx%d)", idx, srcW, srcH)
+	_ = dev.Update()
+
+	done := make(chan struct{})
+	var once sync.Once
+	stop := func() {
+		once.Do(func() {
+			close(done)
+		})
+	}
+	go func() {
+		ticker := time.NewTicker(100 * time.Millisecond)
+		defer ticker.Stop()
+		defer func() {
+			if err := dev.RemoveDisplay(idx); err != nil {
+				log.Printf("[rdpd-vdd] RemoveDisplay index=%d err=%v", idx, err)
+			} else {
+				log.Printf("[rdpd-vdd] detached ParsecVDD virtual display index=%d", idx)
+			}
+			_ = dev.Close()
+		}()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				_ = dev.Update()
+			}
+		}
+	}()
+	return stop
 }
 
 // IsParsecVDDInstalled reports whether the Parsec Virtual Display Adapter
