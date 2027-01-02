@@ -1230,14 +1230,29 @@ func rgbaToNV12Range(rgba, nv12 []byte, width, height, y0, y1 int) {
 		yRow := yPlane[y*width : y*width+width]
 		if (y & 1) == 0 {
 			uvRow := uvPlane[(y>>1)*width : (y>>1)*width+width]
+			hasNext := y+1 < height
+			var sRow1 []byte
+			if hasNext {
+				sRow1 = rgba[(y+1)*rowBytes : (y+1)*rowBytes+rowBytes]
+			} else {
+				sRow1 = sRow
+			}
 			for x := 0; x < width; x += 2 {
 				p0 := x * 4
+				p1 := p0 + 4
 				r0, g0, b0 := int(sRow[p0]), int(sRow[p0+1]), int(sRow[p0+2])
-				r1, g1, b1 := int(sRow[p0+4]), int(sRow[p0+5]), int(sRow[p0+6])
+				r1, g1, b1 := int(sRow[p1]), int(sRow[p1+1]), int(sRow[p1+2])
+				r2, g2, b2 := int(sRow1[p0]), int(sRow1[p0+1]), int(sRow1[p0+2])
+				r3, g3, b3 := int(sRow1[p1]), int(sRow1[p1+1]), int(sRow1[p1+2])
 				yRow[x] = byte(((66*r0 + 129*g0 + 25*b0 + 128) >> 8) + 16)
 				yRow[x+1] = byte(((66*r1 + 129*g1 + 25*b1 + 128) >> 8) + 16)
-				uvRow[x] = byte(((-38*r0 - 74*g0 + 112*b0 + 128) >> 8) + 128)
-				uvRow[x+1] = byte(((112*r0 - 94*g0 - 18*b0 + 128) >> 8) + 128)
+				// 2x2 box-filter chroma averages opposite Windows ClearType subpixel
+				// fringes (R/B) into neutral gray, eliminating rainbow text halos.
+				rA := (r0 + r1 + r2 + r3 + 2) >> 2
+				gA := (g0 + g1 + g2 + g3 + 2) >> 2
+				bA := (b0 + b1 + b2 + b3 + 2) >> 2
+				uvRow[x] = byte(((-38*rA - 74*gA + 112*bA + 128) >> 8) + 128)
+				uvRow[x+1] = byte(((112*rA - 94*gA - 18*bA + 128) >> 8) + 128)
 			}
 		} else {
 			for x := 0; x < width; x++ {
