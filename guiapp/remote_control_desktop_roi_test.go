@@ -99,3 +99,44 @@ func TestCropPrimaryMonitorRect(t *testing.T) {
 		t.Fatal("single monitor should not crop")
 	}
 }
+
+func TestParseXrandrMonitors(t *testing.T) {
+	sample := `Screen 0: minimum 320 x 200, current 4920 x 2160, maximum 16384 x 16384
+HDMI-1 connected 1080x1920+-1080+0 left (normal left inverted right x axis y axis)
+DP-1 connected primary 3840x2160+0+0 (normal left inverted right x axis y axis)
+DP-2 disconnected (normal left inverted right x axis y axis)`
+	mons := parseXrandrMonitors(sample)
+	if len(mons) != 2 {
+		t.Fatalf("got %d monitors, want 2", len(mons))
+	}
+	if !mons[0].Primary || mons[0].ID != "0" || mons[0].Name != "DP-1" || mons[0].Width != 3840 || mons[0].Height != 2160 {
+		t.Fatalf("primary monitor mismatch: %+v", mons[0])
+	}
+	if mons[1].Primary || mons[1].ID != "1" || mons[1].Name != "HDMI-1" || mons[1].X != -1080 || mons[1].Width != 1080 || mons[1].Height != 1920 {
+		t.Fatalf("secondary portrait monitor mismatch: %+v", mons[1])
+	}
+}
+
+func TestMapCodeToX11KeysymAndUTF16Chunking(t *testing.T) {
+	if got := mapCodeToX11Keysym("F12", "F12"); got != "F12" {
+		t.Fatalf("F12 -> %q", got)
+	}
+	if got := mapCodeToX11Keysym("Foo", ""); got != "" {
+		t.Fatalf("invalid F-prefix should be rejected, got %q", got)
+	}
+	if got := mapCodeToX11Keysym("Minus", "-"); got != "minus" {
+		t.Fatalf("Minus -> %q", got)
+	}
+	// Surrogate pair boundary check: 15 BMP runes + 1 emoji (2 UTF-16 units) = 17 units.
+	// Chunk size 16 must NOT split the surrogate pair at index 15/16.
+	u16 := make([]uint16, 17)
+	for i := 0; i < 15; i++ {
+		u16[i] = 'a'
+	}
+	u16[15] = 0xD83D // high surrogate
+	u16[16] = 0xDE00 // low surrogate
+	chunks := chunkUTF16ForCGEvent(u16, 16)
+	if len(chunks) != 2 || len(chunks[0]) != 15 || len(chunks[1]) != 2 {
+		t.Fatalf("surrogate pair split: chunks=%v", chunks)
+	}
+}

@@ -357,6 +357,10 @@ func drawRemoteCursorOverlay(img *image.RGBA, srcW, srcH int) {
 	}
 }
 
+func enumLocalMonitors() []mrdp.Monitor {
+	return rdpd.EnumWindowsMonitors()
+}
+
 func captureDesktopTileFrame(maxWidth, quality int, forceFull, showCursor bool) (any, error) {
 	img, srcW, srcH, err := captureDesktopRGBA(maxWidth)
 	if err != nil {

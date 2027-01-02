@@ -1,8 +1,14 @@
-//go:build !windows
+//go:build !windows && !darwin && !linux
 
 package guiapp
 
-import "errors"
+import (
+	"errors"
+
+	"github.com/RapidAI/CodeClaw/corelib/mrdp"
+)
+
+func enumLocalMonitors() []mrdp.Monitor { return nil }
 
 func captureDesktopFrameROICrop(req desktopFrameRequest, showCursor bool) (desktopFrameResult, error) {
 	return desktopFrameResult{}, errors.New("当前平台暂不支持远控画面采集")

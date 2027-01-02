@@ -283,7 +283,7 @@ func (a *App) remoteControlDesktopFrame(body json.RawMessage) (any, error) {
 		log.Printf("[rc-desktop] frame source=builtin_tiles since_seq=%d dur_ms=%d err=%v", req.SinceSeq, time.Since(start).Milliseconds(), err)
 		return nil, err
 	}
-	monitors := rdpd.EnumWindowsMonitors()
+	monitors := enumLocalMonitors()
 	attachMonitors := func(res desktopFrameResult) desktopFrameResult {
 		if len(monitors) > 0 {
 			res.Monitors = monitors
