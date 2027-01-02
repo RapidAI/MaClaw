@@ -214,7 +214,7 @@ func skydiveWatchCleanup(a *App, beat *skydiveBeat, call skydiveToolCall) {
 	if err != nil {
 		if skydiveCallFailureCounts(parent, beat, err) {
 			skydiveDiagRecord(skydiveDiagEntry{Phase: "watch_cleanup", Reason: "error", CheckVerdict: "error", WatchItemsBefore: len(before), WatchItemsAfter: len(before)})
-			skydiveRecordModelFailure(a)
+			skydiveRecordModelFailureErr(a, err)
 		}
 		return
 	}

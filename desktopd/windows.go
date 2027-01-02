@@ -173,6 +173,11 @@ func (s *Service) windowsRuntime() WindowsRuntime {
 // container with the same image is left alone. Image drift recreates it
 // after a graceful stop so the per-user volume keeps Windows and files.
 func (s *Service) EnsureWindows(ctx context.Context, spec desktop.WindowsSpec) (WindowsDesktop, error) {
+	if strings.TrimSpace(spec.PocketNTRoot) == "" {
+		if root := s.pocketNTRoot(); strings.HasPrefix(root, "/") {
+			spec.PocketNTRoot = root
+		}
+	}
 	resolved, err := desktop.NormalizeWindowsSpec(spec)
 	if err != nil {
 		return WindowsDesktop{}, err
@@ -283,7 +288,7 @@ func windowsSessionOf(got WindowsDesktop) Session {
 		Device:      desktop.BotDesktopTypeLabel(desktop.BotDesktopTypeWindows),
 		DeviceName:  desktop.BotDesktopTypeName(desktop.BotDesktopTypeWindows),
 		Display:     got.Display,
-		Novnc:       "/v1/desktops/windows/" + got.Container + "/vnc/vnc.html?autoconnect=1&resize=scale",
+		Novnc:       "/v1/desktops/windows/" + got.Container + "/vnc.html?autoconnect=1&resize=scale",
 	}
 }
 

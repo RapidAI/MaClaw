@@ -437,7 +437,7 @@ func skydiveResolveZoom(beat *skydiveBeat, ctx context.Context, a *App, source, 
 	if err != nil {
 		skydiveDiagRecord(skydiveDiagEntry{Phase: "zoom", Source: source, Reason: "error", ModelMs: elapsed.Milliseconds(), ZoomUsed: true, SpeedMode: string(route.Mode)})
 		if skydiveCallFailureCounts(ctx, beat, err) {
-			skydiveRecordModelFailure(a)
+			skydiveRecordModelFailureErr(a, err)
 		}
 		return nil, true, err
 	}

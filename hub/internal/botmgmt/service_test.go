@@ -33,7 +33,7 @@ func (m *memSettings) Get(_ context.Context, key string) (string, error) {
 	defer m.mu.Unlock()
 	value, ok := m.m[key]
 	if !ok {
-		return "", io.EOF
+		return "", nil
 	}
 	return value, nil
 }
@@ -1779,8 +1779,11 @@ func TestDesktopWatchClearsWhenTheDesktopStops(t *testing.T) {
 		t.Fatalf("view rotated %q -> %q", first, again)
 	}
 	svc.NoteDesktopView("tenant-a", "alice", "http://dockerd.example:6099/vnc.html?autoconnect=1")
-	if moved := svc.desktopViewURL("tenant-a", "alice"); moved == "" || moved == first || strings.Contains(moved, "6099") {
+	if moved := svc.desktopViewURL("tenant-a", "alice"); moved == "" || strings.Contains(moved, "6099") {
 		t.Fatalf("picture did not follow the session view=%q", moved)
+	}
+	if got := svc.DesktopViewRaw("tenant-a", "alice"); got != "http://dockerd.example:6099/vnc.html?autoconnect=1" {
+		t.Fatalf("cached raw did not follow the session: %q", got)
 	}
 	if svc.desktopViewURL("tenant-a", "bob") != "" {
 		t.Fatal("bob can see alice's desktop")

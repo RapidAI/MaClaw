@@ -320,7 +320,7 @@ func TestOpenSessionWindowsReportsPocketNT(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.DesktopType != desktop.BotDesktopTypeWindows || got.State != "running" || got.Display != "vnc" || !strings.Contains(got.Novnc, "maclaw-win-") {
+	if got.DesktopType != desktop.BotDesktopTypeWindows || got.State != "running" || got.Display != "vnc" || !strings.Contains(got.Novnc, "maclaw-win-") || !strings.HasSuffix(got.Novnc, "/vnc.html?autoconnect=1&resize=scale") || strings.Contains(got.Novnc, "/vnc/vnc.html") {
 		t.Fatalf("session = %+v", got)
 	}
 	if fake.ran != nil {
@@ -354,6 +354,14 @@ func TestReleaseWindowsBotDoesNotExecTheLinuxContainer(t *testing.T) {
 	}
 	if released, _ := got["released"].(bool); released {
 		t.Fatalf("released = %#v", got)
+	}
+	mux := http.NewServeMux()
+	registerBotRelease(mux, svc, func(*http.Request) bool { return true })
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/v1/desktops/bot-release", strings.NewReader(`{"tenant_id":"tenant","user_id":"alice","bot_id":"bot1","desktop_type":"windows"}`))
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("bot-release with separate bot_id: status=%d body=%s", rec.Code, rec.Body.String())
 	}
 }
 

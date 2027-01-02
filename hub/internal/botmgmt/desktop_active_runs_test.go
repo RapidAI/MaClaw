@@ -1017,8 +1017,8 @@ func TestAnswerDesktopCommitmentReleasesKeyboardAndAttentionOnHandoffAsk(t *test
 	if keyboardHeldDuringPost {
 		t.Fatal("keyboard hold was still active when POST /answers reached MaClawSrv")
 	}
-	if attentionDuringPost != "" {
-		t.Fatalf("attention reason during POST /answers = %q, want empty", attentionDuringPost)
+	if attentionDuringPost != "login_wall" {
+		t.Fatalf("attention reason during POST /answers = %q, want login_wall until POST succeeds", attentionDuringPost)
 	}
 	if svc.personHasBotKeyboard("tenant-a", "alice", "bot_4") {
 		t.Fatal("keyboard hold remained set after answering handoff commitment")

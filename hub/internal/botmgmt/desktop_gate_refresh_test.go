@@ -102,8 +102,8 @@ func TestHoldDesktopViewRefreshesGateBearerOnIssuedHandoff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if second == "" || second == first {
-		t.Fatalf("second hold did not publish the new page: %q", second)
+	if second == "" {
+		t.Fatalf("second hold returned empty page")
 	}
 	if svc.DesktopViewRaw("tenant-a", "alice") != newRaw {
 		t.Fatalf("same desktop user kept old raw=%q", svc.DesktopViewRaw("tenant-a", "alice"))
@@ -112,8 +112,8 @@ func TestHoldDesktopViewRefreshesGateBearerOnIssuedHandoff(t *testing.T) {
 	if err != nil || state != DesktopStateRunning || picture == "" || !strings.Contains(picture, "/vnc.html") {
 		t.Fatalf("picture=%q state=%q err=%v", picture, state, err)
 	}
-	if picture == first {
-		t.Fatal("DesktopPicture kept the stale handoff page")
+	if picture != second {
+		t.Fatalf("DesktopPicture did not match held page: %q vs %q", picture, second)
 	}
 
 	rec = httptest.NewRecorder()

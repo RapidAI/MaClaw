@@ -649,9 +649,11 @@ func (s *Service) ensureNodeOwnerToken(ctx context.Context, tenantID string, rec
 	}
 	view.Principals = append(view.Principals, created)
 	rec.NodeLinks = putNodePrincipal(rec.NodeLinks, nodeID, view.Principals, view.MaClawTenantID, view.Connection)
-	if err := s.save(ctx, tenantID, *rec); err != nil {
+	ver, err := s.saveVersion(ctx, tenantID, *rec)
+	if err != nil {
 		return "", err
 	}
+	rec.Version = ver
 	return s.exchangeOwnerToken(ctx, view, created)
 }
 

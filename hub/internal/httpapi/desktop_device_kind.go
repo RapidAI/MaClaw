@@ -31,7 +31,7 @@ func desktopDeviceContext(ctx context.Context, bots []*botmgmt.Service, tenantID
 		if !ok {
 			continue
 		}
-		if !desktop.BotDesktopTypeIsAndroid(kind) {
+		if !desktop.BotDesktopTypeIsAndroid(kind) && !desktop.BotDesktopTypeIsWindows(kind) {
 			// A Linux desktop is stored as the empty kind. It keeps the
 			// Linux screen and its browser.
 			return ctx, ""
@@ -59,11 +59,23 @@ func desktopSessionIsHostScreen(session desktoppool.DesktopSession) bool {
 	return session.HostKind == "gui" && session.Display == ":gui"
 }
 
+// desktopSessionIsWindows reports a PocketNT Windows container session.
+// Its display is the viewer protocol ("vnc" or "rdp"), not an X display,
+// and it has no Linux CDP browser to hand out.
+func desktopSessionIsWindows(kind string, session desktoppool.DesktopSession) bool {
+	if desktop.BotDesktopTypeIsWindows(kind) {
+		return true
+	}
+	disp := strings.ToLower(strings.TrimSpace(session.Display))
+	return disp == "vnc" || disp == "rdp"
+}
+
 // desktopSessionBrowserCDP is the CDP URL handed to MaClawSrv. The host
-// screen and a phone have none. Skipping the relay must not skip the
-// node session call that already happened inside OpenDesktop.
+// screen, a phone, and a PocketNT Windows container have none. Skipping
+// the relay must not skip the node session call that already happened
+// inside OpenDesktop.
 func desktopSessionBrowserCDP(ctx context.Context, tenantID, userID string, session desktoppool.DesktopSession) (string, error) {
-	if desktopSessionIsHostScreen(session) || desktopSessionIsAndroid(session) {
+	if desktopSessionIsHostScreen(session) || desktopSessionIsAndroid(session) || desktopSessionIsWindows(desktoppool.DesktopKindOf(ctx), session) {
 		return "", nil
 	}
 	return cdpURLForSession(ctx, tenantID, userID, session)

@@ -88,7 +88,7 @@ type screenIdentitySettings struct {
 
 func (m *screenIdentitySettings) Get(context.Context, string) (string, error) {
 	if m.value == "" {
-		return "", context.Canceled
+		return "", nil
 	}
 	return m.value, nil
 }

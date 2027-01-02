@@ -236,6 +236,7 @@ def start_display():
     # every connection from the host. 0.0.0.0 is reachable only through the
     # host's loopback publish plus the authenticated desktopd proxy.
     spawn([websockify, "--web", NOVNC, "0.0.0.0:%d" % web_port, "127.0.0.1:%d" % vnc_port])
+    return xvfb
 
 
 def wait_for_display(display, proc):
@@ -435,10 +436,11 @@ def shared_drive_argv(kernel, rootfs):
 
 def start_desktop(binary, key):
     _upper, _work, merged = overlay_paths(key)
-    sys.stderr.write("windows-supervisor: starting pocketnt-desktop %s key=%s root=%s\n" % (binary, key, merged))
+    rootfs = windows_root(merged)
+    sys.stderr.write("windows-supervisor: starting pocketnt-desktop %s key=%s root=%s\n" % (binary, key, rootfs))
     env = os.environ.copy()
     env["DISPLAY"] = windows_display()
-    env["POCKETNT_ROOT"] = str(merged)
+    env["POCKETNT_ROOT"] = str(rootfs)
     env["HOME"] = str(STATE / key / "home")
     env["MACLAW_WINDOWS_KEY"] = key
     Path(env["HOME"]).mkdir(parents=True, mode=0o755, exist_ok=True)
@@ -448,13 +450,14 @@ def start_desktop(binary, key):
     disable_pocketnt_updates()
     # First boot writes into this bot's merged tree, never the shared lower.
     ensure_windows_setup(merged)
-    spawn(desktop_launch_argv(binary), env)
+    desktop_proc = spawn(desktop_launch_argv(binary), env)
     kernel = kernel_bin(binary)
     if kernel is not None:
-        spawn(shared_drive_argv(kernel, merged), env)
-    bat_path, _payload = write_edge_cdp_bat(merged)
+        spawn(shared_drive_argv(kernel, rootfs), env)
+    bat_path, _payload = write_edge_cdp_bat(rootfs)
     # The file path is the only argument. Flags stay inside the CRLF batch.
-    spawn(edge_launch_argv(binary, merged, bat_path), env)
+    spawn(edge_launch_argv(binary, rootfs, bat_path), env)
+    return desktop_proc
 
 
 def supervise(key):
@@ -465,14 +468,15 @@ def supervise(key):
     binary = pocketnt_bin()
     if binary is None:
         die("pocketnt-desktop is not installed; run the desktopd updater")
-    start_display()
-    start_desktop(binary, key)
+    xvfb = start_display()
+    desktop_proc = start_desktop(binary, key)
     sys.stderr.write("windows-supervisor: overlay %s\n" % options)
+    required = {proc: name for proc, name in ((xvfb, "Xvfb"), (desktop_proc, str(binary))) if proc is not None}
     while True:
-        for proc in list(CHILDREN):
+        for proc, name in required.items():
             code = proc.poll()
-            if code is not None and proc.args and proc.args[0] in ("Xvfb", str(binary)):
-                die("required process exited: %s" % proc.args[0], code or 1)
+            if code is not None:
+                die("required process exited: %s" % name, code or 1)
         time.sleep(1)
 
 

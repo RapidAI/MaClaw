@@ -26,7 +26,7 @@ type adminViewSettings struct {
 
 func (m *adminViewSettings) Get(context.Context, string) (string, error) {
 	if m.value == "" {
-		return "", context.Canceled
+		return "", nil
 	}
 	return m.value, nil
 }

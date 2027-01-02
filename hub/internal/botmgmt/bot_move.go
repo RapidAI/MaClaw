@@ -160,8 +160,8 @@ func (s *Service) MoveBotToSrv(ctx context.Context, tenantID, botID, targetNodeI
 		delete(meta, "hub_bot_desktop")
 	}
 	// The device class and the last rotation ride with the instance, so a
-	// later redroid open reapplies the rotation.
-	if desktop.BotDesktopTypeIsAndroid(bot.DesktopType) {
+	// later container open keeps the right kind and rotation.
+	if desktop.BotDesktopTypeIsAndroid(bot.DesktopType) || desktop.BotDesktopTypeIsWindows(bot.DesktopType) {
 		meta[desktop.BotDesktopTypeMetadataKey] = bot.DesktopType
 	} else {
 		delete(meta, desktop.BotDesktopTypeMetadataKey)

@@ -108,12 +108,17 @@ func registerBotRelease(mux *http.ServeMux, svc *Service, authOK func(*http.Requ
 		var in struct {
 			TenantID    string `json:"tenant_id"`
 			UserID      string `json:"user_id"`
+			BotID       string `json:"bot_id"`
 			DesktopType string `json:"desktop_type"`
 		}
 		if !decodeBody(w, r, &in) {
 			return
 		}
-		out, err := svc.ReleaseBotKind(r.Context(), in.TenantID, in.UserID, in.DesktopType)
+		userID := strings.TrimSpace(in.UserID)
+		if botID := strings.TrimSpace(in.BotID); botID != "" && !strings.Contains(userID, desktop.BotUserSep) {
+			userID = desktop.BotDesktopUser(userID, botID)
+		}
+		out, err := svc.ReleaseBotKind(r.Context(), in.TenantID, userID, in.DesktopType)
 		if err != nil {
 			writeServiceErr(w, err)
 			return

@@ -50,7 +50,7 @@ func TestWindowsRunArgsUsesWindowsIsolation(t *testing.T) {
 		"--cpus 2",
 		"--volume " + resolved.Volume + ":" + WindowsStateDir,
 		"--volume " + WindowsPocketNTDir + ":" + WindowsPocketNTDir + ":ro",
-		"127.0.0.1:3389:6080/tcp",
+		"127.0.0.1::6080/tcp",
 		"--cap-add SYS_ADMIN",
 		"--security-opt apparmor=unconfined",
 		"--env MACLAW_WINDOWS_KEY=" + resolved.Key,

@@ -63,9 +63,11 @@ func (s *Service) ensurePublicOwnerToken(ctx context.Context, tenantID string, r
 			return "", err
 		}
 		rec.Principals = append(rec.Principals, created)
-		if err := s.save(ctx, tenantID, *rec); err != nil {
+		ver, err := s.saveVersion(ctx, tenantID, *rec)
+		if err != nil {
 			return "", err
 		}
+		rec.Version = ver
 		principal = &rec.Principals[len(rec.Principals)-1]
 	}
 	return s.exchangeOwnerToken(ctx, *rec, *principal)

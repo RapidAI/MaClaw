@@ -187,6 +187,28 @@ func TestHostScreenSessionSkipsCDPEvenWithAnEdgeOrigin(t *testing.T) {
 	}
 }
 
+func TestDesktopDeviceContextAndCDPSkipForWindows(t *testing.T) {
+	t.Setenv("HUB_EDGE_NODES", "on")
+	const windowsBot = `{"base_url":"http://srv.example","admin_secret":"secret","bots":[{"id":"bot_win","name":"win","instance_id":"inst_1","owner_user_id":"alice","desktop_mode":"isolated","desktop_type":"windows"}]}`
+	svc := botmgmt.NewService(&deviceKindSettings{value: windowsBot})
+	user := desktop.BotDesktopUser("alice", "bot_win")
+
+	ctx, kind := desktopDeviceContext(context.Background(), []*botmgmt.Service{svc}, "tenant", user)
+	if kind != desktop.BotDesktopTypeWindows {
+		t.Fatalf("kind = %q, want %q", kind, desktop.BotDesktopTypeWindows)
+	}
+	if got := desktoppool.DesktopKindOf(ctx); got != desktop.BotDesktopTypeWindows {
+		t.Fatalf("context kind = %q, want %q", got, desktop.BotDesktopTypeWindows)
+	}
+
+	ctx = context.WithValue(ctx, edgeOriginKey{}, "https://hub.example")
+	winSession := desktoppool.DesktopSession{Display: "vnc", NodeID: "node-linux"}
+	cdp, err := desktopSessionBrowserCDP(ctx, "tenant", user, winSession)
+	if err != nil || cdp != "" {
+		t.Fatalf("windows cdp = %q err = %v", cdp, err)
+	}
+}
+
 func TestPostDesktopSessionHostScreenOmitsTheFakeCDP(t *testing.T) {
 	t.Setenv("MACLAW_DESKTOP_API_TOKEN", "desk-token")
 	t.Setenv("HUB_EDGE_NODES", "on")

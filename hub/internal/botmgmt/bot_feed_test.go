@@ -2,7 +2,6 @@ package botmgmt
 
 import (
 	"context"
-	"io"
 	"sync"
 	"testing"
 	"time"
@@ -83,7 +82,7 @@ func (s *stallSettings) Get(_ context.Context, key string) (string, error) {
 	defer s.mu.Unlock()
 	value, ok := s.m[key]
 	if !ok {
-		return "", io.EOF
+		return "", nil
 	}
 	return value, nil
 }

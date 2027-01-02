@@ -40,15 +40,18 @@ func botDesktopIsAndroid(bot Bot) bool {
 }
 
 // withBotDesktopKind labels a desktop call with the bot's bound device class
-// and last rotation. A tablet or phone must reach its own redroid container;
-// without the kind the pool would ensure and open the owner's Linux screen.
+// and last rotation. A tablet, phone, or PocketNT Windows bot must reach its
+// own container; without the kind the pool would ensure and open the owner's
+// Linux screen.
 func withBotDesktopKind(ctx context.Context, bot Bot) context.Context {
-	if !botDesktopIsAndroid(bot) {
+	if !botDesktopIsAndroid(bot) && !desktop.BotDesktopTypeIsWindows(bot.DesktopType) {
 		return ctx
 	}
 	ctx = withDesktopKind(ctx, bot.DesktopType)
-	if orient := strings.TrimSpace(bot.Orientation); orient != "" {
-		ctx = withDesktopOrientation(ctx, orient)
+	if botDesktopIsAndroid(bot) {
+		if orient := strings.TrimSpace(bot.Orientation); orient != "" {
+			ctx = withDesktopOrientation(ctx, orient)
+		}
 	}
 	return ctx
 }

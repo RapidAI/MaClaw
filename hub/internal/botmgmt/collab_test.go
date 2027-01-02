@@ -899,7 +899,7 @@ func TestCollabTeamMetadataIncludesAcceptedGuestBotsAndAppearance(t *testing.T) 
 		t.Fatal(err)
 	}
 	team := botTeamMetadata(&rec, "alice")
-	if !strings.Contains(team, "bot_b1\tBobBot#bob@example.com\tfalse\tcollab\tguest\tcollab") {
+	if !strings.Contains(team, "bot_b1\tBobBot#bob@example.com\tfalse\tcollab\tnone\tlinux") {
 		t.Fatalf("expected guest bot in alice's hub_bot_team metadata, got:\n%s", team)
 	}
 }

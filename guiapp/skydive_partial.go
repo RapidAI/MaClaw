@@ -484,27 +484,45 @@ func (a *App) SkydiveFinishUtteranceWithSeq(text string, seq uint64) error {
 	return a.skydiveFinishUtteranceWithSeq(text, seq)
 }
 
+func skydiveFinishIntercepted(seq uint64) {
+	skydiveRT.mu.Lock()
+	if skydiveRT.armed && seq > skydiveRT.lastFinalSeq {
+		skydiveRT.lastFinalSeq = seq
+	}
+	skydiveRT.userSpeaking = false
+	skydiveRT.speakingSince = time.Time{}
+	skydiveRT.mu.Unlock()
+}
+
 func (a *App) skydiveFinishUtteranceWithSeq(text string, seq uint64) error {
 	text = strings.TrimSpace(text)
+	// Safety first: a stop phrase always disarms immediately regardless of seq.
 	if skydiveHandleStopPhraseGo(a, text) {
 		log.Printf("[skydive] finish intercepted kind=stop_phrase text=%q", skydiveTruncateRunes(skydiveOneLine(redactCredentialText(text)), 80))
 		return nil
 	}
-	if skydiveHandleCancelMarkPhraseGo(text) {
+	// #10: reject out-of-order stale sequences BEFORE cancel_mark /
+	// confirm_phrase so a delayed older utterance cannot clear the active
+	// speaking state or confirm/cancel a newer parked action.
+	if seq > 0 {
 		skydiveRT.mu.Lock()
-		skydiveRT.userSpeaking = false
-		skydiveRT.speakingSince = time.Time{}
+		if skydiveRT.armed && seq <= skydiveRT.lastFinalSeq {
+			last := skydiveRT.lastFinalSeq
+			skydiveRT.mu.Unlock()
+			log.Printf("[skydive] finish dropped reason=stale_seq seq=%d last=%d", seq, last)
+			return nil
+		}
 		skydiveRT.mu.Unlock()
+	}
+	if skydiveHandleCancelMarkPhraseGo(text) {
+		skydiveFinishIntercepted(seq)
 		log.Printf("[skydive] finish intercepted kind=cancel_mark text=%q", skydiveTruncateRunes(skydiveOneLine(redactCredentialText(text)), 80))
 		return nil
 	}
 	// A14: a confirm/cancel phrase while an action is parked releases or
 	// drops it instead of starting a fresh voice decision.
 	if skydiveHandleConfirmPhraseGo(a, text) {
-		skydiveRT.mu.Lock()
-		skydiveRT.userSpeaking = false
-		skydiveRT.speakingSince = time.Time{}
-		skydiveRT.mu.Unlock()
+		skydiveFinishIntercepted(seq)
 		log.Printf("[skydive] finish intercepted kind=confirm_phrase text=%q", skydiveTruncateRunes(skydiveOneLine(redactCredentialText(text)), 80))
 		return nil
 	}

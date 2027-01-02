@@ -141,16 +141,16 @@ func NormalizeWindowsSpec(spec WindowsSpec) (WindowsResolved, error) {
 	if err := windowsName(volume); err != nil {
 		return WindowsResolved{}, fmt.Errorf("%w: volume is invalid", ErrInvalid)
 	}
-	port := spec.RDPPort
-	if port == 0 {
-		port = 3389
-	}
-	if port < 1 || port > 65535 {
-		return WindowsResolved{}, fmt.Errorf("%w: rdp port is invalid", ErrInvalid)
-	}
 	display, err := NormalizeWindowsDisplay(spec.Display)
 	if err != nil {
 		return WindowsResolved{}, err
+	}
+	port := spec.RDPPort
+	if port == 0 && display == "rdp" {
+		port = 3389
+	}
+	if port < 0 || port > 65535 {
+		return WindowsResolved{}, fmt.Errorf("%w: rdp port is invalid", ErrInvalid)
 	}
 	spec.Image = image
 	spec.Memory = memory
@@ -235,7 +235,7 @@ func WindowsRunArgs(r WindowsResolved, bind string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	if r.RDPPort < 1 || r.RDPPort > 65535 {
+	if r.RDPPort < 0 || r.RDPPort > 65535 || (display == "rdp" && r.RDPPort == 0) {
 		return nil, fmt.Errorf("%w: rdp port is invalid", ErrInvalid)
 	}
 	bind = strings.TrimSpace(bind)
@@ -275,8 +275,12 @@ func WindowsRunArgs(r WindowsResolved, bind string) ([]string, error) {
 	}
 	if r.Spec.Display == "rdp" {
 		args = append(args, "--publish", bind+":"+strconv.Itoa(r.RDPPort)+":"+WindowsRDPPort+"/tcp")
-	} else {
+	} else if r.RDPPort > 0 {
 		args = append(args, "--publish", bind+":"+strconv.Itoa(r.RDPPort)+":"+WindowsVNCPort+"/tcp")
+	} else {
+		// Leave the host port empty so Docker assigns a unique ephemeral
+		// port per Windows container instead of colliding on 3389.
+		args = append(args, "--publish", bind+"::"+WindowsVNCPort+"/tcp")
 	}
 	if network := strings.TrimSpace(r.Spec.Network); network != "" {
 		if strings.ContainsAny(network, " \t\r\n") || strings.HasPrefix(network, "-") {

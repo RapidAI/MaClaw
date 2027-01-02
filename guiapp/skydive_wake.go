@@ -626,7 +626,7 @@ var skydiveAskCheck = func(a *App, beat *skydiveBeat, observed, image string, vi
 		// never retried automatically.
 		if skydiveCallFailureCounts(parent, beat, err) {
 			skydiveDiagRecord(skydiveDiagEntry{Phase: "check", Reason: "error", CheckVerdict: "error"})
-			skydiveRecordModelFailure(a)
+			skydiveRecordModelFailureErr(a, err)
 		}
 		return
 	}
@@ -1857,10 +1857,6 @@ func skydiveRecordModelSuccess() {
 	}
 }
 
-func skydiveRecordModelFailure(a *App) {
-	skydiveRecordModelFailureErr(a, nil)
-}
-
 func skydiveRecordModelFailureErr(a *App, err error) {
 	short, detail, hasFriendly := skydiveFriendlyModelError(err)
 	now := skydiveNowFn()
@@ -2676,7 +2672,7 @@ func skydiveRunWakeBeat(a *App, epoch uint64) {
 		if skydiveRuntimeEpochValid(epoch) && !errors.Is(err, context.Canceled) {
 			skydiveNotifyModelError(a, err)
 		}
-		if !beat.commitAllowed() && skydiveRuntimeEpochValid(epoch) && !skydiveYieldToAcceptance() {
+		if _, permanent := skydiveIsQuotaOrAuthModelErr(err); !permanent && !beat.commitAllowed() && skydiveRuntimeEpochValid(epoch) && !skydiveYieldToAcceptance() {
 			skydiveMarkPendingWakeSince(epoch, wakeSeq, a)
 		}
 		return

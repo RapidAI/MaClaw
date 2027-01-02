@@ -431,7 +431,7 @@ func buildCheckDesktops(ctx context.Context, view desktoppool.View, bots *botmgm
 			for _, bot := range settings.Bots {
 				owner := strings.TrimSpace(bot.OwnerUserID)
 				user, ok := authorized[owner]
-				if !ok || !desktop.BotDesktopTypeIsAndroid(bot.DesktopType) {
+				if !ok || (!desktop.BotDesktopTypeIsAndroid(bot.DesktopType) && !desktop.BotDesktopTypeIsWindows(bot.DesktopType)) {
 					continue
 				}
 				if strings.TrimSpace(bot.DesktopMode) != desktop.BotDesktopModeIsolated {
