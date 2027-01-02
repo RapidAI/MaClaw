@@ -426,6 +426,10 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 		targetW = srcW
 	}
 	targetH := srcH * targetW / srcW
+	if targetH > 2160 {
+		targetH = 2160
+		targetW = srcW * targetH / srcH
+	}
 	if targetH < 240 {
 		targetH = 240
 	}
