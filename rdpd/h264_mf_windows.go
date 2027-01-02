@@ -513,8 +513,14 @@ func (b *mfH264Backend) runThread(initErr chan<- error) {
 			}
 			setCodecBool("LowLatencyMode", &codecAPILowLatencyMode, true)
 			setCodecU32("BPictureCount", &codecAPIBPictureCount, 0)
-			// 4s GOP (over reliable TCP WS) avoids 1s 4K I-frame spikes while keeping text razor-sharp.
-			setCodecU32("GOPSize", &codecAPIMPAGOPSize, fps*4)
+			// Long GOP (default 10s on LAN TCP WS, 15s on Hub relay/WAN) eliminates
+			// periodic 2-4s IDR bandwidth spikes; keyframes are emitted on demand via
+			// CODECAPI_AVEncVideoForceKeyFrame whenever a client requests recovery.
+			gopSec := b.cfg.GOPSeconds
+			if gopSec <= 0 {
+				gopSec = 10
+			}
+			setCodecU32("GOPSize", &codecAPIMPAGOPSize, fps*uint32(gopSec))
 			// Bias encoder toward lowest latency (fast mode) for interactive desktop.
 			// Measured on DESKTOP-IOJ9BTN: QVS=15 encodes 1080p in ~18ms vs ~80ms at QVS=40.
 			// Keep QVS=15 for low latency and rely on higher LAN bitrate (6M/10M/16M) +

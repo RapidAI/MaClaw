@@ -428,6 +428,10 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 	}
 
 	isRelay := q.Get("relay") == "1"
+	gopSec := 10
+	if isRelay {
+		gopSec = 15
+	}
 	bitrateFor := func(w int) string {
 		if isRelay {
 			return h264RelayBitrateForWidth(w)
@@ -435,11 +439,12 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 		return h264BitrateForWidth(w)
 	}
 	enc, err := StartH264Encoder(H264EncoderConfig{
-		Width:   targetW,
-		Height:  targetH,
-		FPS:     fps,
-		Bitrate: bitrateFor(targetW),
-		Codec:   detectedCodec,
+		Width:      targetW,
+		Height:     targetH,
+		FPS:        fps,
+		Bitrate:    bitrateFor(targetW),
+		Codec:      detectedCodec,
+		GOPSeconds: gopSec,
 	})
 	if err != nil {
 		_ = writeCtrl(map[string]any{"type": "error", "code": "H264_START_FAILED", "message": err.Error()})
@@ -491,24 +496,28 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 	}()
 
 	var (
-		gotFirstOutput atomic.Bool
-		lastInputNano  atomic.Int64
-		activeGen      atomic.Uint64
-		videoSeq       atomic.Uint32
-		lastVideoSeq   atomic.Uint32
-		polishSeq      atomic.Uint32
-		liveSrcW       atomic.Int64
-		liveSrcH       atomic.Int64
-		sentUnits      atomic.Int64
-		sentBytes      atomic.Int64
-		polishCount    atomic.Int64
-		polishDrops    atomic.Int64
-		keyReqCount    atomic.Int64
-		inputCount     atomic.Int64
-		scaleCalls     atomic.Int64
-		scaleTotalUS   atomic.Int64
-		encCalls       atomic.Int64
-		encTotalUS     atomic.Int64
+		gotFirstOutput  atomic.Bool
+		lastInputNano   atomic.Int64
+		hasCursorPos    atomic.Bool
+		lastCursorXBits atomic.Uint64
+		lastCursorYBits atomic.Uint64
+		activeGen       atomic.Uint64
+		videoSeq        atomic.Uint32
+		lastVideoSeq    atomic.Uint32
+		polishSeq       atomic.Uint32
+		liveSrcW        atomic.Int64
+		liveSrcH        atomic.Int64
+		sentUnits       atomic.Int64
+		sentBytes       atomic.Int64
+		polishCount     atomic.Int64
+		polishDrops     atomic.Int64
+		keyReqCount     atomic.Int64
+		inputCount      atomic.Int64
+		staticSkips     atomic.Int64
+		scaleCalls      atomic.Int64
+		scaleTotalUS    atomic.Int64
+		encCalls        atomic.Int64
+		encTotalUS      atomic.Int64
 	)
 	activeGen.Store(1)
 	liveSrcW.Store(int64(srcW))
@@ -703,6 +712,8 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 
 		curTargetW, curTargetH := targetW, targetH
 		scaled := image.NewRGBA(image.Rect(0, 0, curTargetW, curTargetH))
+		var gridHash tileGridHasher
+		var pendingPolishDirty image.Rectangle
 		var lastSnap *FrameSnapshot
 		var lastSentAt time.Time
 		var lastPolishedSeq uint32
@@ -711,11 +722,6 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 
 		trySendPolish := func() {
 			if !hasFrame || !gotFirstOutput.Load() || lastSnap == nil {
-				return
-			}
-			// Full-frame PNG at 1080p/2K/4K is 2-8MB (>600KB limit) and burns 280-570ms
-			// on the encoder goroutine. Limit full-frame polish to <=720p.
-			if curTargetW*curTargetH > 1280*720 {
 				return
 			}
 			now := time.Now()
@@ -727,24 +733,34 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 				return
 			}
 			_, rttMS, inflight := abr.snapshot()
-			if inflight > 0 || rttMS > 80 {
+			if inflight > 0 || rttMS > 200 {
 				return
 			}
 			// Never stall click-to-display latency behind synchronous PNG encoding.
-			if now.UnixNano()-lastInputNano.Load() < int64(600*time.Millisecond) {
+			if now.UnixNano()-lastInputNano.Load() < int64(500*time.Millisecond) {
 				return
 			}
-			// Only polish a bounded region (<=25% area) or full frame if PNG fits <=MRDP3MaxPolishRectBytes.
-			var imgToEncode *image.RGBA
+			// Pick full frame for <=720p, or a bounded <=640x480 dirty/focus region
+			// for 1080p/2K/4K so WAN/relay text snaps to lossless clarity in ~30-90KB.
+			curNX := math.Float64frombits(lastCursorXBits.Load())
+			curNY := math.Float64frombits(lastCursorYBits.Load())
+			rect := choosePolishRect(curTargetW, curTargetH, pendingPolishDirty, hasCursorPos.Load(), curNX, curNY)
+			if rect.Empty() {
+				return
+			}
+			var fullImg *image.RGBA
 			if lastSnap.Width == curTargetW && lastSnap.Height == curTargetH && len(lastSnap.RGBA) >= curTargetW*curTargetH*4 {
-				imgToEncode = &image.RGBA{
+				fullImg = &image.RGBA{
 					Pix:    lastSnap.RGBA[:curTargetW*curTargetH*4],
 					Stride: curTargetW * 4,
 					Rect:   image.Rect(0, 0, curTargetW, curTargetH),
 				}
+			} else if scaled.Bounds().Dx() == curTargetW && scaled.Bounds().Dy() == curTargetH {
+				fullImg = scaled
 			} else {
-				imgToEncode = scaled
+				return
 			}
+			imgToEncode := fullImg.SubImage(rect)
 			var buf bytes.Buffer
 			pngEnc := png.Encoder{CompressionLevel: png.BestSpeed}
 			p0 := time.Now()
@@ -757,20 +773,21 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 				lastPolishedSeq = baseSeq
 				polishBackoffUntil = time.Now().Add(10 * time.Second)
 				polishDrops.Add(1)
-				log.Printf("[rdpd-mrdp3] polish drop seq=%d target=%dx%d bytes=%d limit=%d png_ms=%d",
-					baseSeq, curTargetW, curTargetH, buf.Len(), mrdp.MRDP3MaxPolishRectBytes, pngMS)
+				log.Printf("[rdpd-mrdp3] polish drop seq=%d rect=%dx%d@%d,%d bytes=%d limit=%d png_ms=%d",
+					baseSeq, rect.Dx(), rect.Dy(), rect.Min.X, rect.Min.Y, buf.Len(), mrdp.MRDP3MaxPolishRectBytes, pngMS)
 				return
 			}
-			pkt, err := mrdp.EncodeMRDP3PolishRect(polishSeq.Add(1), baseSeq, 0, 0, uint16(curTargetW), uint16(curTargetH), buf.Bytes())
+			pkt, err := mrdp.EncodeMRDP3PolishRect(polishSeq.Add(1), baseSeq, uint16(rect.Min.X), uint16(rect.Min.Y), uint16(rect.Dx()), uint16(rect.Dy()), buf.Bytes())
 			if err != nil {
 				return
 			}
 			if err := writeBin(pkt); err == nil {
 				lastPolishedSeq = baseSeq
+				pendingPolishDirty = image.Rectangle{}
 				polishCount.Add(1)
 				sentBytes.Add(int64(len(pkt)))
-				log.Printf("[rdpd-mrdp3] polish sent seq=%d target=%dx%d bytes=%d png_ms=%d",
-					baseSeq, curTargetW, curTargetH, buf.Len(), pngMS)
+				log.Printf("[rdpd-mrdp3] polish sent seq=%d rect=%dx%d@%d,%d bytes=%d png_ms=%d",
+					baseSeq, rect.Dx(), rect.Dy(), rect.Min.X, rect.Min.Y, buf.Len(), pngMS)
 			}
 		}
 
@@ -791,10 +808,8 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 				}
 				return true
 			}
-			pace := minInterval
-			if now.UnixNano()-lastInputNano.Load() < int64(1500*time.Millisecond) && pace > 16*time.Millisecond {
-				pace = 16 * time.Millisecond
-			}
+			sinceInput := time.Duration(now.UnixNano() - lastInputNano.Load())
+			pace, skipStatic := mrdp3FramePace(minInterval, isRelay, rttMS, sinceInput)
 			if !force && hasFrame && gotFirstOutput.Load() && !sameContent && now.Sub(lastSentAt) < pace {
 				return true
 			}
@@ -882,6 +897,25 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 			if len(framePix) < curTargetW*curTargetH*4 {
 				return true
 			}
+			if !force && hasFrame && gotFirstOutput.Load() {
+				changed, dirty := gridHash.Update(framePix, curTargetW, curTargetH)
+				if !dirty.Empty() {
+					if pendingPolishDirty.Empty() {
+						pendingPolishDirty = dirty
+					} else {
+						pendingPolishDirty = pendingPolishDirty.Union(dirty)
+					}
+				}
+				if !changed && skipStatic {
+					staticSkips.Add(1)
+					if now.Sub(lastSentAt) >= 500*time.Millisecond {
+						trySendPolish()
+					}
+					return true
+				}
+			} else {
+				_, _ = gridHash.Update(framePix, curTargetW, curTargetH)
+			}
 			t0 := time.Now()
 			if err := enc.WriteRGBA(framePix); err != nil {
 				cancel()
@@ -946,7 +980,7 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 				}
 				newBR := bitrateFor(newW)
 				newEnc, startErr := StartH264Encoder(H264EncoderConfig{
-					Width: newW, Height: newH, FPS: fps, Bitrate: newBR, Codec: detectedCodec,
+					Width: newW, Height: newH, FPS: fps, Bitrate: newBR, Codec: detectedCodec, GOPSeconds: gopSec,
 				})
 				if startErr != nil {
 					log.Printf("[rdpd-mrdp3] set_resolution %dx%d bitrate=%s failed: %v", newW, newH, newBR, startErr)
@@ -964,6 +998,8 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 				log.Printf("[rdpd-mrdp3] set_resolution %dx%d bitrate=%s hw=%v encoder=%q",
 					curTargetW, curTargetH, newBR, enc.IsHardware(), enc.EncoderName())
 				scaled = &image.RGBA{}
+				gridHash.Reset()
+				pendingPolishDirty = image.Rectangle{}
 				hasFrame = false
 				lastSnap = nil
 				lastPolishedSeq = 0
@@ -988,6 +1024,7 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 				polDrop := polishDrops.Swap(0)
 				kReq := keyReqCount.Swap(0)
 				inCnt := inputCount.Swap(0)
+				sSkip := staticSkips.Swap(0)
 				sCalls := scaleCalls.Swap(0)
 				sTotUS := scaleTotalUS.Swap(0)
 				avgScaleMS := 0.0
@@ -1006,8 +1043,8 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 				bps, rttMS, inflight := abr.snapshot()
 				fpsX10 := int(float64(units)*10.0/5.0 + 0.5)
 				bitrateKBPS := int(float64(nBytes) * 8.0 / 5000.0)
-				log.Printf("[rdpd-mrdp3] stats target=%dx%d fps=%.1f cap_ms=%d scale_ms=%.1f enc_ms=%.1f rtt_ms=%d inflight=%d/%d abr_kbps=%d kb/s=%d polish=%d/%d key_req=%d inputs=%d method=%s hw=%v",
-					curTargetW, curTargetH, float64(fpsX10)/10.0, capMS, avgScaleMS, avgEncMS, rttMS, inflight, maxInflightFor(fps, rttMS), bps/1000, bitrateKBPS, pol, polDrop, kReq, inCnt, capMethod, enc.IsHardware())
+				log.Printf("[rdpd-mrdp3] stats target=%dx%d fps=%.1f cap_ms=%d scale_ms=%.1f enc_ms=%.1f rtt_ms=%d inflight=%d/%d abr_kbps=%d kb/s=%d polish=%d/%d key_req=%d inputs=%d skips=%d method=%s hw=%v",
+					curTargetW, curTargetH, float64(fpsX10)/10.0, capMS, avgScaleMS, avgEncMS, rttMS, inflight, maxInflightFor(fps, rttMS), bps/1000, bitrateKBPS, pol, polDrop, kReq, inCnt, sSkip, capMethod, enc.IsHardware())
 				s.mu.Lock()
 				ms := s.metrics
 				s.mu.Unlock()
@@ -1082,9 +1119,13 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 			sw, sh := int(liveSrcW.Load()), int(liveSrcH.Load())
 			urgent := false
 			for _, ev := range evs {
+				if ev.EvType == mrdp.MRDP3InputMove || ev.EvType == mrdp.MRDP3InputDown || ev.EvType == mrdp.MRDP3InputUp || ev.EvType == mrdp.MRDP3InputWheel {
+					lastCursorXBits.Store(math.Float64bits(float64(ev.NX) / 65535.0))
+					lastCursorYBits.Store(math.Float64bits(float64(ev.NY) / 65535.0))
+					hasCursorPos.Store(true)
+				}
 				if ev.EvType != mrdp.MRDP3InputMove {
 					urgent = true
-					break
 				}
 			}
 			task := inputTask{evs: evs, sw: sw, sh: sh}

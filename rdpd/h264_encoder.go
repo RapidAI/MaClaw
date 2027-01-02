@@ -201,13 +201,14 @@ func codecFromSPS(spsWithSC []byte) string {
 	return fmt.Sprintf("avc1.%02X%02X%02X", nal[1], nal[2], nal[3])
 }
 
-// H264EncoderConfig configures the ffmpeg Annex B encoder subprocess.
+// H264EncoderConfig configures the H.264 Annex B encoder (Media Foundation or ffmpeg).
 type H264EncoderConfig struct {
-	Width   int
-	Height  int
-	FPS     int
-	Bitrate string // e.g. "4M"
-	Codec   string // optional override: h264_nvenc | h264_qsv | h264_amf | libx264
+	Width      int
+	Height     int
+	FPS        int
+	Bitrate    string // e.g. "4M"
+	Codec      string // optional override: h264_nvenc | h264_qsv | h264_amf | libx264
+	GOPSeconds int    // keyframe interval in seconds (default 10s on reliable TCP/WS)
 }
 
 // ErrH264EncoderUnavailable is returned when ffmpeg is not present on PATH.
@@ -263,6 +264,9 @@ func StartH264Encoder(cfg H264EncoderConfig) (*H264Encoder, error) {
 	if cfg.FPS <= 0 {
 		cfg.FPS = 30
 	}
+	if cfg.GOPSeconds <= 0 {
+		cfg.GOPSeconds = 10
+	}
 	if strings.TrimSpace(cfg.Bitrate) == "" {
 		cfg.Bitrate = "4M"
 	}
@@ -297,7 +301,7 @@ func StartH264Encoder(cfg H264EncoderConfig) (*H264Encoder, error) {
 		"-c:v", codec,
 		"-pix_fmt", "yuv420p",
 		"-b:v", cfg.Bitrate,
-		"-g", strconv.Itoa(cfg.FPS),
+		"-g", strconv.Itoa(cfg.FPS*cfg.GOPSeconds),
 		"-bf", "0",
 	}
 	switch codec {
