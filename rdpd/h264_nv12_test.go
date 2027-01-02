@@ -20,3 +20,17 @@ func TestRGBAToNV12CancelsClearTypeFringes(t *testing.T) {
 		t.Fatalf("expected neutral UV (~128,128) after 2x2 box filter, got U=%d V=%d", u, v)
 	}
 }
+
+func TestIsAV1KeyframeOBU(t *testing.T) {
+	// Temporal delimiter (type=2, hasSize=1, size=0) + Sequence Header (type=1, hasSize=1, size=2).
+	keyAU := []byte{0x12, 0x00, 0x0A, 0x02, 0x01, 0x02}
+	if !isAV1KeyframeOBU(keyAU) {
+		t.Fatal("expected AV1 AU with OBU_SEQUENCE_HEADER to be detected as keyframe")
+	}
+	// Temporal delimiter + OBU_FRAME (type=6, hasSize=1, size=4) whose entropy payload
+	// contains 0x08/0x0A bytes that would have triggered a naive byte scan.
+	deltaAU := []byte{0x12, 0x00, 0x32, 0x04, 0x08, 0x0A, 0x0C, 0x0E}
+	if isAV1KeyframeOBU(deltaAU) {
+		t.Fatal("expected AV1 delta AU with 0x08/0x0A payload bytes NOT to be detected as keyframe")
+	}
+}

@@ -1288,15 +1288,53 @@ func (b *mfH264Backend) emitHEVCAnnexB(chunk []byte) {
 	b.pushAccessUnit(H264AccessUnit{Key: isKey, Codec: "hvc1.1.6.L120.90", Data: payload})
 }
 
-func (b *mfH264Backend) emitAV1OBU(chunk []byte) {
-	// Detect AV1 keyframe via OBU_SEQUENCE_HEADER (obu_type == 1) at the start of the AU.
-	isKey := false
-	for i := 0; i < len(chunk) && i < 64; i++ {
-		if (chunk[i]&0x80) == 0 && ((chunk[i]>>3)&0x0F) == 1 {
-			isKey = true
-			break
+// isAV1KeyframeOBU walks top-level AV1 OBU headers (spec §5.3.1) without
+// scanning compressed entropy payload bytes, returning true iff an
+// OBU_SEQUENCE_HEADER (type 1) is present at the start of the access unit.
+func isAV1KeyframeOBU(chunk []byte) bool {
+	off := 0
+	for obu := 0; obu < 8 && off < len(chunk); obu++ {
+		h := chunk[off]
+		if (h & 0x80) != 0 {
+			return false // forbidden bit must be 0
 		}
+		obuType := (h >> 3) & 0x0F
+		if obuType == 1 { // OBU_SEQUENCE_HEADER
+			return true
+		}
+		hasExt := (h & 0x04) != 0
+		hasSize := (h & 0x02) != 0
+		off++
+		if hasExt {
+			off++
+		}
+		if !hasSize {
+			return false // cannot advance without obu_size field
+		}
+		// Decode unsigned LEB128 obu_size (up to 8 bytes).
+		var size uint64
+		var shift uint
+		valid := false
+		for i := 0; i < 8 && off < len(chunk); i++ {
+			b := chunk[off]
+			off++
+			size |= uint64(b&0x7F) << shift
+			if (b & 0x80) == 0 {
+				valid = true
+				break
+			}
+			shift += 7
+		}
+		if !valid || size > uint64(len(chunk)-off) {
+			return false
+		}
+		off += int(size)
 	}
+	return false
+}
+
+func (b *mfH264Backend) emitAV1OBU(chunk []byte) {
+	isKey := isAV1KeyframeOBU(chunk)
 	cp := make([]byte, len(chunk))
 	copy(cp, chunk)
 	b.pushAccessUnit(H264AccessUnit{Key: isKey, Codec: "av01.0.08M.08", Data: cp})

@@ -1039,6 +1039,10 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 				go oldEnc.Close()
 				abr.setCap(parseBitrateStringBPS(newBR))
 				abr.resetInflight()
+				gridHash.Reset()
+				pendingPolishDirty = image.Rectangle{}
+				lastPolishedSeq = 0
+				polishBackoffUntil = time.Time{}
 				log.Printf("[rdpd-mrdp3] codec switched to %s (%dx%d bitrate=%s hw=%v encoder=%q)",
 					targetCodecName, curTargetW, curTargetH, newBR, enc.IsHardware(), enc.EncoderName())
 				if !pushFrame(true) {

@@ -780,7 +780,9 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
                     void connectMRDP3WebRTC(lastSockURL, {
                         sessionID: sid,
                         timeoutMS: 2500,
-                        iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
+                        iceServers: [
+                            { urls: ['stun:stun.miwifi.com:3478', 'stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] },
+                        ],
                         onVideo: (buf) => {
                             lastAlive = performance.now();
                             onMRDP3Binary(buf);

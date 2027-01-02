@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/mrdp"
 	"github.com/pion/webrtc/v4"
@@ -166,11 +167,22 @@ func (p *MRDP3WebRTCPeer) AcceptOffer(sdp string) (mrdp.WebRTCSignalEnvelope, er
 	if err := p.pc.SetLocalDescription(answer); err != nil {
 		return mrdp.WebRTCSignalEnvelope{}, fmt.Errorf("rdpd-webrtc: SetLocalDescription(answer): %w", err)
 	}
+	// Wait briefly for ICE host + STUN srflx candidate gathering so the HTTP
+	// Answer SDP carries usable a=candidate lines in a single round-trip.
+	gatherDone := webrtc.GatheringCompletePromise(p.pc)
+	select {
+	case <-gatherDone:
+	case <-time.After(500 * time.Millisecond):
+	}
+	sdpOut := answer.SDP
+	if ld := p.pc.LocalDescription(); ld != nil && ld.SDP != "" {
+		sdpOut = ld.SDP
+	}
 	return mrdp.WebRTCSignalEnvelope{
 		Kind:      mrdp.WebRTCSignalAnswer,
 		SessionID: p.cfg.SessionID,
 		TicketID:  p.cfg.TicketID,
-		SDP:       answer.SDP,
+		SDP:       sdpOut,
 	}, nil
 }
 

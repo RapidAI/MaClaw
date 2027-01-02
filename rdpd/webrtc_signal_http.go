@@ -45,7 +45,6 @@ func (s *Server) handleMRDP3WebRTCSignal(w http.ResponseWriter, r *http.Request,
 		s.mu.Lock()
 		_, exists := s.webrtcPeers[sid]
 		full := !exists && len(s.webrtcPeers) >= maxMRDP3WebRTCSessions
-		bridge := s.mrdp3Sessions[sid]
 		s.mu.Unlock()
 		if full {
 			writeJSON(w, http.StatusTooManyRequests, mrdp.ErrorPayload{Code: "ERR_TOO_MANY_SESSIONS", Detail: "webrtc session limit reached"})
@@ -56,6 +55,9 @@ func (s *Server) handleMRDP3WebRTCSignal(w http.ResponseWriter, r *http.Request,
 		peer, err = NewMRDP3WebRTCPeer(WebRTCPeerConfig{
 			SessionID: sid,
 			TicketID:  env.TicketID,
+			ICEServers: []webrtc.ICEServer{
+				{URLs: []string{"stun:stun.miwifi.com:3478", "stun:stun.cloudflare.com:3478", "stun:stun.l.google.com:19302"}},
+			},
 			OnCtrlFrame: func(raw []byte) {
 				s.mu.Lock()
 				b := s.mrdp3Sessions[sid]
@@ -83,7 +85,6 @@ func (s *Server) handleMRDP3WebRTCSignal(w http.ResponseWriter, r *http.Request,
 				}
 			},
 		})
-		_ = bridge
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, mrdp.ErrorPayload{Code: "ERR_INTERNAL", Detail: err.Error()})
 			return
