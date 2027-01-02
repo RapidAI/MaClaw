@@ -423,7 +423,13 @@ func (s *Service) httpClient(pinnedCertSHA256 string) *http.Client {
 			return dialer.DialContext(ctx, network, net.JoinHostPort(ips[0].IP.String(), port))
 		},
 	}
-	return &http.Client{Timeout: ProbeTimeout, Transport: tr}
+	return &http.Client{
+		Timeout:   ProbeTimeout,
+		Transport: tr,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 }
 
 type remoteHealth struct {
@@ -463,7 +469,13 @@ func (s *Service) fetchHealthTOFU(ctx context.Context, baseURL string) (remoteHe
 				return nil
 			},
 		}
-		tofuClient := &http.Client{Timeout: ProbeTimeout, Transport: tofuTr}
+		tofuClient := &http.Client{
+			Timeout:   ProbeTimeout,
+			Transport: tofuTr,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}
 		req2, _ := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/healthz", nil)
 		resp, err = tofuClient.Do(req2)
 		if err == nil {
@@ -915,7 +927,11 @@ func (s *Service) RevealPassword(ctx context.Context, tenantID, userID, relayID 
 	if err != nil {
 		return "", err
 	}
-	return s.decryptPassword(ct, nonce)
+	pwd, err := s.decryptPassword(ct, nonce)
+	if err == nil {
+		log.Printf("[rdprelaymgr] password revealed relay=%s actor=%s admin=%v", relayID, userID, asAdmin)
+	}
+	return pwd, err
 }
 
 // RotatePassword updates the register password on the remote rdprelay node first,
@@ -948,7 +964,7 @@ func (s *Service) RotatePassword(ctx context.Context, tenantID, actorUserID, rel
 	if err != nil {
 		return 0, err
 	}
-	oldKeys, err := rdprelay.DeriveAllKeys(oldPwd, salt)
+	oldKeys, err := s.derivedKeysCached(relayID, pwdVer, oldPwd, salt)
 	if err != nil {
 		return 0, err
 	}
@@ -1143,9 +1159,14 @@ func (s *Service) UpdateRelay(ctx context.Context, tenantID, relayID, name strin
 	return s.getRelayViewAdmin(ctx, tenantID, relayID)
 }
 
-// DeleteRelay removes a relay record and its bindings.
+// DeleteRelay removes a relay record and its bindings. If the deleted relay was
+// the default public relay and no other enabled public relays remain, the public
+// mode automatically resets back to hub_builtin.
 func (s *Service) DeleteRelay(ctx context.Context, tenantID, relayID string) error {
 	s.invalidateKeyCache(relayID)
+	var scope string
+	var isDef int
+	_ = s.db.QueryRowContext(ctx, `SELECT scope, is_default_public FROM rdp_relays WHERE tenant_id = ? AND id = ?`, tenantID, relayID).Scan(&scope, &isDef)
 	_, _ = s.db.ExecContext(ctx, `DELETE FROM rdp_relay_user_bindings WHERE tenant_id = ? AND relay_id = ?`, tenantID, relayID)
 	res, err := s.db.ExecContext(ctx, `DELETE FROM rdp_relays WHERE tenant_id = ? AND id = ?`, tenantID, relayID)
 	if err != nil {
@@ -1154,20 +1175,36 @@ func (s *Service) DeleteRelay(ctx context.Context, tenantID, relayID string) err
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
+	if scope == ScopePublic && isDef == 1 {
+		var remaining int
+		_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM rdp_relays WHERE tenant_id = ? AND scope = ? AND enabled = 1`, tenantID, ScopePublic).Scan(&remaining)
+		if remaining == 0 {
+			_, _ = s.db.ExecContext(ctx, `INSERT INTO rdp_relay_settings (tenant_id, key, value) VALUES (?, ?, ?)
+				ON CONFLICT(tenant_id, key) DO UPDATE SET value = excluded.value`, tenantID, SettingPublicRelayMode, PublicModeHubBuiltin)
+		}
+	}
 	return nil
 }
 
-// AdminUnbindUser removes a single user binding from a private relay.
+// AdminUnbindUser removes a user binding from a private relay. If the unbound
+// user is the owner, ownership transfers to the earliest remaining member (or
+// the relay is removed if no members remain), preventing orphaned owner_user_id.
 func (s *Service) AdminUnbindUser(ctx context.Context, tenantID, relayID, userID string) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM rdp_relay_user_bindings WHERE tenant_id = ? AND relay_id = ? AND user_id = ?`,
-		tenantID, relayID, userID)
-	if err != nil {
-		return err
+	return s.UnbindUser(ctx, tenantID, userID, relayID, false)
+}
+
+// ProbeForUser verifies userID is bound to relayID before probing and returns
+// the user-scoped view (without exposing other bound users' IDs).
+func (s *Service) ProbeForUser(ctx context.Context, tenantID, userID, relayID string) (RelayView, error) {
+	var exists int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM rdp_relay_user_bindings WHERE tenant_id = ? AND relay_id = ? AND user_id = ?`,
+		tenantID, relayID, userID).Scan(&exists); err != nil || exists == 0 {
+		return RelayView{}, ErrForbidden
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
+	if _, err := s.Probe(ctx, tenantID, relayID); err != nil {
+		return RelayView{}, err
 	}
-	return nil
+	return s.getRelayViewForUser(ctx, tenantID, userID, relayID)
 }
 
 // Probe checks a relay's /healthz and updates its stored health metrics.
@@ -1262,7 +1299,7 @@ func (s *Service) PlanSession(ctx context.Context, tenantID, grantID, permission
 			Mode:          mode,
 			RelayID:       relayID,
 			RelayName:     name,
-			RelayURL:      baseURL,
+			RelayURL:      strings.TrimRight(baseURL, "/") + "/v1/relay",
 			TLSCertSHA256: pin,
 			RoomID:        roomID,
 			ViewerTicket:  viewTok,
@@ -1448,7 +1485,7 @@ func (s *Service) PlanUserPrivateCandidate(ctx context.Context, tenantID, userID
 		Mode:          "private_relay",
 		RelayID:       relayID,
 		RelayName:     name,
-		RelayURL:      baseURL,
+		RelayURL:      strings.TrimRight(baseURL, "/") + "/v1/relay",
 		TLSCertSHA256: pin,
 		RoomID:        roomID,
 		ViewerTicket:  viewTok,

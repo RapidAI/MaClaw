@@ -152,6 +152,15 @@ func TestRelayLifecycleSharingRotateAndPlan(t *testing.T) {
 	if len(plan.Candidates) != 2 || plan.Candidates[0].Mode != "private_relay" || plan.Candidates[1].Mode != PublicModeHubBuiltin {
 		t.Fatalf("unexpected plan candidates: %+v", plan.Candidates)
 	}
+	if !strings.HasSuffix(plan.Candidates[0].RelayURL, "/v1/relay") {
+		t.Fatalf("expected external relay URL to include /v1/relay, got %s", plan.Candidates[0].RelayURL)
+	}
+	if !strings.HasSuffix(plan.Candidates[1].RelayURL, "/api/v1/rdp-relay") {
+		t.Fatalf("expected builtin relay URL to include /api/v1/rdp-relay, got %s", plan.Candidates[1].RelayURL)
+	}
+	if _, err := svc.ProbeForUser(ctx, "t1", "stranger", v1.ID); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("expected ErrForbidden for unbound user probe, got %v", err)
+	}
 
 	// Owner rotates password and revokes other members.
 	ver, err := svc.RotatePassword(ctx, "t1", "u1", v1.ID, "RotatedPass456!", true, false)

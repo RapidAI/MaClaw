@@ -38,8 +38,9 @@ func registerRDPRelays(
 	mgr.StartBackgroundLoop(context.Background())
 	registerHubBusRDPRelayMgr(mgr)
 
-	// Mount Hub built-in MRDP/3 relay data plane using the shared corelib/rdprelay.Engine.
+	// Mount Hub built-in MRDP/3 relay data plane & health endpoint using the shared corelib/rdprelay.Engine.
 	mgr.BuiltinEngine().RegisterDataRoutes(mux, "/api/v1/rdp-relay")
+	mux.HandleFunc("GET /api/v1/rdp-relay/healthz", mgr.BuiltinEngine().HealthHandler(nil))
 
 	h := rdpRelayHandler{mgr: mgr, rc: rc, identity: identity}
 
@@ -239,7 +240,7 @@ func (h rdpRelayHandler) userProbe(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	v, err := h.mgr.Probe(r.Context(), p.TenantID, r.PathValue("id"))
+	v, err := h.mgr.ProbeForUser(r.Context(), p.TenantID, p.UserID, r.PathValue("id"))
 	if err != nil {
 		writeRDPRelayError(w, err)
 		return
@@ -266,22 +267,31 @@ func (h rdpRelayHandler) userPlanSession(w http.ResponseWriter, r *http.Request)
 	// (signed locally by the peer Hub; no passwords or keys ever cross Hub boundaries).
 	if strings.TrimSpace(grant.TargetHub) != "" {
 		if remoteCand, ok := requestRemotePrivateRelayViaHubBus(r.Context(), grant); ok {
-			merged := make([]rdprelaymgr.RouteCandidate, 0, len(plan.Candidates)+1)
-			inserted := false
+			dup := false
 			for _, c := range plan.Candidates {
-				if !inserted && c.Mode != "private_relay" {
-					merged = append(merged, remoteCand)
-					inserted = true
+				if strings.EqualFold(strings.TrimRight(c.RelayURL, "/"), strings.TrimRight(remoteCand.RelayURL, "/")) {
+					dup = true
+					break
 				}
-				merged = append(merged, c)
 			}
-			if !inserted {
-				merged = append(merged, remoteCand)
+			if !dup {
+				merged := make([]rdprelaymgr.RouteCandidate, 0, len(plan.Candidates)+1)
+				inserted := false
+				for _, c := range plan.Candidates {
+					if !inserted && c.Mode != "private_relay" {
+						merged = append(merged, remoteCand)
+						inserted = true
+					}
+					merged = append(merged, c)
+				}
+				if !inserted {
+					merged = append(merged, remoteCand)
+				}
+				for i := range merged {
+					merged[i].AttemptIdx = i
+				}
+				plan.Candidates = merged
 			}
-			for i := range merged {
-				merged[i].AttemptIdx = i
-			}
-			plan.Candidates = merged
 		}
 	}
 	writeJSON(w, http.StatusOK, plan)

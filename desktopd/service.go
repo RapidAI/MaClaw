@@ -1212,11 +1212,11 @@ func (s *Service) CaptureShot(ctx context.Context, tenantID, userID, display, na
 	}
 	// A phone or tablet has no X display. Computer Use and the GUI poll
 	// both screencap this serial; the lock is inside the capture.
-	if shot, ok, shotErr := s.captureAndroidShot(ctx, spec, opts); ok || shotErr != nil {
+	if shot, rawPNG, ok, shotErr := s.captureAndroidShot(ctx, spec, opts); ok || shotErr != nil {
 		if shotErr != nil {
 			return shot, "", shotErr
 		}
-		saved := s.saveAndroidShot(ctx, spec, name, shot.Data)
+		saved := s.saveAndroidShot(ctx, spec, name, rawPNG)
 		return shot, saved, nil
 	}
 	if display, err = s.specDisplay(ctx, spec, display); err != nil {
@@ -1273,7 +1273,7 @@ func decodeScreenshot(out string) ([]byte, error) {
 // write error is logged and returns "" so the captured image is still returned.
 func (s *Service) saveAndroidShot(ctx context.Context, spec Spec, name string, data []byte) string {
 	saved := desktop.DesktopShotPath(name)
-	if saved == "" || len(data) == 0 {
+	if saved == "" || len(data) == 0 || len(data) > desktop.MaxScreenshotBytes {
 		return ""
 	}
 	if _, handled, err := s.volumeWriteFile(ctx, spec, saved, string(data)); handled {

@@ -167,31 +167,7 @@ func (s *Service) openRedroidUnlocked(ctx context.Context, spec Spec, resolved d
 	// The container is up: open (or restart) the bot's usage interval. The
 	// next view or reaper pass settles it.
 	s.noteBotUsage(spec, true, nil)
-	connectOnce := func(connectCtx context.Context) error {
-		if s.userIsolation() {
-			return s.finishRedroidIsolation(connectCtx, resolved)
-		}
-		return s.connectRedroidADB(connectCtx, resolved)
-	}
-	var connectErr error
-	if alreadyRunning && redroidRunningReconnectWait > 0 {
-		fastCtx, cancelFast := context.WithTimeout(ctx, redroidRunningReconnectWait)
-		connectErr = connectOnce(fastCtx)
-		cancelFast()
-		if connectErr != nil && ctx.Err() == nil {
-			serial := desktop.RedroidADBSerial(resolved.ADBPort)
-			log.Printf("[desktopd] redroid %s is already running but adb %s is unresponsive (%v); restarting container to self-heal",
-				resolved.Container, serial, connectErr)
-			_, _ = s.hostCommand(ctx, "adb", "disconnect", serial)
-			if _, restartErr := s.docker(ctx, "restart", resolved.Container); restartErr != nil {
-				connectErr = fmt.Errorf("%w: restart wedged redroid %s: %w", ErrDocker, resolved.Container, restartErr)
-			} else {
-				connectErr = connectOnce(ctx)
-			}
-		}
-	} else {
-		connectErr = connectOnce(ctx)
-	}
+	connectErr := s.connectOrHealRedroid(ctx, resolved, alreadyRunning)
 	if connectErr != nil {
 		// The container may already be running. Do not remember an ADB-ready
 		// display: ViewState must not report running until the next open
@@ -860,13 +836,47 @@ func (s *Service) ensureRedroidADB(ctx context.Context, spec Spec) error {
 			resolved = rotated
 		}
 	}
-	if err := s.connectRedroidADB(ctx, resolved); err != nil {
+	if err := s.connectOrHealRedroid(ctx, resolved, true); err != nil {
 		s.noteRedroidADBNotReady(spec)
 		return err
 	}
 	s.noteBotOwner(spec)
 	s.rememberRedroidDisplay(spec, resolved)
 	return nil
+}
+
+// connectOrHealRedroid connects adb (or completes user-isolation setup) for a
+// redroid container. When alreadyRunning is true, the first attempt is bounded
+// by redroidRunningReconnectWait (20s): if an already-running container's
+// Android netd/adbd wedged (e.g. missing eth0 ip rules leaving adb offline),
+// it disconnects the stale adb transport, restarts the container, and retries
+// with the full redroidBootWait budget.
+func (s *Service) connectOrHealRedroid(ctx context.Context, resolved desktop.RedroidResolved, alreadyRunning bool) error {
+	connectOnce := func(connectCtx context.Context) error {
+		if s.userIsolation() {
+			return s.finishRedroidIsolation(connectCtx, resolved)
+		}
+		return s.connectRedroidADB(connectCtx, resolved)
+	}
+	if !alreadyRunning || redroidRunningReconnectWait <= 0 {
+		return connectOnce(ctx)
+	}
+	fastCtx, cancelFast := context.WithTimeout(ctx, redroidRunningReconnectWait)
+	err := connectOnce(fastCtx)
+	cancelFast()
+	if err == nil || ctx.Err() != nil || errors.Is(err, ErrInvalid) || errors.Is(err, ErrWakeDenied) {
+		return err
+	}
+	serial := desktop.RedroidADBSerial(resolved.ADBPort)
+	log.Printf("[desktopd] redroid %s is already running but adb %s is unresponsive (%v); restarting container to self-heal",
+		resolved.Container, serial, err)
+	discCtx, cancelDisc := context.WithTimeout(ctx, 5*time.Second)
+	_, _ = s.hostCommand(discCtx, "adb", "disconnect", serial)
+	cancelDisc()
+	if _, restartErr := s.docker(ctx, "restart", resolved.Container); restartErr != nil {
+		return fmt.Errorf("%w: restart wedged redroid %s: %w", ErrDocker, resolved.Container, restartErr)
+	}
+	return connectOnce(ctx)
 }
 
 // noteRedroidADBNotReady clears the ready bit after connectRedroidADB fails
@@ -1282,6 +1292,9 @@ func (s *Service) redroidAppCtl(ctx context.Context, spec Spec, request map[stri
 		defer os.RemoveAll(tmpDir)
 		hostAPK := filepath.Join(tmpDir, "app.apk")
 		if _, err := s.docker(ctx, "cp", "-L", container+":"+cleanPath, hostAPK); err != nil {
+			if strings.Contains(err.Error(), "Could not find the file") || strings.Contains(err.Error(), "No such file") {
+				return nil, true, fmt.Errorf("%w: apk not found in container at %s", ErrInvalid, cleanPath)
+			}
 			return nil, true, fmt.Errorf("copy apk from container %s: %w", cleanPath, err)
 		}
 		if info, statErr := os.Stat(hostAPK); statErr == nil && info.IsDir() {
@@ -1323,6 +1336,12 @@ func (s *Service) redroidAppCtl(ctx context.Context, spec Spec, request map[stri
 			}
 			launchOut, lErr := s.hostCommand(ctx, launchArgs...)
 			if lErr != nil {
+				if failErr := adbLaunchOutputError(launchOut); failErr != nil {
+					return nil, true, fmt.Errorf("%w: apk installed, but launch %s failed: %v", ErrInvalid, pkg, failErr)
+				}
+				if failErr := adbLaunchOutputError(lErr.Error()); failErr != nil {
+					return nil, true, fmt.Errorf("%w: apk installed, but launch %s failed: %v", ErrInvalid, pkg, failErr)
+				}
 				return nil, true, fmt.Errorf("apk installed, but launch %s failed: %w", pkg, lErr)
 			}
 			if failErr := adbLaunchOutputError(launchOut); failErr != nil {
@@ -1344,10 +1363,16 @@ func (s *Service) redroidAppCtl(ctx context.Context, spec Spec, request map[stri
 		}
 		out, err := s.hostCommand(ctx, adbArgs...)
 		if err != nil {
+			if failErr := adbLaunchOutputError(out); failErr != nil {
+				return nil, true, fmt.Errorf("%w: %v", ErrInvalid, failErr)
+			}
+			if failErr := adbLaunchOutputError(err.Error()); failErr != nil {
+				return nil, true, fmt.Errorf("%w: %v", ErrInvalid, failErr)
+			}
 			return nil, true, err
 		}
 		if failErr := adbLaunchOutputError(out); failErr != nil {
-			return nil, true, failErr
+			return nil, true, fmt.Errorf("%w: %v", ErrInvalid, failErr)
 		}
 		markActive()
 		return map[string]any{
@@ -1412,6 +1437,9 @@ func adbInstallOutputError(out string) error {
 	if strings.Contains(trimmed, "INSTALL_FAILED_NO_MATCHING_ABIS") {
 		return fmt.Errorf("%s (hint: build a universal or x86_64 APK, e.g. flutter build apk without restricting to arm64-only)", trimmed)
 	}
+	if strings.Contains(trimmed, "INSTALL_FAILED_UPDATE_INCOMPATIBLE") {
+		return fmt.Errorf("%s (hint: existing installation has a different signature; uninstall the old package first or sign with the same keystore)", trimmed)
+	}
 	return errors.New(trimmed)
 }
 
@@ -1431,14 +1459,14 @@ func adbLaunchOutputError(out string) error {
 // captureAndroidShot is the Computer Use screenshot of a phone or tablet.
 // It uses the same per-serial screencap as the GUI poll, so the two cannot
 // overlap on one adb device. A Linux desktop is not answered here.
-func (s *Service) captureAndroidShot(ctx context.Context, spec Spec, opts desktop.ShotOptions) (desktop.Shot, bool, error) {
+func (s *Service) captureAndroidShot(ctx context.Context, spec Spec, opts desktop.ShotOptions) (desktop.Shot, []byte, bool, error) {
 	if spec.BotID == "" {
-		return desktop.Shot{}, false, nil
+		return desktop.Shot{}, nil, false, nil
 	}
 	desktopUser := desktop.BotDesktopUser(spec.UserID, spec.BotID)
 	view, ok := s.redroidDisplayOf(spec.TenantID, desktopUser)
 	if !ok || !desktop.BotDesktopTypeIsAndroid(view.DesktopType) {
-		return desktop.Shot{}, false, nil
+		return desktop.Shot{}, nil, false, nil
 	}
 	if !s.redroidADBReady(spec, view) {
 		retry := spec
@@ -1449,16 +1477,16 @@ func (s *Service) captureAndroidShot(ctx context.Context, spec Spec, opts deskto
 			retry.Orientation = string(view.Orientation)
 		}
 		if err := s.ensureRedroidADB(ctx, retry); err != nil {
-			return desktop.Shot{}, true, err
+			return desktop.Shot{}, nil, true, err
 		}
 		view, ok = s.redroidDisplayOf(spec.TenantID, desktopUser)
 		if !ok {
-			return desktop.Shot{}, true, fmt.Errorf("%w: android adb is not ready", ErrInvalid)
+			return desktop.Shot{}, nil, true, fmt.Errorf("%w: android adb is not ready", ErrInvalid)
 		}
 	}
 	png, err := s.captureRedroidScreen(ctx, view.ADBPort)
 	if err != nil {
-		return desktop.Shot{}, true, err
+		return desktop.Shot{}, nil, true, err
 	}
 	// Computer Use and the GUI poll share one screencap. Keep the PNG so a
 	// later JPEG encode cannot TrimSpace or mix stderr into these bytes.
@@ -1472,13 +1500,13 @@ func (s *Service) captureAndroidShot(ctx context.Context, spec Spec, opts deskto
 		}
 		encoded, encErr := redroidViewerJPEG(png, quality)
 		if encErr != nil {
-			return desktop.Shot{}, true, encErr
+			return desktop.Shot{}, nil, true, encErr
 		}
 		frame, mime = encoded, "image/jpeg"
 	}
 	cfg, _, err := image.DecodeConfig(bytes.NewReader(frame))
 	if err != nil {
-		return desktop.Shot{}, true, fmt.Errorf("%w: android screencap: %v", ErrDocker, err)
+		return desktop.Shot{}, nil, true, fmt.Errorf("%w: android screencap: %v", ErrDocker, err)
 	}
 	s.noteComputerActivity(spec.TenantID, spec.UserID)
 	regionW, regionH := view.Width, view.Height
@@ -1494,7 +1522,7 @@ func (s *Service) captureAndroidShot(ctx context.Context, spec Spec, opts deskto
 		ImageWidth: cfg.Width, ImageHeight: cfg.Height,
 		Region: desktop.ShotRegion{Width: regionW, Height: regionH},
 		Scale:  1,
-	}, true, nil
+	}, png, true, nil
 }
 
 // androidInputCoord reads one integer screen coordinate. JSON numbers

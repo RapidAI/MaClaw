@@ -209,6 +209,9 @@ func operateDesktopWithTimeout(ctx context.Context, scope agentruntime.Scope, ar
 		if note := desktopUnstickAfterTimeout(scope, action, args); note != "" {
 			return "", fmt.Errorf("desktop %s timed out after %ds (hard step timeout); %s", action, int(limit.Seconds()), note)
 		}
+		if action == "open_screen" {
+			return "", fmt.Errorf("desktop open_screen timed out after %ds (hard step timeout); the desktop service did not become ready in time", int(limit.Seconds()))
+		}
 		return "", fmt.Errorf("desktop %s timed out after %ds (hard step timeout); take a screenshot to see the real state, use a different action, or call request_takeover", action, int(limit.Seconds()))
 	}
 }

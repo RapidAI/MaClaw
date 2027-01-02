@@ -1,6 +1,7 @@
 package guiapp
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
@@ -111,15 +112,22 @@ func (a *App) remoteControlDesktopRelayDial(body json.RawMessage) (any, error) {
 		grantKey = req.RoomID
 	}
 
+	dialCtx, cancelDial := context.WithCancel(context.Background())
 	var stopOnce sync.Once
 	stopCh := make(chan struct{})
-	cancel := func() { stopOnce.Do(func() { close(stopCh) }) }
+	cancel := func() {
+		stopOnce.Do(func() {
+			cancelDial()
+			close(stopCh)
+		})
+	}
 
 	// Per-grant preemption: only a higher epoch for the SAME grant_id cancels an older dial.
 	targetRelayMu.Lock()
 	if old := targetRelaySlots[grantKey]; old != nil {
 		if req.Epoch > 0 && old.epoch > req.Epoch {
 			targetRelayMu.Unlock()
+			cancelDial()
 			return map[string]any{"ok": false, "reason": "stale_epoch"}, nil
 		}
 		old.cancel()
@@ -128,6 +136,7 @@ func (a *App) remoteControlDesktopRelayDial(body json.RawMessage) (any, error) {
 	targetRelayMu.Unlock()
 
 	go func() {
+		defer cancelDial()
 		defer func() {
 			targetRelayMu.Lock()
 			if cur := targetRelaySlots[grantKey]; cur != nil && cur.epoch == req.Epoch {
@@ -139,14 +148,14 @@ func (a *App) remoteControlDesktopRelayDial(body json.RawMessage) (any, error) {
 			HandshakeTimeout: 4 * time.Second,
 			TLSClientConfig:  relayDialerTLSConfig(req.TLSCertSHA256),
 		}
-		rConn, _, err := dialer.Dial(remoteWS, nil)
+		rConn, _, err := dialer.DialContext(dialCtx, remoteWS, nil)
 		if err != nil {
 			log.Printf("[rdp-relay-host] dial remote failed room=%s err=%v", req.RoomID, err)
 			return
 		}
 		defer rConn.Close()
 
-		lConn, _, err := websocket.DefaultDialer.Dial(localWS, nil)
+		lConn, _, err := websocket.DefaultDialer.DialContext(dialCtx, localWS, nil)
 		if err != nil {
 			log.Printf("[rdp-relay-host] dial local rdpd failed room=%s err=%v", req.RoomID, err)
 			return
@@ -342,6 +351,7 @@ func (p *LocalRelayProxy) ensureRemoteConn() (*websocket.Conn, chan struct{}, er
 			if cc == nil {
 				continue
 			}
+			_ = cc.SetWriteDeadline(time.Now().Add(5 * time.Second))
 			_ = cc.WriteMessage(websocket.BinaryMessage, data)
 		}
 	}()

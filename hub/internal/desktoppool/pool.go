@@ -2290,7 +2290,7 @@ func (p *Pool) callIdempotent(ctx context.Context, server Server, method, path s
 	for attempt := 1; attempt <= desktopIdempotentAttempts; attempt++ {
 		started := time.Now()
 		err = p.call(ctx, server, method, path, body, dest)
-		if err == nil || !desktopPoolCallWorthRetry(err) {
+		if err == nil || !desktopPoolCallWorthRetry(err) || ctx.Err() != nil {
 			return err
 		}
 		if desktopIdempotentSlowFailureCap > 0 && time.Since(started) >= desktopIdempotentSlowFailureCap {
@@ -2299,7 +2299,11 @@ func (p *Pool) callIdempotent(ctx context.Context, server Server, method, path s
 		if attempt == desktopIdempotentAttempts {
 			return err
 		}
-		wait := time.NewTimer(desktopIdempotentRetryWait * time.Duration(attempt))
+		delay := desktopIdempotentRetryWait * time.Duration(attempt)
+		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= delay {
+			return err
+		}
+		wait := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
 			wait.Stop()

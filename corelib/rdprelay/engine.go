@@ -358,6 +358,11 @@ func (e *Engine) Join(conn *websocket.Conn, t RelayTicket) error {
 	rm.mu.Unlock()
 
 	if startPair {
+		// Set read deadlines on both sockets BEFORE spawning pump goroutines
+		// so SetReadDeadline never races with ReadMessage.
+		deadline := time.Now().Add(e.cfg.PongTimeout)
+		_ = hostPeer.conn.SetReadDeadline(deadline)
+		_ = viewerPeer.conn.SetReadDeadline(deadline)
 		log.Printf("[rdprelay] room paired room=%s grant=%s viewer_role=%s", rm.id, rm.grantID, viewerPeer.role)
 		go e.pump(rm, hostPeer, viewerPeer, true)
 		go e.pump(rm, viewerPeer, hostPeer, false)
@@ -365,23 +370,7 @@ func (e *Engine) Join(conn *websocket.Conn, t RelayTicket) error {
 		go e.writeLoop(rm, viewerPeer)
 	}
 
-	// Ensure single-reader ownership on conn: never call ReadMessage concurrently.
-	// Wait until paired (or room closed) before starting pump().
-	if !startPair {
-		for {
-			rm.mu.Lock()
-			paired := rm.paired
-			closed := rm.closed
-			rm.mu.Unlock()
-			if paired || closed {
-				break
-			}
-			time.Sleep(15 * time.Millisecond)
-		}
-		_ = conn.SetReadDeadline(time.Now().Add(e.cfg.PongTimeout))
-	}
-
-	// Block until stopped.
+	// Block until stopped (zero polling; PairTimeout or CloseAll closes peer.stopCh).
 	<-peer.stopCh
 	return nil
 }
