@@ -483,6 +483,9 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 				seq := videoSeq.Add(1)
 				ts := relMS()
 				chunks := mrdp.SplitMRDP3VideoChunks(mrdp.MRDP3CodecH264, seq, ts, u.Key, u.Data, mrdp.MRDP3VideoChunkSize)
+				if len(chunks) == 0 {
+					continue
+				}
 				abr.onSend(seq, ts)
 				for _, ch := range chunks {
 					if err := writeBin(ch); err != nil {
@@ -739,11 +742,19 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 					if snap.Width == curTargetW && snap.Height == curTargetH {
 						framePix = rawPix
 					} else if snap.Width == curTargetW*2 && snap.Height == curTargetH*2 {
+						if scaled.Bounds().Dx() != curTargetW || scaled.Bounds().Dy() != curTargetH {
+							scaled = image.NewRGBA(image.Rect(0, 0, curTargetW, curTargetH))
+							framePix = scaled.Pix
+						}
 						st0 := time.Now()
 						downsample2xRGBA(rawPix, snap.Width, scaled.Pix, curTargetW, curTargetH)
 						scaleCalls.Add(1)
 						scaleTotalUS.Add(time.Since(st0).Microseconds())
 					} else {
+						if scaled.Bounds().Dx() != curTargetW || scaled.Bounds().Dy() != curTargetH {
+							scaled = image.NewRGBA(image.Rect(0, 0, curTargetW, curTargetH))
+							framePix = scaled.Pix
+						}
 						st0 := time.Now()
 						src := &image.RGBA{Pix: rawPix, Stride: snap.Width * 4, Rect: image.Rect(0, 0, snap.Width, snap.Height)}
 						scaleRGBAParallel(src, scaled)
@@ -760,6 +771,10 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 						liveSrcW.Store(int64(b.Dx()))
 						liveSrcH.Store(int64(b.Dy()))
 					}
+					if scaled.Bounds().Dx() != curTargetW || scaled.Bounds().Dy() != curTargetH {
+						scaled = image.NewRGBA(image.Rect(0, 0, curTargetW, curTargetH))
+						framePix = scaled.Pix
+					}
 					if b.Dx() == curTargetW && b.Dy() == curTargetH {
 						draw.Draw(scaled, scaled.Bounds(), img, b.Min, draw.Src)
 					} else {
@@ -768,6 +783,10 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 				}
 				lastSnap = snap
 				hasFrame = true
+			} else if snap.Width == curTargetW && snap.Height == curTargetH && len(snap.RGBA) >= curTargetW*curTargetH*4 {
+				// Native-resolution frames skip copying into scaled.Pix; point directly
+				// to snap.RGBA on forced keyframe re-encodes so we never emit a black frame.
+				framePix = snap.RGBA[:curTargetW*curTargetH*4]
 			}
 
 			t0 := time.Now()
@@ -834,6 +853,7 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 					Width: newW, Height: newH, FPS: fps, Bitrate: newBR, Codec: detectedCodec,
 				})
 				if startErr != nil {
+					log.Printf("[rdpd-mrdp3] set_resolution %dx%d bitrate=%s failed: %v", newW, newH, newBR, startErr)
 					continue
 				}
 				gen := activeGen.Add(1)
@@ -843,8 +863,11 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 				activeEnc.Store(newEnc)
 				go oldEnc.Close()
 				abr.setCap(parseBitrateStringBPS(newBR))
+				abr.resetInflight()
 				curTargetW, curTargetH = newW, newH
-				scaled = image.NewRGBA(image.Rect(0, 0, curTargetW, curTargetH))
+				log.Printf("[rdpd-mrdp3] set_resolution %dx%d bitrate=%s hw=%v encoder=%q",
+					curTargetW, curTargetH, newBR, enc.IsHardware(), enc.EncoderName())
+				scaled = &image.RGBA{}
 				hasFrame = false
 				lastSnap = nil
 				lastPolishedSeq = 0
