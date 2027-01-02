@@ -23,6 +23,9 @@ var (
 	procCreateCompatibleBitmap = gdi32.NewProc("CreateCompatibleBitmap")
 	procScreenshotSelectObject = gdi32.NewProc("SelectObject")
 	procBitBlt                 = gdi32.NewProc("BitBlt")
+	procStretchBlt             = gdi32.NewProc("StretchBlt")
+	procSetStretchBltMode      = gdi32.NewProc("SetStretchBltMode")
+	procSetBrushOrgEx          = gdi32.NewProc("SetBrushOrgEx")
 	procScreenshotDeleteDC     = gdi32.NewProc("DeleteDC")
 	procScreenshotDeleteObject = gdi32.NewProc("DeleteObject")
 	procGetDIBits              = gdi32.NewProc("GetDIBits")
@@ -31,9 +34,10 @@ var (
 const (
 	smCxScreen   = 0 // SM_CXSCREEN
 	smCyScreen   = 1 // SM_CYSCREEN
-	srcCopy      = 0x00CC0020
-	biRGB        = 0
-	dibRGBColors = 0
+	srcCopy         = 0x00CC0020
+	stretchHalftone = 4 // HALFTONE
+	biRGB           = 0
+	dibRGBColors    = 0
 )
 
 type bitmapInfoHeader struct {
@@ -136,11 +140,12 @@ func nativeScreenshot() (string, error) {
 	return base64.StdEncoding.EncodeToString(buf.Bytes()), nil
 }
 
-// nativeScreenshotThumbRect bit-blits the screen rectangle (x,y,w,h) and
-// returns a gridW×gridH luminance grid (0..255). It never builds a PNG or a
-// base64 string; the Skydive diff loop calls it every tick. Only the primary
-// screen origin is supported and BitBlt failure is reported so the caller can
-// fall back to the PNG capture path.
+// nativeScreenshotThumbRect captures a screen rectangle with GDI StretchBlt
+// directly into a gridW×gridH bitmap (~9 KB at 64×36 instead of 16-33 MB for
+// a full 2K/4K frame) and returns a gridW×gridH luminance grid (0..255).
+// It never builds a PNG or a base64 string; the Skydive diff loop calls it
+// every tick. Only the primary screen origin is supported and StretchBlt
+// failure is reported so the caller can fall back to the PNG capture path.
 func nativeScreenshotThumbRect(x, y, w, h, gridW, gridH int) ([]byte, error) {
 	if w <= 0 || h <= 0 || gridW <= 0 || gridH <= 0 {
 		return nil, fmt.Errorf("bad thumb rect: %dx%d", w, h)
@@ -159,28 +164,34 @@ func nativeScreenshotThumbRect(x, y, w, h, gridW, gridH int) ([]byte, error) {
 		return nil, fmt.Errorf("CreateCompatibleDC failed")
 	}
 	defer procScreenshotDeleteDC.Call(memDC)
-	hBitmap, _, _ := procCreateCompatibleBitmap.Call(hDC, uintptr(w), uintptr(h))
+	hBitmap, _, _ := procCreateCompatibleBitmap.Call(hDC, uintptr(gridW), uintptr(gridH))
 	if hBitmap == 0 {
 		return nil, fmt.Errorf("CreateCompatibleBitmap failed")
 	}
 	defer procScreenshotDeleteObject.Call(hBitmap)
 	old, _, _ := procScreenshotSelectObject.Call(memDC, hBitmap)
 	defer procScreenshotSelectObject.Call(memDC, old)
-	ret, _, _ := procBitBlt.Call(memDC, 0, 0, uintptr(w), uintptr(h), hDC, uintptr(x), uintptr(y), srcCopy)
+	procSetStretchBltMode.Call(memDC, stretchHalftone)
+	procSetBrushOrgEx.Call(memDC, 0, 0, 0)
+	ret, _, _ := procStretchBlt.Call(
+		memDC, 0, 0, uintptr(gridW), uintptr(gridH),
+		hDC, uintptr(x), uintptr(y), uintptr(w), uintptr(h),
+		srcCopy,
+	)
 	if ret == 0 {
-		return nil, fmt.Errorf("BitBlt failed")
+		return nil, fmt.Errorf("StretchBlt failed")
 	}
 	bmi := bitmapInfoHeader{
 		BiSize:        uint32(unsafe.Sizeof(bitmapInfoHeader{})),
-		BiWidth:       int32(w),
-		BiHeight:      -int32(h),
+		BiWidth:       int32(gridW),
+		BiHeight:      -int32(gridH),
 		BiPlanes:      1,
 		BiBitCount:    32,
 		BiCompression: biRGB,
 	}
-	pixelData := make([]byte, w*h*4)
+	pixelData := make([]byte, gridW*gridH*4)
 	ret, _, _ = procGetDIBits.Call(
-		memDC, hBitmap, 0, uintptr(h),
+		memDC, hBitmap, 0, uintptr(gridH),
 		uintptr(unsafe.Pointer(&pixelData[0])),
 		uintptr(unsafe.Pointer(&bmi)),
 		dibRGBColors,
@@ -188,7 +199,12 @@ func nativeScreenshotThumbRect(x, y, w, h, gridW, gridH int) ([]byte, error) {
 	if ret == 0 {
 		return nil, fmt.Errorf("GetDIBits failed")
 	}
-	return downsampleBGRAToLuminance(pixelData, w, h, gridW, gridH), nil
+	out := make([]byte, gridW*gridH)
+	for i := 0; i < gridW*gridH; i++ {
+		off := i * 4
+		out[i] = byte((uint32(pixelData[off]) + uint32(pixelData[off+1]) + uint32(pixelData[off+2])) / 3)
+	}
+	return out, nil
 }
 
 // nativeScreenshotThumbScreen captures the primary screen with GDI and
@@ -236,7 +252,7 @@ func downsampleBGRAToLuminance(pixelData []byte, w, h, gridW, gridH int) []byte 
 					if i+2 >= len(pixelData) {
 						continue
 					}
-					sum += uint64(pixelData[i] + pixelData[i+1] + pixelData[i+2]) / 3
+					sum += (uint64(pixelData[i]) + uint64(pixelData[i+1]) + uint64(pixelData[i+2])) / 3
 					n++
 				}
 			}

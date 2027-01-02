@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { EventsOn } from '../../../wailsjs/runtime';
-import { SkydiveStatus } from '../../../wailsjs/go/main/App';
+import { SkydiveDisarm, SkydiveStatus } from '../../../wailsjs/go/main/App';
 import {
     UI_APPEARANCE_EVENT,
     applyDocumentThemeAttributes,
@@ -35,14 +35,53 @@ function moveSkydiveWorkCardBy(dx: number, dy: number) {
     } catch { /* host unavailable */ }
 }
 
-function stopSkydiveFromWorkCard() {
+const SKYDIVE_DISARM_TIMEOUT_MS = 2500;
+
+function stopSkydiveFromWorkCard(
+    chordHint: string,
+    onError: (short: string, detail: string) => void,
+) {
+    let settled = false;
+    const timer = window.setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        console.error(`[skydive-work] SkydiveDisarm timed out after ${SKYDIVE_DISARM_TIMEOUT_MS}ms`);
+        onError('停止失败', `停止响应超时（${chordHint}）`);
+    }, SKYDIVE_DISARM_TIMEOUT_MS);
+    const finish = () => {
+        settled = true;
+        window.clearTimeout(timer);
+    };
     try {
         const app = (window as unknown as { go?: { main?: { App?: Record<string, unknown> } } }).go?.main?.App;
-        const disarm = app ? app.SkydiveDisarm : undefined;
-        if (typeof disarm === 'function') {
-            void Promise.resolve((disarm as (...args: unknown[]) => unknown).call(app)).catch(() => {});
+        const winDisarm = app ? app.SkydiveDisarm : undefined;
+        const disarm = typeof winDisarm === 'function'
+            ? () => (winDisarm as (...args: unknown[]) => unknown).call(app)
+            : (typeof SkydiveDisarm === 'function' ? () => SkydiveDisarm() : null);
+        if (!disarm) {
+            finish();
+            console.error('[skydive-work] SkydiveDisarm binding unavailable');
+            onError('停止失败', `停止接口不可用，${chordHint}`);
+            return;
         }
-    } catch { /* host unavailable */ }
+        void Promise.resolve(disarm()).then(
+            () => finish(),
+            (err: unknown) => {
+                if (settled) return;
+                finish();
+                const msg = err instanceof Error ? err.message : String(err ?? '');
+                console.error('[skydive-work] SkydiveDisarm failed:', err);
+                onError('停止失败', msg ? `${msg}（${chordHint}）` : chordHint);
+            },
+        );
+    } catch (err: unknown) {
+        if (settled) return;
+        finish();
+        const msg = err instanceof Error ? err.message : String(err ?? '');
+        console.error('[skydive-work] SkydiveDisarm threw:', err);
+        onError('停止失败', msg ? `${msg}（${chordHint}）` : chordHint);
+    }
+    return () => finish();
 }
 
 /** The mini-bar's trace is a slimmer window of the same ring: 16 bars fill
@@ -84,6 +123,7 @@ export default function SkydiveWorkWindow() {
     const [caption, setCaption] = useState('');
     const [levels, setLevels] = useState<number[]>([]);
     const [pttActive, setPttActive] = useState(false);
+    const [stopError, setStopError] = useState<{ short: string; detail: string } | null>(null);
     const lastLevelAtRef = useRef(0);
     const lastStatusSeqRef = useRef(-1);
     const lastUtteranceRef = useRef('');
@@ -296,17 +336,34 @@ export default function SkydiveWorkWindow() {
         }
     }, [phase]);
 
+    const stopTimeoutCleanupRef = useRef<(() => void) | null>(null);
+    useEffect(() => () => {
+        stopTimeoutCleanupRef.current?.();
+        stopTimeoutCleanupRef.current = null;
+    }, []);
+    const stopChordHint = skydive.stopShortcutAvailable
+        ? `请按 ${skydive.stopShortcutChord || 'Ctrl+Shift+M'} 或从托盘退出`
+        : '请说「停止」或从托盘退出';
+    const handleStopClick = useCallback(() => {
+        setStopError(null);
+        stopTimeoutCleanupRef.current?.();
+        stopTimeoutCleanupRef.current = stopSkydiveFromWorkCard(
+            stopChordHint,
+            (short, detail) => setStopError({ short, detail }),
+        ) ?? null;
+    }, [stopChordHint]);
+
     // Local Esc works whenever the card window has focus; the global stop
     // chord printed on the card covers the normal click-through/no-focus state.
     useEffect(() => {
         const onKeyDown = (event: KeyboardEvent) => {
             if (event.key !== 'Escape' || event.repeat) return;
             event.preventDefault();
-            stopSkydiveFromWorkCard();
+            handleStopClick();
         };
         window.addEventListener('keydown', onKeyDown);
         return () => window.removeEventListener('keydown', onKeyDown);
-    }, []);
+    }, [handleStopClick]);
 
     // A pending-confirm row must never linger past the session: the status
     // bump on disarm clears pendingConfirm through the reducer, but guard
@@ -323,6 +380,11 @@ export default function SkydiveWorkWindow() {
     }, [pendingConfirm]);
     void pendingConfirmTick;
 
+    useEffect(() => {
+        if (!pressed && stopError) setStopError(null);
+    }, [pressed, stopError]);
+    const effectiveError = stopError?.short || skydive.lastError;
+    const effectiveErrorDetail = stopError ? stopError.detail : skydive.lastErrorDetail;
     const copy = skydiveWorkCopy(phase);
 
     // G5 mini-bar: waveform + status rail + ONE live line, at 380x64. The
@@ -344,8 +406,8 @@ export default function SkydiveWorkWindow() {
             // answer, so an ellipsis never eats the response phrase.
             miniText = `${pendingConfirm.summary || pendingConfirm.tool || '这个操作'} · 说「确认」或「算了」取消`;
             miniTone = 'confirm';
-        } else if (skydive.lastError) {
-            miniText = skydive.lastError;
+        } else if (effectiveError) {
+            miniText = effectiveError;
             miniTone = 'error';
         } else if (skydive.painting) {
             miniText = '绘画模式：已暂停派发，Esc 退出后恢复';
@@ -358,7 +420,7 @@ export default function SkydiveWorkWindow() {
         const stopHint = skydive.stopShortcutAvailable
             ? `说「停止」 · ${skydive.stopShortcutChord || 'Ctrl+Shift+M'}`
             : '说「停止」或托盘恢复关闭';
-        const showErrorChip = !pendingConfirm && Boolean(skydive.lastError);
+        const showErrorChip = !pendingConfirm && Boolean(effectiveError);
         return (
             <div className="skydive-work skydive-work--compact" data-state={phase}>
                 <div
@@ -393,7 +455,7 @@ export default function SkydiveWorkWindow() {
                             data-testid="skydive-work-compact-text"
                             data-tone={miniTone}
                             role={miniTone === 'error' ? 'alert' : undefined}
-                            title={miniTone === 'error' ? (skydive.lastErrorDetail || skydive.lastError) : undefined}
+                            title={miniTone === 'error' ? (effectiveErrorDetail || effectiveError) : undefined}
                         >
                             {miniText}
                         </p>
@@ -407,7 +469,7 @@ export default function SkydiveWorkWindow() {
                         onPointerDown={(e) => e.stopPropagation()}
                         onClick={(e) => {
                             e.stopPropagation();
-                            stopSkydiveFromWorkCard();
+                            handleStopClick();
                         }}
                     >
                         <span className="skydive-work__stop-icon" aria-hidden="true" />
@@ -436,9 +498,9 @@ export default function SkydiveWorkWindow() {
                     <span
                         className="skydive-panel__chip"
                         data-state={phase}
-                        data-error={pressed && skydive.lastError ? 'true' : undefined}
+                        data-error={pressed && effectiveError ? 'true' : undefined}
                     >
-                        {pressed && skydive.lastError ? '异常' : copy.chip}
+                        {pressed && effectiveError ? '异常' : copy.chip}
                     </span>
                     {pressed && (
                         <button
@@ -450,7 +512,7 @@ export default function SkydiveWorkWindow() {
                             onPointerDown={(e) => e.stopPropagation()}
                             onClick={(e) => {
                                 e.stopPropagation();
-                                stopSkydiveFromWorkCard();
+                                handleStopClick();
                             }}
                         >
                             <span className="skydive-work__stop-icon" aria-hidden="true" />
@@ -468,11 +530,11 @@ export default function SkydiveWorkWindow() {
                                     ? (partial || (skydive.captureMode === 'ptt' ? (pttActive ? '正在收声…松开右 Alt 执行' : '按住右 Alt 说话，松开执行') : '…'))
                                     : copy.desc}
                             </p>
-                            {skydive.lastError && (
+                            {effectiveError && (
                                 <p className="skydive-panel__error" data-testid="skydive-work-error" role="alert">
-                                    <strong className="skydive-panel__error-title">{skydive.lastError}</strong>
-                                    {skydive.lastErrorDetail && skydive.lastErrorDetail !== skydive.lastError && (
-                                        <span className="skydive-panel__error-detail">：{skydive.lastErrorDetail}</span>
+                                    <strong className="skydive-panel__error-title">{effectiveError}</strong>
+                                    {effectiveErrorDetail && effectiveErrorDetail !== effectiveError && (
+                                        <span className="skydive-panel__error-detail">：{effectiveErrorDetail}</span>
                                     )}
                                 </p>
                             )}

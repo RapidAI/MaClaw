@@ -19,11 +19,13 @@ const mockState = vi.hoisted(() => {
             };
         }),
         SkydiveStatus: vi.fn(),
+        SkydiveDisarm: vi.fn(),
     };
 });
 
 vi.mock('../../../../wailsjs/go/main/App', () => ({
     SkydiveStatus: mockState.SkydiveStatus,
+    SkydiveDisarm: mockState.SkydiveDisarm,
 }));
 
 vi.mock('../../../../wailsjs/runtime', () => ({
@@ -250,6 +252,26 @@ describe('SkydiveWorkWindow', () => {
             });
         });
         expect(screen.queryByTestId('skydive-work-error')).toBeNull();
+    });
+
+    it('surfaces an explicit error when clicking Stop fails instead of failing silently', async () => {
+        const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+        mockState.SkydiveDisarm.mockRejectedValueOnce(new Error('ipc disconnected'));
+        render(<StrictMode><SkydiveWorkWindow /></StrictMode>);
+        await waitFor(() => expect(mockState.SkydiveStatus).toHaveBeenCalled());
+        act(() => {
+            emit('skydive:status', { seq: 2, armed: true, phase: 'on' });
+        });
+        await act(async () => {
+            screen.getByTestId('skydive-work-stop-btn').click();
+        });
+        await waitFor(() => {
+            const errEl = screen.getByTestId('skydive-work-error');
+            expect(errEl.textContent).toContain('停止失败');
+            expect(errEl.textContent).toContain('ipc disconnected');
+        });
+        expect(errSpy).toHaveBeenCalled();
+        errSpy.mockRestore();
     });
 
     it('seeds the transcript line from the status utterance when it mounts mid-listening', async () => {

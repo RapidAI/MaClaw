@@ -4,6 +4,7 @@ import (
 	"log"
 	"math"
 	"os"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -198,6 +199,11 @@ func skydiveTakeoverMaxStreak() int {
 // "not held", and the probe stays unknown only when nothing could be read
 // at all. An unknown probe never blocks an action.
 func skydiveHumanInputProbeDefault() (keysHeld bool, buttonHeld bool, x, y int, ok bool) {
+	keysHeld, buttonHeld, x, y, ok, _ = skydiveHumanInputProbeWithKeys()
+	return
+}
+
+func skydiveHumanInputProbeWithKeys() (keysHeld bool, buttonHeld bool, x, y int, ok bool, heldVKs []int) {
 	known := false
 	if codes, k := skydiveRawHeldKeyCodes(); k {
 		known = true
@@ -206,7 +212,7 @@ func skydiveHumanInputProbeDefault() (keysHeld bool, buttonHeld bool, x, y int, 
 				continue
 			}
 			keysHeld = true
-			break
+			heldVKs = append(heldVKs, vk)
 		}
 	}
 	if held, m := skydiveRawMouseButton(); m {
@@ -217,7 +223,7 @@ func skydiveHumanInputProbeDefault() (keysHeld bool, buttonHeld bool, x, y int, 
 		known = true
 		x, y = px, py
 	}
-	return keysHeld, buttonHeld, x, y, known
+	return keysHeld, buttonHeld, x, y, known, heldVKs
 }
 
 // skydiveTakeoverJudge reports whether the action must be refused because a
@@ -237,12 +243,19 @@ func skydiveTakeoverJudgeForBeat(beat *skydiveBeat, call skydiveToolCall) (strin
 	if skydiveHumanInputProbe == nil {
 		return "", false
 	}
-	keysHeld, buttonHeld, x, y, ok := skydiveHumanInputProbe()
+	var keysHeld, buttonHeld, ok bool
+	var x, y int
+	var heldVKs []int
+	if reflect.ValueOf(skydiveHumanInputProbe).Pointer() == reflect.ValueOf(skydiveHumanInputProbeDefault).Pointer() {
+		keysHeld, buttonHeld, x, y, ok, heldVKs = skydiveHumanInputProbeWithKeys()
+	} else {
+		keysHeld, buttonHeld, x, y, ok = skydiveHumanInputProbe()
+	}
 	if !ok {
 		return "", false
 	}
 	if keysHeld || buttonHeld {
-		log.Printf("[skydive] takeover blocked tool=%s reason=%s keys_held=%t button_held=%t", call.Tool, skydiveReasonTakeover, keysHeld, buttonHeld)
+		log.Printf("[skydive] takeover blocked tool=%s reason=%s keys_held=%t button_held=%t held_vks=%v", call.Tool, skydiveReasonTakeover, keysHeld, buttonHeld, heldVKs)
 		return skydiveReasonTakeover, true
 	}
 	// Passive cursor drift conflicts with pointer-using tools (click, drag,
