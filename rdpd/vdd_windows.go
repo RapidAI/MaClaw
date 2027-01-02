@@ -437,6 +437,10 @@ func SetPrimaryDisplayResolution(w, h int) (actualW, actualH int, err error) {
 	if w < 640 || h < 480 || w > 3840 || h > 2160 {
 		return 0, 0, errors.New("vdd: unsupported display resolution")
 	}
+	// Never override display geometry inside an active Windows RDP (mstsc) session.
+	if r, _, _ := procWinGetSystemMetrics.Call(0x1000); r != 0 {
+		return 0, 0, errors.New("vdd: skipped display resize in active RDP session")
+	}
 	const (
 		enumCurrentSettings = ^uintptr(0) // (DWORD)-1
 		dmPelsWidthFlag     = 0x00080000

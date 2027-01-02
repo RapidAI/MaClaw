@@ -799,6 +799,7 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 		var pendingPolishDirty image.Rectangle
 		var lastSnap *FrameSnapshot
 		var lastSentAt time.Time
+		var lastPolishedAt time.Time
 		var lastPolishedSeq uint32
 		var polishBackoffUntil time.Time
 		hasFrame := false
@@ -813,6 +814,11 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 			}
 			baseSeq := lastVideoSeq.Load()
 			if baseSeq == 0 || baseSeq == lastPolishedSeq {
+				return
+			}
+			// Rate-limit consecutive PolishRect sends (2.5s cooldown) so a 1Hz
+			// blinking cursor or taskbar clock never spams 500KB PNGs every second.
+			if !lastPolishedAt.IsZero() && now.Sub(lastPolishedAt) < 2500*time.Millisecond {
 				return
 			}
 			_, rttMS, inflight := abr.snapshot()
@@ -865,6 +871,7 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 				return
 			}
 			if err := writeBin(pkt); err == nil {
+				lastPolishedAt = time.Now()
 				lastPolishedSeq = baseSeq
 				pendingPolishDirty = image.Rectangle{}
 				polishCount.Add(1)
