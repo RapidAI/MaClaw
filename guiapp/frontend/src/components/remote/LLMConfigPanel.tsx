@@ -8,7 +8,7 @@ import { HUB_SERVICE_PROVIDER_NAME, KNOWN_OPENAI_ENDPOINTS, LLM_CONFIG_LOAD_TIME
 import { UsageDisplay } from "./UsageDisplay";
 import { TokenUsagePanel } from "./TokenUsagePanel";
 import { cancelNamedProviderOAuth, completeDevinPastedToken, promptKimiCodeDeviceLogin, runCodeGenSSOLogin, runProviderOAuthLogin } from "./providerOAuth";
-import { isCursorProvider, isDevEcoProvider, isGeminiUltraProvider, isKimiCodeProvider, isLobsterAIProvider, isMiniMaxCodeProvider, isQoderProvider, isTraeProvider, isWorkBuddyProvider, PROVIDER_LOGOS, providerNameForModelFetch } from "./providerLogos";
+import { AgentShareLogo, isCursorProvider, isDevEcoProvider, isGeminiUltraProvider, isKimiCodeProvider, isLobsterAIProvider, isMiniMaxCodeProvider, isQoderProvider, isTraeProvider, isWorkBuddyProvider, PROVIDER_LOGOS, providerNameForModelFetch } from "./providerLogos";
 import { presetProviderDisplayName } from "./presetProviderLabel";
 import { localizeModelNote } from "../../config/providerCatalog";
 import { useDialog } from "../CustomDialog";
@@ -1342,19 +1342,27 @@ export function LLMConfigPanel({ lang, onStatusChange, onProviderChanged, onRequ
                                             ? t("Paused", "已暂停", "已暫停")
                                             : p.agent_share_status === "pending"
                                                 ? t("Pending", "等待接受", "等待接受")
-                                                : "Agent Share")
+                                                : undefined)
                                         : undefined;
                                     const tag = isHubProvider && hubOfficial.kind !== "active" ? hubOfficial.label : agentShareTag;
-                                    const providerLabel = presetProviderDisplayName(lang, p.name);
+                                    const peerLabel = isAgentShare ? p.agent_share_peer_label?.trim() || "" : "";
+                                    const providerLabel = peerLabel || presetProviderDisplayName(lang, p.name);
+                                    const chipAriaLabel = peerLabel
+                                        ? (tag ? `Agent Share ${peerLabel} ${tag}` : `Agent Share ${peerLabel}`)
+                                        : (tag ? `${providerLabel} ${tag}` : providerLabel);
+                                    const chipTitle = isAgentShare
+                                        ? (peerLabel ? `Agent Share · ${peerLabel}` : providerLabel)
+                                        : undefined;
                                     return (
                                         <span key={i} className="llm-config-provider-chip-slot">
                                         <button
                                             className={"llm-config-provider-chip" + (active ? " is-active" : "") + (isHubProvider ? " is-hub" : "")}
-                                            aria-label={tag ? `${providerLabel} ${tag}` : providerLabel}
+                                            aria-label={chipAriaLabel}
+                                            title={chipTitle}
                                             onClick={() => isHubProvider ? dlgSelectHubService() : dlgSelectProvider(i)}
                                         >
                                             {p.connection_test_passed === true && (!isAgentShare || p.agent_share_status === "active") && <span className="llm-config-provider-chip__dot" aria-hidden="true" />}
-                                            {PROVIDER_LOGOS[p.name] ?? null}{providerLabel}
+                                            {isAgentShare ? <AgentShareLogo /> : (PROVIDER_LOGOS[p.name] ?? null)}{providerLabel}
                                             {tag && <span className="llm-config-provider-chip__tag">{tag}</span>}
                                         </button>
                                         {/* §7.1: only a provider that passed its own connection test and is not

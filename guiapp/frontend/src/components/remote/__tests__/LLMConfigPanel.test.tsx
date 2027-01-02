@@ -2091,6 +2091,78 @@ describe('LLMConfigPanel test-and-save flow', () => {
         }
         expect(screen.getByRole('button', { name: '暂不配置' })).toBeTruthy();
     });
+
+    it('uses an icon instead of the AgentShare text prefix on chips while keeping status tags', async () => {
+        GetMaclawLLMProvidersMock.mockResolvedValue({
+            providers: [
+                {
+                    name: 'AgentShare - alice@example.com',
+                    url: 'https://hub.example.com/share',
+                    key: '',
+                    model: 'vendor/model-a',
+                    protocol: 'openai',
+                    connection_test_passed: true,
+                    is_agent_share: true,
+                    agent_share_peer_label: 'alice@example.com',
+                    agent_share_status: 'active',
+                },
+                {
+                    name: 'AgentShare - bob@example.com',
+                    url: 'https://hub.example.com/share',
+                    key: '',
+                    model: 'vendor/model-b',
+                    protocol: 'openai',
+                    is_agent_share: true,
+                    agent_share_peer_label: 'bob@example.com',
+                    agent_share_status: 'paused',
+                },
+                {
+                    name: 'AgentShare - carol@example.com',
+                    url: 'https://hub.example.com/share',
+                    key: '',
+                    model: 'vendor/model-c',
+                    protocol: 'openai',
+                    is_agent_share: true,
+                    agent_share_peer_label: 'carol@example.com',
+                    agent_share_status: 'pending',
+                },
+                {
+                    name: 'AgentShare - legacy@example.com',
+                    url: 'https://hub.example.com/share',
+                    key: '',
+                    model: 'vendor/model-d',
+                    protocol: 'openai',
+                    connection_test_passed: true,
+                    is_agent_share: true,
+                    agent_share_status: 'active',
+                },
+            ],
+            current: 'AgentShare - alice@example.com',
+        });
+
+        render(<LLMConfigPanel lang="zh-Hans" onStatusChange={vi.fn()} />);
+        await screen.findByText('AgentShare - alice@example.com');
+        fireEvent.click(screen.getByRole('button', { name: '服务商管理' }));
+
+        await screen.findByRole('dialog', { name: '模型服务商管理' });
+        const activeChip = screen.getByRole('button', { name: 'Agent Share alice@example.com' });
+        expect(activeChip.textContent).toBe('alice@example.com');
+        expect(activeChip.querySelector('svg')).toBeTruthy();
+        expect(activeChip.querySelector('.llm-config-provider-chip__tag')).toBeNull();
+        expect(activeChip.getAttribute('title')).toBe('Agent Share · alice@example.com');
+
+        const pausedChip = screen.getByRole('button', { name: 'Agent Share bob@example.com 已暂停' });
+        expect(pausedChip.querySelector('svg')).toBeTruthy();
+        expect(pausedChip.querySelector('.llm-config-provider-chip__tag')?.textContent).toBe('已暂停');
+
+        const pendingChip = screen.getByRole('button', { name: 'Agent Share carol@example.com 等待接受' });
+        expect(pendingChip.querySelector('svg')).toBeTruthy();
+        expect(pendingChip.querySelector('.llm-config-provider-chip__tag')?.textContent).toBe('等待接受');
+
+        const legacyChip = screen.getByRole('button', { name: 'AgentShare - legacy@example.com' });
+        expect(legacyChip.getAttribute('title')).toBe('AgentShare - legacy@example.com');
+        expect(legacyChip.querySelector('svg')).toBeTruthy();
+    });
 });
 
 describe('Zhipu (智谱编程) ZCode online login', () => {
