@@ -1111,27 +1111,31 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 				if newW > 3840 {
 					newW = 3840
 				}
-				// When ParsecVDD virtual display is active (defaults to 1920x1080) and
-				// the user explicitly selects 2K (2560) or 4K (3840), switch the virtual
-				// monitor to the exact 16:9 native mode via ChangeDisplaySettingsExW,
-				// then wait for capture to deliver real frames at that resolution (which
-				// triggers auto-reconfig cleanly with zero black borders or coordinate skew).
-				if newW > sw && IsHeadlessVDDActive() {
+				// When ParsecVDD virtual display is active and the user selects any
+				// preset (720p/1080p/2K/4K) different from the current virtual display
+				// width, switch the virtual monitor natively via ChangeDisplaySettingsExW.
+				// Native Windows rendering at 1920x1080 / 2560x1440 eliminates software
+				// downscale blur (scale_ms=0) and cuts DXGI capture time dramatically.
+				if newW != sw && IsHeadlessVDDActive() {
 					var wantW, wantH int
 					switch {
 					case newW >= 3840:
 						wantW, wantH = 3840, 2160
 					case newW >= 2560:
 						wantW, wantH = 2560, 1440
-					default:
+					case newW >= 1920:
 						wantW, wantH = 1920, 1080
+					default:
+						wantW, wantH = 1280, 720
 					}
-					if err := SetPrimaryDisplayResolution(wantW, wantH); err == nil {
-						// Do not fabricate sw/sh before Windows finishes switching;
-						// pushFrame will detect snap.Width==wantW and auto-reconfigure.
-						continue
-					} else {
-						log.Printf("[rdpd-mrdp3] virtual display resize to %dx%d skipped: %v", wantW, wantH, err)
+					if wantW != sw || wantH != sh {
+						if err := SetPrimaryDisplayResolution(wantW, wantH); err == nil {
+							// Wait for capture to deliver real frames at (wantW, wantH);
+							// pushFrame will detect snap.Width==wantW and auto-reconfigure.
+							continue
+						} else {
+							log.Printf("[rdpd-mrdp3] virtual display resize to %dx%d skipped: %v", wantW, wantH, err)
+						}
 					}
 				}
 				if newW > sw {

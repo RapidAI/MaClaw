@@ -137,11 +137,14 @@ type Props = {
     // path already owns. Omitted means the desktop default, which follows
     // view_only.
     wheelEnabled?: boolean;
+    // Live 1Hz stream telemetry (rendered FPS, ping/pong RTT, active transport)
+    // for displaying network health in the top status bar.
+    onStats?: (stats: { fps: number; rttMs?: number; transport: 'webrtc' | 'ws'; width?: number; height?: number }) => void;
 };
 
 type Badge = { text: string; cls: string };
 
-export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, onFrame, onStopped, onUnsupported, onStreamFailed, silentFallbackMs = 0, wheelEnabled = true }: Props) {
+export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, onFrame, onStopped, onUnsupported, onStreamFailed, silentFallbackMs = 0, wheelEnabled = true, onStats }: Props) {
     const surfaceRef = useRef<HTMLCanvasElement | HTMLVideoElement | null>(null);
     const localCursorRef = useRef<HTMLDivElement | null>(null);
     const [statusText, setStatusText] = useState('连接中…');
@@ -161,6 +164,8 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
     helloRef.current = onHello;
     const stoppedCbRef = useRef(onStopped);
     stoppedCbRef.current = onStopped;
+    const statsRef = useRef(onStats);
+    statsRef.current = onStats;
 
     const params = useMemo(() => h264PageParams(url), [url]);
     const hasWC = typeof VideoDecoder !== 'undefined' && typeof EncodedVideoChunk !== 'undefined';
@@ -271,10 +276,14 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
             } catch { /* diagnostics never block playback */ }
         };
         const status = (text: string) => setStatusText(text);
+        let renderedFrames = 0;
+        let lastStatsAt = performance.now();
+        let lastRttMs: number | undefined;
         const markRender = () => {
             if (!gotFrame) diag('frame', { mse: useMSE });
             gotFrame = true;
             fails = 0;
+            renderedFrames += 1;
             lastAlive = performance.now();
             status('');
             paintedRef.current?.();
@@ -773,6 +782,12 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
         };
         const cursorCache = new Map<string, string>();
         const control = (m: { type?: string; proto?: string; session_id?: string; webrtc_signal?: boolean; webrtc_inband?: boolean; sdp?: string; candidate?: string; sdp_mid?: string; sdp_mline_index?: number; input?: boolean; hw?: boolean; encoder?: string; display_state?: string; state?: string; holder?: string; text?: string; image_base64?: string; name?: string; path?: string; code?: string; expected?: number; width?: number; height?: number; device_width?: number; device_height?: number; device_name?: string; cursor_id?: string; hotspot_x?: number; hotspot_y?: number; data_url?: string; visible?: boolean; x?: number; y?: number }) => {
+            if (m.type === 'pong') {
+                if (lastPingSent > 0) {
+                    lastRttMs = Math.max(1, Math.round(performance.now() - lastPingSent));
+                }
+                return;
+            }
             if (m.type === 'webrtc_answer' || m.type === 'webrtc_ice_candidate') {
                 webrtcInband?.handleSignal(m as MRDP3InbandSignalMessage);
                 return;
@@ -1095,10 +1110,26 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
                 }
                 return;
             }
-            // After first frame, use control-plane ping/pong for liveness so a
-            // healthy static desktop (no new video frames) is never closed/reconnected.
+            // Emit 1Hz live FPS / RTT / transport stats for the top status bar.
+            const statsDt = now - lastStatsAt;
+            if (statsDt >= 900) {
+                const fps = Math.round((renderedFrames * 1000) / statsDt);
+                renderedFrames = 0;
+                lastStatsAt = now;
+                const w = surface instanceof HTMLVideoElement ? surface.videoWidth : canvas.width;
+                const h = surface instanceof HTMLVideoElement ? surface.videoHeight : canvas.height;
+                statsRef.current?.({
+                    fps,
+                    rttMs: lastRttMs,
+                    transport: webrtcHandle ? 'webrtc' : 'ws',
+                    width: w > 0 ? w : undefined,
+                    height: h > 0 ? h : undefined,
+                });
+            }
+            // After first frame, use control-plane ping/pong for liveness and
+            // continuous RTT telemetry so a healthy static desktop never reconnects.
             const sinceAlive = now - lastAlive;
-            if (sinceAlive > 2000 && now - lastPingSent >= 1500) {
+            if ((sinceAlive > 2000 && now - lastPingSent >= 1500) || (now - lastPingSent >= 3000)) {
                 lastPingSent = now;
                 send('ping');
             }

@@ -144,11 +144,14 @@ export function RemoteDesktopViewport({
     onClose: () => void;
 }) {
     const [fullscreen, setFullscreen] = useState(false);
+    const [fsBarOpen, setFsBarOpen] = useState(false);
     const [audioEnabled, setAudioEnabled] = useState(false);
     const [qualityPreset, setQualityPreset] = useState<QualityPreset>('hd');
     const [h264URL, setH264URL] = useState('');
     const [h264Ready, setH264Ready] = useState(false);
     const [h264Disabled, setH264Disabled] = useState(false);
+    const [transportBadge, setTransportBadge] = useState('');
+    const [streamStats, setStreamStats] = useState<{ fps: number; rttMs?: number; transport: 'webrtc' | 'ws'; width?: number; height?: number } | null>(null);
     const h264CandidatesRef = useRef<string[]>([]);
     const h264IdxRef = useRef(0);
     const [frameSrc, setFrameSrc] = useState('');
@@ -156,10 +159,15 @@ export function RemoteDesktopViewport({
     const [streamError, setStreamError] = useState('');
     const [retryTick, setRetryTick] = useState(0);
     const fullscreenBtnRef = useRef<HTMLButtonElement | null>(null);
+    const fsRevealBtnRef = useRef<HTMLButtonElement | null>(null);
+    const fsHideBtnRef = useRef<HTMLButtonElement | null>(null);
+    const fsBarRef = useRef<HTMLDivElement | null>(null);
+    const fsHideTimerRef = useRef<number | null>(null);
     const imgRef = useRef<HTMLImageElement | null>(null);
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
     const surfaceSizeRef = useRef<{ w: number; h: number }>({ w: 0, h: 0 });
     const enteredOSFullscreenRef = useRef(false);
+    const prevFullscreenRef = useRef(false);
     const lastMoveAtRef = useRef(0);
     const lastAudioSeqRef = useRef(0);
     const lastFrameSeqRef = useRef(0);
@@ -178,11 +186,48 @@ export function RemoteDesktopViewport({
         fullscreenBtnRef.current?.focus();
     }, []);
 
+    const clearFsHideTimer = useCallback(() => {
+        if (fsHideTimerRef.current !== null) {
+            window.clearTimeout(fsHideTimerRef.current);
+            fsHideTimerRef.current = null;
+        }
+    }, []);
+
+    const scheduleFsHide = useCallback(() => {
+        clearFsHideTimer();
+        fsHideTimerRef.current = window.setTimeout(() => {
+            fsHideTimerRef.current = null;
+            const active = document.activeElement;
+            if (active && fsBarRef.current?.contains(active) && active !== document.body) {
+                return;
+            }
+            setFsBarOpen(false);
+        }, 450);
+    }, [clearFsHideTimer]);
+
     useEffect(() => {
+        if (!fullscreen || !fsBarOpen) {
+            clearFsHideTimer();
+        }
+    }, [fullscreen, fsBarOpen, clearFsHideTimer]);
+
+    useEffect(() => {
+        return () => {
+            clearFsHideTimer();
+        };
+    }, [clearFsHideTimer]);
+
+    useEffect(() => {
+        const wasFullscreen = prevFullscreenRef.current;
+        prevFullscreenRef.current = fullscreen;
         if (fullscreen) {
             enterOSFullscreen(enteredOSFullscreenRef);
+            fsRevealBtnRef.current?.focus();
         } else {
             exitOSFullscreen(enteredOSFullscreenRef);
+            if (wasFullscreen) {
+                fullscreenBtnRef.current?.focus();
+            }
         }
     }, [fullscreen]);
 
@@ -209,6 +254,7 @@ export function RemoteDesktopViewport({
         const onKeyDown = (e: KeyboardEvent) => {
             if (e.key === 'Escape' && fullscreen) {
                 e.preventDefault();
+                setFsBarOpen(false);
                 setFullscreen(false);
             }
         };
@@ -223,20 +269,33 @@ export function RemoteDesktopViewport({
         setH264URL('');
         setH264Ready(false);
         setH264Disabled(false);
+        setTransportBadge('');
     }, [grant.id]);
 
-    // Probe direct H.264 stream capability (only when no pre-resolved streamURL is provided).
-    // If unavailable (e.g., no ffmpeg or NAT blocked), seamlessly falls back to dirty-tile JPEG.
+    // Probe relay route (private_relay -> public_relay -> hub_builtin) and direct
+    // LAN H.264 stream capability. Falls back cleanly to dirty-tile JPEG if unavailable.
     useEffect(() => {
         if (resolvedURL || h264Disabled) return;
+        const app = (window as unknown as {
+            go?: {
+                main?: {
+                    App?: {
+                        StartRDPRelaySession?: (grantID: string) => Promise<{ ok?: boolean; local_url?: string; mode?: string; relay_name?: string; fallback_from?: string }>;
+                        CloseRDPRelaySession?: (grantID: string) => Promise<void>;
+                    };
+                };
+            };
+        }).go?.main?.App;
         const op = remoteOpFn();
-        if (!op) return;
         let cancelled = false;
-        void op(grant.id, 'desktop_h264_stream', '{}')
-            .then((raw) => {
-                if (cancelled) return;
+
+        const probeDirectLAN = async () => {
+            if (!op) return false;
+            try {
+                const raw = await op(grant.id, 'desktop_h264_stream', '{}');
+                if (cancelled) return true;
                 const parsed = JSON.parse(raw || '{}') as { available?: boolean; url?: string; direct_urls?: string[] };
-                if (!parsed.available) return;
+                if (!parsed.available) return false;
                 const rawList = Array.isArray(parsed.direct_urls) && parsed.direct_urls.length > 0
                     ? parsed.direct_urls
                     : (parsed.url ? [parsed.url] : []);
@@ -257,10 +316,49 @@ export function RemoteDesktopViewport({
                     h264CandidatesRef.current = candidates;
                     h264IdxRef.current = 0;
                     setH264URL(candidates[0]);
+                    setTransportBadge(tailText(lang, 'LAN Direct', '局域网直连'));
+                    return true;
                 }
-            })
-            .catch(() => undefined);
-        return () => { cancelled = true; };
+            } catch {
+                // ignore and fall through to relay
+            }
+            return false;
+        };
+
+        void (async () => {
+            if (app?.StartRDPRelaySession) {
+                try {
+                    const relayRes = await app.StartRDPRelaySession(grant.id);
+                    if (cancelled) return;
+                    if (relayRes?.ok && relayRes.local_url) {
+                        h264CandidatesRef.current = [relayRes.local_url];
+                        h264IdxRef.current = 0;
+                        const label = relayRes.mode === 'private_relay'
+                            ? tailText(lang, `Private Relay${relayRes.relay_name ? ` · ${relayRes.relay_name}` : ''}`, `私有中继${relayRes.relay_name ? ` · ${relayRes.relay_name}` : ''}`)
+                            : relayRes.mode === 'public_relay'
+                                ? tailText(lang, `Public Relay${relayRes.relay_name ? ` · ${relayRes.relay_name}` : ''}`, `公有中继${relayRes.relay_name ? ` · ${relayRes.relay_name}` : ''}`)
+                                : tailText(lang, 'Hub Default Relay', 'Hub 默认通道');
+                        setTransportBadge(
+                            relayRes.fallback_from
+                                ? `${label} (${tailText(lang, 'fallback', '已降级')})`
+                                : label,
+                        );
+                        setH264URL(relayRes.local_url);
+                        return;
+                    }
+                } catch {
+                    // Fall through to direct LAN probe or dirty-tile fallback.
+                }
+            }
+            await probeDirectLAN();
+        })();
+
+        return () => {
+            cancelled = true;
+            if (app?.CloseRDPRelaySession) {
+                void app.CloseRDPRelaySession(grant.id).catch(() => undefined);
+            }
+        };
     }, [grant.id, resolvedURL, isOperate, h264Disabled]);
 
     // Incremental dirty-tile streaming via RemoteControlOp("desktop_frame") with
@@ -557,12 +655,23 @@ export function RemoteDesktopViewport({
                 className="rc-viewport"
                 data-testid="remote-desktop-viewport"
                 data-fullscreen={fullscreen ? 'true' : 'false'}
+                data-fs-bar-open={fullscreen && fsBarOpen ? 'true' : 'false'}
                 data-mode={grant.permission}
                 role="dialog"
                 aria-modal="true"
                 aria-label={tailText(lang, `Remote desktop: ${peer}`, `远程桌面：${peer}`)}
             >
-                <div className="rc-viewport__bar">
+                <div
+                    ref={fsBarRef}
+                    className="rc-viewport__bar"
+                    aria-hidden={fullscreen && !fsBarOpen ? true : undefined}
+                    onMouseEnter={() => {
+                        if (fullscreen) clearFsHideTimer();
+                    }}
+                    onMouseLeave={() => {
+                        if (fullscreen && fsBarOpen) scheduleFsHide();
+                    }}
+                >
                     <div className="rc-viewport__identity">
                         <span className="rc-viewport__live-dot" data-ready={isReady ? 'true' : 'false'} aria-hidden="true" />
                         <strong className="rc-viewport__peer">{peer}</strong>
@@ -574,6 +683,26 @@ export function RemoteDesktopViewport({
                         >
                             {modeLabel}
                         </span>
+                        {transportBadge ? (
+                            <span
+                                className="rc-viewport__mode-badge"
+                                data-testid="remote-desktop-transport-badge"
+                                title={transportBadge}
+                            >
+                                {transportBadge}
+                            </span>
+                        ) : null}
+                        {streamStats ? (
+                            <span
+                                className="rc-viewport__mode-badge"
+                                data-testid="remote-desktop-stats-badge"
+                                title={streamStats.width && streamStats.height ? `${streamStats.width}×${streamStats.height}` : undefined}
+                            >
+                                {`${streamStats.fps} fps`}
+                                {typeof streamStats.rttMs === 'number' ? ` · ${streamStats.rttMs} ms` : ''}
+                                {streamStats.transport === 'webrtc' ? ' · UDP' : ''}
+                            </span>
+                        ) : null}
                     </div>
                     <div className="rc-viewport__controls">
                         {!resolvedURL ? (
@@ -612,7 +741,10 @@ export function RemoteDesktopViewport({
                             className="rc-viewport__btn"
                             data-testid="remote-desktop-fullscreen-toggle"
                             title={fullscreen ? tailText(lang, 'Press Esc to restore window', '按 Esc 退出全屏') : undefined}
-                            onClick={() => setFullscreen((prev) => !prev)}
+                            onClick={() => {
+                                setFsBarOpen(false);
+                                setFullscreen((prev) => !prev);
+                            }}
                         >
                             {fullscreen ? (
                                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -627,6 +759,25 @@ export function RemoteDesktopViewport({
                                 ? tailText(lang, 'Restore window', '恢复窗口')
                                 : tailText(lang, 'Fullscreen', '全屏')}
                         </button>
+                        {fullscreen ? (
+                            <button
+                                ref={fsHideBtnRef}
+                                type="button"
+                                className="rc-viewport__btn rc-viewport__btn--icon"
+                                data-testid="remote-desktop-fs-hide"
+                                title={tailText(lang, 'Hide toolbar', '隐藏操作条')}
+                                aria-label={tailText(lang, 'Hide toolbar', '隐藏操作条')}
+                                onClick={() => {
+                                    clearFsHideTimer();
+                                    setFsBarOpen(false);
+                                    window.requestAnimationFrame(() => fsRevealBtnRef.current?.focus());
+                                }}
+                            >
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                    <path d="m18 15-6-6-6 6" />
+                                </svg>
+                            </button>
+                        ) : null}
                         <button
                             type="button"
                             className="rc-viewport__btn rc-viewport__btn--close"
@@ -640,6 +791,40 @@ export function RemoteDesktopViewport({
                         </button>
                     </div>
                 </div>
+                {fullscreen && !fsBarOpen ? (
+                    <>
+                        <div
+                            className="rc-viewport__fs-hotzone"
+                            data-testid="remote-desktop-fs-hotzone"
+                            aria-hidden="true"
+                            onMouseEnter={() => {
+                                clearFsHideTimer();
+                                setFsBarOpen(true);
+                            }}
+                        />
+                        <button
+                            ref={fsRevealBtnRef}
+                            type="button"
+                            className="rc-viewport__fs-handle"
+                            data-testid="remote-desktop-fs-reveal"
+                            title={tailText(lang, 'Show toolbar', '显示操作条')}
+                            aria-label={tailText(lang, 'Show toolbar', '显示操作条')}
+                            onClick={(e) => {
+                                clearFsHideTimer();
+                                setFsBarOpen(true);
+                                // Only move focus into the bar for keyboard activation (detail === 0)
+                                // so mouse clicks don't pin focus inside the bar and defeat auto-hide.
+                                if (e.detail === 0) {
+                                    window.requestAnimationFrame(() => fsHideBtnRef.current?.focus());
+                                }
+                            }}
+                        >
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                <path d="m6 9 6 6 6-6" />
+                            </svg>
+                        </button>
+                    </>
+                ) : null}
                 <div className="rc-viewport__stage">
                     {resolvedURL ? (
                         <iframe
@@ -654,17 +839,20 @@ export function RemoteDesktopViewport({
                             streamWidth={QUALITY_PRESETS[qualityPreset].maxWidth}
                             silentFallbackMs={8000}
                             onFrame={() => setH264Ready(true)}
-                            onDisconnect={() => setH264Ready(false)}
-                            onUnsupported={() => { setH264Ready(false); setH264URL(''); setH264Disabled(true); }}
+                            onStats={setStreamStats}
+                            onDisconnect={() => { setH264Ready(false); setStreamStats(null); }}
+                            onUnsupported={() => { setH264Ready(false); setStreamStats(null); setH264URL(''); setH264Disabled(true); }}
                             onStreamFailed={() => {
                                 const nextIdx = h264IdxRef.current + 1;
                                 const list = h264CandidatesRef.current;
                                 if (nextIdx < list.length) {
                                     h264IdxRef.current = nextIdx;
                                     setH264Ready(false);
+                                    setStreamStats(null);
                                     setH264URL(list[nextIdx]);
                                 } else {
                                     setH264Ready(false);
+                                    setStreamStats(null);
                                     setH264URL('');
                                     setH264Disabled(true);
                                 }

@@ -919,13 +919,13 @@ func h264BitrateForWidth(w int) string {
 	case w >= 3840:
 		return "28M"
 	case w >= 2560:
-		return "14M"
+		return "18M"
 	case w >= 1920:
-		return "8M"
+		return "10M"
 	case w >= 1280:
-		return "4M"
+		return "5M"
 	default:
-		return "1500k"
+		return "2M"
 	}
 }
 
