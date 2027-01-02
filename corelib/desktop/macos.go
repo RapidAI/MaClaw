@@ -170,7 +170,11 @@ func NormalizeMacOSDisplay(raw string) (string, error) {
 //
 // --platform linux/arm64 is required. -t is required: without a TTY, iDroid's
 // early boot stalls. --env flags stay before the image name. The image
-// ENTRYPOINT is upstream entrypoint.sh; docker run must not replace it.
+// ENTRYPOINT is tini plus maclaw-macos-entry; docker run must not replace
+// it. The user key is MACLAW_MACOS_KEY only. A positional argument would
+// replace /sbin/launchd inside entrypoint.sh. The entry mounts the
+// writable overlay and starts websockify before exec'ing entrypoint.sh.
+//
 // The state volume is the only per-bot writable store. The shared lower
 // layer is always mounted read-only at MacOSSharedDir, never over
 // /opt/idroid, so the image runtime stays visible. rootfsReady is retained
@@ -274,7 +278,9 @@ func MacOSRunArgs(r MacOSResolved, bind string, rootfsReady bool) ([]string, err
 	if err := windowsLabel(r.Spec.TenantID); err != nil || windowsLabel(r.Spec.DesktopUser) != nil || windowsLabel(r.Spec.Image) != nil {
 		return nil, fmt.Errorf("%w: label is invalid", ErrInvalid)
 	}
-	args = append(args, r.Spec.Image, r.Key)
+	// No command arguments. entrypoint.sh uses "$#" to choose launchd, so
+	// the user key stays in MACLAW_MACOS_KEY and is never a positional arg.
+	args = append(args, r.Spec.Image)
 	return args, nil
 }
 

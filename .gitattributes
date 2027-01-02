@@ -8,6 +8,10 @@
 *.js text eol=lf
 *.py text eol=lf
 *.sh text eol=lf
+Dockerfile text eol=lf
+Dockerfile.* text eol=lf
+maclaw-macos-entry text eol=lf
+maclaw-windows-entry text eol=lf
 *.md text eol=lf
 *.yaml text eol=lf
 *.yml text eol=lf

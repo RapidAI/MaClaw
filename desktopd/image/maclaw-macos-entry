@@ -1,5 +1,51 @@
 #!/bin/sh
-# Compatibility note. The image ENTRYPOINT is upstream entrypoint.sh.
-# desktopd must not replace it with this script.
+# PID 1 is tini. This script finishes the writable overlay, DeviceTree copy,
+# and 6080->5900 bridge before exec'ing upstream entrypoint.sh.
+# entrypoint.sh checks $IDROID_DATA/mac/root/.system-volume immediately and
+# re-downloads a 15GB firmware image when that path is not an overlayfs mount.
+# web-panel.py starts vnc_server.py on IDROID_VNC_PORT=5900 and never starts
+# the published noVNC bridge on 6080.
+#
+# The user key is an environment variable only. entrypoint.sh treats any
+# positional argument as a replacement for /sbin/launchd, so this script
+# must exec it with an empty argument list.
 set -eu
-exec /opt/idroid/docker/entrypoint.sh "$@"
+
+key="${MACLAW_MACOS_KEY:-}"
+case "$key" in
+  ""|*"/"*|*".."*)
+    echo "MACLAW_MACOS_KEY is missing or unsafe" >&2
+    exit 2
+    ;;
+esac
+if [ "${#key}" -gt 64 ]; then
+  echo "MACLAW_MACOS_KEY is too long" >&2
+  exit 2
+fi
+export MACLAW_MACOS_KEY="$key"
+
+data="${IDROID_DATA:-/var/lib/maclaw/macos/state/$key}"
+case "$data" in
+  /var/lib/maclaw/macos/state/"$key") ;;
+  *)
+    echo "IDROID_DATA must be the per-key state directory" >&2
+    exit 2
+    ;;
+esac
+export IDROID_DATA="$data"
+
+# Mount the writable overlay and copy DeviceTree before the upstream script
+# can decide the firmware root is missing. prepare returns; websockify is a
+# new session, so exec below does not wait on it and tini still reaps orphans.
+python3 /usr/local/bin/macos_supervisor.py prepare
+
+# Bind failure must not abort set -e. A restart that still has 6080, or a
+# race with a leftover listener, keeps going so launchd still starts.
+# setsid detaches the bridge from this shell; after exec, tini forwards
+# signals to entrypoint.sh / launchd, not to websockify.
+if ! ss -ltn | grep -Eq '(^|[[:space:]])(\*|0\.0\.0\.0|\[::\]|127\.0\.0\.1|\[::1\]):6080([[:space:]]|$)'; then
+  setsid websockify --web=/usr/share/novnc 0.0.0.0:6080 127.0.0.1:5900 \
+    </dev/null >>/var/log/maclaw-websockify.log 2>&1 || true
+fi
+
+exec /opt/idroid/docker/entrypoint.sh

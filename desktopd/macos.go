@@ -184,10 +184,8 @@ func (s *Service) EnsureMacOS(ctx context.Context, spec desktop.MacOSSpec) (MacO
 	if err := rt.Run(ctx, args); err != nil {
 		return MacOSDesktop{}, err
 	}
-	if err := rt.Exec(ctx, resolved.Container, MacOSOverlayApplyArgs(resolved.Key)); err != nil {
-		_ = rt.Remove(ctx, resolved.Container)
-		return MacOSDesktop{}, err
-	}
+	// maclaw-macos-entry mounts the writable overlay before entrypoint.sh.
+	// A second exec after docker run races that mount and can hide launchd.
 	return macosDesktopOf(resolved, "running"), nil
 }
 
@@ -271,25 +269,26 @@ func (s *Service) prepareMacOSFirmware(ctx context.Context, root, image string) 
 	if s == nil || (s.Run == nil && s.MacOS == nil) {
 		return fmt.Errorf("%w: macos firmware runtime is not configured", ErrDocker)
 	}
-	if err := os.MkdirAll(filepath.Join(root, "firmware"), 0o755); err != nil {
+	base := filepath.Join(root, "rootfs-base")
+	if err := os.MkdirAll(filepath.Join(base, "firmware"), 0o755); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Join(root, "root"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(base, "root"), 0o755); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Join(root, "rootfs-base"), 0o755); err != nil {
-		return err
-	}
-	firmware := "firmware"
-	guest := "root"
-	shared := "rootfs-base"
+	// Absolute container paths under the shared mount. Relative names land
+	// on the image workdir and can hide entrypoint.sh. The image ENTRYPOINT
+	// is left in place; this one-shot prep is the only --entrypoint override.
+	firmware := "/opt/idroid-shared/rootfs-base/firmware"
+	guest := "/opt/idroid-shared/rootfs-base/root"
+	shared := "/opt/idroid-shared/rootfs-base"
 	script := macosFirmwarePrepScript(firmware, guest, shared)
 	args := []string{
 		"run", "--rm",
 		"--platform", desktop.MacOSPlatform,
-		"--volume", filepath.Join(root, "firmware") + ":" + firmware,
-		"--volume", filepath.Join(root, "root") + ":" + guest,
-		"--volume", filepath.Join(root, "rootfs-base") + ":" + shared,
+		"--volume", filepath.Join(base, "firmware")+":"+firmware,
+		"--volume", filepath.Join(base, "root")+":"+guest,
+		"--volume", base+":"+shared,
 		"--env", "IDROID_DEVICE=" + desktop.MacOSDevice,
 		"--entrypoint", "sh",
 		image, "-c", script,
@@ -309,6 +308,8 @@ func (s *Service) prepareMacOSFirmware(ctx context.Context, root, image string) 
 func macosFirmwarePrepScript(firmware, guest, shared string) string {
 	ready := shared + "/.ready"
 	return "set -eu; " +
+		"tmp=" + shellQuote(ready) + ".tmp.$$; " +
+		"trap 'rm -f \"$tmp\"' EXIT; " +
 		"fw=/usr/local/bin/fwprep; ik=/usr/local/bin/ikernel; " +
 		"fetch=/opt/idroid/docker/fetch-firmware.py; " +
 		"test -x \"$fw\"; test -x \"$ik\"; test -f \"$fetch\"; " +
@@ -326,23 +327,24 @@ func macosFirmwarePrepScript(firmware, guest, shared string) string {
 		"test -f " + shellQuote(guest+"/.system-volume") + "; " +
 		"test -f " + shellQuote(guest+"/private/var/.data-volume") + "; " +
 		"test -d " + shellQuote(guest+"/System") + "; " +
-		"tree=$(find " + shellQuote(firmware) + " -maxdepth 1 -type f -name 'DeviceTree.*.im4p' | head -n 1); " +
+		"tree=$(find " + shellQuote(firmware) + " -maxdepth 1 -type f -name 'DeviceTree.*.im4p' -size +0c | head -n 1); " +
 		"test -n \"$tree\"; " +
-		"cp -f \"$tree\" " + shellQuote(shared) + "/; " +
-		"tmp=" + shellQuote(ready) + ".tmp.$$; " +
+		"test -s \"$tree\"; " +
+		"cp -f \"$tree\" " + shellQuote(firmware) + "/; " +
 		"printf '%s\n' \"$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)\" > \"$tmp\"; " +
 		"sync \"$tmp\"; " +
 		"mv -f \"$tmp\" " + shellQuote(ready)
 }
 
 func macosFirmwareArtifactsReady(root string) error {
-	guest := filepath.Join(root, "root")
+	base := filepath.Join(root, "rootfs-base")
+	guest := filepath.Join(base, "root")
 	for _, rel := range []string{
 		filepath.Join(guest, ".system-volume"),
 		filepath.Join(guest, "private", "var", ".data-volume"),
 	} {
 		info, err := os.Stat(rel)
-		if err != nil || !info.Mode().IsRegular() {
+		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
 			return fmt.Errorf("%w: firmware prep missing volume marker %s", ErrDocker, rel)
 		}
 	}
@@ -350,15 +352,22 @@ func macosFirmwareArtifactsReady(root string) error {
 	if err != nil || !system.IsDir() {
 		return fmt.Errorf("%w: firmware prep missing System directory", ErrDocker)
 	}
-	firmware, err := filepath.Glob(filepath.Join(root, "firmware", "DeviceTree.*.im4p"))
+	firmware, err := filepath.Glob(filepath.Join(base, "firmware", "DeviceTree.*.im4p"))
 	if err != nil || len(firmware) == 0 {
 		return fmt.Errorf("%w: firmware prep missing DeviceTree", ErrDocker)
 	}
-	shared, err := filepath.Glob(filepath.Join(root, "rootfs-base", "DeviceTree.*.im4p"))
-	if err != nil || len(shared) == 0 {
-		return fmt.Errorf("%w: firmware prep missing shared DeviceTree", ErrDocker)
+	readyTree := false
+	for _, path := range firmware {
+		info, err := os.Stat(path)
+		if err == nil && info.Mode().IsRegular() && info.Size() > 0 {
+			readyTree = true
+			break
+		}
 	}
-	ready := filepath.Join(root, filepath.FromSlash(macosRootfsReady))
+	if !readyTree {
+		return fmt.Errorf("%w: firmware prep missing DeviceTree", ErrDocker)
+	}
+	ready := filepath.Join(base, ".ready")
 	info, err := os.Stat(ready)
 	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
 		return fmt.Errorf("%w: firmware prep missing ready marker", ErrDocker)
@@ -555,33 +564,33 @@ func (s *Service) MacOSInstall(context.Context, string, string, []string) (strin
 	return "", fmt.Errorf("%w: macos software is installed inside the guest, not by apt", ErrInvalid)
 }
 
-// MacOSOverlayApplyArgs builds one bot overlay on top of the shared lower
-// layer and the firmware root entrypoint.sh already prepared at
-// <DATA>/mac/root. The merge point is that same root, so the image runtime
-// at /opt/idroid is never covered.
+// MacOSOverlayApplyArgs builds one bot overlay on the shared lower layer.
+// EnsureMacOS does not run it after docker run; maclaw-macos-entry mounts
+// before entrypoint.sh. Tests and manual recovery still use this script.
+// lowerdir is only the shared root, never the merge point itself.
 func MacOSOverlayApplyArgs(userKey string) []string {
 	if !desktop.ValidDesktopKey(userKey) {
 		return []string{"sh", "-c", "echo refusing invalid key >&2; exit 2"}
 	}
 	data := macosStateDir + "/" + userKey
-	lower := desktop.MacOSSharedDir + "/rootfs-base"
+	lower := desktop.MacOSSharedDir + "/rootfs-base/root"
 	guest := data + "/mac/root"
 	upper := data + "/overlay/upper"
 	work := data + "/overlay/work"
+	firmwareDir := data + "/mac/firmware"
 	merge := guest
-	// A crash can leave the merge mounted, or leave workdir half-written.
-	// Reuse only a mount whose source and both dirs still match this bot.
-	// Anything else is detached and the workdir is rebuilt empty. lowerdir
-	// is listed after the bot root and is never a mount target.
-	opts := "ro,lowerdir=" + shellQuote(guest) + ":" + shellQuote(lower) + ",upperdir=" + shellQuote(upper) + ",workdir=" + shellQuote(work)
+	opts := "lowerdir=" + shellQuote(lower) + ",upperdir=" + shellQuote(upper) + ",workdir=" + shellQuote(work)
 	script := "set -eu; " +
 		"case " + shellQuote(merge) + " in /|/opt|/opt/idroid|/opt/idroid-shared|" + shellQuote(lower) + ") echo refusing to overlay image runtime >&2; exit 2;; esac; " +
-		"test -d " + shellQuote(lower) + "; test -d " + shellQuote(guest) + "; " +
-		"mkdir -p " + shellQuote(upper) + "; " +
+		"test -d " + shellQuote(lower) + "; " +
+		"tree=$(find " + shellQuote(desktop.MacOSSharedDir+"/rootfs-base/firmware") + " -maxdepth 1 -type f -name 'DeviceTree.*.im4p' | head -n 1); " +
+		"test -n \"$tree\"; " +
+		"mkdir -p " + shellQuote(firmwareDir) + " " + shellQuote(guest) + " " + shellQuote(upper) + "; " +
+		"cp -f \"$tree\" " + shellQuote(firmwareDir) + "/; " +
 		"reuse=0; " +
 		"if mountpoint -q " + shellQuote(merge) + "; then " +
 		"src=$(findmnt -n -o FSTYPE,SOURCE,OPTIONS --target " + shellQuote(merge) + " || true); " +
-		"case \"$src\" in overlay*'" + guest + ":" + lower + "'*'" + upper + "'*'" + work + "'*) reuse=1;; *) umount " + shellQuote(merge) + " || umount -l " + shellQuote(merge) + ";; esac; " +
+		"case \"$src\" in overlay*'" + opts + "'*) reuse=1;; *) umount " + shellQuote(merge) + " || umount -l " + shellQuote(merge) + ";; esac; " +
 		"fi; " +
 		"if [ \"$reuse\" -eq 0 ]; then rm -rf " + shellQuote(work) + "; mkdir -p " + shellQuote(work) + "; " +
 		"mount -t overlay overlay -o " + opts + " " + shellQuote(merge) + "; fi; " +
@@ -746,7 +755,7 @@ func (s *Service) waitMacOSReady(ctx context.Context, container string) error {
 		// iDroid publishes noVNC, not an X11 socket. A restart can move the
 		// host port, so readiness is the container-local listener, never a
 		// cached published port.
-		_, err := s.docker(deadline, "exec", container, "sh", "-c", "ss -ltn | grep -q ':6080 '")
+		_, err := s.docker(deadline, "exec", container, "sh", "-c", "ss -ltn | grep -Eq '(^|[[:space:]])(\\*|0\\.0\\.0\\.0|\\[::\\]|127\\.0\\.0\\.1|\\[::1\\]):6080([[:space:]]|$)'")
 		if err == nil {
 			return nil
 		}

@@ -87,7 +87,9 @@ func imageContractScript(image string) string {
 			`python3 /usr/local/lib/maclaw/windows_supervisor.py contract`
 	}
 	if image == desktop.MacOSImage {
-		return `test -x /opt/idroid/docker/entrypoint.sh && ` +
+		return `test -x /usr/local/bin/maclaw-macos-entry && ` +
+			`test -x /usr/bin/websockify && test -f /usr/share/novnc/vnc.html && command -v python3 >/dev/null && command -v ss >/dev/null && ` +
+			`test -x /opt/idroid/docker/entrypoint.sh && ` +
 			`test -f /opt/idroid/docker/fetch-firmware.py && ` +
 			`test -f /opt/idroid/docker/vnc_server.py && ` +
 			`test -x /usr/local/bin/fwprep && test -x /usr/local/bin/ikernel && ` +

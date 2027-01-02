@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
-"""Recover one bot overlay and reap the upstream desktop children.
+"""Prepare one bot overlay before upstream entrypoint.sh, then bridge noVNC.
 
-entrypoint.sh remains PID 1. This helper is exec'd for mount recovery and
-for stopping the process tree it starts. It never writes the shared lower
-layer and never replaces the image entrypoint.
+entrypoint.sh checks $IDROID_DATA/mac/root/.system-volume as soon as it
+starts and re-downloads a 15GB firmware image unless that path is already
+an overlayfs mount. web-panel.py starts vnc_server.py on 5900 and never
+starts websockify. This helper is invoked by maclaw-macos-entry before the
+upstream script, and also by desktopd for mount recovery. It never writes
+the shared lower layer.
 """
 
 import errno
@@ -13,8 +16,11 @@ import subprocess
 import sys
 import time
 
-SHARED = "/opt/idroid-shared/rootfs-base"
+SHARED_ROOT = "/opt/idroid-shared"
+SHARED = SHARED_ROOT + "/rootfs-base"
 STATE = "/var/lib/maclaw/macos/state"
+NOVNC = "/usr/share/novnc"
+WEBSOCKIFY_LOG = "/var/log/maclaw-websockify.log"
 STOP_TIMEOUT = 5
 KILL_TIMEOUT = 2
 CHILDREN = []
@@ -30,9 +36,10 @@ def bot_key():
 def paths(key):
     data = os.path.join(STATE, key)
     guest = os.path.join(data, "mac", "root")
+    lower = os.path.join(SHARED_ROOT, "rootfs-base", "root")
     upper = os.path.join(data, "overlay", "upper")
     work = os.path.join(data, "overlay", "work")
-    return guest, upper, work
+    return guest, lower, upper, work
 
 
 def run(argv, check=True):
@@ -50,7 +57,8 @@ def mounted(path):
 def mount_matches(path, guest, lower, upper, work):
     proc = run(["findmnt", "-n", "-o", "FSTYPE,SOURCE,OPTIONS", "--target", path], check=False)
     text = proc.stdout.decode("utf-8", "replace")
-    return proc.returncode == 0 and text.startswith("overlay") and ":".join((guest, lower)) in text and upper in text and work in text
+    wanted = "lowerdir=%s,upperdir=%s,workdir=%s" % (lower, upper, work)
+    return proc.returncode == 0 and text.startswith("overlay") and wanted in text and "ro," not in text and (guest + ":") not in text
 
 
 def detach(path):
@@ -60,25 +68,106 @@ def detach(path):
         run(["umount", "-l", path])
 
 
-def rebuild_work(work):
-    run(["rm", "-rf", work])
+def clear_work(work):
+    """Drop a stale index only. Never delete whiteouts already in upper."""
+    if os.path.isdir(work):
+        run(["find", work, "-mindepth", "1", "-maxdepth", "1", "-exec", "rm", "-rf", "--", "{}", "+"], check=False)
     os.makedirs(work, mode=0o755, exist_ok=True)
 
 
-def recover_overlay(key):
-    guest, upper, work = paths(key)
-    for banned in ("/", "/opt", "/opt/idroid", "/opt/idroid-shared", SHARED):
+def _devicetree_name(names, source):
+    for name in names:
+        if not name.startswith("DeviceTree.") or not name.endswith(".im4p"):
+            continue
+        path = os.path.join(source, name)
+        try:
+            if os.path.isfile(path) and os.path.getsize(path) > 0:
+                return name
+        except OSError:
+            continue
+    return ""
+
+
+def devicetree():
+    source = os.path.join(SHARED_ROOT, "rootfs-base", "firmware")
+    try:
+        names = os.listdir(source)
+    except OSError as exc:
+        raise SystemExit("shared firmware directory is missing") from exc
+    found = _devicetree_name(names, source)
+    if not found:
+        raise SystemExit("DeviceTree.*.im4p is missing from the shared layer")
+    return os.path.join(source, found)
+
+
+def copy_devicetree(key, guest):
+    del guest
+    source = devicetree()
+    name = os.path.basename(source)
+    dest_dir = os.path.join(STATE, key, "mac", "firmware")
+    dest = os.path.join(dest_dir, name)
+    os.makedirs(dest_dir, mode=0o755, exist_ok=True)
+    try:
+        if os.path.isfile(dest) and os.path.getsize(dest) == os.path.getsize(source):
+            return
+    except OSError:
+        pass
+    tmp = dest + ".tmp"
+    try:
+        with open(source, "rb") as src, open(tmp, "wb") as out:
+            while True:
+                chunk = src.read(1024 * 1024)
+                if not chunk:
+                    break
+                out.write(chunk)
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(tmp, dest)
+    except OSError:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def ensure_marker(guest, lower):
+    marker = os.path.join(guest, ".system-volume")
+    if os.path.isfile(marker):
+        return
+    source = os.path.join(lower, ".system-volume")
+    if os.path.isfile(source):
+        with open(source, "rb") as src, open(marker, "wb") as out:
+            out.write(src.read())
+        return
+    with open(marker, "wb"):
+        pass
+
+
+def mount_writable_overlay(key):
+    """Mount overlayfs before entrypoint.sh inspects mac/root."""
+    guest, lower, upper, work = paths(key)
+    for banned in ("/", "/opt", "/opt/idroid", "/opt/idroid-shared", SHARED, lower):
         if os.path.abspath(guest) == banned:
             raise SystemExit("refusing to overlay image runtime")
-    if not os.path.isdir(SHARED) or not os.path.isdir(guest):
-        raise SystemExit("overlay lower or guest root is missing")
+    if not os.path.isdir(lower):
+        raise SystemExit("overlay lower is missing")
+    os.makedirs(guest, mode=0o755, exist_ok=True)
     os.makedirs(upper, mode=0o755, exist_ok=True)
-    if mounted(guest) and mount_matches(guest, guest, SHARED, upper, work):
-        return
-    detach(guest)
-    rebuild_work(work)
-    opts = "ro,lowerdir=%s:%s,upperdir=%s,workdir=%s" % (guest, SHARED, upper, work)
-    run(["mount", "-t", "overlay", "overlay", "-o", opts, guest])
+    copy_devicetree(key, guest)
+    opts = "lowerdir=%s,upperdir=%s,workdir=%s" % (lower, upper, work)
+    if mounted(guest) and mount_matches(guest, guest, lower, upper, work):
+        pass
+    else:
+        # docker stop unmounts this namespace. A matching mount is reused so
+        # a restart never clears upper. A different or half-mounted tree is
+        # detached, then remounted over the same upper.
+        detach(guest)
+        clear_work(work)
+        run(["mount", "-t", "overlay", "overlay", "-o", opts, guest])
+    ensure_marker(guest, lower)
+    if not mount_matches(guest, guest, lower, upper, work):
+        raise SystemExit("guest root is not a writable overlay")
     probe = os.path.join(SHARED, ".maclaw-lower-write-probe")
     try:
         fd = os.open(probe, os.O_CREAT | os.O_WRONLY, 0o644)
@@ -86,6 +175,44 @@ def recover_overlay(key):
         return
     os.close(fd)
     raise SystemExit("lowerdir is writable")
+
+
+def recover_overlay(key):
+    mount_writable_overlay(key)
+
+
+def bridge_listening():
+    """True when 6080 is already a listener. Do not treat :16080 as 6080."""
+    proc = run(["ss", "-ltn"], check=False)
+    text = proc.stdout.decode("utf-8", "replace")
+    for line in text.splitlines():
+        for field in line.split():
+            host, sep, port = field.rpartition(":")
+            if sep and port == "6080" and host in ("*", "0.0.0.0", "[::]", "127.0.0.1", "::1", "[::1]"):
+                return True
+    return False
+
+
+def start_websockify():
+    """Bridge published 6080 to the upstream VNC listener on 5900."""
+    if bridge_listening():
+        return None
+    if not os.path.isfile(os.path.join(NOVNC, "vnc.html")):
+        raise SystemExit("noVNC web root is missing")
+    log = open(WEBSOCKIFY_LOG, "ab")
+    try:
+        proc = subprocess.Popen(
+            ["websockify", "--web=" + NOVNC, "0.0.0.0:6080", "127.0.0.1:5900"],
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            close_fds=True,
+            start_new_session=True,
+        )
+    finally:
+        log.close()
+    CHILDREN.append(proc)
+    return proc
 
 
 def close_pipes(proc):
@@ -158,10 +285,20 @@ def supervise(argv):
     return proc.returncode or 0
 
 
+def prepare(key):
+    # Overlay and DeviceTree only. maclaw-macos-entry starts websockify in
+    # its own session before exec, so this process can exit without taking
+    # the bridge down or swallowing tini's signals.
+    mount_writable_overlay(key)
+    return 0
+
+
 def main(argv):
     if len(argv) < 2:
-        raise SystemExit("usage: macos_supervisor.py recover|stop|supervise ...")
+        raise SystemExit("usage: macos_supervisor.py prepare|recover|stop|supervise ...")
     cmd = argv[1]
+    if cmd == "prepare":
+        return prepare(bot_key())
     if cmd == "recover":
         recover_overlay(bot_key())
         return 0

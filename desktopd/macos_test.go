@@ -56,25 +56,31 @@ func (f *fakeMacOS) seedFirmware(args []string) error {
 	}
 	var root string
 	for i := 0; i+1 < len(args); i++ {
-		if args[i] != "--volume" || !strings.HasSuffix(args[i+1], ":firmware") {
+		if args[i] != "--volume" || !strings.HasSuffix(args[i+1], ":/opt/idroid-shared/rootfs-base/firmware") {
 			continue
 		}
-		host, _, ok := strings.Cut(args[i+1], ":firmware")
+		host, _, ok := strings.Cut(args[i+1], ":/opt/idroid-shared/rootfs-base/firmware")
 		if !ok || host == "" {
 			continue
 		}
-		root = filepath.Dir(host)
+		suffix := string(filepath.Separator) + filepath.Join("rootfs-base", "firmware")
+		if !strings.HasSuffix(host, suffix) {
+			return os.ErrNotExist
+		}
+		root = strings.TrimSuffix(host, suffix)
 	}
 	if root == "" {
 		return os.ErrNotExist
 	}
+	join := func(parts ...string) string {
+		return filepath.Join(parts...)
+	}
 	for _, rel := range []string{
-		filepath.Join("root", ".system-volume"),
-		filepath.Join("root", "private", "var", ".data-volume"),
-		filepath.Join("firmware", "DeviceTree.MacBookAir10,1.im4p"),
-		filepath.Join("rootfs-base", "DeviceTree.MacBookAir10,1.im4p"),
+		join("rootfs-base", "root", ".system-volume"),
+		join("rootfs-base", "root", "private", "var", ".data-volume"),
+		join("rootfs-base", "firmware", "DeviceTree.MacBookAir10,1.im4p"),
 	} {
-		path := filepath.Join(root, rel)
+		path := join(root, rel)
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			return err
 		}
@@ -82,7 +88,7 @@ func (f *fakeMacOS) seedFirmware(args []string) error {
 			return err
 		}
 	}
-	system := filepath.Join(root, "root", "System")
+	system := join(root, "rootfs-base", "root", "System")
 	if err := os.MkdirAll(system, 0o755); err != nil {
 		return err
 	}
@@ -122,7 +128,8 @@ func (f *fakeMacOS) Port(context.Context, string, string) (string, error) { retu
 
 func TestEnsureMacOSUsesARM64TTYAndStateVolume(t *testing.T) {
 	rt := &fakeMacOS{port: "127.0.0.1:16080"}
-	root := "/tmp/maclaw-macos-test-root"
+	root := t.TempDir()
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
 	svc := &Service{MacOS: rt, MacOSRoot: root}
 	got, err := svc.EnsureMacOS(context.Background(), desktop.MacOSSpec{TenantID: "t", DesktopUser: "alice"})
 	if err != nil {
@@ -150,12 +157,12 @@ func TestEnsureMacOSUsesARM64TTYAndStateVolume(t *testing.T) {
 		t.Fatalf("firmware seed must write .ready after both markers and DeviceTree: %v", err)
 	}
 	for _, rel := range []string{
-		filepath.Join("root", ".system-volume"),
-		filepath.Join("root", "private", "var", ".data-volume"),
-		filepath.Join("firmware", "DeviceTree.MacBookAir10,1.im4p"),
+		filepath.Join("rootfs-base", "root", ".system-volume"),
+		filepath.Join("rootfs-base", "root", "private", "var", ".data-volume"),
+		filepath.Join("rootfs-base", "firmware", "DeviceTree.MacBookAir10,1.im4p"),
 	} {
 		if _, err := os.Stat(filepath.Join(root, rel)); err != nil {
-			t.Fatalf("firmware seed missing %s: %v", rel, err)
+			t.Fatalf("firmware seed missing %s under %q: %v", rel, root, err)
 		}
 	}
 	if !strings.Contains(joined, root+":"+desktop.MacOSSharedDir+":ro") || strings.Contains(joined, ":"+desktop.MacOSComputeDir+":") || strings.Contains(joined, ":"+desktop.MacOSComputeDir+" ") {
@@ -178,23 +185,16 @@ func TestEnsureMacOSUsesARM64TTYAndStateVolume(t *testing.T) {
 		t.Fatalf("overlay cleanup must detach a busy mount and remove the empty point: %s", cleanup)
 	}
 	apply := strings.Join(MacOSOverlayApplyArgs(got.Key), " ")
-	for _, want := range []string{"findmnt", "umount -l", "rm -rf", "mkdir -p", "mountpoint -q", "ro,"} {
+	for _, want := range []string{"findmnt", "umount -l", "rm -rf", "mkdir -p", "mountpoint -q", "DeviceTree.*.im4p", "-size +0c", "test -s", "cp -f"} {
 		if !strings.Contains(apply, want) {
 			t.Fatalf("overlay recovery missing %q: %s", want, apply)
 		}
 	}
-	mounts := 0
-	for i, execArgs := range rt.execs {
-		joinedExec := strings.Join(execArgs, " ")
-		if strings.Contains(joinedExec, "mount -t overlay") {
-			mounts++
-		}
-		if strings.Contains(joinedExec, "umount") && !strings.Contains(joinedExec, "umount -l") && !strings.Contains(joinedExec, "mountpoint -q") {
-			t.Fatalf("exec %d missing a safe detach: %+v", i, execArgs)
-		}
+	if strings.Contains(apply, "ro,lowerdir=") || strings.Contains(apply, "lowerdir='"+desktop.MacOSStateDir+"/"+got.Key+"/mac/root:") {
+		t.Fatalf("overlay recovery must stay writable and must not self-reference: %s", apply)
 	}
-	if mounts != 2 {
-		t.Fatalf("overlay not applied on both boots: %+v", rt.execs)
+	if len(rt.execs) != 0 {
+		t.Fatalf("overlay must not be applied after the container starts: %+v", rt.execs)
 	}
 	rt.stopped = false
 	again, err := svc.EnsureMacOS(context.Background(), desktop.MacOSSpec{TenantID: "t", DesktopUser: "alice"})
@@ -217,6 +217,39 @@ func TestOpenMacOSSessionDoesNotUseLinuxPorts(t *testing.T) {
 		t.Fatal("macos session published a linux CDP port")
 	}
 }
+
+func TestMacOSFirmwareArtifactsRejectEmptyTree(t *testing.T) {
+	root := t.TempDir()
+	base := filepath.Join(root, "rootfs-base")
+	for _, rel := range []string{
+		filepath.Join("root", ".system-volume"),
+		filepath.Join("root", "private", "var", ".data-volume"),
+		filepath.Join("firmware", "DeviceTree.MacBookAir10,1.im4p"),
+		".ready",
+	} {
+		path := filepath.Join(base, rel)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("seed\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(base, "root", "System"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := macosFirmwareArtifactsReady(root); err != nil {
+		t.Fatal(err)
+	}
+	empty := filepath.Join(base, "firmware", "DeviceTree.MacBookAir10,1.im4p")
+	if err := os.WriteFile(empty, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := macosFirmwareArtifactsReady(root); err == nil || !strings.Contains(err.Error(), "DeviceTree") {
+		t.Fatalf("empty DeviceTree must not count as ready: %v", err)
+	}
+}
+
 
 func TestMacOSRootfsLockWaitsThenTimesOut(t *testing.T) {
 	root := t.TempDir()

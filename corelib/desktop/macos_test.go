@@ -74,17 +74,17 @@ func TestMacOSRunArgsRequiresARM64AndTTY(t *testing.T) {
 		macosKindLabel,
 		ImageLabel + "=" + MacOSImage,
 		"--dns 1.1.1.1",
-		MacOSImage + " " + resolved.Key,
+		MacOSImage,
 	} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("args missing %q: %s", want, joined)
 		}
 	}
-	if imageAt := strings.Index(joined, " "+MacOSImage+" "); imageAt < 0 || strings.LastIndex(joined, "--env ") > imageAt {
+	if imageAt := strings.LastIndex(joined, " "+MacOSImage); imageAt < 0 || strings.LastIndex(joined, "--env ") > imageAt {
 		t.Fatalf("env flags must precede the image: %s", joined)
 	}
-	if !strings.HasSuffix(joined, MacOSImage+" "+resolved.Key) {
-		t.Fatalf("image command must be only the key: %s", joined)
+	if !strings.HasSuffix(joined, " "+MacOSImage) || strings.Contains(joined, MacOSImage+" "+resolved.Key) {
+		t.Fatalf("image must have no positional key: %s", joined)
 	}
 	for _, banned := range []string{
 		"--isolation", "--cpu-count", "--privileged", "--shm-size",

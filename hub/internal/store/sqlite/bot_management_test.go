@@ -16,8 +16,8 @@ func openBotMgmtTestProvider(t *testing.T) *Provider {
 		DSN:               filepath.Join(t.TempDir(), "botmgmt_test_db"),
 		WAL:               true,
 		BusyTimeoutMS:     5000,
-		ReadMaxOpenConns:  4,
-		WriteMaxOpenConns: 1,
+		MaxReadOpenConns:  4,
+		MaxWriteOpenConns: 1,
 	})
 	if err != nil {
 		t.Fatalf("NewProvider: %v", err)

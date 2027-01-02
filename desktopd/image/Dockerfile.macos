@@ -7,14 +7,23 @@
 FROM --platform=linux/arm64 ghcr.io/ptrinh/idroid-oci-a1:latest
 
 USER root
+# The base image already exposes 27042/tcp, 27043/tcp, 5900/tcp, 6080/tcp,
+# and 8080/tcp. Docker has no UNEXPOSE. desktopd publishes only
+# 127.0.0.1::6080/tcp.
 EXPOSE 6080/tcp
 COPY macos_supervisor.py /usr/local/bin/macos_supervisor.py
+COPY maclaw-macos-entry /usr/local/bin/maclaw-macos-entry
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends tini ca-certificates iproute2 \
+    && apt-get install -y --no-install-recommends tini ca-certificates iproute2 novnc websockify \
     && rm -rf /var/lib/apt/lists/* \
-    && chmod 0755 /usr/local/bin/macos_supervisor.py \
+    && chmod 0755 /usr/local/bin/macos_supervisor.py /usr/local/bin/maclaw-macos-entry \
     && mkdir -p /var/lib/maclaw/macos/state /opt/idroid-shared \
     && test -x /usr/bin/tini \
+    && test -x /usr/local/bin/maclaw-macos-entry \
+    && test -x /usr/bin/websockify \
+    && command -v python3 >/dev/null \
+    && command -v ss >/dev/null \
+    && test -f /usr/share/novnc/vnc.html \
     && test -x /usr/local/bin/macos_supervisor.py \
     && test -x /usr/local/bin/fwprep \
     && test -x /usr/local/bin/ikernel \
@@ -25,7 +34,7 @@ RUN apt-get update \
     && test -x /opt/idroid/gpu/bin/gpu-host
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=90s --retries=3 \
-  CMD ss -ltn | grep -q ':6080 ' || exit 1
+  CMD ss -ltn | grep -Eq '(^|[[:space:]])(\*|0\.0\.0\.0|\[::\]|127\.0\.0\.1|\[::1\]):6080([[:space:]]|$)' || exit 1
 
 ENV IDROID_DEVICE=MacBookAir10,1 \
     IDROID_PROFILE=a1 \
@@ -34,7 +43,11 @@ ENV IDROID_DEVICE=MacBookAir10,1 \
     IDROID_PANEL_PORT=27042 \
     MACLAW_NOVNC_PORT=6080
 
-# Keep the upstream entrypoint. desktopd passes IDROID_DATA and the device
-# profile; entrypoint.sh owns fwprep registry, guest-mac, and vnc_server.py.
-ENTRYPOINT ["/opt/idroid/docker/entrypoint.sh"]
+# tini is PID 1. maclaw-macos-entry mounts the writable overlay, copies
+# DeviceTree, and starts the 6080->5900 noVNC bridge before exec'ing the
+# upstream entrypoint. web-panel.py starts vnc_server.py on 5900 but never
+# starts websockify. CMD stays empty so a user key is not treated as an
+# upstream argument.
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/maclaw-macos-entry"]
 CMD []
+

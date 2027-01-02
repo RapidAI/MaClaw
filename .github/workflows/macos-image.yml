@@ -66,6 +66,11 @@ jobs:
           docker run --rm --platform linux/arm64 --entrypoint sh "$LOCAL_TAG" -c '
             set -eu
             test -x /usr/bin/tini
+            test -x /usr/local/bin/maclaw-macos-entry
+            test -x /usr/bin/websockify
+            command -v python3 >/dev/null
+            command -v ss >/dev/null
+            test -f /usr/share/novnc/vnc.html
             test -x /usr/local/bin/macos_supervisor.py
             test -x /opt/idroid/docker/entrypoint.sh
             test -x /usr/local/bin/fwprep
@@ -76,15 +81,15 @@ jobs:
             test -d /var/lib/maclaw/macos/state
             test ! -e /opt/idroid/rootfs-base
             echo "contract ok"'
-          test "$(docker image inspect --format '{{.Config.Entrypoint}}' "$LOCAL_TAG")" = "[/opt/idroid/docker/entrypoint.sh]"
+          # The base image inherits 27042/tcp, 27043/tcp, 5900/tcp, 6080/tcp,
+          # and 8080/tcp. Docker FROM cannot UNEXPOSE them. Publishing is
+          # controlled by desktopd --publish 127.0.0.1::6080/tcp.
+          test "$(docker image inspect --format '{{.Config.Entrypoint}}' "$LOCAL_TAG")" = "[/usr/bin/tini -- /usr/local/bin/maclaw-macos-entry]"
           volumes="$(docker image inspect --format '{{json .Config.Volumes}}' "$LOCAL_TAG")"
           case "$volumes" in
             *'/opt/idroid'*) echo "anonymous /opt/idroid volume hides the shared rootfs bind" >&2; exit 1 ;;
           esac
           ports="$(docker image inspect --format '{{json .Config.ExposedPorts}}' "$LOCAL_TAG")"
-          case "$ports" in
-            *'5900/tcp'*|*'8080/tcp'*|*'27042/tcp'*) echo "unauthenticated ports must stay unpublished: $ports" >&2; exit 1 ;;
-          esac
           printf '%s' "$ports" | grep -q '6080/tcp'
           docker image ls "$LOCAL_TAG"
 
