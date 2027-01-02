@@ -1065,6 +1065,21 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 				if newW > 3840 {
 					newW = 3840
 				}
+				// When ParsecVDD virtual display is active (defaults to 1920x1080) and
+				// the user explicitly selects 2K (2560) or 4K (3840), dynamically switch
+				// the virtual monitor resolution via ChangeDisplaySettingsExW so they get
+				// true native 2K/4K instead of 1080p clamped & upscaled.
+				if newW > sw && IsHeadlessVDDActive() {
+					wantH := sh * newW / sw
+					wantH -= wantH % 2
+					if err := SetPrimaryDisplayResolution(newW, wantH); err == nil {
+						sw, sh = newW, wantH
+						liveSrcW.Store(int64(sw))
+						liveSrcH.Store(int64(sh))
+					} else {
+						log.Printf("[rdpd-mrdp3] virtual display resize to %dx%d skipped: %v", newW, wantH, err)
+					}
+				}
 				if newW > sw {
 					newW = sw
 				}

@@ -2,7 +2,10 @@
 
 package rdpd
 
-import "testing"
+import (
+	"testing"
+	"unsafe"
+)
 
 func TestRGBAToNV12CancelsClearTypeFringes(t *testing.T) {
 	// 2x2 block simulating opposing Windows ClearType subpixel edges:
@@ -32,5 +35,18 @@ func TestIsAV1KeyframeOBU(t *testing.T) {
 	deltaAU := []byte{0x12, 0x00, 0x32, 0x04, 0x08, 0x0A, 0x0C, 0x0E}
 	if isAV1KeyframeOBU(deltaAU) {
 		t.Fatal("expected AV1 delta AU with 0x08/0x0A payload bytes NOT to be detected as keyframe")
+	}
+}
+
+func TestWinDevModeWLayout(t *testing.T) {
+	var dm winDevModeW
+	if got := unsafe.Sizeof(dm); got != 220 {
+		t.Fatalf("winDevModeW size = %d, want 220 (Win32 DEVMODEW)", got)
+	}
+	if got := unsafe.Offsetof(dm.DmPelsWidth); got != 172 {
+		t.Fatalf("DmPelsWidth offset = %d, want 172", got)
+	}
+	if got := unsafe.Offsetof(dm.DmPelsHeight); got != 176 {
+		t.Fatalf("DmPelsHeight offset = %d, want 176", got)
 	}
 }

@@ -77,6 +77,10 @@ Section "Install"
     Pop $0
     nsExec::Exec 'netsh advfirewall firewall add rule name="MaClawRDPD LAN 19100" dir=in action=allow protocol=TCP localport=19100 profile=any remoteip=localsubnet'
     Pop $0
+    nsExec::Exec 'netsh advfirewall firewall delete rule name="MaClawRDPD WebRTC UDP"'
+    Pop $0
+    nsExec::Exec 'netsh advfirewall firewall add rule name="MaClawRDPD WebRTC UDP" dir=in action=allow program="$INSTDIR\${PRODUCT_EXECUTABLE}" protocol=UDP profile=any'
+    Pop $0
     nsExec::ExecToLog '"$INSTDIR\${PRODUCT_EXECUTABLE}" --service-start'
     WriteUninstaller "$INSTDIR\uninstall.exe"
 
@@ -91,6 +95,8 @@ Section "Uninstall"
       nsExec::ExecToLog '"$INSTDIR\${PRODUCT_EXECUTABLE}" --service-stop'
       nsExec::ExecToLog '"$INSTDIR\${PRODUCT_EXECUTABLE}" --service-uninstall'
     nsExec::Exec 'netsh advfirewall firewall delete rule name="MaClawRDPD LAN 19100"'
+    Pop $0
+    nsExec::Exec 'netsh advfirewall firewall delete rule name="MaClawRDPD WebRTC UDP"'
     Pop $0
     nsExec::ExecToLog 'taskkill /IM ${PRODUCT_EXECUTABLE} /F'
     DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "MaClawRDPD"

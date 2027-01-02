@@ -303,6 +303,86 @@ func StartHeadlessVDDIfNeeded(ctx context.Context, srcW, srcH int) (func(), bool
 	return release, true
 }
 
+// IsHeadlessVDDActive reports whether a ParsecVDD virtual display is currently
+// attached by maclaw-rdpd.
+func IsHeadlessVDDActive() bool {
+	headlessVDDMu.Lock()
+	active := headlessVDDRefs > 0 && headlessVDDDev != nil
+	headlessVDDMu.Unlock()
+	return active
+}
+
+var (
+	procWinEnumDisplaySettingsW    = winUser32.NewProc("EnumDisplaySettingsW")
+	procWinChangeDisplaySettingsEx = winUser32.NewProc("ChangeDisplaySettingsExW")
+)
+
+type winDevModeW struct {
+	DmDeviceName       [32]uint16
+	DmSpecVersion      uint16
+	DmDriverVersion    uint16
+	DmSize             uint16
+	DmDriverExtra      uint16
+	DmFields           uint32
+	DmPositionX        int32
+	DmPositionY        int32
+	DmDisplayOrient    uint32
+	DmDisplayFixedOut  uint32
+	DmColor            int16
+	DmDuplex           int16
+	DmYResolution      int16
+	DmTTOption         int16
+	DmCollate          int16
+	DmFormName         [32]uint16
+	DmLogPixels        uint16
+	DmBitsPerPel       uint32
+	DmPelsWidth        uint32
+	DmPelsHeight       uint32
+	DmDisplayFlags     uint32
+	DmDisplayFrequency uint32
+	DmICMMethod        uint32
+	DmICMIntent        uint32
+	DmMediaType        uint32
+	DmDitherType       uint32
+	DmReserved1        uint32
+	DmReserved2        uint32
+	DmPanningWidth     uint32
+	DmPanningHeight    uint32
+}
+
+// SetPrimaryDisplayResolution switches the active primary display (e.g. a
+// ParsecVDD virtual monitor) to w x h via ChangeDisplaySettingsExW so clicking
+// 2K/4K delivers true native 2560x1440 / 3840x2160 instead of upscaled 1080p.
+func SetPrimaryDisplayResolution(w, h int) error {
+	if w < 640 || h < 480 || w > 3840 || h > 2160 {
+		return errors.New("vdd: unsupported display resolution")
+	}
+	const (
+		enumCurrentSettings = ^uintptr(0) // (DWORD)-1
+		dmPelsWidthFlag     = 0x00080000
+		dmPelsHeightFlag    = 0x00100000
+		dispChangeSuccess   = 0
+	)
+	var dm winDevModeW
+	dm.DmSize = uint16(unsafe.Sizeof(dm))
+	ok, _, err := procWinEnumDisplaySettingsW.Call(0, enumCurrentSettings, uintptr(unsafe.Pointer(&dm)))
+	if ok == 0 {
+		return err
+	}
+	if int(dm.DmPelsWidth) == w && int(dm.DmPelsHeight) == h {
+		return nil
+	}
+	dm.DmFields = dmPelsWidthFlag | dmPelsHeightFlag
+	dm.DmPelsWidth = uint32(w)
+	dm.DmPelsHeight = uint32(h)
+	rc, _, cerr := procWinChangeDisplaySettingsEx.Call(0, uintptr(unsafe.Pointer(&dm)), 0, 0, 0)
+	if int32(rc) != dispChangeSuccess {
+		return errors.New("vdd: ChangeDisplaySettingsExW failed: " + cerr.Error())
+	}
+	log.Printf("[rdpd-vdd] switched primary virtual display mode to %dx%d", w, h)
+	return nil
+}
+
 // IsParsecVDDInstalled reports whether the Parsec Virtual Display Adapter
 // (HardwareID: Root\Parsec\VDA under ROOT\DISPLAY\*) is installed on this host.
 func IsParsecVDDInstalled() bool {
