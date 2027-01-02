@@ -615,10 +615,14 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 					case mrdp.MRDP3InputMove:
 						_ = wk.input.ExecuteAction(ctx, mrdp.BotAction{Kind: "move", X: px, Y: py}, nil)
 					case mrdp.MRDP3InputDown:
-						_ = wk.input.ExecuteAction(ctx, mrdp.BotAction{Kind: "down", X: px, Y: py, Button: int(ev.BtnOrMod)}, nil)
+						if err := wk.input.ExecuteAction(ctx, mrdp.BotAction{Kind: "down", X: px, Y: py, Button: int(ev.BtnOrMod)}, nil); err != nil {
+							log.Printf("[rdpd-input] down failed at (%.0f,%.0f): %v", px, py, err)
+						}
 						woke = true
 					case mrdp.MRDP3InputUp:
-						_ = wk.input.ExecuteAction(ctx, mrdp.BotAction{Kind: "up", X: px, Y: py, Button: int(ev.BtnOrMod)}, nil)
+						if err := wk.input.ExecuteAction(ctx, mrdp.BotAction{Kind: "up", X: px, Y: py, Button: int(ev.BtnOrMod)}, nil); err != nil {
+							log.Printf("[rdpd-input] up failed at (%.0f,%.0f): %v", px, py, err)
+						}
 						woke = true
 					case mrdp.MRDP3InputWheel:
 						_ = wk.input.ExecuteAction(ctx, mrdp.BotAction{Kind: "wheel", X: px, Y: py, DeltaY: float64(ev.DYOrExtra)}, nil)

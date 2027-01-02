@@ -178,9 +178,10 @@ func (w *WindowsInputBackend) executeActionOnDesktop(act mrdp.BotAction) error {
 		}
 	case "wheel":
 		delta := int32(-math.Round(act.DeltaY * 1.2))
-		if delta != 0 && !winSendMouseAbs(act.X, act.Y, winMouseWheel, uint32(delta)) {
-			winMoveCursor(act.X, act.Y)
-			_, _, _ = procWinMouseEvent.Call(uintptr(winMouseWheel), 0, 0, uintptr(uint32(delta)), 0)
+		if delta != 0 {
+			if err := winSendMouseAbsErr(act.X, act.Y, winMouseWheel, uint32(delta)); err != nil {
+				return fmt.Errorf("SendInput(wheel) failed: %w", err)
+			}
 		}
 	case "key":
 		if strings.Contains(act.Code, "+") {
