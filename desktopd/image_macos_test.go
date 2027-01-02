@@ -66,7 +66,7 @@ func TestMacOSImageContractKeepsInheritedPortsAndOwnEntry(t *testing.T) {
 		`*"/"*|*".."*`,
 		"MACLAW_MACOS_KEY is too long",
 		"macos_supervisor.py prepare",
-		"setsid websockify --web=/usr/share/novnc 0.0.0.0:6080 127.0.0.1:5900",
+		"setsid -f websockify --web=/usr/share/novnc 0.0.0.0:6080 127.0.0.1:5900",
 		"exec /opt/idroid/docker/entrypoint.sh\n",
 	} {
 		if !strings.Contains(script, want) {

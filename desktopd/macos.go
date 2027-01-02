@@ -284,8 +284,10 @@ func restoreFirmwareDockerRun(run Runner) {
 }
 
 // prepareMacOSFirmware runs the upstream firmware chain once. A local
-// *.ipsw is installed with -local-ipsw; otherwise fetch-firmware.py downloads
-// it first. fwprep lives at /usr/local/bin/fwprep inside the image.
+// *.ipsw already in the firmware directory is installed with -local-ipsw.
+// Otherwise fetch-firmware.py writes that directory and fwprep install
+// -firmware consumes it directly; do not search for the downloaded ipsw.
+// fwprep lives at /usr/local/bin/fwprep inside the image.
 // Production leaves both Run and MacOS nil and uses defaultRun (docker).
 // Only a nil Service has no runtime; treating the production nil pair as
 // unconfigured skips the seed and never writes the ready marker.
@@ -307,11 +309,12 @@ func (s *Service) prepareMacOSFirmware(ctx context.Context, root, image string) 
 	guest := "/opt/idroid-shared/rootfs-base/root"
 	shared := "/opt/idroid-shared/rootfs-base"
 	script := macosFirmwarePrepScript(firmware, guest, shared)
+	// One parent mount. Nested firmware/root volumes hide files written
+	// through the parent and make fetch-firmware.py's output invisible to
+	// the install step that follows.
 	args := []string{
 		"run", "--rm",
 		"--platform", desktop.MacOSPlatform,
-		"--volume", filepath.Join(base, "firmware")+":"+firmware,
-		"--volume", filepath.Join(base, "root")+":"+guest,
 		"--volume", base+":"+shared,
 		"--env", "IDROID_DEVICE=" + desktop.MacOSDevice,
 		"--entrypoint", "sh",
@@ -351,9 +354,7 @@ func macosFirmwarePrepScript(firmware, guest, shared string) string {
 		"\"$fw\" install -local-ipsw -firmware " + shellQuote(firmware) + " -root " + shellQuote(guest) + " -ikernel \"$ik\" -device \"$IDROID_DEVICE\" < \"$ipsw\"; " +
 		"else " +
 		"python3 \"$fetch\" --device \"$IDROID_DEVICE\" --out " + shellQuote(firmware) + "; " +
-		"ipsw=$(find " + shellQuote(firmware) + " -maxdepth 1 -type f -name '*.ipsw' | head -n 1); " +
-		"test -n \"$ipsw\"; " +
-		"\"$fw\" install -local-ipsw -firmware " + shellQuote(firmware) + " -root " + shellQuote(guest) + " -ikernel \"$ik\" -device \"$IDROID_DEVICE\" < \"$ipsw\"; " +
+		"\"$fw\" install -firmware " + shellQuote(firmware) + " -root " + shellQuote(guest) + " -ikernel \"$ik\" -device \"$IDROID_DEVICE\"; " +
 		"fi; " +
 		"test -f " + shellQuote(guest+"/.system-volume") + "; " +
 		"test -f " + shellQuote(guest+"/private/var/.data-volume") + "; " +
@@ -614,8 +615,9 @@ func MacOSOverlayApplyArgs(userKey string) []string {
 	script := "set -eu; " +
 		"case " + shellQuote(merge) + " in /|/opt|/opt/idroid|/opt/idroid-shared|" + shellQuote(lower) + ") echo refusing to overlay image runtime >&2; exit 2;; esac; " +
 		"test -d " + shellQuote(lower) + "; " +
-		"tree=$(find " + shellQuote(desktop.MacOSSharedDir+"/rootfs-base/firmware") + " -maxdepth 1 -type f -name 'DeviceTree.*.im4p' | head -n 1); " +
+		"tree=$(find " + shellQuote(desktop.MacOSSharedDir+"/rootfs-base/firmware") + " -maxdepth 1 -type f -name 'DeviceTree.*.im4p' -size +0c | head -n 1); " +
 		"test -n \"$tree\"; " +
+		"test -s \"$tree\"; " +
 		"mkdir -p " + shellQuote(firmwareDir) + " " + shellQuote(guest) + " " + shellQuote(upper) + "; " +
 		"cp -f \"$tree\" " + shellQuote(firmwareDir) + "/; " +
 		"reuse=0; " +

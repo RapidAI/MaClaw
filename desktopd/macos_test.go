@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -24,10 +25,10 @@ func (f *fakeMacOS) Inspect(context.Context, string) (MacOSInspect, error) {
 	return f.inspected, nil
 }
 func (f *fakeMacOS) Run(_ context.Context, args []string) error {
+	f.ran = append([]string(nil), args...)
 	if len(args) > 0 && args[0] == "run" && strings.Contains(strings.Join(args, " "), "fwprep") {
 		return f.seedFirmware(args)
 	}
-	f.ran = append([]string(nil), args...)
 	f.inspected.Exists = true
 	f.inspected.Running = true
 	f.inspected.Image = desktop.MacOSImage
@@ -40,6 +41,7 @@ func (f *fakeMacOS) seedFirmware(args []string) error {
 	for _, want := range []string{
 		"/usr/local/bin/fwprep",
 		"install -local-ipsw",
+		"install -firmware",
 		"/opt/idroid/docker/fetch-firmware.py",
 		"--device",
 		"test -f",
@@ -54,23 +56,12 @@ func (f *fakeMacOS) seedFirmware(args []string) error {
 			return os.ErrInvalid
 		}
 	}
-	var root string
-	for i := 0; i+1 < len(args); i++ {
-		if args[i] != "--volume" || !strings.HasSuffix(args[i+1], ":/opt/idroid-shared/rootfs-base/firmware") {
-			continue
-		}
-		host, _, ok := strings.Cut(args[i+1], ":/opt/idroid-shared/rootfs-base/firmware")
-		if !ok || host == "" {
-			continue
-		}
-		suffix := string(filepath.Separator) + filepath.Join("rootfs-base", "firmware")
-		if !strings.HasSuffix(host, suffix) {
-			return os.ErrNotExist
-		}
-		root = strings.TrimSuffix(host, suffix)
+	if strings.Contains(script, ":/opt/idroid-shared/rootfs-base/firmware") || strings.Contains(script, ":/opt/idroid-shared/rootfs-base/root") {
+		return os.ErrInvalid
 	}
-	if root == "" {
-		return os.ErrNotExist
+	root, err := macosPrepHostRoot(args)
+	if err != nil {
+		return err
 	}
 	join := func(parts ...string) string {
 		return filepath.Join(parts...)
@@ -114,6 +105,45 @@ func (f *fakeMacOS) seedFirmware(args []string) error {
 	}
 	return os.Rename(tmpName, ready)
 }
+
+func posixTestRoot(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	if runtime.GOOS != "windows" {
+		return root
+	}
+	volume := filepath.VolumeName(root)
+	rest := strings.TrimPrefix(root, volume)
+	posix := "/" + strings.ToLower(strings.TrimSuffix(volume, ":")) + strings.ReplaceAll(rest, `\`, `/`)
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	return posix
+}
+
+func macosPrepHostRoot(args []string) (string, error) {
+	mounts := 0
+	var root string
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] != "--volume" {
+			continue
+		}
+		mounts++
+		host, container, ok := strings.Cut(args[i+1], ":/opt/idroid-shared/rootfs-base")
+		if !ok || host == "" || container != "" {
+			return "", os.ErrInvalid
+		}
+		suffix := "/rootfs-base"
+		normalized := strings.ReplaceAll(host, `\`, `/`)
+		if !strings.HasSuffix(normalized, suffix) {
+			return "", os.ErrNotExist
+		}
+		root = strings.TrimSuffix(normalized, suffix)
+	}
+	if mounts != 1 || root == "" {
+		return "", os.ErrNotExist
+	}
+	return root, nil
+}
+
 func (f *fakeMacOS) Exec(_ context.Context, _ string, args []string) error {
 	f.execs = append(f.execs, append([]string(nil), args...))
 	return nil
@@ -128,8 +158,7 @@ func (f *fakeMacOS) Port(context.Context, string, string) (string, error) { retu
 
 func TestEnsureMacOSUsesARM64TTYAndStateVolume(t *testing.T) {
 	rt := &fakeMacOS{port: "127.0.0.1:16080"}
-	root := t.TempDir()
-	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	root := posixTestRoot(t)
 	svc := &Service{MacOS: rt, MacOSRoot: root}
 	got, err := svc.EnsureMacOS(context.Background(), desktop.MacOSSpec{TenantID: "t", DesktopUser: "alice"})
 	if err != nil {
@@ -172,6 +201,9 @@ func TestEnsureMacOSUsesARM64TTYAndStateVolume(t *testing.T) {
 	if err := os.WriteFile(ready, []byte("ready\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if len(rt.execs) != 0 {
+		t.Fatalf("overlay must not be applied after the container starts: %+v", rt.execs)
+	}
 	rt.inspected.Running = false
 	if _, err := svc.EnsureMacOS(context.Background(), desktop.MacOSSpec{TenantID: "t", DesktopUser: "alice"}); err != nil {
 		t.Fatal(err)
@@ -192,9 +224,6 @@ func TestEnsureMacOSUsesARM64TTYAndStateVolume(t *testing.T) {
 	}
 	if strings.Contains(apply, "ro,lowerdir=") || strings.Contains(apply, "lowerdir='"+desktop.MacOSStateDir+"/"+got.Key+"/mac/root:") {
 		t.Fatalf("overlay recovery must stay writable and must not self-reference: %s", apply)
-	}
-	if len(rt.execs) != 0 {
-		t.Fatalf("overlay must not be applied after the container starts: %+v", rt.execs)
 	}
 	rt.stopped = false
 	again, err := svc.EnsureMacOS(context.Background(), desktop.MacOSSpec{TenantID: "t", DesktopUser: "alice"})
@@ -332,6 +361,105 @@ func writeMacOSFirmwareSeed(root string) error {
 		}
 	}
 	return os.MkdirAll(filepath.Join(base, "root", "System"), 0o755)
+}
+
+func TestMacOSFirmwarePrepQuotesSpacedPaths(t *testing.T) {
+	firmware := "/opt/idroid shared/rootfs-base/firmware"
+	guest := "/opt/idroid shared/rootfs-base/root"
+	script := macosFirmwarePrepScript(firmware, guest, "/opt/idroid shared/rootfs-base")
+	quoted := shellQuote(firmware)
+	if !strings.Contains(script, "install -firmware "+quoted+" ") || !strings.Contains(script, "--out "+quoted) {
+		t.Fatalf("directory install must keep the spaced firmware path quoted: %s", script)
+	}
+	if strings.Contains(script, "install -firmware "+firmware+" ") {
+		t.Fatalf("unquoted firmware path would split on the space: %s", script)
+	}
+}
+
+func TestMacOSFirmwarePrepMountsParentOnceAndSkipsDownloadedIPSW(t *testing.T) {
+	firmware := "/opt/idroid-shared/rootfs-base/firmware"
+	guest := "/opt/idroid-shared/rootfs-base/root"
+	shared := "/opt/idroid-shared/rootfs-base"
+	script := macosFirmwarePrepScript(firmware, guest, shared)
+	fetchAt := strings.Index(script, "python3 \"$fetch\"")
+	installAt := strings.Index(script, "install -firmware "+shellQuote(firmware))
+	if fetchAt < 0 || installAt < fetchAt {
+		t.Fatalf("fetch must precede directory install: %s", script)
+	}
+	afterFetch := script[fetchAt:]
+	if strings.Contains(afterFetch, "name '*.ipsw'") || strings.Contains(afterFetch, "-local-ipsw") {
+		t.Fatalf("downloaded firmware must not be re-discovered as an ipsw: %s", afterFetch)
+	}
+	localAt := strings.Index(script, "install -local-ipsw")
+	if localAt < 0 || localAt > fetchAt || !strings.Contains(script[:localAt], "name '*.ipsw'") {
+		t.Fatalf("only a pre-existing local ipsw may use -local-ipsw: %s", script)
+	}
+
+	root := posixTestRoot(t)
+	rt := &fakeMacOS{}
+	svc := &Service{MacOS: rt, MacOSRoot: root}
+	if err := os.MkdirAll(filepath.Join(root, "rootfs-base", "firmware"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.prepareMacOSFirmware(context.Background(), root, desktop.MacOSImage); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := macosPrepHostRoot(rt.ran); err != nil {
+		t.Fatalf("prep must mount only the parent rootfs-base: %v args=%v", err, rt.ran)
+	}
+	joined := strings.Join(rt.ran, " ")
+	for _, banned := range []string{
+		":/opt/idroid-shared/rootfs-base/firmware",
+		":/opt/idroid-shared/rootfs-base/root",
+	} {
+		if strings.Contains(joined, banned) {
+			t.Fatalf("nested volume %s must not be mounted: %s", banned, joined)
+		}
+	}
+	if strings.Count(joined, "--volume") != 1 {
+		t.Fatalf("prep must publish exactly one volume: %s", joined)
+	}
+	if !strings.Contains(joined, "install -firmware ") || strings.Contains(script[installAt:], "-local-ipsw") {
+		t.Fatalf("empty firmware directory must install by directory, not ipsw: %s", joined)
+	}
+}
+
+func TestMacOSFirmwarePrepLocalIPSWUsesStdinInstall(t *testing.T) {
+	root := posixTestRoot(t)
+	ipsw := filepath.Join(root, "rootfs-base", "firmware", "local.ipsw")
+	if err := os.MkdirAll(filepath.Dir(ipsw), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ipsw, []byte("ipsw\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	script := macosFirmwarePrepScript(
+		"/opt/idroid-shared/rootfs-base/firmware",
+		"/opt/idroid-shared/rootfs-base/root",
+		"/opt/idroid-shared/rootfs-base",
+	)
+	if !strings.Contains(script, "name '*.ipsw'") || !strings.Contains(script, "install -local-ipsw") || !strings.Contains(script, "< \"$ipsw\"") {
+		t.Fatalf("local ipsw must be installed from stdin: %s", script)
+	}
+	rt := &fakeMacOS{}
+	if err := (&Service{MacOS: rt}).prepareMacOSFirmware(context.Background(), root, desktop.MacOSImage); err != nil {
+		t.Fatalf("pre-existing ipsw must still prepare through the single parent mount: %v", err)
+	}
+	if _, err := os.Stat(ipsw); err != nil {
+		t.Fatalf("local ipsw was removed: %v", err)
+	}
+	if _, err := macosPrepHostRoot(rt.ran); err != nil {
+		t.Fatalf("local ipsw still uses the single parent mount: %v args=%v", err, rt.ran)
+	}
+	joined := strings.Join(rt.ran, " ")
+	if !strings.Contains(joined, "install -local-ipsw") || !strings.Contains(joined, "< \"$ipsw\"") {
+		t.Fatalf("runtime script dropped the local ipsw install: %s", joined)
+	}
+	fetchAt := strings.Index(joined, "python3 \"$fetch\"")
+	localAt := strings.Index(joined, "install -local-ipsw")
+	if fetchAt >= 0 && localAt > fetchAt {
+		t.Fatalf("a pre-existing ipsw must not fall through to fetch: %s", joined)
+	}
 }
 
 func TestMacOSFirmwareArtifactsRejectEmptyTree(t *testing.T) {
