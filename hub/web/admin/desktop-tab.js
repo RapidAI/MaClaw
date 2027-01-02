@@ -156,8 +156,12 @@
       capReading: '\u8bfb\u53d6\u4e2d\u2026',
       capFailed: '\u8bfb\u53d6\u5931\u8d25',
       capLinux: 'Linux \u7535\u8111',
+      capWindows: 'Windows \u7535\u8111',
+      capMacos: 'macOS \u7535\u8111',
       capAndroidTablet: 'Android \u5e73\u677f',
       capAndroidPhone: 'Android \u624b\u673a',
+      capTypes: '\u684c\u9762\u7c7b\u578b',
+      capEnv: '\u8fd0\u884c\u73af\u5883',
       capDocker: 'Docker',
       capImages: '\u955c\u50cf',
       capADB: 'adb',
@@ -167,6 +171,10 @@
       capOff: '\u672a\u5f00\u542f',
       capOk: '\u53ef\u7528',
       capNo: '\u4e0d\u53ef\u7528',
+      capReady: '\u5df2\u5c31\u7eea',
+      capPulling: '\u62c9\u53d6\u4e2d',
+      capPullFailed: '\u62c9\u53d6\u5931\u8d25',
+      capRetryImage: '\u91cd\u8bd5',
       capMissingImage: '\u7f3a\u955c\u50cf',
       capRepairImage: '\u8865\u9f50\u955c\u50cf',
       capRepairBinder: '\u6302\u8f7d binderfs',
@@ -320,8 +328,12 @@
       capReading: 'Reading...',
       capFailed: 'Could not read it',
       capLinux: 'Linux computer',
+      capWindows: 'Windows computer',
+      capMacos: 'macOS computer',
       capAndroidTablet: 'Android tablet',
       capAndroidPhone: 'Android phone',
+      capTypes: 'Desktop types',
+      capEnv: 'Runtime',
       capDocker: 'Docker',
       capImages: 'Images',
       capADB: 'adb',
@@ -331,6 +343,10 @@
       capOff: 'Off',
       capOk: 'Available',
       capNo: 'Not available',
+      capReady: 'Ready',
+      capPulling: 'Pulling',
+      capPullFailed: 'Pull failed',
+      capRetryImage: 'Retry',
       capMissingImage: 'image missing',
       capRepairImage: 'Fetch the image',
       capRepairBinder: 'Mount binderfs',
@@ -1499,6 +1515,10 @@
     switch (String(kind || '')) {
       case 'linux':
         return t.capLinux;
+      case 'windows':
+        return t.capWindows;
+      case 'macos':
+        return t.capMacos;
       case 'android_tablet':
         return t.capAndroidTablet;
       case 'android_phone':
@@ -1508,74 +1528,154 @@
     }
   }
 
-  // capabilityResultHTML is the capability report of one service: the
-  // device kinds it can serve, the images it has, and the host
-  // prerequisites that are missing. A service that cannot answer still
-  // shows what it said the last time it could.
+  function formatCapTime(raw) {
+    if (!raw) return '';
+    var d = new Date(raw);
+    if (isNaN(d.getTime())) return String(raw);
+    var pad = function (n) { return n < 10 ? '0' + n : String(n); };
+    return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate())
+      + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+  }
+
+  function repairKeyOf(id, target, image) {
+    return String(id || '') + ':' + String(target || '') + (image ? ':' + String(image) : '');
+  }
+
+  // capabilityResultHTML renders a structured capability summary for one
+  // service: desktop types, per-image pull/readiness state with targeted
+  // repair buttons, and host runtime prerequisites.
   function capabilityResultHTML(entry, id) {
     var t = text();
     if (!entry) return '';
     if (entry.state === 'working') {
-      return '<div class="bot-desktop-probe"><span class="bot-node-tag bot-node-tag-dim">'
+      return '<div class="bot-cap-panel bot-cap-panel-dim"><span class="bot-node-tag bot-node-tag-dim">'
         + escapeHtml(t.capReading) + '</span></div>';
     }
     if (entry.state === 'error') {
-      return '<div class="bot-desktop-probe"><span class="bot-node-tag bot-node-tag-own">'
-        + escapeHtml(t.capFailed) + '</span> ' + escapeHtml(entry.message || t.failed) + '</div>';
+      return '<div class="bot-cap-panel bot-cap-panel-err"><span class="bot-node-tag bot-node-tag-own">'
+        + escapeHtml(t.capFailed) + '</span> <span class="bot-cap-err-text">'
+        + escapeHtml(entry.message || t.failed) + '</span></div>';
     }
     var data = entry.data || {};
     var caps = data.capabilities || {};
-    var parts = [];
-    // Live means the service answered just now. A stored report is what
-    // it said the last time it could.
-    parts.push('<span class="bot-node-tag' + (data.live === false ? ' bot-node-tag-dim' : '') + '">'
-      + escapeHtml(data.live === false ? t.capStale : t.capLive) + '</span>');
-    (caps.desktop_types || []).forEach(function (item) {
-      var ok = item && item.supported === true;
-      parts.push('<span class="bot-node-tag' + (ok ? '' : ' bot-node-tag-own') + '">'
-        + escapeHtml(capabilityKindLabel(item && item.type)) + '</span>');
-      if (!ok && item && item.reason) parts.push('<span>' + escapeHtml(item.reason) + '</span>');
-    });
-    var docker = caps.docker || {};
-    parts.push('<span>' + escapeHtml(t.capDocker + ': ' + (docker.ok
-      ? (docker.version || t.capOk) + (docker.arch ? ' / ' + docker.arch : '')
-      : (docker.detail || t.capNo))) + '</span>');
-    (caps.images || []).forEach(function (image) {
-      var ok = image && image.present === true;
-      parts.push('<span class="bot-node-tag' + (ok ? '' : ' bot-node-tag-own') + '">'
-        + escapeHtml(String((image && image.name) || '') + (ok ? '' : ' \u00b7 ' + t.capMissingImage)) + '</span>');
-    });
-    var adb = caps.adb || {};
-    parts.push('<span class="bot-node-tag' + (adb.available ? '' : ' bot-node-tag-own') + '">'
-      + escapeHtml(t.capADB) + '</span>');
-    if (!adb.available && adb.detail) parts.push('<span>' + escapeHtml(adb.detail) + '</span>');
-    var binder = caps.binder || {};
-    parts.push('<span class="bot-node-tag' + (binder.available ? '' : ' bot-node-tag-own') + '">'
-      + escapeHtml(t.capBinder + (binder.available && binder.path ? ' ' + binder.path : '')) + '</span>');
-    if (!binder.available && binder.detail) parts.push('<span>' + escapeHtml(binder.detail) + '</span>');
-    var isolation = caps.isolation || {};
-    parts.push('<span>' + escapeHtml(t.capIsolation + ': ' + (isolation.enabled ? t.capOn : t.capOff)) + '</span>');
-    if (caps.at) parts.push('<span>' + escapeHtml(t.capAt + ' ' + caps.at) + '</span>');
-    if (data.detail) parts.push('<span>' + escapeHtml(t.capDetail + ': ' + data.detail) + '</span>');
-    // A repair is only offered for what is actually missing. While one
-    // runs, its button says so instead of offering itself again.
     var panel = host();
-    var repairing = panel && panel._repairing ? String(panel._repairing) : '';
-    var repairButton = function (target, label, image) {
-      var busy = repairing === String(id) + ':' + target;
-      return '<button type="button" class="btn-secondary" data-desktop-repair="' + escapeHtml(id)
+    var repairingMap = panel && panel._repairingMap ? panel._repairingMap : {};
+    var repairButton = function (target, label, image, disabled) {
+      var busy = !!repairingMap[repairKeyOf(id, target, image)];
+      return '<button type="button" class="btn-secondary bot-cap-btn" data-desktop-repair="' + escapeHtml(id)
         + '" data-desktop-repair-target="' + escapeHtml(target) + '"'
         + (image ? ' data-desktop-repair-image="' + escapeHtml(image) + '"' : '')
-        + (busy ? ' disabled' : '') + '>' + escapeHtml(busy ? t.capRepairing : label) + '</button>';
+        + (busy || disabled ? ' disabled' : '') + '>' + escapeHtml(busy ? t.capRepairing : label) + '</button>';
     };
-    var repairs = '';
-    // The repair names the image that is missing: the Linux desktop image
-    // and the Android one are different pulls.
-    var missing = (caps.images || []).filter(function (image) { return image && image.present !== true; });
-    if (missing.length) repairs += repairButton('image', t.capRepairImage, String(missing[0].name || ''));
-    if (binder.available !== true) repairs += repairButton('binder', t.capRepairBinder, '');
-    if (repairs) parts.push('<span>' + repairs + '</span>');
-    return '<div class="bot-desktop-probe">' + parts.join(' ') + '</div>';
+
+    var docker = caps.docker || {};
+    var dockerText = docker.ok
+      ? (docker.version || t.capOk) + (docker.arch ? ' / ' + docker.arch : '')
+      : (docker.detail || t.capNo);
+    var isolation = caps.isolation || {};
+    var metaBits = [];
+    metaBits.push('<span>' + escapeHtml(t.capDocker + ' ' + dockerText) + '</span>');
+    metaBits.push('<span>' + escapeHtml(t.capIsolation + ': ' + (isolation.enabled ? t.capOn : t.capOff)) + '</span>');
+    if (caps.at) {
+      metaBits.push('<span title="' + escapeHtml(caps.at) + '">' + escapeHtml(t.capAt + ' ' + formatCapTime(caps.at)) + '</span>');
+    }
+
+    var head = '<div class="bot-cap-head">'
+      + '<div class="bot-cap-head-left">'
+      + '<span class="bot-cap-title">' + escapeHtml(t.capTitle) + '</span>'
+      + '<span class="bot-node-tag' + (data.live === false ? ' bot-node-tag-dim' : ' bot-cap-tag-ok') + '">'
+      + escapeHtml(data.live === false ? t.capStale : t.capLive) + '</span>'
+      + '</div>'
+      + '<div class="bot-cap-head-meta">' + metaBits.join('<span class="bot-node-sep">\u00b7</span>') + '</div>'
+      + '</div>';
+
+    var rows = [];
+
+    // Row 1: Desktop types.
+    var types = caps.desktop_types || [];
+    if (types.length) {
+      var typeChips = types.map(function (item) {
+        var ok = item && item.supported === true;
+        var label = capabilityKindLabel(item && item.type);
+        var reason = !ok && item && item.reason ? String(item.reason) : '';
+        return '<span class="bot-cap-chip ' + (ok ? 'bot-cap-chip-ok' : 'bot-cap-chip-warn') + '"'
+          + (reason ? ' title="' + escapeHtml(reason) + '"' : '') + '>'
+          + '<span class="bot-cap-dot"></span>'
+          + escapeHtml(label) + '</span>';
+      }).join('');
+      rows.push('<div class="bot-cap-label">' + escapeHtml(t.capTypes) + '</div>'
+        + '<div class="bot-cap-chips">' + typeChips + '</div>');
+    }
+
+    // Row 2: Images with per-image status and targeted repair button.
+    var images = caps.images || [];
+    if (images.length) {
+      var imgRows = images.map(function (image) {
+        var name = String((image && image.name) || '');
+        var ok = image && image.present === true;
+        var state = ok ? 'present' : String((image && image.state) || 'missing');
+        var detail = image && image.detail ? String(image.detail) : '';
+        var badgeClass = 'bot-cap-chip-warn';
+        var badgeText = t.capMissingImage;
+        var action = '';
+        if (ok) {
+          badgeClass = 'bot-cap-chip-ok';
+          badgeText = t.capReady;
+        } else if (state === 'pulling') {
+          badgeClass = 'bot-cap-chip-info';
+          badgeText = t.capPulling;
+          action = repairButton('image', t.capPulling + '\u2026', name, true);
+        } else if (state === 'failed') {
+          badgeClass = 'bot-cap-chip-err';
+          badgeText = t.capPullFailed;
+          action = repairButton('image', t.capRetryImage, name, false);
+        } else {
+          action = repairButton('image', t.capRepairImage, name, false);
+        }
+        return '<div class="bot-cap-img">'
+          + '<div class="bot-cap-img-main">'
+          + '<code class="bot-cap-img-name">' + escapeHtml(name) + '</code>'
+          + '<span class="bot-cap-chip ' + badgeClass + '"><span class="bot-cap-dot"></span>'
+          + escapeHtml(badgeText) + '</span>'
+          + (action ? '<span class="bot-cap-img-act">' + action + '</span>' : '')
+          + '</div>'
+          + (!ok && detail ? '<div class="bot-cap-detail" title="' + escapeHtml(detail) + '">' + escapeHtml(detail) + '</div>' : '')
+          + '</div>';
+      }).join('');
+      rows.push('<div class="bot-cap-label">' + escapeHtml(t.capImages) + '</div>'
+        + '<div class="bot-cap-images">' + imgRows + '</div>');
+    }
+
+    // Row 3: Runtime prerequisites (adb, binderfs).
+    var envItems = [];
+    var adb = caps.adb || {};
+    envItems.push('<div class="bot-cap-env-item">'
+      + '<div class="bot-cap-env-main">'
+      + '<span class="bot-cap-chip ' + (adb.available ? 'bot-cap-chip-ok' : 'bot-cap-chip-warn') + '">'
+      + '<span class="bot-cap-dot"></span>' + escapeHtml(t.capADB) + '</span>'
+      + '</div>'
+      + (!adb.available && adb.detail ? '<div class="bot-cap-detail" title="' + escapeHtml(adb.detail) + '">' + escapeHtml(adb.detail) + '</div>' : '')
+      + '</div>');
+
+    var binder = caps.binder || {};
+    var binderLabel = t.capBinder + (binder.available && binder.path ? ' ' + binder.path : '');
+    envItems.push('<div class="bot-cap-env-item">'
+      + '<div class="bot-cap-env-main">'
+      + '<span class="bot-cap-chip ' + (binder.available ? 'bot-cap-chip-ok' : 'bot-cap-chip-warn') + '">'
+      + '<span class="bot-cap-dot"></span>' + escapeHtml(binderLabel) + '</span>'
+      + (binder.available !== true ? repairButton('binder', t.capRepairBinder, '', false) : '')
+      + '</div>'
+      + (!binder.available && binder.detail ? '<div class="bot-cap-detail" title="' + escapeHtml(binder.detail) + '">' + escapeHtml(binder.detail) + '</div>' : '')
+      + '</div>');
+
+    rows.push('<div class="bot-cap-label">' + escapeHtml(t.capEnv) + '</div>'
+      + '<div class="bot-cap-env">' + envItems.join('') + '</div>');
+
+    var extraDetail = data.detail
+      ? '<div class="bot-cap-note">' + escapeHtml(t.capDetail + ': ' + data.detail) + '</div>'
+      : '';
+
+    return '<div class="bot-cap-panel">' + head + '<div class="bot-cap-grid">' + rows.join('') + '</div>' + extraDetail + '</div>';
   }
 
   // renderCapabilityView redraws the service list with the answers the
@@ -1614,19 +1714,30 @@
   function repairService(id, target, image) {
     if (!id || !target) return;
     var panel = host();
-    if (panel) panel._repairing = id + ':' + target;
+    var key = repairKeyOf(id, target, image);
+    if (panel) {
+      if (!panel._repairingMap) panel._repairingMap = {};
+      if (panel._repairingMap[key]) return;
+      panel._repairingMap[key] = true;
+    }
     renderCapabilityView();
     var body = { target: target };
     if (image) body.image = image;
     api('/api/admin/desktop-services/' + encodeURIComponent(id) + '/repair', {
       method: 'POST',
       body: JSON.stringify(body)
-    }).then(function () {
-      showToast(text().capRepairSent, 'success');
+    }).then(function (out) {
+      if (out && out.state === 'failed') {
+        showToast(out.message || text().capPullFailed, 'error');
+      } else if (out && out.state === 'present') {
+        showToast(text().capReady, 'success');
+      } else {
+        showToast(text().capRepairSent, 'success');
+      }
     }).catch(function (err) {
       showToast(messageOf(err), 'error');
     }).then(function () {
-      if (panel) panel._repairing = '';
+      if (panel && panel._repairingMap) delete panel._repairingMap[key];
       loadCapability(id);
     });
   }
@@ -1776,22 +1887,32 @@
         }
         var probe = probeResults[server.id] ? probeResultHTML(probeResults[server.id]) : '';
         var capability = capabilityResultHTML(capabilityResults[server.id], server.id);
-        return '<div class="bot-row"><div><strong>' + escapeHtml(server.name) + '</strong>'
+        return '<div class="bot-svc-card">'
+          + '<div class="bot-svc-head">'
+          + '<div class="bot-svc-title">'
+          + '<strong class="bot-svc-name">' + escapeHtml(server.name) + '</strong>'
           + ' <span class="bot-node-tag' + (server.owner_user_id ? ' bot-node-tag-own' : '') + '">' + escapeHtml(ownTag) + '</span>'
           + nodeState
           + ' ' + originChip
-          + ' ' + pictureChip
-          + '<div>' + escapeHtml(server.base_url) + '</div>'
-          + '<small>' + escapeHtml(server.image) + ' / ' + escapeHtml(server.memory) + ' / ' + escapeHtml(server.cpus) + ' CPU / shm ' + escapeHtml(server.shm_size) + ' / ' + escapeHtml(token) + '</small>'
-          + probe
-          + capability
+          + (pictureChip ? ' ' + pictureChip : '')
           + '</div>'
-          + '<div class="bot-actions"><button type="button" class="btn-secondary" data-desktop-capability="' + escapeHtml(server.id) + '">'
+          + '<div class="bot-actions bot-svc-actions">'
+          + '<button type="button" class="btn-secondary" data-desktop-capability="' + escapeHtml(server.id) + '">'
           + escapeHtml(capabilityResults[server.id] ? t.capRefresh : t.capCheck) + '</button>'
           + '<button type="button" class="btn-secondary" data-desktop-probe="' + escapeHtml(server.id) + '">' + escapeHtml(t.check) + '</button>'
           + '<button type="button" class="btn-secondary" data-desktop-edit="' + escapeHtml(server.id) + '">' + escapeHtml(t.edit) + '</button>'
           + '<button type="button" class="btn-danger" data-desktop-delete="' + escapeHtml(server.id) + '"'
-          + (inUse ? ' disabled title="' + escapeHtml(text().assignedDelete) + '"' : '') + '>' + escapeHtml(text().remove) + '</button></div></div>';
+          + (inUse ? ' disabled title="' + escapeHtml(text().assignedDelete) + '"' : '') + '>' + escapeHtml(text().remove) + '</button>'
+          + '</div>'
+          + '</div>'
+          + '<div class="bot-svc-meta">'
+          + '<span class="bot-svc-url">' + escapeHtml(server.base_url) + '</span>'
+          + '<span class="bot-node-sep">\u00b7</span>'
+          + '<span>' + escapeHtml(server.image + ' / ' + server.memory + ' / ' + server.cpus + ' CPU / shm ' + server.shm_size + ' / ' + token) + '</span>'
+          + '</div>'
+          + probe
+          + capability
+          + '</div>';
       }).join('') : '<p>' + escapeHtml(text().empty) + '</p>';
       list.querySelectorAll('[data-desktop-edit]').forEach(function (button) {
         button.addEventListener('click', function () { openServiceEdit(button.getAttribute('data-desktop-edit')); });

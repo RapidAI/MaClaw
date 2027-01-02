@@ -1243,6 +1243,58 @@ async function testRunningRepairSaysSoOnTheButton() {
   assertIncludes(during, '\u4fee\u590d\u4e2d', 'the running repair says so');
   await flush();
 }
+
+async function testCapabilityPanelShowsPerImageStatesAndLocalizedTypes() {
+  console.log('  Test: the capability panel localizes Windows/macOS and renders per-image states');
+  const harness = createHarness({
+    capability: {
+      server_id: 's1',
+      live: true,
+      capabilities: {
+        at: '2027-01-02T09:56:56Z',
+        docker: { ok: true, version: '29.6.2', arch: 'arm64' },
+        isolation: { enabled: true },
+        adb: { available: true, version: '1.0' },
+        binder: { available: true, path: '/dev/binderfs' },
+        desktop_types: [
+          { type: 'linux', supported: true },
+          { type: 'windows', supported: false, reason: 'Windows image missing' },
+          { type: 'macos', supported: true }
+        ],
+        images: [
+          { name: 'maclaw-gui:2', present: true, state: 'present' },
+          { name: 'maclaw-win:1', present: false, state: 'failed', detail: 'network timeout' },
+          { name: 'maclaw-redroid:12', present: false, state: 'pulling' },
+          { name: 'maclaw-macos:1', present: false, state: 'missing' }
+        ]
+      }
+    }
+  });
+  harness.mount();
+  await harness.load();
+  await flush();
+  const html = harness.elements.desktopServerList.innerHTML;
+  assertIncludes(html, 'Windows \u7535\u8111', 'windows type is localized');
+  assertIncludes(html, 'macOS \u7535\u8111', 'macos type is localized');
+  assertIncludes(html, '\u5df2\u5c31\u7eea', 'present image says ready');
+  assertIncludes(html, '\u62c9\u53d6\u5931\u8d25', 'failed image says failed');
+  assertIncludes(html, 'network timeout', 'failed image shows detail');
+  assertIncludes(html, '\u91cd\u8bd5', 'failed image offers retry');
+  assertIncludes(html, '\u62c9\u53d6\u4e2d', 'pulling image says pulling');
+  assert(!html.includes('2027-01-02T09:56:56Z<'), 'raw ISO timestamp is formatted in visible text');
+
+  const repairs = harness.elements.desktopServerList.querySelectorAll('[data-desktop-repair]');
+  assertEqual(repairs.length, 3, 'each non-ready image has its own repair control');
+  const macosBtn = repairs[2];
+  assertEqual(macosBtn.getAttribute('data-desktop-repair-image'), 'maclaw-macos:1', 'button targets the specific image');
+  harness.fire(macosBtn, 'click');
+  const during = harness.elements.desktopServerList.innerHTML;
+  const repairingMatches = during.match(/\u4fee\u590d\u4e2d/g) || [];
+  assertEqual(repairingMatches.length, 1, 'only the clicked image button shows repairing');
+  await flush();
+  const repairCall = harness.calls.filter(function (c) { return c.path === '/api/admin/desktop-services/s1/repair'; })[0];
+  assertEqual(JSON.parse(repairCall.body).image, 'maclaw-macos:1', 'repair sends the clicked image name');
+}
 async function testAddingAServiceRunsThroughTheDialog() {
   console.log('  Test: adding a service opens the dialog and POSTs the form');
   const harness = createHarness();
@@ -1408,6 +1460,7 @@ Promise.resolve()
   .then(testCapabilityReportNamesTheDeviceKindsAndOffersTheRepair)
   .then(testCapabilityOfAServiceThatDoesNotAnswerSaysSo)
   .then(testRunningRepairSaysSoOnTheButton)
+  .then(testCapabilityPanelShowsPerImageStatesAndLocalizedTypes)
   .then(testCheckButtonExplainsTheService)
   .then(testServiceEditBindsAndUnbindsANode)
   .then(testServiceEditDialogClosesWithoutSaving)

@@ -59,3 +59,34 @@ func TestRepairRouteNeedsTheTokenAndRepairsTheHost(t *testing.T) {
 		t.Fatalf("a foreign image got %d", rec.Code)
 	}
 }
+
+func TestRepairAcceptsWindowsAndMacOSImages(t *testing.T) {
+	for _, image := range []string{"maclaw-gui:2", "maclaw-redroid:12", "maclaw-win:1", "maclaw-macos:1"} {
+		t.Run(image, func(t *testing.T) {
+			svc := &Service{
+				ImageSources: map[string]string{image: "ghcr.io/rapidai/" + image},
+				Run: func(ctx context.Context, args ...string) (string, error) {
+					if len(args) >= 4 && args[0] == "image" && args[1] == "inspect" {
+						if args[len(args)-1] == image {
+							return "Error: No such image: " + image, errTestNoImage
+						}
+						return "sha256:0123456789abcdef", nil
+					}
+					return "ok", nil
+				},
+			}
+			out, err := svc.Repair(context.Background(), "image", image)
+			if err != nil {
+				t.Fatalf("repair %s failed: %v", image, err)
+			}
+			if out["image"] != image {
+				t.Fatalf("repair image = %v, want %s", out["image"], image)
+			}
+			if out["state"] != "pulling" && out["state"] != "pulled" {
+				t.Fatalf("repair state = %v, want pulling or pulled", out["state"])
+			}
+		})
+	}
+}
+
+var errTestNoImage = os.ErrNotExist

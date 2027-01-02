@@ -29,14 +29,28 @@ func (s *Service) Repair(ctx context.Context, target, image string) (map[string]
 		if name == "" {
 			name = desktop.RedroidImage
 		}
-		if name != DefaultImage && name != desktop.RedroidImage {
+		if name != DefaultImage && name != desktop.RedroidImage && name != desktop.WindowsImage && name != desktop.MacOSImage {
 			return nil, fmt.Errorf("%w: only the desktop images can be repaired", ErrInvalid)
 		}
 		if s.imagePresent(ctx, name) {
-			return map[string]any{"ok": true, "target": "image", "image": name, "present": true}, nil
+			return map[string]any{"ok": true, "target": "image", "image": name, "present": true, "state": "present"}, nil
+		}
+		if source, ok := s.imageSource(name); ok {
+			call := s.startImagePull(name, source)
+			s.pulls.mu.Lock()
+			st := call.status
+			s.pulls.mu.Unlock()
+			return map[string]any{
+				"ok":      true,
+				"target":  "image",
+				"image":   name,
+				"started": st.State == "pulling",
+				"state":   st.State,
+				"message": st.Message,
+			}, nil
 		}
 		go s.installImageInBackground(name)
-		return map[string]any{"ok": true, "target": "image", "image": name, "started": true}, nil
+		return map[string]any{"ok": true, "target": "image", "image": name, "started": true, "state": "pulling"}, nil
 	case "binder":
 		path, err := s.ensureBinderFS(ctx)
 		if err != nil {
