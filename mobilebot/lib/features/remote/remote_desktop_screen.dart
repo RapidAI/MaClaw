@@ -232,6 +232,24 @@ class _RemoteDesktopScreenState extends ConsumerState<RemoteDesktopScreen>
     _pollTimer = Timer(delay, () => unawaited(_pullFrame()));
   }
 
+  void _applyMonitors(List<RemoteMonitorInfo> incoming, String reportedId) {
+    if (incoming.isEmpty) return;
+    // Always sort primary monitor first so Android opens on the primary screen.
+    final sorted = [...incoming]..sort((a, b) {
+      if (a.primary != b.primary) return a.primary ? -1 : 1;
+      return a.id.compareTo(b.id);
+    });
+    _monitors = sorted;
+    if (_selectedDisplayId.isEmpty) {
+      final primary = sorted.where((m) => m.primary);
+      _selectedDisplayId = primary.isNotEmpty
+          ? primary.first.id
+          : (reportedId.isNotEmpty ? reportedId : sorted.first.id);
+    } else if (!sorted.any((m) => m.id == _selectedDisplayId)) {
+      _selectedDisplayId = sorted.first.id;
+    }
+  }
+
   Future<void> _pullFrame() async {
     if (_disposed || _paused || _inFlight) return;
     final api = ref.read(remoteApiProvider);
@@ -260,12 +278,7 @@ class _RemoteDesktopScreenState extends ConsumerState<RemoteDesktopScreen>
         );
         if (_disposed || reqGen != _requestGen) return;
         setState(() {
-          if (frame.monitors.isNotEmpty) {
-            _monitors = frame.monitors;
-            if (_selectedDisplayId.isEmpty && frame.displayId.isNotEmpty) {
-              _selectedDisplayId = frame.displayId;
-            }
-          }
+          _applyMonitors(frame.monitors, frame.displayId);
           if (frame.cropW > 0 && frame.cropH > 0) {
             if (frame.srcWidth > 0) _frameW = frame.srcWidth;
             if (frame.srcHeight > 0) _frameH = frame.srcHeight;
@@ -309,12 +322,7 @@ class _RemoteDesktopScreenState extends ConsumerState<RemoteDesktopScreen>
       final prevPortrait = _isPortraitMonitor;
       setState(() {
         _frameBytes = frame.bytes;
-        if (frame.monitors.isNotEmpty) {
-          _monitors = frame.monitors;
-          if (_selectedDisplayId.isEmpty && frame.displayId.isNotEmpty) {
-            _selectedDisplayId = frame.displayId;
-          }
-        }
+        _applyMonitors(frame.monitors, frame.displayId);
         if (frame.srcWidth > 0) {
           _frameW = frame.srcWidth;
         } else if (frame.width > 0) {
