@@ -35,10 +35,8 @@ func GetBotWorkspaceTreeHandler(identity botAuthenticator, pool *desktoppool.Poo
 		}
 		target := strings.TrimSpace(r.URL.Query().Get("path"))
 		if target == "" {
-			if botID != "" && runID != "" {
-				target = path.Join(desktop.ContainerHome, "work", botID, strings.TrimPrefix(runID, "run_"))
-			} else if botID != "" {
-				target = path.Join(desktop.ContainerHome, "work", botID)
+			if botID != "" || runID != "" {
+				target = desktop.RunWorkDir(botID, runID)
 			} else {
 				target = path.Join(desktop.ContainerHome, "work")
 			}
@@ -50,6 +48,10 @@ func GetBotWorkspaceTreeHandler(identity botAuthenticator, pool *desktoppool.Poo
 		}
 		entries, err := pool.ListDirEntries(r.Context(), principal.TenantID, principal.UserID, resolved)
 		if err != nil {
+			if strings.Contains(strings.ToLower(err.Error()), "no such file or directory") {
+				writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": resolved, "entries": []desktoppool.DirEntry{}})
+				return
+			}
 			writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "code": "WORKSPACE_LIST_FAILED", "error": err.Error()})
 			return
 		}

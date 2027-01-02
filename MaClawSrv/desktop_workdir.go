@@ -46,14 +46,7 @@ func desktopRunWorkDir(scope agentruntime.Scope) string {
 		return ""
 	}
 	_, bot := desktop.SplitDesktopUser(desktopOwner(scope).UserID)
-	if bot == "" {
-		bot = "main"
-	}
-	run = strings.TrimPrefix(run, "run_")
-	if len(run) > 12 {
-		run = run[:12]
-	}
-	return path.Join(desktopHomeDir, "work", desktopWorkdirSafe.ReplaceAllString(bot, "_"), desktopWorkdirSafe.ReplaceAllString(run, "_"))
+	return desktop.RunWorkDir(bot, run)
 }
 
 func desktopWorkdirAbs(p string) string {

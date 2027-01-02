@@ -116,7 +116,20 @@ func writeBotFileError(w http.ResponseWriter, err error, received int64) {
 
 func botFileInfo(m botfiles.Meta) map[string]any {
 	path, exp := botFiles.SignedPath(m)
-	return map[string]any{"ok": true, "ref": m.ID, "name": m.Name, "mime": m.MIME, "size": m.Size, "sha256": m.SHA256, "url": path, "url_expires": exp.UTC().Format(time.RFC3339), "expires": m.Expires.UTC().Format(time.RFC3339), "bot_id": m.BotID, "bot_name": m.BotName}
+	info := map[string]any{"ok": true, "ref": m.ID, "name": m.Name, "mime": m.MIME, "size": m.Size, "sha256": m.SHA256, "url": path, "url_expires": exp.UTC().Format(time.RFC3339), "bot_id": m.BotID, "bot_name": m.BotName}
+	if !m.Expires.IsZero() {
+		info["expires"] = m.Expires.UTC().Format(time.RFC3339)
+	}
+	if m.RunID != "" {
+		info["run_id"] = m.RunID
+	}
+	if m.WorkspacePath != "" {
+		info["workspace_path"] = m.WorkspacePath
+	}
+	if m.FileKind != "" {
+		info["file_kind"] = m.FileKind
+	}
+	return info
 }
 
 // PostBotFileCreateHandler POST /api/v1/desktop-services/files (desktop API

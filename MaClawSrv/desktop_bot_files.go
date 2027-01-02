@@ -227,7 +227,7 @@ func botFileStoreFromDesktop(ctx context.Context, scope agentruntime.Scope, file
 	if err != nil || perr != nil {
 		return "", 0, fmt.Errorf("%s is not a readable file in the cloud desktop", filePath)
 	}
-	created, err := botFileCreate(ctx, scope, name, desktopDeliverMIME(name), size)
+	created, err := botFileCreateWithSource(ctx, scope, name, desktopDeliverMIME(name), size, filePath, "artifact")
 	if err != nil {
 		return "", size, err
 	}

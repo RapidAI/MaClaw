@@ -336,3 +336,25 @@ func HTMLText(page string) string {
 func stripTags(raw string) string {
 	return tagPattern.ReplaceAllString(raw, "")
 }
+
+var workdirSafePattern = regexp.MustCompile(`[^A-Za-z0-9_.-]`)
+
+// RunWorkDir returns the canonical per-run workspace folder inside the Linux
+// container desktop: /home/desktop/work/<bot>/<run[:12]>. Empty bot defaults
+// to "main" (matching shared desktop runs). Empty runID returns the bot root
+// /home/desktop/work/<bot>.
+func RunWorkDir(bot, runID string) string {
+	bot = strings.TrimSpace(bot)
+	if bot == "" {
+		bot = "main"
+	}
+	botDir := path.Join(ContainerHome, "work", workdirSafePattern.ReplaceAllString(bot, "_"))
+	run := strings.TrimPrefix(strings.TrimSpace(runID), "run_")
+	if run == "" {
+		return botDir
+	}
+	if len(run) > 12 {
+		run = run[:12]
+	}
+	return path.Join(botDir, workdirSafePattern.ReplaceAllString(run, "_"))
+}
