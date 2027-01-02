@@ -582,8 +582,8 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 	go func() {
 		runtime.LockOSThread()
 		defer runtime.UnlockOSThread()
-		hDesk := attachCurrentThreadToInputDesktop()
-		defer closeDesktopHandle(hDesk)
+		prevDesk, hDesk := attachCurrentThreadToInputDesktop()
+		defer detachCurrentThreadFromInputDesktop(prevDesk, hDesk)
 		for {
 			select {
 			case <-ctx.Done():

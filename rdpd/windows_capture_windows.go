@@ -253,6 +253,11 @@ func (b *WindowsCaptureBackend) loop(ctx context.Context, interval time.Duration
 	defer b.wg.Done()
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
+	// Bind the capture thread to the active interactive input desktop BEFORE
+	// any D3D11/DXGI or GDI call so DuplicateOutput and AcquireNextFrame run
+	// on WinSta0\Default instead of a detached service desktop.
+	prevDesk, hDesk := attachCurrentThreadToInputDesktop()
+	defer detachCurrentThreadFromInputDesktop(prevDesk, hDesk)
 	defer boostThreadMMCSS("Capture")()
 	defer b.gdi.release()
 

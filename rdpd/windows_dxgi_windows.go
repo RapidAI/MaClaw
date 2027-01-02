@@ -5,6 +5,7 @@ package rdpd
 import (
 	"fmt"
 	"image"
+	"log"
 	"math"
 	"runtime"
 	"sync"
@@ -54,6 +55,19 @@ type dxgiOutputDesc struct {
 	AttachedToDesktop  int32
 	Rotation           uint32
 	Monitor            uintptr
+}
+
+type dxgiAdapterDesc struct {
+	Description           [128]uint16
+	VendorID              uint32
+	DeviceID              uint32
+	SubSysID              uint32
+	Revision              uint32
+	DedicatedVideoMemory  uintptr
+	DedicatedSystemMemory uintptr
+	SharedSystemMemory    uintptr
+	AdapterLuidLow        uint32
+	AdapterLuidHigh       int32
 }
 
 type dxgiTexture2DDesc struct {
@@ -164,11 +178,8 @@ func duplicateOutputWithDesktopRetry(output1, dev uintptr) (dupl, hr uintptr) {
 			defer close(done)
 			runtime.LockOSThread()
 			defer runtime.UnlockOSThread()
-			hInput, _, _ := procWinOpenInputDesktop.Call(0, 0, winDesktopReadObject|winDesktopWriteObj)
-			if hInput != 0 {
-				_, _, _ = procWinSetThreadDesktop.Call(hInput)
-				defer procWinCloseDesktop.Call(hInput)
-			}
+			prevDesk, hInput := attachCurrentThreadToInputDesktop()
+			defer detachCurrentThreadFromInputDesktop(prevDesk, hInput)
 			hr, _, _ = syscall.SyscallN(comMethod(output1, 22), output1, dev, uintptr(unsafe.Pointer(&dupl)))
 		}()
 		<-done
@@ -185,12 +196,20 @@ func (d *DXGIDuplicator) initLocked() error {
 	}
 	d.releaseLocked()
 
+	flagCandidates := []uintptr{
+		d3d11CreateBGRADevice | d3d11CreateVideoSupport,
+		d3d11CreateBGRADevice,
+		0,
+	}
+
 	// Prefer CreateDXGIFactory1 multi-adapter/output enumeration so laptops with
 	// hybrid GPUs or ParsecVDD virtual displays pick the active desktop output.
 	if procCreateDXGIFactory1.Find() == nil {
 		var factory uintptr
 		hrF, _, _ := procCreateDXGIFactory1.Call(uintptr(unsafe.Pointer(&iidIDXGIFactory1)), uintptr(unsafe.Pointer(&factory)))
-		if uint32(hrF) == 0 && factory != 0 {
+		if uint32(hrF) != 0 || factory == 0 {
+			log.Printf("[rdpd-dxgi] CreateDXGIFactory1 failed hr=0x%x", uint32(hrF))
+		} else {
 			defer comRelease(factory)
 			for ai := uintptr(0); ai < 8; ai++ {
 				var adapter uintptr
@@ -199,6 +218,12 @@ func (d *DXGIDuplicator) initLocked() error {
 				if uint32(hrA) != 0 || adapter == 0 {
 					break
 				}
+				var aDesc dxgiAdapterDesc
+				// IDXGIAdapter::GetDesc is vtable slot 8.
+				_, _, _ = syscall.SyscallN(comMethod(adapter, 8), adapter, uintptr(unsafe.Pointer(&aDesc)))
+				adapterName := syscall.UTF16ToString(aDesc.Description[:])
+
+				foundOutput := false
 				for oi := uintptr(0); oi < 8; oi++ {
 					var output uintptr
 					// IDXGIAdapter::EnumOutputs is vtable slot 7.
@@ -206,10 +231,13 @@ func (d *DXGIDuplicator) initLocked() error {
 					if uint32(hrO) != 0 || output == 0 {
 						break
 					}
+					foundOutput = true
 					var desc dxgiOutputDesc
 					// IDXGIOutput::GetDesc is vtable slot 7.
 					_, _, _ = syscall.SyscallN(comMethod(output, 7), output, uintptr(unsafe.Pointer(&desc)))
+					devName := syscall.UTF16ToString(desc.DeviceName[:])
 					if desc.AttachedToDesktop == 0 {
+						log.Printf("[rdpd-dxgi] adapter#%d=%q output#%d=%q attached=0 (skip)", ai, adapterName, oi, devName)
 						comRelease(output)
 						continue
 					}
@@ -217,18 +245,22 @@ func (d *DXGIDuplicator) initLocked() error {
 					hr1, _, _ := syscall.SyscallN(comMethod(output, 0), output, uintptr(unsafe.Pointer(&iidIDXGIOutput1)), uintptr(unsafe.Pointer(&output1)))
 					comRelease(output)
 					if uint32(hr1) != 0 || output1 == 0 {
+						log.Printf("[rdpd-dxgi] adapter#%d=%q output#%d=%q QueryInterface(IDXGIOutput1) hr=0x%x", ai, adapterName, oi, devName, uint32(hr1))
 						continue
 					}
-					var dev, ctx, dupl uintptr
-					var fl uint32
-					// Use D3D_DRIVER_TYPE_UNKNOWN (0) when passing an explicit IDXGIAdapter.
-					// Request D3D11_CREATE_DEVICE_VIDEO_SUPPORT so D3D11ZeroCopyVP and HW MFTs
-					// can share this device directly with zero CPU readback.
-					hrD, _, _ := procD3D11CreateDevice.Call(adapter, 0, 0, d3d11CreateBGRADevice|d3d11CreateVideoSupport, 0, 0, d3d11SDKVersion, uintptr(unsafe.Pointer(&dev)), uintptr(unsafe.Pointer(&fl)), uintptr(unsafe.Pointer(&ctx)))
-					if uint32(hrD) != 0 || dev == 0 || ctx == 0 {
-						hrD, _, _ = procD3D11CreateDevice.Call(adapter, 0, 0, d3d11CreateBGRADevice, 0, 0, d3d11SDKVersion, uintptr(unsafe.Pointer(&dev)), uintptr(unsafe.Pointer(&fl)), uintptr(unsafe.Pointer(&ctx)))
-					}
-					if uint32(hrD) == 0 && dev != 0 && ctx != 0 {
+
+					for _, flags := range flagCandidates {
+						var dev, ctx, dupl uintptr
+						var fl uint32
+						// Use D3D_DRIVER_TYPE_UNKNOWN (0) when passing an explicit IDXGIAdapter.
+						hrD, _, _ := procD3D11CreateDevice.Call(adapter, 0, 0, flags, 0, 0, d3d11SDKVersion, uintptr(unsafe.Pointer(&dev)), uintptr(unsafe.Pointer(&fl)), uintptr(unsafe.Pointer(&ctx)))
+						if uint32(hrD) != 0 || dev == 0 || ctx == 0 {
+							log.Printf("[rdpd-dxgi] adapter#%d=%q output#%d=%q rect=(%d,%d,%d,%d) flags=0x%x D3D11CreateDevice hr=0x%x",
+								ai, adapterName, oi, devName,
+								desc.DesktopCoordinates.Left, desc.DesktopCoordinates.Top, desc.DesktopCoordinates.Right, desc.DesktopCoordinates.Bottom,
+								uint32(flags), uint32(hrD))
+							continue
+						}
 						var hrDup uintptr
 						dupl, hrDup = duplicateOutputWithDesktopRetry(output1, dev)
 						if uint32(hrDup) == 0 && dupl != 0 {
@@ -238,6 +270,10 @@ func (d *DXGIDuplicator) initLocked() error {
 								_, _, _ = syscall.SyscallN(comMethod(mt, 6), mt, 1)
 								comRelease(mt)
 							}
+							log.Printf("[rdpd-dxgi] initialized adapter#%d=%q output#%d=%q rect=(%d,%d,%d,%d) flags=0x%x fl=0x%x",
+								ai, adapterName, oi, devName,
+								desc.DesktopCoordinates.Left, desc.DesktopCoordinates.Top, desc.DesktopCoordinates.Right, desc.DesktopCoordinates.Bottom,
+								uint32(flags), fl)
 							comRelease(output1)
 							comRelease(adapter)
 							d.device, d.ctx, d.dupl = dev, ctx, dupl
@@ -245,35 +281,31 @@ func (d *DXGIDuplicator) initLocked() error {
 							d.initFailUntil = time.Time{}
 							return nil
 						}
+						log.Printf("[rdpd-dxgi] adapter#%d=%q output#%d=%q rect=(%d,%d,%d,%d) flags=0x%x fl=0x%x DuplicateOutput hr=0x%x",
+							ai, adapterName, oi, devName,
+							desc.DesktopCoordinates.Left, desc.DesktopCoordinates.Top, desc.DesktopCoordinates.Right, desc.DesktopCoordinates.Bottom,
+							uint32(flags), fl, uint32(hrDup))
 						comRelease(ctx)
 						comRelease(dev)
 					}
 					comRelease(output1)
+				}
+				if !foundOutput {
+					log.Printf("[rdpd-dxgi] adapter#%d=%q has 0 outputs", ai, adapterName)
 				}
 				comRelease(adapter)
 			}
 		}
 	}
 
-	var featureLevel uint32
-	hr, _, _ := procD3D11CreateDevice.Call(
-		0,
-		d3dDriverTypeHardware,
-		0,
-		d3d11CreateBGRADevice|d3d11CreateVideoSupport,
-		0,
-		0,
-		d3d11SDKVersion,
-		uintptr(unsafe.Pointer(&d.device)),
-		uintptr(unsafe.Pointer(&featureLevel)),
-		uintptr(unsafe.Pointer(&d.ctx)),
-	)
-	if hr != 0 || d.device == 0 || d.ctx == 0 {
-		hr, _, _ = procD3D11CreateDevice.Call(
+	var lastErr error
+	for _, flags := range flagCandidates {
+		var featureLevel uint32
+		hr, _, _ := procD3D11CreateDevice.Call(
 			0,
 			d3dDriverTypeHardware,
 			0,
-			d3d11CreateBGRADevice,
+			flags,
 			0,
 			0,
 			d3d11SDKVersion,
@@ -281,63 +313,68 @@ func (d *DXGIDuplicator) initLocked() error {
 			uintptr(unsafe.Pointer(&featureLevel)),
 			uintptr(unsafe.Pointer(&d.ctx)),
 		)
-	}
-	if hr != 0 || d.device == 0 || d.ctx == 0 {
-		d.releaseLocked()
-		d.noteInitFail()
-		return fmt.Errorf("D3D11CreateDevice: 0x%x", hr)
-	}
-	var mt uintptr
-	if hrMT, _, _ := syscall.SyscallN(comMethod(d.ctx, 0), d.ctx, uintptr(unsafe.Pointer(&iidID3D10Multithread)), uintptr(unsafe.Pointer(&mt))); uint32(hrMT) == 0 && mt != 0 {
-		_, _, _ = syscall.SyscallN(comMethod(mt, 6), mt, 1)
-		comRelease(mt)
-	}
+		if uint32(hr) != 0 || d.device == 0 || d.ctx == 0 {
+			lastErr = fmt.Errorf("D3D11CreateDevice(flags=0x%x): 0x%x", uint32(flags), uint32(hr))
+			d.releaseLocked()
+			continue
+		}
+		var mt uintptr
+		if hrMT, _, _ := syscall.SyscallN(comMethod(d.ctx, 0), d.ctx, uintptr(unsafe.Pointer(&iidID3D10Multithread)), uintptr(unsafe.Pointer(&mt))); uint32(hrMT) == 0 && mt != 0 {
+			_, _, _ = syscall.SyscallN(comMethod(mt, 6), mt, 1)
+			comRelease(mt)
+		}
 
-	var dxgiDev uintptr
-	hr, _, _ = syscall.SyscallN(comMethod(d.device, 0), d.device, uintptr(unsafe.Pointer(&iidIDXGIDevice)), uintptr(unsafe.Pointer(&dxgiDev)))
-	if hr != 0 || dxgiDev == 0 {
-		d.releaseLocked()
-		d.noteInitFail()
-		return fmt.Errorf("QueryInterface(IDXGIDevice): 0x%x", hr)
-	}
-	defer comRelease(dxgiDev)
+		var dxgiDev uintptr
+		hr, _, _ = syscall.SyscallN(comMethod(d.device, 0), d.device, uintptr(unsafe.Pointer(&iidIDXGIDevice)), uintptr(unsafe.Pointer(&dxgiDev)))
+		if uint32(hr) != 0 || dxgiDev == 0 {
+			lastErr = fmt.Errorf("QueryInterface(IDXGIDevice): 0x%x", uint32(hr))
+			d.releaseLocked()
+			continue
+		}
 
-	var adapter uintptr
-	hr, _, _ = syscall.SyscallN(comMethod(dxgiDev, 7), dxgiDev, uintptr(unsafe.Pointer(&adapter)))
-	if hr != 0 || adapter == 0 {
-		d.releaseLocked()
-		d.noteInitFail()
-		return fmt.Errorf("IDXGIDevice.GetAdapter: 0x%x", hr)
-	}
-	defer comRelease(adapter)
+		var adapter uintptr
+		hr, _, _ = syscall.SyscallN(comMethod(dxgiDev, 7), dxgiDev, uintptr(unsafe.Pointer(&adapter)))
+		comRelease(dxgiDev)
+		if uint32(hr) != 0 || adapter == 0 {
+			lastErr = fmt.Errorf("IDXGIDevice.GetAdapter: 0x%x", uint32(hr))
+			d.releaseLocked()
+			continue
+		}
 
-	var output uintptr
-	hr, _, _ = syscall.SyscallN(comMethod(adapter, 7), adapter, 0, uintptr(unsafe.Pointer(&output)))
-	if hr != 0 || output == 0 {
-		d.releaseLocked()
-		d.noteInitFail()
-		return fmt.Errorf("IDXGIAdapter.EnumOutputs(0): 0x%x", hr)
-	}
-	defer comRelease(output)
+		var output uintptr
+		hr, _, _ = syscall.SyscallN(comMethod(adapter, 7), adapter, 0, uintptr(unsafe.Pointer(&output)))
+		comRelease(adapter)
+		if uint32(hr) != 0 || output == 0 {
+			lastErr = fmt.Errorf("IDXGIAdapter.EnumOutputs(0): 0x%x", uint32(hr))
+			d.releaseLocked()
+			continue
+		}
 
-	var output1 uintptr
-	hr, _, _ = syscall.SyscallN(comMethod(output, 0), output, uintptr(unsafe.Pointer(&iidIDXGIOutput1)), uintptr(unsafe.Pointer(&output1)))
-	if hr != 0 || output1 == 0 {
-		d.releaseLocked()
-		d.noteInitFail()
-		return fmt.Errorf("QueryInterface(IDXGIOutput1): 0x%x", hr)
-	}
-	defer comRelease(output1)
+		var output1 uintptr
+		hr, _, _ = syscall.SyscallN(comMethod(output, 0), output, uintptr(unsafe.Pointer(&iidIDXGIOutput1)), uintptr(unsafe.Pointer(&output1)))
+		comRelease(output)
+		if uint32(hr) != 0 || output1 == 0 {
+			lastErr = fmt.Errorf("QueryInterface(IDXGIOutput1): 0x%x", uint32(hr))
+			d.releaseLocked()
+			continue
+		}
 
-	d.dupl, hr = duplicateOutputWithDesktopRetry(output1, d.device)
-	if hr != 0 || d.dupl == 0 {
+		d.dupl, hr = duplicateOutputWithDesktopRetry(output1, d.device)
+		comRelease(output1)
+		if uint32(hr) == 0 && d.dupl != 0 {
+			log.Printf("[rdpd-dxgi] initialized default hardware adapter flags=0x%x fl=0x%x", uint32(flags), featureLevel)
+			d.initFailCount = 0
+			d.initFailUntil = time.Time{}
+			return nil
+		}
+		lastErr = fmt.Errorf("IDXGIOutput1.DuplicateOutput(flags=0x%x): 0x%x", uint32(flags), uint32(hr))
 		d.releaseLocked()
-		d.noteInitFail()
-		return fmt.Errorf("IDXGIOutput1.DuplicateOutput: 0x%x", hr)
 	}
-	d.initFailCount = 0
-	d.initFailUntil = time.Time{}
-	return nil
+	d.noteInitFail()
+	if lastErr == nil {
+		lastErr = fmt.Errorf("DXGI initialization failed")
+	}
+	return lastErr
 }
 
 // Device returns the shared D3D11 device and immediate context (with

@@ -2,5 +2,5 @@
 
 package rdpd
 
-func attachCurrentThreadToInputDesktop() uintptr { return 0 }
-func closeDesktopHandle(uintptr)                 {}
+func attachCurrentThreadToInputDesktop() (uintptr, uintptr) { return 0, 0 }
+func detachCurrentThreadFromInputDesktop(uintptr, uintptr)  {}

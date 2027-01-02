@@ -77,24 +77,29 @@ type WindowsInputBackend struct{}
 // NewWindowsInputBackend constructs a WindowsInputBackend.
 func NewWindowsInputBackend() *WindowsInputBackend { return &WindowsInputBackend{} }
 
-func attachCurrentThreadToInputDesktop() uintptr {
+func attachCurrentThreadToInputDesktop() (prevDesk, hInput uintptr) {
+	tid, _, _ := procWinGetCurrentTID.Call()
+	prevDesk, _, _ = procWinGetThreadDesktop.Call(tid)
 	const desktopAllAccess = 0x01FF
-	hInput, _, _ := procWinOpenInputDesktop.Call(0, 0, desktopAllAccess)
+	hInput, _, _ = procWinOpenInputDesktop.Call(0, 0, desktopAllAccess)
 	if hInput == 0 {
 		hInput, _, _ = procWinOpenInputDesktop.Call(0, 0, winDesktopReadObject|winDesktopWriteObj)
 	}
 	if hInput != 0 {
 		if ok, _, _ := procWinSetThreadDesktop.Call(hInput); ok == 0 {
 			_, _, _ = procWinCloseDesktop.Call(hInput)
-			return 0
+			return 0, 0
 		}
 	}
-	return hInput
+	return prevDesk, hInput
 }
 
-func closeDesktopHandle(h uintptr) {
-	if h != 0 {
-		_, _, _ = procWinCloseDesktop.Call(h)
+func detachCurrentThreadFromInputDesktop(prevDesk, hInput uintptr) {
+	if prevDesk != 0 && hInput != 0 {
+		_, _, _ = procWinSetThreadDesktop.Call(prevDesk)
+	}
+	if hInput != 0 {
+		_, _, _ = procWinCloseDesktop.Call(hInput)
 	}
 }
 
