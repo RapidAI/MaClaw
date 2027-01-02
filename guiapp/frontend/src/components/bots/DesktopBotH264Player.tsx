@@ -1,7 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { LogFrontendDiagnostic } from '../../../wailsjs/go/main/App';
 import './DesktopBotH264Player.css';
-import { connectMRDP3WebRTC, MRDP3WebRTCHandle } from './mrdp3WebRTC';
+import {
+    connectMRDP3WebRTC,
+    connectMRDP3WebRTCInband,
+    MRDP3InbandSignalMessage,
+    MRDP3WebRTCHandle,
+    MRDP3WebRTCInbandSession,
+} from './mrdp3WebRTC';
 import {
     H264_BUTTONS,
     H264_IS_MAC,
@@ -273,9 +279,15 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
             paintedRef.current?.();
         };
         let webrtcHandle: MRDP3WebRTCHandle | null = null;
+        let webrtcInband: MRDP3WebRTCInbandSession | null = null;
         let webrtcTriedSession = '';
         let lastSockURL = '';
         const closeWebRTC = () => {
+            if (webrtcInband) {
+                const ib = webrtcInband;
+                webrtcInband = null;
+                try { ib.cancel(); } catch { /* ignore */ }
+            }
             if (webrtcHandle) {
                 const h = webrtcHandle;
                 webrtcHandle = null;
@@ -759,7 +771,11 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
             try { ws?.close(); } catch { /* already closing */ }
         };
         const cursorCache = new Map<string, string>();
-        const control = (m: { type?: string; proto?: string; session_id?: string; webrtc_signal?: boolean; input?: boolean; hw?: boolean; encoder?: string; display_state?: string; state?: string; holder?: string; text?: string; image_base64?: string; name?: string; path?: string; code?: string; expected?: number; width?: number; height?: number; device_width?: number; device_height?: number; device_name?: string; cursor_id?: string; hotspot_x?: number; hotspot_y?: number; data_url?: string; visible?: boolean; x?: number; y?: number }) => {
+        const control = (m: { type?: string; proto?: string; session_id?: string; webrtc_signal?: boolean; webrtc_inband?: boolean; sdp?: string; candidate?: string; sdp_mid?: string; sdp_mline_index?: number; input?: boolean; hw?: boolean; encoder?: string; display_state?: string; state?: string; holder?: string; text?: string; image_base64?: string; name?: string; path?: string; code?: string; expected?: number; width?: number; height?: number; device_width?: number; device_height?: number; device_name?: string; cursor_id?: string; hotspot_x?: number; hotspot_y?: number; data_url?: string; visible?: boolean; x?: number; y?: number }) => {
+            if (m.type === 'webrtc_answer' || m.type === 'webrtc_ice_candidate') {
+                webrtcInband?.handleSignal(m as MRDP3InbandSignalMessage);
+                return;
+            }
             if (m.type === 'hello') {
                 protoMrdp2 = isMRDP3 || mrdpIsHelloAck(m);
                 diag('hello', { proto: isMRDP3 ? 'mrdp/3' : (protoMrdp2 ? 'mrdp/2' : 'maclaw-h264/1'), w: m.width || 0, h: m.height || 0, hw: m.hw, encoder: m.encoder });
@@ -773,40 +789,65 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
                 if (typeof m.input === 'boolean') inputOn = wantInput && m.input;
                 if (m.display_state && m.display_state !== 'running') noteStopped();
                 show();
-                // Background WebRTC UDP P2P DataChannel upgrade (2.5s timeout -> seamless WS stay).
-                if (isMRDP3 && m.webrtc_signal && typeof m.session_id === 'string' && m.session_id && webrtcTriedSession !== m.session_id && lastSockURL && typeof RTCPeerConnection === 'function') {
+                // Background WebRTC UDP P2P NAT hole-punching upgrade (2.5s timeout -> seamless WS stay).
+                // Prefer in-band WS signaling so even Hub-relayed (relay=1) NAT-to-NAT sessions punch UDP P2P.
+                if (isMRDP3 && (m.webrtc_inband || m.webrtc_signal) && typeof m.session_id === 'string' && m.session_id && webrtcTriedSession !== m.session_id && typeof RTCPeerConnection === 'function') {
                     const sid = m.session_id;
                     webrtcTriedSession = sid;
-                    void connectMRDP3WebRTC(lastSockURL, {
-                        sessionID: sid,
-                        timeoutMS: 2500,
-                        iceServers: [
-                            { urls: ['stun:stun.miwifi.com:3478', 'stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] },
-                        ],
-                        onVideo: (buf) => {
-                            lastAlive = performance.now();
-                            onMRDP3Binary(buf);
-                        },
-                        onCtrl: (buf) => {
-                            lastAlive = performance.now();
-                            onMRDP3Binary(buf);
-                        },
-                        onClose: () => {
-                            if (!closed && webrtcHandle) {
-                                closeWebRTC();
-                                diag('webrtc-fallback-ws', { session: sid });
-                            }
-                        },
-                    }).then((handle) => {
+                    const iceServers: RTCIceServer[] = [
+                        { urls: ['stun:stun.miwifi.com:3478', 'stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] },
+                    ];
+                    const onWebRTCVideo = (buf: ArrayBuffer) => {
+                        lastAlive = performance.now();
+                        onMRDP3Binary(buf);
+                    };
+                    const onWebRTCCtrl = (buf: ArrayBuffer) => {
+                        lastAlive = performance.now();
+                        onMRDP3Binary(buf);
+                    };
+                    const onWebRTCClose = () => {
+                        if (!closed && webrtcHandle) {
+                            closeWebRTC();
+                            diag('webrtc-fallback-ws', { session: sid });
+                        }
+                    };
+                    const upgradePromise = m.webrtc_inband
+                        ? (() => {
+                            const ib = connectMRDP3WebRTCInband({
+                                sessionID: sid,
+                                timeoutMS: 3500,
+                                iceServers,
+                                sendSignal: (msg) => {
+                                    if (!closed && ws && ws.readyState === 1) {
+                                        ws.send(encodeMRDP3ControlJSON(mrdp3CtrlSeq++, msg));
+                                    }
+                                },
+                                onVideo: onWebRTCVideo,
+                                onCtrl: onWebRTCCtrl,
+                                onClose: onWebRTCClose,
+                            });
+                            webrtcInband = ib;
+                            return ib.promise;
+                        })()
+                        : (lastSockURL ? connectMRDP3WebRTC(lastSockURL, {
+                            sessionID: sid,
+                            timeoutMS: 2500,
+                            iceServers,
+                            onVideo: onWebRTCVideo,
+                            onCtrl: onWebRTCCtrl,
+                            onClose: onWebRTCClose,
+                        }) : Promise.reject(new Error('missing_signal_url')));
+                    void upgradePromise.then((handle) => {
                         if (closed || !ws || ws.readyState !== 1) {
                             handle.close();
                             return;
                         }
                         webrtcHandle = handle;
                         mrdp3Reasm.setTimeoutMS(15);
-                        diag('webrtc-upgraded', { session: sid });
+                        diag('webrtc-upgraded', { session: sid, inband: !!m.webrtc_inband });
                     }).catch((err) => {
-                        diag('webrtc-skipped', { session: sid, err: String(err) });
+                        if (webrtcInband && !webrtcHandle) webrtcInband = null;
+                        diag('webrtc-skipped', { session: sid, inband: !!m.webrtc_inband, err: String(err) });
                     });
                 }
             } else if (m.type === 'display_state') {

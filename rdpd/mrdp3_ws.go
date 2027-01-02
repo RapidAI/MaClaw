@@ -20,6 +20,7 @@ import (
 
 	"github.com/RapidAI/CodeClaw/corelib/mrdp"
 	"github.com/gorilla/websocket"
+	"github.com/pion/webrtc/v4"
 	xdraw "golang.org/x/image/draw"
 )
 
@@ -501,12 +502,13 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 	var activeEnc atomic.Pointer[H264Encoder]
 	activeEnc.Store(enc)
 	vddInstalled := IsParsecVDDInstalled()
-	caps := []string{"h264", "abr", "polish_rect", "cursor_shape", "inband_resize", "text_commit", "webrtc_udp"}
+	caps := []string{"h264", "abr", "polish_rect", "cursor_shape", "inband_resize", "text_commit", "webrtc_udp", "webrtc_inband"}
 	_ = writeCtrl(map[string]any{
 		"type":          "hello",
 		"proto":         "mrdp/3",
 		"session_id":    sessionID,
-		"webrtc_signal": true,
+		"webrtc_signal": !isRelay,
+		"webrtc_inband": !isRelay,
 		"width":         targetW,
 		"height":        targetH,
 		"device_width":  srcW,
@@ -1198,7 +1200,8 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 
 	// Shared binary MRDP/3 frame dispatcher used by BOTH the WebSocket reader
 	// loop and the WebRTC mrdp-ctrl DataChannel when UDP P2P is active.
-	dispatchMRDP3Frame := func(raw []byte) {
+	var dispatchMRDP3Frame func(raw []byte)
+	dispatchMRDP3Frame = func(raw []byte) {
 		h, payload, err := mrdp.DecodeMRDP3Frame(raw)
 		if err != nil {
 			return
@@ -1260,11 +1263,113 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 				Codecs          []string `json:"codecs"`
 				PreferTrueColor bool     `json:"prefer_true_color"`
 				ClientIsRDP     bool     `json:"client_is_rdp"`
+				SDP             string   `json:"sdp"`
+				Candidate       string   `json:"candidate"`
+				SDPMid          string   `json:"sdp_mid"`
+				SDPMLineIndex   *int     `json:"sdp_mline_index"`
 			}
 			if json.Unmarshal(payload, &ctrl) != nil {
 				return
 			}
 			switch ctrl.Type {
+			case "webrtc_offer":
+				if strings.TrimSpace(ctrl.SDP) == "" || len(ctrl.SDP) > maxMRDP3SignalSDPLen {
+					return
+				}
+				sdpOffer := ctrl.SDP
+				go func() {
+					if ctx.Err() != nil {
+						return
+					}
+					var peer *MRDP3WebRTCPeer
+					var pErr error
+					peer, pErr = NewMRDP3WebRTCPeer(WebRTCPeerConfig{
+						SessionID: sessionID,
+						ICEServers: []webrtc.ICEServer{
+							{URLs: []string{"stun:stun.miwifi.com:3478", "stun:stun.cloudflare.com:3478", "stun:stun.l.google.com:19302"}},
+						},
+						OnCtrlFrame: dispatchMRDP3Frame,
+						OnCandidate: func(env mrdp.WebRTCSignalEnvelope) {
+							if ctx.Err() != nil {
+								return
+							}
+							if raw, err := mrdp.EncodeMRDP3ControlJSON(ctrlSeq.Add(1), map[string]any{
+								"type":            "webrtc_ice_candidate",
+								"session_id":      sessionID,
+								"candidate":       env.Candidate,
+								"sdp_mid":         env.SDPMid,
+								"sdp_mline_index": env.SDPMLineIx,
+							}); err == nil {
+								_ = writeWSBin(raw)
+							}
+						},
+						OnState: func(st webrtc.PeerConnectionState) {
+							switch st {
+							case webrtc.PeerConnectionStateConnected:
+								activePeer.Store(peer)
+								log.Printf("[rdpd-mrdp3] session=%s NAT hole-punch succeeded -> WebRTC UDP P2P active", sessionID)
+								select {
+								case keyReqCh <- struct{}{}:
+								default:
+								}
+							case webrtc.PeerConnectionStateDisconnected, webrtc.PeerConnectionStateFailed, webrtc.PeerConnectionStateClosed:
+								if activePeer.CompareAndSwap(peer, nil) {
+									log.Printf("[rdpd-mrdp3] session=%s WebRTC UDP dropped (%s) -> seamless WS fallback", sessionID, st.String())
+								}
+								if st == webrtc.PeerConnectionStateFailed || st == webrtc.PeerConnectionStateClosed {
+									s.removeWebRTCPeerIfMatch(sessionID, peer)
+								}
+							}
+						},
+					})
+					if pErr != nil {
+						log.Printf("[rdpd-mrdp3] session=%s inband WebRTC init failed: %v", sessionID, pErr)
+						return
+					}
+					s.mu.Lock()
+					if s.webrtcPeers == nil {
+						s.webrtcPeers = map[string]*MRDP3WebRTCPeer{}
+					}
+					old := s.webrtcPeers[sessionID]
+					s.webrtcPeers[sessionID] = peer
+					s.mu.Unlock()
+					if old != nil {
+						_ = old.Close()
+					}
+					ans, aErr := peer.AcceptOffer(sdpOffer)
+					if aErr != nil {
+						log.Printf("[rdpd-mrdp3] session=%s inband WebRTC AcceptOffer failed: %v", sessionID, aErr)
+						s.removeWebRTCPeerIfMatch(sessionID, peer)
+						return
+					}
+					if ctx.Err() != nil {
+						s.removeWebRTCPeerIfMatch(sessionID, peer)
+						return
+					}
+					if raw, err := mrdp.EncodeMRDP3ControlJSON(ctrlSeq.Add(1), map[string]any{
+						"type":       "webrtc_answer",
+						"session_id": sessionID,
+						"sdp":        ans.SDP,
+					}); err == nil {
+						_ = writeWSBin(raw)
+					}
+				}()
+			case "webrtc_ice_candidate":
+				if len(ctrl.Candidate) == 0 || len(ctrl.Candidate) > maxMRDP3SignalCandLen {
+					return
+				}
+				s.mu.Lock()
+				peer := s.webrtcPeers[sessionID]
+				s.mu.Unlock()
+				if peer != nil {
+					_ = peer.AddICECandidate(mrdp.WebRTCSignalEnvelope{
+						Kind:       mrdp.WebRTCSignalCandidate,
+						SessionID:  sessionID,
+						Candidate:  ctrl.Candidate,
+						SDPMid:     ctrl.SDPMid,
+						SDPMLineIx: ctrl.SDPMLineIndex,
+					})
+				}
 			case "client_hello":
 				hostCodecs := []string{"h264"}
 				hwEnc := false

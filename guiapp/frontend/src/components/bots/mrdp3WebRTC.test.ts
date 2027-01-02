@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { connectMRDP3WebRTC, deriveMRDP3WebRTCSignalURL } from './mrdp3WebRTC';
+import { connectMRDP3WebRTC, connectMRDP3WebRTCInband, deriveMRDP3WebRTCSignalURL } from './mrdp3WebRTC';
 
 describe('MRDP/3 WebRTC DataChannel client', () => {
     const origPC = globalThis.RTCPeerConnection;
@@ -57,5 +57,69 @@ describe('MRDP/3 WebRTC DataChannel client', () => {
         await vi.advanceTimersByTimeAsync(2600);
         await expectation;
         expect(closeSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('completes in-band WS WebRTC signaling with queued ICE candidates and opens both DataChannels', async () => {
+        const sentSignals: Array<Record<string, unknown>> = [];
+        const addIceSpy = vi.fn(async () => undefined);
+        const dcs: Array<{ readyState: string; onopen: (() => void) | null; send: ReturnType<typeof vi.fn>; close: ReturnType<typeof vi.fn> }> = [];
+        class FakeDC {
+            binaryType = 'arraybuffer';
+            readyState = 'connecting';
+            onmessage: ((ev: { data: unknown }) => void) | null = null;
+            onopen: (() => void) | null = null;
+            onclose: (() => void) | null = null;
+            close = vi.fn();
+            send = vi.fn();
+        }
+        class FakePC {
+            connectionState = 'connecting';
+            onicecandidate: unknown = null;
+            onconnectionstatechange: (() => void) | null = null;
+            createDataChannel = () => {
+                const dc = new FakeDC();
+                dcs.push(dc);
+                return dc;
+            };
+            createOffer = async () => ({ type: 'offer', sdp: 'v=0\r\na=offer' });
+            setLocalDescription = async () => undefined;
+            setRemoteDescription = async () => undefined;
+            addIceCandidate = addIceSpy;
+            close = vi.fn();
+        }
+        // @ts-expect-error fake RTCPeerConnection for unit test
+        globalThis.RTCPeerConnection = FakePC;
+
+        const sess = connectMRDP3WebRTCInband({
+            sessionID: 'sid-inband-1',
+            timeoutMS: 2500,
+            sendSignal: (msg) => sentSignals.push(msg),
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(sentSignals.some((m) => m.type === 'webrtc_offer' && m.session_id === 'sid-inband-1')).toBe(true);
+
+        // Candidate arriving before answer should be queued and flushed after answer.
+        sess.handleSignal({ type: 'webrtc_ice_candidate', session_id: 'sid-inband-1', candidate: 'candidate:1 1 UDP 1 1.2.3.4 5000 typ srflx' });
+        expect(addIceSpy).toHaveBeenCalledTimes(0);
+
+        sess.handleSignal({ type: 'webrtc_answer', session_id: 'sid-inband-1', sdp: 'v=0\r\na=answer' });
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(addIceSpy).toHaveBeenCalledTimes(1);
+
+        // Open both DataChannels -> promise resolves with live handle.
+        for (const dc of dcs) {
+            dc.readyState = 'open';
+            dc.onopen?.();
+        }
+        const handle = await sess.promise;
+        expect(handle.sessionID).toBe('sid-inband-1');
+        handle.sendCtrl(new ArrayBuffer(8));
+        expect(dcs[1].send).toHaveBeenCalledTimes(1);
+
+        // Closed handle must throw on sendCtrl so caller falls back to WS with 0 dropped clicks.
+        handle.close();
+        expect(() => handle.sendCtrl(new ArrayBuffer(8))).toThrow('webrtc_ctrl_not_open');
     });
 });

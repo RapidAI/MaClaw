@@ -198,3 +198,195 @@ export async function connectMRDP3WebRTC(
         },
     };
 }
+
+export type MRDP3InbandSignalMessage = {
+    type?: string;
+    session_id?: string;
+    sdp?: string;
+    candidate?: string;
+    sdp_mid?: string;
+    sdp_mline_index?: number;
+};
+
+export type MRDP3WebRTCInbandSession = {
+    promise: Promise<MRDP3WebRTCHandle>;
+    handleSignal: (msg: MRDP3InbandSignalMessage) => void;
+    cancel: () => void;
+};
+
+// connectMRDP3WebRTCInband establishes dual MRDP/3 UDP DataChannels using the
+// already-connected MRDP/3 WebSocket (including Hub/HubCenter relay=1 sessions)
+// as the SDP/ICE signaling transport, enabling NAT-to-NAT UDP hole punching
+// without exposing port 19100.
+export function connectMRDP3WebRTCInband(opts: {
+    sessionID: string;
+    sendSignal: (msg: Record<string, unknown>) => void;
+    timeoutMS?: number;
+    iceServers?: RTCIceServer[];
+    onVideo?: (data: ArrayBuffer) => void;
+    onCtrl?: (data: ArrayBuffer) => void;
+    onClose?: () => void;
+}): MRDP3WebRTCInbandSession {
+    if (typeof RTCPeerConnection !== 'function') {
+        return {
+            promise: Promise.reject(new Error('webrtc_unavailable')),
+            handleSignal: () => undefined,
+            cancel: () => undefined,
+        };
+    }
+    const timeoutMS = opts.timeoutMS ?? MRDP3_WEBRTC_TIMEOUT_MS;
+    const sessionID = opts.sessionID;
+    const pc = new RTCPeerConnection({ iceServers: opts.iceServers ?? [] });
+    const vdc = pc.createDataChannel(MRDP3_DC_VIDEO, { ordered: false, maxRetransmits: 0 });
+    const cdc = pc.createDataChannel(MRDP3_DC_CTRL, { ordered: true });
+    vdc.binaryType = 'arraybuffer';
+    cdc.binaryType = 'arraybuffer';
+
+    let closed = false;
+    let remoteSet = false;
+    let clearOpenTimer: (() => void) | null = null;
+    const queuedRemoteCands: RTCIceCandidateInit[] = [];
+
+    const cleanup = () => {
+        if (closed) return;
+        closed = true;
+        if (clearOpenTimer) {
+            clearOpenTimer();
+            clearOpenTimer = null;
+        }
+        try { vdc.close(); } catch { /* ignore */ }
+        try { cdc.close(); } catch { /* ignore */ }
+        try { pc.close(); } catch { /* ignore */ }
+    };
+
+    pc.onicecandidate = (ev) => {
+        if (closed || !ev.candidate?.candidate) return;
+        opts.sendSignal({
+            type: 'webrtc_ice_candidate',
+            session_id: sessionID,
+            candidate: ev.candidate.candidate,
+            sdp_mid: ev.candidate.sdpMid ?? undefined,
+            sdp_mline_index: ev.candidate.sdpMLineIndex ?? undefined,
+        });
+    };
+
+    vdc.onmessage = (ev) => {
+        if (!closed && ev.data instanceof ArrayBuffer) opts.onVideo?.(ev.data);
+    };
+    cdc.onmessage = (ev) => {
+        if (!closed && ev.data instanceof ArrayBuffer) opts.onCtrl?.(ev.data);
+    };
+
+    let rejectOpened: (err: Error) => void = () => undefined;
+    const opened = new Promise<void>((resolve, reject) => {
+        rejectOpened = reject;
+        let vOpen = false;
+        let cOpen = false;
+        let settled = false;
+        const timer = setTimeout(() => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            reject(new Error('webrtc_timeout'));
+        }, timeoutMS);
+        clearOpenTimer = () => clearTimeout(timer);
+
+        const done = () => {
+            if (settled || !vOpen || !cOpen) return;
+            settled = true;
+            clearTimeout(timer);
+            resolve();
+        };
+        const fail = (err: Error) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            cleanup();
+            reject(err);
+        };
+
+        vdc.onopen = () => { vOpen = true; done(); };
+        cdc.onopen = () => { cOpen = true; done(); };
+        vdc.onclose = () => { if (!closed) opts.onClose?.(); };
+        cdc.onclose = () => { if (!closed) opts.onClose?.(); };
+        pc.onconnectionstatechange = () => {
+            if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+                fail(new Error(`webrtc_${pc.connectionState}`));
+                if (!closed) opts.onClose?.();
+            }
+        };
+    });
+
+    const handleSignal = (msg: MRDP3InbandSignalMessage) => {
+        if (closed) return;
+        if (msg.session_id && msg.session_id !== sessionID) return;
+        if (msg.type === 'webrtc_answer' && typeof msg.sdp === 'string' && msg.sdp) {
+            void pc.setRemoteDescription({ type: 'answer', sdp: msg.sdp }).then(() => {
+                remoteSet = true;
+                while (queuedRemoteCands.length > 0 && !closed) {
+                    const c = queuedRemoteCands.shift()!;
+                    void pc.addIceCandidate(c).catch(() => undefined);
+                }
+            }).catch((err) => {
+                cleanup();
+                rejectOpened(err instanceof Error ? err : new Error(String(err)));
+            });
+            return;
+        }
+        if (msg.type === 'webrtc_ice_candidate' && typeof msg.candidate === 'string' && msg.candidate) {
+            const init: RTCIceCandidateInit = {
+                candidate: msg.candidate,
+                sdpMid: msg.sdp_mid ?? undefined,
+                sdpMLineIndex: typeof msg.sdp_mline_index === 'number' ? msg.sdp_mline_index : undefined,
+            };
+            if (!remoteSet) {
+                queuedRemoteCands.push(init);
+            } else {
+                void pc.addIceCandidate(init).catch(() => undefined);
+            }
+        }
+    };
+
+    const promise = (async (): Promise<MRDP3WebRTCHandle> => {
+        try {
+            const offer = await pc.createOffer();
+            await pc.setLocalDescription(offer);
+            opts.sendSignal({
+                type: 'webrtc_offer',
+                session_id: sessionID,
+                sdp: offer.sdp || '',
+            });
+            await opened;
+        } catch (err) {
+            cleanup();
+            throw err;
+        }
+        return {
+            sessionID,
+            sendVideo: (frame) => {
+                if (closed || vdc.readyState !== 'open') {
+                    throw new Error('webrtc_video_not_open');
+                }
+                vdc.send(frame as ArrayBuffer);
+            },
+            sendCtrl: (frame) => {
+                if (closed || cdc.readyState !== 'open') {
+                    throw new Error('webrtc_ctrl_not_open');
+                }
+                cdc.send(frame as ArrayBuffer);
+            },
+            close: () => {
+                cleanup();
+            },
+        };
+    })();
+
+    return {
+        promise,
+        handleSignal,
+        cancel: () => {
+            cleanup();
+            rejectOpened(new Error('webrtc_cancelled'));
+        },
+    };
+}
