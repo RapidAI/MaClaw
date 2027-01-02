@@ -2,6 +2,12 @@ package rdpd
 
 import "encoding/binary"
 
+// OpusSubscriber is optionally implemented by AudioBackend implementations
+// that can stream real-time 20ms MRDP/3 AudioOpus frames directly without polling.
+type OpusSubscriber interface {
+	SubscribeOpus() (<-chan []byte, func())
+}
+
 // AudioChunk is an immutable captured PCM/WAV audio segment.
 type AudioChunk struct {
 	Seq        uint64

@@ -67,7 +67,7 @@ func (a *mrdp3ABR) onSend(seq, tsMS uint32) {
 		// Evict oldest entries so map stays bounded under severe packet loss.
 		cutoff := seq - 48
 		for k := range a.sentAt {
-			if k < cutoff {
+			if int32(cutoff-k) > 0 {
 				delete(a.sentAt, k)
 			}
 		}
@@ -389,6 +389,8 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 	}
 
 	abr := newMRDP3ABR(parseBitrateStringBPS(bitrateFor(targetW)))
+	var activeEnc atomic.Pointer[H264Encoder]
+	activeEnc.Store(enc)
 	vddInstalled := IsParsecVDDInstalled()
 	caps := []string{"h264", "abr", "polish_rect", "cursor_shape", "inband_resize", "text_commit"}
 	_ = writeCtrl(map[string]any{
@@ -466,6 +468,34 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 	}
 	go pumpOutput(enc, 1)
 
+	// Optional 20ms real-time Opus audio push when the display's AudioBackend
+	// implements OpusSubscriber (zero CPU overhead when no audio client exists).
+	s.mu.Lock()
+	audioBackend := s.audios[displayID]
+	s.mu.Unlock()
+	if opusSub, ok := audioBackend.(OpusSubscriber); ok {
+		if ch, unsub := opusSub.SubscribeOpus(); ch != nil {
+			go func() {
+				defer unsub()
+				for {
+					select {
+					case <-ctx.Done():
+						return
+					case pkt, ok := <-ch:
+						if !ok {
+							return
+						}
+						if err := writeBin(pkt); err != nil {
+							cancel()
+							return
+						}
+						sentBytes.Add(int64(len(pkt)))
+					}
+				}
+			}()
+		}
+	}
+
 	// Independent CursorShape push (even in operate mode -> 0ms native cursor with real shape)
 	// and CursorPos push (observer mode only).
 	go func() {
@@ -512,8 +542,8 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 	// Capture -> Encode -> Idle Lossless PolishRect loop.
 	go func() {
 		defer func() {
-			if enc != nil {
-				_ = enc.Close()
+			if cur := activeEnc.Load(); cur != nil {
+				_ = cur.Close()
 			}
 		}()
 		type frameNotifier interface {
@@ -551,12 +581,24 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 				return
 			}
 			// Only polish a bounded region (<=25% area) or full frame if PNG fits <=150KB.
+			var imgToEncode *image.RGBA
+			if lastSnap.Width == curTargetW && lastSnap.Height == curTargetH && len(lastSnap.RGBA) >= curTargetW*curTargetH*4 {
+				imgToEncode = &image.RGBA{
+					Pix:    lastSnap.RGBA[:curTargetW*curTargetH*4],
+					Stride: curTargetW * 4,
+					Rect:   image.Rect(0, 0, curTargetW, curTargetH),
+				}
+			} else {
+				imgToEncode = scaled
+			}
 			var buf bytes.Buffer
 			pngEnc := png.Encoder{CompressionLevel: png.BestSpeed}
-			if err := pngEnc.Encode(&buf, scaled); err != nil {
+			if err := pngEnc.Encode(&buf, imgToEncode); err != nil {
+				lastPolishedSeq = baseSeq
 				return
 			}
 			if buf.Len() > mrdp.MRDP3MaxPolishRectBytes {
+				lastPolishedSeq = baseSeq
 				return
 			}
 			pkt, err := mrdp.EncodeMRDP3PolishRect(polishSeq.Add(1), baseSeq, 0, 0, uint16(curTargetW), uint16(curTargetH), buf.Bytes())
@@ -602,7 +644,6 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 					rawPix := snap.RGBA[:snap.Width*snap.Height*4]
 					if snap.Width == curTargetW && snap.Height == curTargetH {
 						framePix = rawPix
-						copy(scaled.Pix, rawPix)
 					} else if snap.Width == curTargetW*2 && snap.Height == curTargetH*2 {
 						downsample2xRGBA(rawPix, snap.Width, scaled.Pix, curTargetW, curTargetH)
 					} else {
@@ -652,8 +693,8 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 			case <-ctx.Done():
 				return
 			case <-keyReqCh:
-				if enc != nil {
-					enc.RequestKeyFrame()
+				if cur := activeEnc.Load(); cur != nil {
+					cur.RequestKeyFrame()
 				}
 				if !pushFrame(true) {
 					return
@@ -693,6 +734,7 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 				go pumpOutput(newEnc, gen)
 				oldEnc := enc
 				enc = newEnc
+				activeEnc.Store(newEnc)
 				go oldEnc.Close()
 				abr.setCap(parseBitrateStringBPS(newBR))
 				curTargetW, curTargetH = newW, newH
@@ -785,8 +827,10 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 		}
 		switch h.MsgType {
 		case mrdp.MRDP3MsgFrameAck:
-			if newBPS, changed := abr.onAck(h.Seq, h.Aux, relMS(), time.Now()); changed && enc != nil {
-				enc.SetBitrate(newBPS)
+			if newBPS, changed := abr.onAck(h.Seq, h.Aux, relMS(), time.Now()); changed {
+				if cur := activeEnc.Load(); cur != nil {
+					cur.SetBitrate(newBPS)
+				}
 			}
 		case mrdp.MRDP3MsgInputBatch:
 			lastInputNano.Store(time.Now().UnixNano())
@@ -840,8 +884,10 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 			switch ctrl.Type {
 			case "client_hello":
 				hostCodecs := []string{"h264"}
-				if enc != nil && enc.IsHardware() {
+				hwEnc := false
+				if cur := activeEnc.Load(); cur != nil && cur.IsHardware() {
 					hostCodecs = append(hostCodecs, "h264_hw")
+					hwEnc = true
 				}
 				pref := mrdp.NegotiateMRDP3Codec(ctrl.Codecs, hostCodecs, ctrl.PreferTrueColor, ctrl.ClientIsRDP)
 				_ = writeCtrl(map[string]any{
@@ -852,7 +898,7 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 					"web_codec":        pref.WebCodec,
 					"true_color":       pref.TrueColor,
 					"hardware_decode":  pref.Hardware,
-					"hardware_encode":  enc != nil && enc.IsHardware(),
+					"hardware_encode":  hwEnc,
 				})
 			case "ping":
 				_ = writeCtrl(map[string]any{"type": "pong"})

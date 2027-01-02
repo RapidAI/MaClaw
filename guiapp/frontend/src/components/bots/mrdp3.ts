@@ -297,7 +297,7 @@ export class MRDP3ChunkReassembler {
         let needKeyframe = false;
         for (const [seq, f] of this.pending) {
             if (nowMS - f.startedAt > this.timeoutMS) {
-                if (f.keyframe) needKeyframe = true;
+                needKeyframe = true;
                 this.pending.delete(seq);
             }
         }
@@ -320,6 +320,12 @@ export class MRDP3ChunkReassembler {
         }
         let entry = this.pending.get(header.seq);
         if (!entry) {
+            while (this.pending.size >= 32) {
+                const oldest = this.pending.keys().next().value;
+                if (oldest === undefined) break;
+                this.pending.delete(oldest);
+                needKeyframe = true;
+            }
             entry = {
                 codecID: header.codecID,
                 keyframe,

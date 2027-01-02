@@ -603,13 +603,45 @@ func (b *mfH264Backend) runThread(initErr chan<- error) {
 		}
 		// For async hardware MFTs, wait briefly for METransformNeedInput, push 1
 		// dummy frame, and verify ProcessOutput does not return a fatal error.
-		nvSize := int(w * h * 3 / 2)
+		// When a D3D11 device is attached, feed a genuine NV12 VRAM surface via
+		// MFCreateDXGISurfaceBuffer so hardware MFTs (AMD AMF / NVENC / QSV)
+		// do not reject CPU-only memory buffers during probe.
 		var inBuf uintptr
-		if hrB, _, _ := procMFCreateMemoryBuf.Call(uintptr(nvSize), uintptr(unsafe.Pointer(&inBuf))); uint32(hrB) != sOK || inBuf == 0 {
-			return false, 0, 0, false, false
+		if d3dDev != 0 && procMFCreateDXGISurfaceBuffer.Find() == nil {
+			nd := dxgiTexture2DDesc{
+				Width:       w,
+				Height:      h,
+				MipLevels:   1,
+				ArraySize:   1,
+				Format:      dxgiFormatNV12,
+				SampleCount: 1,
+				Usage:       0, // D3D11_USAGE_DEFAULT (VRAM)
+				BindFlags:   d3d11BindRenderTarget | d3d11BindVideoEncoder,
+			}
+			var probeTex uintptr
+			hrT, _, _ := syscall.SyscallN(comMethod(d3dDev, 5), d3dDev, uintptr(unsafe.Pointer(&nd)), 0, uintptr(unsafe.Pointer(&probeTex)))
+			if uint32(hrT) == sOK && probeTex != 0 {
+				defer comRelease(probeTex)
+				hrDX, _, _ := procMFCreateDXGISurfaceBuffer.Call(
+					uintptr(unsafe.Pointer(&iidID3D11Texture2D)),
+					probeTex,
+					0,
+					0,
+					uintptr(unsafe.Pointer(&inBuf)),
+				)
+				if uint32(hrDX) != sOK {
+					inBuf = 0
+				}
+			}
+		}
+		if inBuf == 0 {
+			nvSize := int(w * h * 3 / 2)
+			if hrB, _, _ := procMFCreateMemoryBuf.Call(uintptr(nvSize), uintptr(unsafe.Pointer(&inBuf))); uint32(hrB) != sOK || inBuf == 0 {
+				return false, 0, 0, false, false
+			}
+			syscall.SyscallN(comMethod(inBuf, 6), inBuf, uintptr(nvSize))
 		}
 		defer comRelease(inBuf)
-		syscall.SyscallN(comMethod(inBuf, 6), inBuf, uintptr(nvSize))
 		var inSample uintptr
 		if hrS, _, _ := procMFCreateSample.Call(uintptr(unsafe.Pointer(&inSample))); uint32(hrS) != sOK || inSample == 0 {
 			return false, 0, 0, false, false
@@ -634,16 +666,49 @@ func (b *mfH264Backend) runThread(initErr chan<- error) {
 			var et uint32
 			_, _, _ = syscall.SyscallN(comMethod(ev, 33), ev, uintptr(unsafe.Pointer(&et)))
 			comRelease(ev)
+			if et == meTransformHaveOutput {
+				var odb mftOutputDataBuffer
+				var ownedS, ownedB uintptr
+				if !provides {
+					procMFCreateSample.Call(uintptr(unsafe.Pointer(&ownedS)))
+					procMFCreateMemoryBuf.Call(uintptr(bufSize), uintptr(unsafe.Pointer(&ownedB)))
+					if ownedS != 0 && ownedB != 0 {
+						syscall.SyscallN(comMethod(ownedS, 42), ownedS, ownedB)
+						odb.PSample = ownedS
+					}
+				}
+				var st uint32
+				hrOut, _, _ := syscall.SyscallN(comMethod(cand, 25), cand, 0, 1, uintptr(unsafe.Pointer(&odb)), uintptr(unsafe.Pointer(&st)))
+				if ownedB != 0 {
+					comRelease(ownedB)
+				}
+				if ownedS != 0 && odb.PSample != ownedS {
+					comRelease(ownedS)
+				}
+				if odb.PSample != 0 {
+					comRelease(odb.PSample)
+				}
+				if odb.PEvents != 0 {
+					comRelease(odb.PEvents)
+				}
+				if uint32(hrOut) != sOK {
+					log.Printf("[rdpd-mf] probe early haveOutput hr=0x%x (fail fast)", uint32(hrOut))
+					return false, 0, 0, false, false
+				}
+				continue
+			}
 			if et == meTransformNeedInput {
 				gotNeed = true
 				break
 			}
 		}
 		if !gotNeed {
+			log.Printf("[rdpd-mf] probe timeout waiting for METransformNeedInput")
 			return false, 0, 0, false, false
 		}
 		hrIn, _, _ := syscall.SyscallN(comMethod(cand, 24), cand, 0, inSample, 0)
 		if uint32(hrIn) != sOK {
+			log.Printf("[rdpd-mf] probe ProcessInput hr=0x%x", uint32(hrIn))
 			return false, 0, 0, false, false
 		}
 		// Wait briefly for first output or next need-input.
@@ -686,12 +751,16 @@ func (b *mfH264Backend) runThread(initErr chan<- error) {
 				if odb.PEvents != 0 {
 					comRelease(odb.PEvents)
 				}
+				if uint32(hrOut) != sOK {
+					log.Printf("[rdpd-mf] probe ProcessOutput hr=0x%x", uint32(hrOut))
+				}
 				return provides, bufSize, 0, true, uint32(hrOut) == sOK
 			}
 			if et == meTransformNeedInput {
 				return provides, bufSize, 1, true, true
 			}
 		}
+		log.Printf("[rdpd-mf] probe timeout waiting for METransformHaveOutput/NeedInput")
 		return false, 0, 0, false, false
 	}
 

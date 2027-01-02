@@ -147,6 +147,7 @@ export function RemoteDesktopViewport({
     const [audioEnabled, setAudioEnabled] = useState(false);
     const [qualityPreset, setQualityPreset] = useState<QualityPreset>('hd');
     const [h264URL, setH264URL] = useState('');
+    const [h264Ready, setH264Ready] = useState(false);
     const [h264Disabled, setH264Disabled] = useState(false);
     const h264CandidatesRef = useRef<string[]>([]);
     const h264IdxRef = useRef(0);
@@ -220,6 +221,7 @@ export function RemoteDesktopViewport({
         h264CandidatesRef.current = [];
         h264IdxRef.current = 0;
         setH264URL('');
+        setH264Ready(false);
         setH264Disabled(false);
     }, [grant.id]);
 
@@ -388,8 +390,10 @@ export function RemoteDesktopViewport({
 
     // Optional remote audio polling via RemoteControlOp("desktop_audio") when user unmutes.
     // Queues WAV chunks sequentially (capped at 3 to bound latency) so jitter never clips playback.
+    // Skip when MRDP/3 binary stream is active: DesktopBotH264Player already plays live 20ms Opus.
+    const isMRDP3Active = h264URL.includes('/mrdp3/stream') || h264URL.includes('proto=mrdp3');
     useEffect(() => {
-        if (!audioEnabled || resolvedURL) return;
+        if (!audioEnabled || resolvedURL || isMRDP3Active) return;
         const op = remoteOpFn();
         if (!op) return;
         let cancelled = false;
@@ -451,7 +455,7 @@ export function RemoteDesktopViewport({
                 activeAudio = null;
             }
         };
-    }, [audioEnabled, grant.id, resolvedURL]);
+    }, [audioEnabled, grant.id, resolvedURL, isMRDP3Active]);
 
     const sendInput = useCallback((payload: Record<string, unknown>) => {
         if (!isOperate || resolvedURL) return;
@@ -497,6 +501,21 @@ export function RemoteDesktopViewport({
         pressedButtonsRef.current.clear();
     };
 
+    // Release any held fallback-canvas mouse button if the window loses focus (e.g. Alt+Tab).
+    useEffect(() => {
+        if (!isOperate || resolvedURL || h264URL) return;
+        const onBlur = () => {
+            if (pressedButtonsRef.current.size === 0) return;
+            const pt = lastPointRef.current;
+            for (const btn of pressedButtonsRef.current) {
+                sendInput({ kind: 'up', x: pt.x, y: pt.y, button: btn });
+            }
+            pressedButtonsRef.current.clear();
+        };
+        window.addEventListener('blur', onBlur);
+        return () => window.removeEventListener('blur', onBlur);
+    }, [isOperate, resolvedURL, h264URL, sendInput]);
+
     const handleMouseMove = (e: React.MouseEvent<HTMLElement>) => {
         if (!isOperate) return;
         const now = Date.now();
@@ -529,7 +548,7 @@ export function RemoteDesktopViewport({
         sendInput({ kind: 'keyup', code: e.code, key: e.key });
     };
 
-    const isReady = Boolean(resolvedURL || frameSrc || hasTileFrame);
+    const isReady = Boolean(resolvedURL || h264Ready || frameSrc || hasTileFrame);
 
     return (
         <>
@@ -634,14 +653,18 @@ export function RemoteDesktopViewport({
                             url={h264URL}
                             streamWidth={QUALITY_PRESETS[qualityPreset].maxWidth}
                             silentFallbackMs={8000}
-                            onUnsupported={() => { setH264URL(''); setH264Disabled(true); }}
+                            onFrame={() => setH264Ready(true)}
+                            onDisconnect={() => setH264Ready(false)}
+                            onUnsupported={() => { setH264Ready(false); setH264URL(''); setH264Disabled(true); }}
                             onStreamFailed={() => {
                                 const nextIdx = h264IdxRef.current + 1;
                                 const list = h264CandidatesRef.current;
                                 if (nextIdx < list.length) {
                                     h264IdxRef.current = nextIdx;
+                                    setH264Ready(false);
                                     setH264URL(list[nextIdx]);
                                 } else {
+                                    setH264Ready(false);
                                     setH264URL('');
                                     setH264Disabled(true);
                                 }

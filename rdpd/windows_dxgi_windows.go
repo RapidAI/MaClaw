@@ -26,6 +26,7 @@ const (
 	d3dDriverTypeHardware   = 1
 	d3d11SDKVersion         = 7
 	d3d11CreateBGRADevice   = 0x20
+	d3d11CreateVideoSupport = 0x800
 	d3d11UsageStaging       = 3
 	d3d11CPUAccessRead      = 0x20000
 	d3d11MapRead            = 1
@@ -183,10 +184,21 @@ func (d *DXGIDuplicator) initLocked() error {
 					var dev, ctx, dupl uintptr
 					var fl uint32
 					// Use D3D_DRIVER_TYPE_UNKNOWN (0) when passing an explicit IDXGIAdapter.
-					hrD, _, _ := procD3D11CreateDevice.Call(adapter, 0, 0, d3d11CreateBGRADevice, 0, 0, d3d11SDKVersion, uintptr(unsafe.Pointer(&dev)), uintptr(unsafe.Pointer(&fl)), uintptr(unsafe.Pointer(&ctx)))
+					// Request D3D11_CREATE_DEVICE_VIDEO_SUPPORT so D3D11ZeroCopyVP and HW MFTs
+					// can share this device directly with zero CPU readback.
+					hrD, _, _ := procD3D11CreateDevice.Call(adapter, 0, 0, d3d11CreateBGRADevice|d3d11CreateVideoSupport, 0, 0, d3d11SDKVersion, uintptr(unsafe.Pointer(&dev)), uintptr(unsafe.Pointer(&fl)), uintptr(unsafe.Pointer(&ctx)))
+					if uint32(hrD) != 0 || dev == 0 || ctx == 0 {
+						hrD, _, _ = procD3D11CreateDevice.Call(adapter, 0, 0, d3d11CreateBGRADevice, 0, 0, d3d11SDKVersion, uintptr(unsafe.Pointer(&dev)), uintptr(unsafe.Pointer(&fl)), uintptr(unsafe.Pointer(&ctx)))
+					}
 					if uint32(hrD) == 0 && dev != 0 && ctx != 0 {
 						hrDup, _, _ := syscall.SyscallN(comMethod(output1, 22), output1, dev, uintptr(unsafe.Pointer(&dupl)))
 						if uint32(hrDup) == 0 && dupl != 0 {
+							var mt uintptr
+							if hrMT, _, _ := syscall.SyscallN(comMethod(ctx, 0), ctx, uintptr(unsafe.Pointer(&iidID3D10Multithread)), uintptr(unsafe.Pointer(&mt))); uint32(hrMT) == 0 && mt != 0 {
+								// ID3D10Multithread::SetMultithreadProtected is vtable slot 6.
+								_, _, _ = syscall.SyscallN(comMethod(mt, 6), mt, 1)
+								comRelease(mt)
+							}
 							comRelease(output1)
 							comRelease(adapter)
 							d.device, d.ctx, d.dupl = dev, ctx, dupl
@@ -208,7 +220,7 @@ func (d *DXGIDuplicator) initLocked() error {
 		0,
 		d3dDriverTypeHardware,
 		0,
-		d3d11CreateBGRADevice,
+		d3d11CreateBGRADevice|d3d11CreateVideoSupport,
 		0,
 		0,
 		d3d11SDKVersion,
@@ -217,9 +229,28 @@ func (d *DXGIDuplicator) initLocked() error {
 		uintptr(unsafe.Pointer(&d.ctx)),
 	)
 	if hr != 0 || d.device == 0 || d.ctx == 0 {
+		hr, _, _ = procD3D11CreateDevice.Call(
+			0,
+			d3dDriverTypeHardware,
+			0,
+			d3d11CreateBGRADevice,
+			0,
+			0,
+			d3d11SDKVersion,
+			uintptr(unsafe.Pointer(&d.device)),
+			uintptr(unsafe.Pointer(&featureLevel)),
+			uintptr(unsafe.Pointer(&d.ctx)),
+		)
+	}
+	if hr != 0 || d.device == 0 || d.ctx == 0 {
 		d.releaseLocked()
 		d.initFailUntil = time.Now().Add(1500 * time.Millisecond)
 		return fmt.Errorf("D3D11CreateDevice: 0x%x", hr)
+	}
+	var mt uintptr
+	if hrMT, _, _ := syscall.SyscallN(comMethod(d.ctx, 0), d.ctx, uintptr(unsafe.Pointer(&iidID3D10Multithread)), uintptr(unsafe.Pointer(&mt))); uint32(hrMT) == 0 && mt != 0 {
+		_, _, _ = syscall.SyscallN(comMethod(mt, 6), mt, 1)
+		comRelease(mt)
 	}
 
 	var dxgiDev uintptr
@@ -266,6 +297,79 @@ func (d *DXGIDuplicator) initLocked() error {
 	}
 	d.initFailUntil = time.Time{}
 	return nil
+}
+
+// Device returns the shared D3D11 device and immediate context (with
+// ID3D10Multithread protection enabled when supported) for D3D11ZeroCopyVP.
+func (d *DXGIDuplicator) Device() (dev, ctx uintptr, err error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if err := d.initLocked(); err != nil {
+		return 0, 0, err
+	}
+	return d.device, d.ctx, nil
+}
+
+// AcquireGPUTexture acquires the current desktop frame as a GPU-resident
+// ID3D11Texture2D (BGRA) with zero CPU copy. Callers MUST invoke release()
+// once VideoProcessorBlt finishes reading the texture.
+func (d *DXGIDuplicator) AcquireGPUTexture(timeoutMS uint32) (srcTex uintptr, w, h int, changed bool, release func(), err error) {
+	d.mu.Lock()
+	if err := d.initLocked(); err != nil {
+		d.mu.Unlock()
+		return 0, 0, 0, false, nil, err
+	}
+	var frameInfo dxgiOutduplFrameInfo
+	var resource uintptr
+	hr, _, _ := syscall.SyscallN(
+		comMethod(d.dupl, 8), // AcquireNextFrame
+		d.dupl,
+		uintptr(timeoutMS),
+		uintptr(unsafe.Pointer(&frameInfo)),
+		uintptr(unsafe.Pointer(&resource)),
+	)
+	hrCode := uint32(hr)
+	if hrCode == dxgiErrorWaitTimeout {
+		d.mu.Unlock()
+		return 0, d.width, d.height, false, nil, nil
+	}
+	if hrCode == dxgiErrorAccessLost || hrCode == dxgiErrorInvalidCall || hrCode == winErrAccessDeniedHR || hrCode == 0x8000ffff {
+		d.releaseLocked()
+		d.mu.Unlock()
+		return 0, 0, 0, false, nil, fmt.Errorf("IDXGIOutputDuplication reset (hr=0x%x)", hrCode)
+	}
+	if hr != 0 || resource == 0 {
+		d.mu.Unlock()
+		return 0, 0, 0, false, nil, fmt.Errorf("AcquireNextFrame: 0x%x", hrCode)
+	}
+	if frameInfo.LastPresentTime == 0 {
+		comRelease(resource)
+		_, _, _ = syscall.SyscallN(comMethod(d.dupl, 14), d.dupl) // ReleaseFrame
+		d.mu.Unlock()
+		return 0, d.width, d.height, false, nil, nil
+	}
+	hr, _, _ = syscall.SyscallN(comMethod(resource, 0), resource, uintptr(unsafe.Pointer(&iidID3D11Texture2D)), uintptr(unsafe.Pointer(&srcTex)))
+	if hr != 0 || srcTex == 0 {
+		comRelease(resource)
+		_, _, _ = syscall.SyscallN(comMethod(d.dupl, 14), d.dupl) // ReleaseFrame
+		d.mu.Unlock()
+		return 0, 0, 0, false, nil, fmt.Errorf("QueryInterface(ID3D11Texture2D): 0x%x", hr)
+	}
+	var desc dxgiTexture2DDesc
+	_, _, _ = syscall.SyscallN(comMethod(srcTex, 10), srcTex, uintptr(unsafe.Pointer(&desc)))
+	w, h = int(desc.Width), int(desc.Height)
+	d.width, d.height = w, h
+	dupl := d.dupl
+	var once sync.Once
+	release = func() {
+		once.Do(func() {
+			comRelease(srcTex)
+			comRelease(resource)
+			_, _, _ = syscall.SyscallN(comMethod(dupl, 14), dupl) // ReleaseFrame
+			d.mu.Unlock()
+		})
+	}
+	return srcTex, w, h, true, release, nil
 }
 
 // CaptureRGBA captures the primary display and returns an RGBA image (scaled to

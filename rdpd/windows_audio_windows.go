@@ -87,8 +87,55 @@ type WindowsAudioBackend struct {
 	latest atomic.Pointer[AudioChunk]
 	seq    atomic.Uint64
 
+	opusMu   sync.Mutex
+	opusSubs map[chan []byte]struct{}
+	opusSeq  atomic.Uint32
+
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
+}
+
+// SubscribeOpus implements OpusSubscriber for real-time 20ms MRDP/3 AudioOpus
+// streaming. Encoding only runs while at least one subscriber is active.
+func (b *WindowsAudioBackend) SubscribeOpus() (<-chan []byte, func()) {
+	ch := make(chan []byte, 16)
+	b.opusMu.Lock()
+	if b.opusSubs == nil {
+		b.opusSubs = map[chan []byte]struct{}{}
+	}
+	b.opusSubs[ch] = struct{}{}
+	b.opusMu.Unlock()
+	var once sync.Once
+	unsub := func() {
+		once.Do(func() {
+			b.opusMu.Lock()
+			if _, ok := b.opusSubs[ch]; ok {
+				delete(b.opusSubs, ch)
+				close(ch)
+			}
+			b.opusMu.Unlock()
+		})
+	}
+	return ch, unsub
+}
+
+func (b *WindowsAudioBackend) hasOpusSubscribers() bool {
+	b.opusMu.Lock()
+	n := len(b.opusSubs)
+	b.opusMu.Unlock()
+	return n > 0
+}
+
+func (b *WindowsAudioBackend) publishOpus(pkt []byte) {
+	b.opusMu.Lock()
+	for ch := range b.opusSubs {
+		select {
+		case ch <- pkt:
+		default:
+			// Drop when subscriber lags to bound latency and never block WASAPI.
+		}
+	}
+	b.opusMu.Unlock()
 }
 
 // NewWindowsAudioBackend starts a background WASAPI loopback capture loop.
@@ -109,6 +156,12 @@ func (b *WindowsAudioBackend) Close() error {
 		b.cancel()
 	}
 	b.wg.Wait()
+	b.opusMu.Lock()
+	for ch := range b.opusSubs {
+		delete(b.opusSubs, ch)
+		close(ch)
+	}
+	b.opusMu.Unlock()
 	return nil
 }
 
@@ -220,7 +273,21 @@ func (b *WindowsAudioBackend) runWASAPISession(ctx context.Context) error {
 	// Target ~300ms per published WAV chunk.
 	targetBytes := sampleRate * channels * 2 * 3 / 10
 	accum := make([]byte, 0, targetBytes)
-	ticker := time.NewTicker(40 * time.Millisecond)
+
+	// Optional 20ms low-delay Opus encoder (runs only when subscribers exist).
+	var opusEnc *MRDP3OpusEncoder
+	var opusPCM []int16
+	var opusNeed int
+	sessionStart := time.Now()
+	if (channels == 1 || channels == 2) && (sampleRate == 48000 || sampleRate == 24000 || sampleRate == 16000 || sampleRate == 12000 || sampleRate == 8000) {
+		if enc, err := NewMRDP3OpusEncoder(sampleRate, channels, 64_000); err == nil {
+			opusEnc = enc
+			opusNeed = enc.FrameSamples() * channels
+			opusPCM = make([]int16, 0, opusNeed*2)
+		}
+	}
+
+	ticker := time.NewTicker(20 * time.Millisecond)
 	defer ticker.Stop()
 
 	for {
@@ -253,6 +320,7 @@ func (b *WindowsAudioBackend) runWASAPISession(ctx context.Context) error {
 					return fmt.Errorf("GetBuffer: 0x%x", hr)
 				}
 				nBytes := int(numFrames) * blockAlign
+				startLen := len(accum)
 				if flags&audClntBufferFlagSilent != 0 || dataPtr == 0 {
 					accum = append(accum, make([]byte, int(numFrames)*channels*2)...)
 				} else {
@@ -260,6 +328,24 @@ func (b *WindowsAudioBackend) runWASAPISession(ctx context.Context) error {
 					accum = appendConvertedPCM16(accum, raw, isFloat, bits)
 				}
 				_, _, _ = syscall.SyscallN(comMethod(capture, 4), capture, uintptr(numFrames))
+
+				if opusEnc != nil && b.hasOpusSubscribers() {
+					chunkBytes := accum[startLen:]
+					nSamples := len(chunkBytes) / 2
+					for i := 0; i < nSamples; i++ {
+						opusPCM = append(opusPCM, int16(binary.LittleEndian.Uint16(chunkBytes[i*2:i*2+2])))
+					}
+					for len(opusPCM) >= opusNeed {
+						tsMS := uint32(time.Since(sessionStart).Milliseconds())
+						if pkt, _, err := opusEnc.EncodePCM16Frame(opusPCM[:opusNeed], b.opusSeq.Add(1), tsMS); err == nil {
+							b.publishOpus(pkt)
+						}
+						rem := copy(opusPCM, opusPCM[opusNeed:])
+						opusPCM = opusPCM[:rem]
+					}
+				} else if len(opusPCM) > 0 {
+					opusPCM = opusPCM[:0]
+				}
 
 				if len(accum) >= targetBytes {
 					wav := EncodeWAVPCM16(accum, sampleRate, channels)

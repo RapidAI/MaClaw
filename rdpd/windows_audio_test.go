@@ -36,3 +36,38 @@ func TestAppendConvertedPCM16(t *testing.T) {
 		t.Fatalf("expected exact int16 passthrough, got %x", pass)
 	}
 }
+
+func TestWindowsAudioBackendSubscribeOpus(t *testing.T) {
+	var _ OpusSubscriber = (*WindowsAudioBackend)(nil)
+	var b WindowsAudioBackend
+	if b.hasOpusSubscribers() {
+		t.Fatalf("expected no subscribers initially")
+	}
+	ch1, unsub1 := b.SubscribeOpus()
+	ch2, unsub2 := b.SubscribeOpus()
+	defer unsub2()
+	if !b.hasOpusSubscribers() {
+		t.Fatalf("expected subscribers to be active")
+	}
+
+	b.publishOpus([]byte{0x03, 0x07})
+	if len(<-ch1) != 2 || len(<-ch2) != 2 {
+		t.Fatalf("expected fan-out packet on both subscribers")
+	}
+
+	// Double unsubscribe must be safe and close the channel.
+	unsub1()
+	unsub1()
+	if _, ok := <-ch1; ok {
+		t.Fatalf("expected ch1 to be closed after unsubscribe")
+	}
+
+	// Full subscriber channel must never block publishOpus.
+	for i := 0; i < 40; i++ {
+		b.publishOpus([]byte{0x03, 0x07})
+	}
+	unsub2()
+	if b.hasOpusSubscribers() {
+		t.Fatalf("expected no subscribers after all unsubscribed")
+	}
+}

@@ -5,6 +5,7 @@ package rdpd
 import (
 	"errors"
 	"fmt"
+	"sync"
 	"syscall"
 	"unsafe"
 )
@@ -75,6 +76,7 @@ type d3d11VPStream struct {
 // D3D11ZeroCopyVP converts/scales GPU BGRA textures into a 6-slot NV12 VRAM
 // ring buffer so async hardware encoders never race on an in-flight surface.
 type D3D11ZeroCopyVP struct {
+	mu      sync.Mutex
 	dev     uintptr
 	ctx     uintptr
 	vidDev  uintptr
@@ -97,6 +99,9 @@ func NewD3D11ZeroCopyVP(d3dDev, d3dCtx uintptr, inW, inH, outW, outH int, fps ui
 	}
 	if inW <= 0 || inH <= 0 || outW <= 0 || outH <= 0 {
 		return nil, errors.New("rdpd-vp: invalid dimensions")
+	}
+	if outW%2 != 0 || outH%2 != 0 {
+		return nil, errors.New("rdpd-vp: NV12 output dimensions must be even")
 	}
 	if fps == 0 {
 		fps = 30
@@ -136,8 +141,8 @@ func NewD3D11ZeroCopyVP(d3dDev, d3dCtx uintptr, inW, inH, outW, outH int, fps ui
 		p.Close()
 		return nil, fmt.Errorf("rdpd-vp: CreateVideoProcessorEnumerator: 0x%x", uint32(hr))
 	}
-	// ID3D11VideoDevice::CreateVideoProcessor is vtable slot 9.
-	hr, _, _ = syscall.SyscallN(comMethod(p.vidDev, 9), p.vidDev, p.vpEnum, 0, uintptr(unsafe.Pointer(&p.vp)))
+	// ID3D11VideoDevice::CreateVideoProcessor is vtable slot 4.
+	hr, _, _ = syscall.SyscallN(comMethod(p.vidDev, 4), p.vidDev, p.vpEnum, 0, uintptr(unsafe.Pointer(&p.vp)))
 	if uint32(hr) != 0 || p.vp == 0 {
 		p.Close()
 		return nil, fmt.Errorf("rdpd-vp: CreateVideoProcessor: 0x%x", uint32(hr))
@@ -167,8 +172,8 @@ func NewD3D11ZeroCopyVP(d3dDev, d3dCtx uintptr, inW, inH, outW, outH int, fps ui
 
 		ovDesc := d3d11VPOVDesc{ViewDimension: 1}
 		var ov uintptr
-		// ID3D11VideoDevice::CreateVideoProcessorOutputView is vtable slot 14.
-		hr, _, _ = syscall.SyscallN(comMethod(p.vidDev, 14), p.vidDev, tex, p.vpEnum, uintptr(unsafe.Pointer(&ovDesc)), uintptr(unsafe.Pointer(&ov)))
+		// ID3D11VideoDevice::CreateVideoProcessorOutputView is vtable slot 9.
+		hr, _, _ = syscall.SyscallN(comMethod(p.vidDev, 9), p.vidDev, tex, p.vpEnum, uintptr(unsafe.Pointer(&ovDesc)), uintptr(unsafe.Pointer(&ov)))
 		if uint32(hr) != 0 || ov == 0 {
 			p.Close()
 			return nil, fmt.Errorf("rdpd-vp: CreateVideoProcessorOutputView(slot %d): 0x%x", i, uint32(hr))
@@ -182,7 +187,12 @@ func NewD3D11ZeroCopyVP(d3dDev, d3dCtx uintptr, inW, inH, outW, outH int, fps ui
 // pooled NV12 VRAM texture, flushes the GPU context, and wraps the texture
 // directly into a zero-copy IMFMediaBuffer via MFCreateDXGISurfaceBuffer.
 func (p *D3D11ZeroCopyVP) ConvertToNV12Sample(bgraTex uintptr) (mediaBuf uintptr, outTex uintptr, err error) {
-	if p == nil || p.vp == 0 || bgraTex == 0 {
+	if p == nil || bgraTex == 0 {
+		return 0, 0, errors.New("rdpd-vp: not initialized")
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.vp == 0 {
 		return 0, 0, errors.New("rdpd-vp: not initialized")
 	}
 	if procMFCreateDXGISurfaceBuffer.Find() != nil {
@@ -190,8 +200,8 @@ func (p *D3D11ZeroCopyVP) ConvertToNV12Sample(bgraTex uintptr) (mediaBuf uintptr
 	}
 	ivDesc := d3d11VPIVDesc{ViewDimension: 1}
 	var inView uintptr
-	// ID3D11VideoDevice::CreateVideoProcessorInputView is vtable slot 13.
-	hr, _, _ := syscall.SyscallN(comMethod(p.vidDev, 13), p.vidDev, bgraTex, p.vpEnum, uintptr(unsafe.Pointer(&ivDesc)), uintptr(unsafe.Pointer(&inView)))
+	// ID3D11VideoDevice::CreateVideoProcessorInputView is vtable slot 8.
+	hr, _, _ := syscall.SyscallN(comMethod(p.vidDev, 8), p.vidDev, bgraTex, p.vpEnum, uintptr(unsafe.Pointer(&ivDesc)), uintptr(unsafe.Pointer(&inView)))
 	if uint32(hr) != 0 || inView == 0 {
 		return 0, 0, fmt.Errorf("rdpd-vp: CreateVideoProcessorInputView: 0x%x", uint32(hr))
 	}
@@ -228,6 +238,8 @@ func (p *D3D11ZeroCopyVP) Close() {
 	if p == nil {
 		return
 	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	for i := range p.outView {
 		if p.outView[i] != 0 {
 			comRelease(p.outView[i])

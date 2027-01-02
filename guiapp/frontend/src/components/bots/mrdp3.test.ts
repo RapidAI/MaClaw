@@ -82,6 +82,20 @@ describe('MRDP/3 binary wire protocol', () => {
         const res = reasm.push(next.header, next.payload, 230);
         expect(res.needKeyframe).toBe(true);
         expect(res.complete).toBe(true);
+
+        // Incomplete delta frame expires after >15ms and also signals needKeyframe.
+        const staleDelta = mkChunk(13, 0, 2, [9], false);
+        reasm.push(staleDelta.header, staleDelta.payload, 300);
+        const afterDelta = mkChunk(14, 0, 1, [8], false);
+        expect(reasm.push(afterDelta.header, afterDelta.payload, 330).needKeyframe).toBe(true);
+
+        // Overflowing >32 incomplete frames evicts oldest and signals needKeyframe.
+        let overflowed = false;
+        for (let s = 100; s < 140; s++) {
+            const ch = mkChunk(s, 0, 2, [1], false);
+            if (reasm.push(ch.header, ch.payload, 500).needKeyframe) overflowed = true;
+        }
+        expect(overflowed).toBe(true);
     });
 
     it('guards PolishRect against stale overwrite and decodes CursorPos', () => {

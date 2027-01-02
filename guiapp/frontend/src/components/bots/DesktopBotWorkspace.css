@@ -3310,72 +3310,8 @@
     background: #111;
 }
 
-/* In-document H.264 player (DesktopBotH264Player): replaces the cross-origin
-   player iframe so no OOPIF can die under WebView2 composition hosting. */
-.desktop-h264 {
-    position: absolute;
-    inset: 0;
-    width: 100%;
-    height: 100%;
-    min-height: 0;
-    background: #111;
-}
-
-.desktop-h264__surface {
-    position: absolute;
-    inset: 0;
-    width: 100%;
-    height: 100%;
-    object-fit: contain;
-    outline: none;
-    touch-action: none;
-    cursor: default;
-}
-
-/* Hide the local OS cursor during live takeover so only the remote desktop's
-   own cursor appears inside the H.264 stream (prevents double-cursor overlap). */
-.desktop-h264[data-input='live'] .desktop-h264__surface {
-    cursor: none;
-}
-
-.desktop-h264__status {
-    position: absolute;
-    inset: 0;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    color: #ddd;
-    background: #111;
-    font-size: 14px;
-    line-height: 1.7;
-    text-align: center;
-    padding: 0 28px;
-    white-space: pre-line;
-    z-index: 1;
-    pointer-events: none;
-}
-
-.desktop-h264__badge {
-    position: absolute;
-    top: 8px;
-    right: 8px;
-    padding: 3px 10px;
-    border-radius: var(--radius-lg);
-    font-size: 12px;
-    line-height: 18px;
-    color: #fff;
-    background: rgba(0, 0, 0, 0.55);
-    pointer-events: none;
-    z-index: 2;
-}
-
-.desktop-h264__badge.is-you {
-    background: rgba(22, 128, 61, 0.85);
-}
-
-.desktop-h264__badge.is-bot {
-    background: rgba(180, 83, 9, 0.85);
-}
+/* In-document H.264 player styles live in DesktopBotH264Player.css so they
+   load for RemoteDesktopViewport and other hosts without this stylesheet. */
 
 /* 输入区：随时可以留言，工作是后台的，回应是即时的 */
 .desktop-bot-chat__form {

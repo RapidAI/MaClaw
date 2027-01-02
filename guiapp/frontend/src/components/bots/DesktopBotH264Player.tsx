@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { LogFrontendDiagnostic } from '../../../wailsjs/go/main/App';
+import './DesktopBotH264Player.css';
 import {
     H264_BUTTONS,
     H264_IS_MAC,
@@ -26,6 +27,7 @@ import {
     MRDP3_INPUT_MOVE,
     MRDP3_INPUT_UP,
     MRDP3_INPUT_WHEEL,
+    MRDP3_MSG_AUDIO_OPUS,
     MRDP3_MSG_CONTROL_JSON,
     MRDP3_MSG_CURSOR_POS,
     MRDP3_MSG_CURSOR_SHAPE,
@@ -193,6 +195,9 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
         let lastPaintedVideoSeq = 0;
         let mrdp3CtrlSeq = 1;
         let mrdp3CursorBlobURLs: string[] = [];
+        let opusDecoder: AudioDecoder | null = null;
+        let opusAudioCtx: AudioContext | null = null;
+        let nextOpusTime = 0;
 
         let ws: WebSocket | null = null;
         let decoder: VideoDecoder | null = null;
@@ -427,6 +432,64 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
             if (header.msgType === MRDP3_MSG_CURSOR_POS) {
                 const cp = decodeMRDP3CursorPos(payload);
                 if (cp) control({ type: 'cursor_pos', x: cp.nx, y: cp.ny, visible: cp.visible });
+                return;
+            }
+            if (header.msgType === MRDP3_MSG_AUDIO_OPUS) {
+                if (typeof AudioDecoder === 'undefined' || typeof EncodedAudioChunk === 'undefined' || typeof AudioContext === 'undefined') {
+                    return;
+                }
+                if (!opusAudioCtx) {
+                    try {
+                        opusAudioCtx = new AudioContext({ sampleRate: 48000 });
+                        nextOpusTime = opusAudioCtx.currentTime;
+                    } catch {
+                        return;
+                    }
+                }
+                if (opusAudioCtx.state === 'suspended') {
+                    void opusAudioCtx.resume().catch(() => undefined);
+                }
+                if (!opusDecoder || opusDecoder.state === 'closed') {
+                    try {
+                        opusDecoder = new AudioDecoder({
+                            output: (ad) => {
+                                try {
+                                    if (!opusAudioCtx || closed) return;
+                                    const buf = opusAudioCtx.createBuffer(ad.numberOfChannels, ad.numberOfFrames, ad.sampleRate);
+                                    for (let ch = 0; ch < ad.numberOfChannels; ch++) {
+                                        const dst = buf.getChannelData(ch);
+                                        ad.copyTo(dst, { planeIndex: ch, format: 'f32-planar' });
+                                    }
+                                    const src = opusAudioCtx.createBufferSource();
+                                    src.buffer = buf;
+                                    src.connect(opusAudioCtx.destination);
+                                    const now = opusAudioCtx.currentTime;
+                                    if (nextOpusTime - now > 0.15) {
+                                        nextOpusTime = now + 0.02;
+                                    }
+                                    const startAt = Math.max(now + 0.02, nextOpusTime);
+                                    src.start(startAt);
+                                    nextOpusTime = startAt + buf.duration;
+                                } catch { /* ignore audio playback glitches */ }
+                                finally { ad.close(); }
+                            },
+                            error: () => {
+                                try { opusDecoder?.close(); } catch { /* ignore */ }
+                                opusDecoder = null;
+                            },
+                        });
+                        opusDecoder.configure({ codec: 'opus', sampleRate: 48000, numberOfChannels: 2 });
+                    } catch {
+                        opusDecoder = null;
+                        return;
+                    }
+                }
+                if (opusDecoder.decodeQueueSize > 8) {
+                    return;
+                }
+                try {
+                    opusDecoder.decode(new EncodedAudioChunk({ type: 'key', timestamp: header.aux * 1000, data: payload }));
+                } catch { /* ignore malformed opus packet */ }
                 return;
             }
             if (header.msgType === MRDP3_MSG_CONTROL_JSON) {
@@ -942,6 +1005,9 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
             try { ws?.close(); } catch { /* already closed */ }
             ws = null;
             resetDecoder();
+            try { if (opusDecoder && opusDecoder.state !== 'closed') opusDecoder.close(); } catch { /* ignore */ }
+            opusDecoder = null;
+            if (opusAudioCtx) { try { void opusAudioCtx.close(); } catch { /* ignore */ } opusAudioCtx = null; }
             for (const u of mrdp3CursorBlobURLs) { try { URL.revokeObjectURL(u); } catch { /* ignore */ } }
             mrdp3CursorBlobURLs = [];
             if (ms) { try { if (ms.readyState === 'open') ms.endOfStream(); } catch { /* already ended */ } ms = null; }
@@ -984,7 +1050,7 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
                 </svg>
             </div>
             {statusText ? <div className="desktop-h264__status">{statusText}</div> : null}
-            {badge.text && badge.text !== statusText ? (
+            {!statusText && badge.text ? (
                 <div className={'desktop-h264__badge' + (badge.cls ? ' is-' + badge.cls : '')}>{badge.text}</div>
             ) : null}
         </div>

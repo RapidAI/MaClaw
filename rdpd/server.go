@@ -32,6 +32,7 @@ type Server struct {
 	controlGate  *DesktopControlGate
 	ticketSecret []byte
 	metrics      *MetricsStore
+	webrtcPeers  map[string]*MRDP3WebRTCPeer
 }
 
 // NewServer constructs a maclaw-rdpd HTTP server authenticated by a bearer token
@@ -252,12 +253,20 @@ func (s *Server) Handler() http.Handler {
 			"proto":         "mrdp/3",
 			"codec":         codec,
 			"vdd_installed": vdd,
-			"caps":          []string{"h264", "abr", "polish_rect", "cursor_shape", "inband_resize", "text_commit"},
+			"caps":          []string{"h264", "abr", "polish_rect", "cursor_shape", "inband_resize", "text_commit", "webrtc", "opus"},
 		})
 	})
 
 	mux.HandleFunc("GET /v1/mrdp3/stream", func(w http.ResponseWriter, r *http.Request) {
 		s.handleMRDP3WS(w, r, auth)
+	})
+
+	mux.HandleFunc("POST /v1/mrdp3/webrtc/signal", func(w http.ResponseWriter, r *http.Request) {
+		s.handleMRDP3WebRTCSignal(w, r, auth)
+	})
+
+	mux.HandleFunc("DELETE /v1/mrdp3/webrtc/session", func(w http.ResponseWriter, r *http.Request) {
+		s.handleMRDP3WebRTCSessionDelete(w, r, auth)
 	})
 
 	mux.HandleFunc("POST /v1/mrdp/lease/acquire", func(w http.ResponseWriter, r *http.Request) {
