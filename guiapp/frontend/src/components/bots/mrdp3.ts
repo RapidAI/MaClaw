@@ -284,7 +284,23 @@ type PendingFrame = {
 
 export class MRDP3ChunkReassembler {
     private pending = new Map<number, PendingFrame>();
-    constructor(private timeoutMS = 15) {}
+    // timeoutMS <= 0 disables wall-clock expiration for reliable ordered transports
+    // (TCP WebSocket), avoiding artificial drops on multi-chunk IDR keyframes.
+    // For unreliable UDP WebRTC, update timeoutMS dynamically from measured SRTT.
+    constructor(private timeoutMS = 0) {}
+
+    setTimeoutMS(ms: number): void {
+        this.timeoutMS = ms > 0 ? ms : 0;
+    }
+
+    pruneBefore(seq: number): void {
+        for (const k of this.pending.keys()) {
+            // Signed 32-bit difference handles uint32 sequence wraparound cleanly.
+            if (((seq - k) | 0) > 0) {
+                this.pending.delete(k);
+            }
+        }
+    }
 
     push(header: MRDP3Header, payload: Uint8Array, nowMS = performance.now()): {
         complete: boolean;
@@ -295,10 +311,12 @@ export class MRDP3ChunkReassembler {
         data?: Uint8Array;
     } {
         let needKeyframe = false;
-        for (const [seq, f] of this.pending) {
-            if (nowMS - f.startedAt > this.timeoutMS) {
-                needKeyframe = true;
-                this.pending.delete(seq);
+        if (this.timeoutMS > 0) {
+            for (const [seq, f] of this.pending) {
+                if (nowMS - f.startedAt > this.timeoutMS) {
+                    needKeyframe = true;
+                    this.pending.delete(seq);
+                }
             }
         }
         if (payload.byteLength < 4) {

@@ -3,6 +3,7 @@ package main
 import (
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -37,7 +38,7 @@ func main() {
 	svcWorker := flag.Bool("service-worker", false, "Internal: run as Session 1+ interactive worker")
 	flag.Parse()
 
-	log.Printf("[maclaw-rdpd] version=%s commit=%s built_at=%s", serviceVersion, serviceCommit, serviceBuiltAt)
+	log.SetFlags(log.LstdFlags | log.Lmicroseconds)
 
 	action := ""
 	switch {
@@ -54,6 +55,11 @@ func main() {
 	case *svcWorker:
 		action = "worker"
 	}
+
+	if closeLog := setupLogFile(action); closeLog != nil {
+		defer closeLog()
+	}
+	log.Printf("[maclaw-rdpd] version=%s commit=%s built_at=%s action=%s", serviceVersion, serviceCommit, serviceBuiltAt, action)
 
 	var workerParts []string
 	if strings.TrimSpace(*listenAddr) != "" {
@@ -142,4 +148,34 @@ func defaultMetricsDir() string {
 		return filepath.Join(home, ".maclaw", "metrics")
 	}
 	return ""
+}
+
+func setupLogFile(action string) func() {
+	var dir string
+	if pd := strings.TrimSpace(os.Getenv("ProgramData")); pd != "" {
+		dir = filepath.Join(pd, "MaClaw", "logs")
+	} else if home, err := os.UserHomeDir(); err == nil && home != "" {
+		dir = filepath.Join(home, ".maclaw", "logs")
+	}
+	if dir == "" {
+		return nil
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil
+	}
+	name := "maclaw-rdpd.log"
+	if action == "worker" {
+		name = "maclaw-rdpd-worker.log"
+	}
+	path := filepath.Join(dir, name)
+	const maxLogBytes = 5 << 20 // 5 MiB
+	if fi, err := os.Stat(path); err == nil && fi.Size() >= maxLogBytes {
+		_ = os.Rename(path, path+".1")
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		return nil
+	}
+	log.SetOutput(io.MultiWriter(os.Stderr, f))
+	return func() { _ = f.Close() }
 }

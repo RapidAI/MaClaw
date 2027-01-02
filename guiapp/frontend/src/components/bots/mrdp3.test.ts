@@ -96,6 +96,18 @@ describe('MRDP/3 binary wire protocol', () => {
             if (reasm.push(ch.header, ch.payload, 500).needKeyframe) overflowed = true;
         }
         expect(overflowed).toBe(true);
+
+        // Reliable mode (timeoutMS=0): never drops an in-flight chunk by wall clock;
+        // prunes only when pruneBefore() is called on a newer complete keyframe.
+        const reliable = new MRDP3ChunkReassembler(0);
+        const r0 = mkChunk(200, 0, 2, [1, 2], true);
+        const r1 = mkChunk(200, 1, 2, [3, 4], true);
+        expect(reliable.push(r0.header, r0.payload, 1000).complete).toBe(false);
+        const rDone = reliable.push(r1.header, r1.payload, 1500);
+        expect(rDone.complete).toBe(true);
+        expect(rDone.needKeyframe).toBe(false);
+        reliable.pruneBefore(201);
+        reliable.setTimeoutMS(80);
     });
 
     it('guards PolishRect against stale overwrite and decodes CursorPos', () => {

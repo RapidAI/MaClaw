@@ -9,6 +9,7 @@ import (
 	"image/draw"
 	"image/png"
 	"log"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -131,6 +132,30 @@ func (a *mrdp3ABR) onAck(seq, echoedTSMS, nowTSMS uint32, now time.Time) (uint32
 		a.healthySinc = now
 	}
 	return a.curBPS, false
+}
+
+func (a *mrdp3ABR) resetInflight() {
+	a.mu.Lock()
+	clear(a.sentAt)
+	a.inflight = 0
+	a.mu.Unlock()
+}
+
+func maxInflightFor(fps int, rttMS int64) int {
+	if fps <= 0 {
+		fps = 30
+	}
+	if rttMS < 0 {
+		rttMS = 0
+	}
+	n := int(math.Ceil(float64(fps)*float64(rttMS)/1000.0)) + 2
+	if n < 4 {
+		return 4
+	}
+	if n > 15 {
+		return 15
+	}
+	return n
 }
 
 func (a *mrdp3ABR) snapshot() (bps uint32, rttMS int64, inflight int) {
@@ -536,6 +561,45 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 		}
 	}()
 
+	// Dedicated ordered input worker so slow SendInput / desktop-switch retries
+	// never block the WS reader loop from processing FrameAck or keyframe requests.
+	type inputTask struct {
+		evs []mrdp.MRDP3InputEvent
+		sw  int
+		sh  int
+	}
+	inputCh := make(chan inputTask, 256)
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case task := <-inputCh:
+				for _, ev := range task.evs {
+					px := mrdp.UnnormalizeCoordU16(ev.NX, task.sw)
+					py := mrdp.UnnormalizeCoordU16(ev.NY, task.sh)
+					switch ev.EvType {
+					case mrdp.MRDP3InputMove:
+						_ = wk.input.ExecuteAction(ctx, mrdp.BotAction{Kind: "move", X: px, Y: py}, nil)
+					case mrdp.MRDP3InputDown:
+						_ = wk.input.ExecuteAction(ctx, mrdp.BotAction{Kind: "down", X: px, Y: py, Button: int(ev.BtnOrMod)}, nil)
+					case mrdp.MRDP3InputUp:
+						_ = wk.input.ExecuteAction(ctx, mrdp.BotAction{Kind: "up", X: px, Y: py, Button: int(ev.BtnOrMod)}, nil)
+					case mrdp.MRDP3InputWheel:
+						_ = wk.input.ExecuteAction(ctx, mrdp.BotAction{Kind: "wheel", X: px, Y: py, DeltaY: float64(ev.DYOrExtra)}, nil)
+					case mrdp.MRDP3InputKey:
+						if (ev.Flags & mrdp.MRDP3InputFlagKeyDown) == 0 {
+							continue
+						}
+						if code := vkToCode(ev.DXOrVK); code != "" {
+							_ = wk.input.ExecuteAction(ctx, mrdp.BotAction{Kind: "key", Code: code}, nil)
+						}
+					}
+				}
+			}
+		}
+	}()
+
 	reconfigCh := make(chan int, 1)
 	keyReqCh := make(chan struct{}, 1)
 
@@ -580,6 +644,11 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 			if inflight > 0 || rttMS > 80 {
 				return
 			}
+			now := time.Now()
+			// Never stall click-to-display latency behind synchronous PNG encoding.
+			if now.UnixNano()-lastInputNano.Load() < int64(600*time.Millisecond) {
+				return
+			}
 			// Only polish a bounded region (<=25% area) or full frame if PNG fits <=150KB.
 			var imgToEncode *image.RGBA
 			if lastSnap.Width == curTargetW && lastSnap.Height == curTargetH && len(lastSnap.RGBA) >= curTargetW*curTargetH*4 {
@@ -618,12 +687,12 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 				return true
 			}
 			now := time.Now()
-			_, _, inflight := abr.snapshot()
-			if !force && inflight >= 5 {
-				return true // backpressure: pause feeding until client catches up
+			_, rttMS, inflight := abr.snapshot()
+			if !force && inflight >= maxInflightFor(fps, rttMS) {
+				return true // BDP-scaled backpressure: pause until client catches up
 			}
 			if !force && hasFrame && gotFirstOutput.Load() && snap == lastSnap {
-				if now.Sub(lastSentAt) >= 250*time.Millisecond {
+				if now.Sub(lastSentAt) >= 500*time.Millisecond {
 					trySendPolish()
 				}
 				return true
@@ -693,6 +762,7 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 			case <-ctx.Done():
 				return
 			case <-keyReqCh:
+				abr.resetInflight()
 				if cur := activeEnc.Load(); cur != nil {
 					cur.RequestKeyFrame()
 				}
@@ -840,29 +910,30 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 				continue
 			}
 			evs, err := mrdp.DecodeMRDP3InputBatch(payload)
-			if err != nil || wk.input == nil {
+			if err != nil || wk.input == nil || len(evs) == 0 {
 				continue
 			}
 			sw, sh := int(liveSrcW.Load()), int(liveSrcH.Load())
+			urgent := false
 			for _, ev := range evs {
-				px := mrdp.UnnormalizeCoordU16(ev.NX, sw)
-				py := mrdp.UnnormalizeCoordU16(ev.NY, sh)
-				switch ev.EvType {
-				case mrdp.MRDP3InputMove:
-					_ = wk.input.ExecuteAction(ctx, mrdp.BotAction{Kind: "move", X: px, Y: py}, nil)
-				case mrdp.MRDP3InputDown:
-					_ = wk.input.ExecuteAction(ctx, mrdp.BotAction{Kind: "down", X: px, Y: py, Button: int(ev.BtnOrMod)}, nil)
-				case mrdp.MRDP3InputUp:
-					_ = wk.input.ExecuteAction(ctx, mrdp.BotAction{Kind: "up", X: px, Y: py, Button: int(ev.BtnOrMod)}, nil)
-				case mrdp.MRDP3InputWheel:
-					_ = wk.input.ExecuteAction(ctx, mrdp.BotAction{Kind: "wheel", X: px, Y: py, DeltaY: float64(ev.DYOrExtra)}, nil)
-				case mrdp.MRDP3InputKey:
-					if (ev.Flags & mrdp.MRDP3InputFlagKeyDown) == 0 {
-						continue
-					}
-					if code := vkToCode(ev.DXOrVK); code != "" {
-						_ = wk.input.ExecuteAction(ctx, mrdp.BotAction{Kind: "key", Code: code}, nil)
-					}
+				if ev.EvType != mrdp.MRDP3InputMove {
+					urgent = true
+					break
+				}
+			}
+			task := inputTask{evs: evs, sw: sw, sh: sh}
+			if urgent {
+				select {
+				case inputCh <- task:
+				case <-time.After(20 * time.Millisecond):
+				case <-ctx.Done():
+					return
+				}
+			} else {
+				select {
+				case inputCh <- task:
+				default:
+					// Drop stale move bursts when input worker is saturated.
 				}
 			}
 		case mrdp.MRDP3MsgTextCommit:

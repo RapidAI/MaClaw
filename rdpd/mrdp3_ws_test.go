@@ -46,3 +46,18 @@ func TestVKToCodeMapping(t *testing.T) {
 		t.Fatalf("got %q, want F5", got)
 	}
 }
+
+func TestMaxInflightFor(t *testing.T) {
+	if got := maxInflightFor(30, 5); got != 4 {
+		t.Fatalf("LAN 30fps/5ms got %d, want floor 4", got)
+	}
+	if got := maxInflightFor(30, 100); got != 5 {
+		t.Fatalf("WiFi 30fps/100ms got %d, want 5", got)
+	}
+	if got := maxInflightFor(60, 150); got != 11 {
+		t.Fatalf("60fps/150ms got %d, want 11", got)
+	}
+	if got := maxInflightFor(60, 500); got != 15 {
+		t.Fatalf("high RTT 60fps/500ms got %d, want cap 15", got)
+	}
+}

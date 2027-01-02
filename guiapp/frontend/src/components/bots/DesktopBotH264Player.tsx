@@ -191,7 +191,10 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
         if (!surface) return;
 
         const isMRDP3 = isMRDP3StreamURL(url) && !useMSE;
-        const mrdp3Reasm = new MRDP3ChunkReassembler(15);
+        // Reliable ordered TCP WebSocket: disable wall-clock chunk expiration so
+        // multi-chunk 1080p/4K IDR keyframes are never artificially dropped by WiFi jitter.
+        // Older incomplete entries are pruned on complete keyframe or >=32 cap.
+        const mrdp3Reasm = new MRDP3ChunkReassembler(0);
         let lastPaintedVideoSeq = 0;
         let mrdp3CtrlSeq = 1;
         let mrdp3CursorBlobURLs: string[] = [];
@@ -208,7 +211,8 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
         let lastKeyReq = 0;
         let fails = 0;
         let gotFrame = false;
-        let lastRender = 0;
+        let lastAlive = performance.now();
+        let lastPingSent = 0;
         let connectAt = performance.now();
         // attemptAt is the start of the whole attempt, not of one socket.
         let attemptAt = performance.now();
@@ -263,7 +267,7 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
             if (!gotFrame) diag('frame', { mse: useMSE });
             gotFrame = true;
             fails = 0;
-            lastRender = performance.now();
+            lastAlive = performance.now();
             status('');
             paintedRef.current?.();
         };
@@ -352,7 +356,8 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
                             }
                         } finally { f.close(); }
                     },
-                    error: () => {
+                    error: (err) => {
+                        diag('decoder-error', { codec, hwAccel, err: String(err) });
                         if (hwAccel === 'prefer-hardware') hwDecodeFailed = true;
                         resetDecoder();
                         requestKey('decoder_error');
@@ -360,7 +365,8 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
                 });
                 try {
                     decoder.configure({ codec, optimizeForLatency: true, hardwareAcceleration: hwAccel });
-                } catch {
+                } catch (err) {
+                    diag('decoder-cfg-error', { codec, hwAccel, err: String(err) });
                     if (hwAccel === 'prefer-hardware') hwDecodeFailed = true;
                     resetDecoder();
                     requestKey('decoder_error');
@@ -372,15 +378,27 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
                 try {
                     decoder.configure({ codec, optimizeForLatency: true, hardwareAcceleration: hwAccel });
                     activeCodec = codec;
-                } catch {
+                } catch (err) {
+                    diag('decoder-cfg-error', { codec, hwAccel, err: String(err) });
                     if (hwAccel === 'prefer-hardware') hwDecodeFailed = true;
                     resetDecoder();
                     requestKey('decoder_error');
                     return;
                 }
             }
-            if (needKey && !key) { requestKey('missing_key'); return; }
-            if (decoder.decodeQueueSize > 4 && !key) { needKey = true; requestKey('decoder_busy'); return; }
+            if (needKey && !key) {
+                // Always ack received MRDP/3 frames so a dropped keyframe never
+                // drives server inflight>=cap and stalls the video pipeline.
+                if (isMRDP3) send('frame_ack', { seq: frameSeq, ts: ackTs ?? 0 });
+                requestKey('missing_key');
+                return;
+            }
+            if (decoder.decodeQueueSize > 4 && !key) {
+                if (isMRDP3) send('frame_ack', { seq: frameSeq, ts: ackTs ?? 0 });
+                needKey = true;
+                requestKey('decoder_busy');
+                return;
+            }
             if (key) needKey = false;
             try {
                 decoder.decode(new EncodedVideoChunk({ type: key ? 'key' : 'delta', timestamp: ts || 0, data }));
@@ -399,6 +417,7 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
                 const res = mrdp3Reasm.push(header, payload);
                 if (res.needKeyframe) requestKey('chunk_timeout');
                 if (res.complete && res.data) {
+                    if (res.keyframe) mrdp3Reasm.pruneBefore(header.seq);
                     decodeVideoChunkData(mrdp3CodecString(res.codecID), res.keyframe, res.tsMS * 1000, header.seq, res.data, res.tsMS);
                 }
                 return;
@@ -597,6 +616,8 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
                 opened = true;
                 everOpened = true;
                 socketLive = true;
+                lastAlive = performance.now();
+                lastPingSent = 0;
                 diag('open');
                 if (isMRDP3) {
                     void probeMRDP3HardwareCodecs().then((codecs) => {
@@ -613,6 +634,7 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
             };
             show();
             sock.onmessage = (e) => {
+                lastAlive = performance.now();
                 if (typeof e.data === 'string') { control(JSON.parse(e.data)); return; }
                 if (isMRDP3) { onMRDP3Binary(e.data as ArrayBuffer); return; }
                 if (!useMSE) { onVideo(e.data as ArrayBuffer); return; }
@@ -938,11 +960,24 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
                 streamFailedRef.current?.(params.vnc);
             }
             if (!ws || ws.readyState !== 1) return;
-            const idle = performance.now() - (gotFrame ? lastRender : connectAt);
-            if (idle > 1800) requestKey('stalled');
-            if (idle > 6000) {
-                // close() returns before onclose. A wheel in that gap must
-                // not cancel the panel scroll on a stalled picture.
+            const now = performance.now();
+            if (!gotFrame) {
+                const waitFirst = now - connectAt;
+                if (waitFirst > 1800) requestKey('stalled');
+                if (waitFirst > 6000) {
+                    socketLive = false;
+                    try { ws.close(); } catch { /* already closing */ }
+                }
+                return;
+            }
+            // After first frame, use control-plane ping/pong for liveness so a
+            // healthy static desktop (no new video frames) is never closed/reconnected.
+            const sinceAlive = now - lastAlive;
+            if (sinceAlive > 2000 && now - lastPingSent >= 1500) {
+                lastPingSent = now;
+                send('ping');
+            }
+            if (sinceAlive > 6000) {
                 socketLive = false;
                 try { ws.close(); } catch { /* already closing */ }
             }
