@@ -89,6 +89,8 @@ var (
 	codecAPIQualityVsSpeed     = winGUID{0x98332df8, 0x03cd, 0x476b, [8]byte{0x89, 0xfa, 0x3f, 0x9e, 0x44, 0x2d, 0xec, 0x9f}}
 	codecAPIForceKeyFrame      = winGUID{0x398c1b98, 0x8353, 0x475a, [8]byte{0x9e, 0xf2, 0x8f, 0x26, 0x5d, 0x26, 0x03, 0x45}}
 	codecAPIMeanBitRate        = winGUID{0xf7222374, 0x2144, 0x4815, [8]byte{0xb5, 0x50, 0xa3, 0x7f, 0x8e, 0x12, 0xee, 0x52}}
+	codecAPIRateControlMode    = winGUID{0x1c0608e9, 0x370c, 0x4710, [8]byte{0x8a, 0x58, 0xcb, 0x61, 0x81, 0xc4, 0x24, 0x23}}
+	codecAPICommonQuality      = winGUID{0xfcbf57a3, 0x7ea5, 0x4b0c, [8]byte{0x96, 0x44, 0x69, 0xb4, 0x0c, 0x39, 0xc3, 0x91}}
 
 	mfMediaTypeVideo = winGUID{0x73646976, 0x0000, 0x0010, [8]byte{0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}}
 	mfVideoFmtH264   = winGUID{0x34363248, 0x0000, 0x0010, [8]byte{0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}}
@@ -581,9 +583,12 @@ func (b *mfH264Backend) runThread(initErr chan<- error) {
 			setCodecU32("GOPSize", &codecAPIMPAGOPSize, fps*uint32(gopSec))
 			// Bias encoder toward lowest latency (fast mode) for interactive desktop.
 			// Measured on DESKTOP-IOJ9BTN: QVS=15 encodes 1080p in ~18ms vs ~80ms at QVS=40.
-			// Keep QVS=15 for low latency and rely on higher LAN bitrate (6M/10M/16M) +
-			// idle lossless PolishRect for razor-sharp desktop text.
+			// Keep QVS=15 for low latency; pair with UnconstrainedVBR + high target
+			// quality (85) so CMSH264EncoderMFT lowers QP on crisp 4K text strokes
+			// while respecting MeanBitRate ceiling and staying tiny on static frames.
 			setCodecU32("QualityVsSpeed", &codecAPIQualityVsSpeed, 15)
+			setCodecU32("RateControlMode", &codecAPIRateControlMode, 0) // eAVEncCommonRateControlMode_UnconstrainedVBR
+			setCodecU32("CommonQuality", &codecAPICommonQuality, 85)
 			comRelease(codecAPI)
 		}
 		setOutProfile := func(profile uint32) (uintptr, uint32) {

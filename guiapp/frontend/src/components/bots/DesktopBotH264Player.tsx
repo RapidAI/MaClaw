@@ -82,7 +82,8 @@ function mrdp3BtnCode(b: unknown): number {
 function mrdp3CodecString(codecID: number): string {
     if (codecID === MRDP3_CODEC_AV1) return 'av01.0.08M.08';
     if (codecID === MRDP3_CODEC_HEVC) return 'hvc1.1.6.L123.B0';
-    return 'avc1.64002A';
+    // High Profile Level 5.1 supports up to 4096x2160 (Level 4.2 rejects 2K/4K on switch).
+    return 'avc1.640033';
 }
 
 // DesktopBotH264Player renders the desktop H.264 stream inside the app

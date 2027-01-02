@@ -31,8 +31,8 @@ const (
 	MRDP3VideoChunkSize = 12 * 1024
 
 	// MaxPolishRectBytes caps a single idle lossless polish patch to avoid
-	// sudden bandwidth spikes on slow links.
-	MRDP3MaxPolishRectBytes = 600 * 1024
+	// sudden bandwidth spikes on slow links while fitting dense 2K/4K UI tiles.
+	MRDP3MaxPolishRectBytes = 900 * 1024
 
 	// Default delta-frame reassembly drop timeout on lossy transports.
 	MRDP3DefaultReassembleTimeout = 15 * time.Millisecond
