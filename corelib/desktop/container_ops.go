@@ -345,16 +345,24 @@ var workdirSafePattern = regexp.MustCompile(`[^A-Za-z0-9_.-]`)
 // /home/desktop/work/<bot>.
 func RunWorkDir(bot, runID string) string {
 	bot = strings.TrimSpace(bot)
-	if bot == "" {
+	if bot == "" || bot == "." || bot == ".." {
 		bot = "main"
 	}
-	botDir := path.Join(ContainerHome, "work", workdirSafePattern.ReplaceAllString(bot, "_"))
+	botSafe := workdirSafePattern.ReplaceAllString(bot, "_")
+	if botSafe == "." || botSafe == ".." {
+		botSafe = "main"
+	}
+	botDir := path.Join(ContainerHome, "work", botSafe)
 	run := strings.TrimPrefix(strings.TrimSpace(runID), "run_")
-	if run == "" {
+	if run == "" || run == "." || run == ".." {
 		return botDir
 	}
 	if len(run) > 12 {
 		run = run[:12]
 	}
-	return path.Join(botDir, workdirSafePattern.ReplaceAllString(run, "_"))
+	runSafe := workdirSafePattern.ReplaceAllString(run, "_")
+	if runSafe == "." || runSafe == ".." {
+		return botDir
+	}
+	return path.Join(botDir, runSafe)
 }

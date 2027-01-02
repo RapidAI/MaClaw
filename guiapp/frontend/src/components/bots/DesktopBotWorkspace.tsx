@@ -152,7 +152,7 @@ import {
     WakeDesktopBot,
 } from '../../../wailsjs/go/main/App';
 import { DESKTOP_BOT_LATE_ACK_BUDGET_MS, bindAckCommand, desktopBotAck, desktopBotFoldFallback, desktopBotWithFoldHead, desktopBotIsPlaceholderAck, desktopBotLine, desktopBotNeutralAck, desktopBotStoppingLine, desktopBotUnderstandingLabel, desktopBotVariedFallback, firstAckCommandKeys, landFirstAck, releaseSettledAckCommands, type DesktopBotAckContext, type DesktopBotStatusPayload } from './desktopBotAck';
-import { extractDesktopBotAuthRequest } from './desktopBotAuthCard';
+import { DesktopBotAuthCardView } from './DesktopBotAuthCardView';
 import { splitMaterials as splitAckMaterials } from './desktopBotMaterials';
 import { continueSessionForSend, desktopThreadOf, routedLine } from './desktopContinueSession';
 import { desktopModeOf, effectiveScreenPick, mineScreenURL, sameDesktopScreen, screenNeedsOwnHold, screenPictureFallback, shownScreenURL, withSavedScreenMode, type BotScreen } from './desktopScreens';
@@ -260,6 +260,7 @@ import { BotLocalAccessSettingsDialog } from './BotLocalAccessSettingsDialog';
 import { BotCapabilitySettingsDialog } from './BotCapabilitySettingsDialog';
 import { consumeBotCapabilityReturn } from '../../utils/botCapabilityNavigation';
 import { DesktopBotRelayFiles } from './DesktopBotRelayFiles';
+import { DesktopBotCloudWorkspace } from './DesktopBotCloudWorkspace';
 import { DesktopBotProjectNotes } from './DesktopBotProjectNotes';
 import { BotNetworkSettingsDialog, BotSettingsTabs, BotSubTabs, type BotSettingsTab, type BotNetworkRouteValue, type BotNetworkState, type DesktopProxyModeState, type DesktopProxyModeValue } from './BotNetworkSettingsDialog';
 import { BotVoiceSettingsDialog } from './BotVoiceSettingsDialog';
@@ -12819,56 +12820,9 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                                             )}
                                         </div>
                                     ) : null}
-                                    {message.role === 'assistant' && !message.pending ? (() => {
-                                        const authReq = extractDesktopBotAuthRequest(message.content);
-                                        if (!authReq) return null;
-                                        return (
-                                            <div className="desktop-bot-auth-card" data-testid="desktop-bot-auth-card">
-                                                <div className="desktop-bot-auth-card__head">
-                                                    <span className="desktop-bot-auth-card__badge" aria-hidden="true">!</span>
-                                                    <span className="desktop-bot-auth-card__title">
-                                                        {lang.startsWith('zh') ? `需要 ${authReq.service} 授权` : `${authReq.service} authorization required`}
-                                                    </span>
-                                                </div>
-                                                {authReq.code ? (
-                                                    <div className="desktop-bot-auth-card__code-row">
-                                                        <span className="desktop-bot-auth-card__code-label">{lang.startsWith('zh') ? '验证码' : 'Code'}</span>
-                                                        <code className="desktop-bot-auth-card__code">{authReq.code}</code>
-                                                        <button
-                                                            type="button"
-                                                            className="desktop-bot-auth-card__copy"
-                                                            onClick={e => {
-                                                                void navigator.clipboard?.writeText(authReq.code);
-                                                                const btn = e.currentTarget;
-                                                                const orig = lang.startsWith('zh') ? '复制' : 'Copy';
-                                                                const prevTimer = Number(btn.dataset.copyTimer || 0);
-                                                                if (prevTimer) window.clearTimeout(prevTimer);
-                                                                btn.textContent = lang.startsWith('zh') ? '已复制' : 'Copied';
-                                                                const timer = window.setTimeout(() => {
-                                                                    if (btn.isConnected) {
-                                                                        btn.textContent = orig;
-                                                                        delete btn.dataset.copyTimer;
-                                                                    }
-                                                                }, 1500);
-                                                                btn.dataset.copyTimer = String(timer);
-                                                            }}
-                                                        >
-                                                            {lang.startsWith('zh') ? '复制' : 'Copy'}
-                                                        </button>
-                                                    </div>
-                                                ) : null}
-                                                <div className="desktop-bot-auth-card__actions">
-                                                    <button
-                                                        type="button"
-                                                        className="desktop-bot-auth-card__primary"
-                                                        onClick={() => BrowserOpenURL(authReq.url)}
-                                                    >
-                                                        {lang.startsWith('zh') ? `前往 ${authReq.service} 授权 →` : `Authorize ${authReq.service} →`}
-                                                    </button>
-                                                </div>
-                                            </div>
-                                        );
-                                    })() : null}
+                                    {message.role === 'assistant' && !message.pending ? (
+                                        <DesktopBotAuthCardView content={message.content} lang={lang} />
+                                    ) : null}
                                     {((message.askUser?.options && message.askUser.options.length > 0) || extractedMsgOptions) && !message.askResolved && !message.userControl ? (
                                         <DesktopBotInquiryCard
                                             question={(() => {
@@ -13747,6 +13701,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                                 noticeError={artifactNoticeError}
                                 onOpen={openArtifactRow}
                             />
+                            <DesktopBotCloudWorkspace botId={selected.id} lang={lang} />
                         </div>
                     ) : panelSection === 'relay' ? (
                         <DesktopBotRelayFiles

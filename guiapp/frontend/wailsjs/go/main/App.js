@@ -8227,3 +8227,12 @@ export function RestoreDesktopBotProjectNote(arg1, arg2) {
 export function MergeDesktopBotProjects(arg1, arg2, arg3) {
   return window['go']['main']['App']['MergeDesktopBotProjects'](arg1, arg2, arg3);
 }
+
+// MANUAL SYNC: mirrors guiapp/desktop_bot_workspace.go.
+export function ListDesktopBotWorkspaceTree(arg1, arg2, arg3) {
+  return window['go']['main']['App']['ListDesktopBotWorkspaceTree'](arg1, arg2, arg3);
+}
+
+export function DownloadDesktopBotWorkspaceFile(arg1, arg2) {
+  return window['go']['main']['App']['DownloadDesktopBotWorkspaceFile'](arg1, arg2);
+}

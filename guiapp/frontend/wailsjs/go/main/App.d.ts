@@ -4075,3 +4075,7 @@ export function UpdateDesktopBotProjectNote(arg1:string, arg2:any):Promise<any>;
 export function DeleteDesktopBotProjectNote(arg1:string, arg2:string):Promise<void>;
 export function RestoreDesktopBotProjectNote(arg1:string, arg2:string):Promise<any>;
 export function MergeDesktopBotProjects(arg1:string, arg2:string, arg3:string):Promise<any>;
+
+// MANUAL SYNC: mirrors guiapp/desktop_bot_workspace.go.
+export function ListDesktopBotWorkspaceTree(arg1:string, arg2:string, arg3:string):Promise<any>;
+export function DownloadDesktopBotWorkspaceFile(arg1:string, arg2:string):Promise<string>;
