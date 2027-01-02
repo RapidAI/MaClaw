@@ -144,36 +144,36 @@ func (w *WindowsInputBackend) executeActionOnDesktop(act mrdp.BotAction) error {
 		if err := winMoveCursorErr(act.X, act.Y); err != nil {
 			return fmt.Errorf("move cursor failed before down: %w", err)
 		}
-		if !winSendMouseAbs(act.X, act.Y, down, 0) {
-			_, _, _ = procWinMouseEvent.Call(uintptr(down), 0, 0, 0, 0)
+		if err := winSendMouseAbsErr(act.X, act.Y, down, 0); err != nil {
+			return fmt.Errorf("SendInput(down) failed: %w", err)
 		}
 	case "up":
 		if err := winMoveCursorErr(act.X, act.Y); err != nil {
 			return fmt.Errorf("move cursor failed before up: %w", err)
 		}
-		if !winSendMouseAbs(act.X, act.Y, up, 0) {
-			_, _, _ = procWinMouseEvent.Call(uintptr(up), 0, 0, 0, 0)
+		if err := winSendMouseAbsErr(act.X, act.Y, up, 0); err != nil {
+			return fmt.Errorf("SendInput(up) failed: %w", err)
 		}
 	case "click":
 		if err := winMoveCursorErr(act.X, act.Y); err != nil {
 			return fmt.Errorf("move cursor failed before click: %w", err)
 		}
-		if !winSendMouseAbs(act.X, act.Y, down, 0) {
-			_, _, _ = procWinMouseEvent.Call(uintptr(down), 0, 0, 0, 0)
+		if err := winSendMouseAbsErr(act.X, act.Y, down, 0); err != nil {
+			return fmt.Errorf("SendInput(click down) failed: %w", err)
 		}
-		if !winSendMouseAbs(act.X, act.Y, up, 0) {
-			_, _, _ = procWinMouseEvent.Call(uintptr(up), 0, 0, 0, 0)
+		if err := winSendMouseAbsErr(act.X, act.Y, up, 0); err != nil {
+			return fmt.Errorf("SendInput(click up) failed: %w", err)
 		}
 	case "double_click":
 		if err := winMoveCursorErr(act.X, act.Y); err != nil {
 			return fmt.Errorf("move cursor failed before double_click: %w", err)
 		}
 		for i := 0; i < 2; i++ {
-			if !winSendMouseAbs(act.X, act.Y, down, 0) {
-				_, _, _ = procWinMouseEvent.Call(uintptr(down), 0, 0, 0, 0)
+			if err := winSendMouseAbsErr(act.X, act.Y, down, 0); err != nil {
+				return fmt.Errorf("SendInput(double_click down) failed: %w", err)
 			}
-			if !winSendMouseAbs(act.X, act.Y, up, 0) {
-				_, _, _ = procWinMouseEvent.Call(uintptr(up), 0, 0, 0, 0)
+			if err := winSendMouseAbsErr(act.X, act.Y, up, 0); err != nil {
+				return fmt.Errorf("SendInput(double_click up) failed: %w", err)
 			}
 		}
 	case "wheel":
