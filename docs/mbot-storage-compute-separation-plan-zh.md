@@ -1,8 +1,8 @@
 # MBot 存算分离架构改进方案（FS 是 State，OS 是 Compute）
 
-- **版本**：v1.9（已完成第 6.2 节 #2、#3、#4、#5 四项后端补漏并全部通过验证）
+- **版本**：v2.0（全链路端到端已打通：`desktopd` → `Hub` → `MaClawSrv` → `guiapp` Go → `guiapp/frontend` 离线云端工作区浏览表格）
 - **日期**：2027-01-02
-- **状态**：Backend Core Implemented（待补齐前端面板、大文件流式下载、`run_id` 溯源透传与跨 Hub 联调）
+- **状态**：End-to-End Implemented（仅剩 Linux CI 实跑软链逃逸测试、可选乐观并发校验与跨 Hub HubBus 票据联调）
 - **参考来源**：Manus 工程师 Max Xu《FS 是 State，OS 是 Compute：下一代存算分离 Agent Sandbox Infra 的架构思考》及本仓库 `desktopd`、`hub/internal/desktoppool`、`hub/internal/botfiles`、`MaClawSrv`、`corelib/desktop` 源码实查。
 - **关联规范**（严格遵守仓库 [AGENTS.md](../AGENTS.md) 全局硬性规范）：
   1. **禁止 JSON 持久化与检索**：严禁新增 `.json` / `.jsonl` 文件持久化业务状态或索引，严禁在 SQLite 中使用整对象 JSON Blob 或 `json_extract` / `json_each` 检索；所有持久化元数据统一使用强类型 SQLite 关系表，已有 `.json` 仅允许作为一次性只读迁移源并归档；
@@ -259,28 +259,25 @@ CREATE INDEX IF NOT EXISTS idx_bot_files_stale
 
 ---
 
-## 6. 实现对照与查缺补漏（v1.7，2027-01-02）
+## 6. 实现对照与查缺补漏（v2.0，2027-01-02）
 
 ### 6.1 已落地并验证
 
 | 项 | 实际落地文件 | 验证状态 |
 | :--- | :--- | :--- |
-| `desktopd` Volume-Direct FS（`read/write/edit/list/bytes/link/upload` + `BotUserSep` 归一化 + 软链防逃逸 + 动态属主 + 错误路径脱敏） | `desktopd/volume_fs.go`、`desktopd/volume_fs_unix.go`、`desktopd/volume_fs_other.go`、`desktopd/container_ops.go` | 单测通过；Linux `desktopd` 交叉编译通过 |
-| 结构化目录树接口 `POST /v1/desktops/file-tree` | `desktopd/http.go`、`desktopd/volume_fs.go`（`ListDirEntries`） | 编译通过 |
-| `workspaceHasActiveProcs` 后台进程保护 + `WorkspaceIdleDefault = 15m` | `desktopd/workspace.go`、`desktopd/sleep.go`、`desktopd/idle_timeout_test.go`、`desktopd/workspace_test.go` | 单测通过 |
-| Stage-2 休眠态离线脏卷无容器回写（`volumeDirtyGen` / `lastSyncedGen`） | `desktopd/volume_fs.go`、`desktopd/reaper.go`、`desktopd/service.go` | 编译通过（建议补专项单测） |
-| `hub/internal/botfiles` SQLite 迁移（`botfiles.db` + 幂等 `meta.json` 归档 + `expires_at = 0` 守卫 + `Close()`） | `hub/internal/botfiles/store.go`、`store_sqlite_test.go`、`store_test.go`、`hub/internal/httpapi/bot_files_handler.go`、`hub/cmd/hub/main.go` | 单测通过（含迁移与永不过期用例）；`hub` 主程序编译通过 |
-| Hub 零唤醒 Workspace 浏览接口（`/workspace/tree`、`/workspace/file`） | `hub/internal/desktoppool/pool.go`、`hub/internal/httpapi/bot_workspace_handler.go`、`hub/internal/httpapi/router.go` | 编译通过 |
-| `SessionCapabilities` / `Capabilities` 扩展（`VolumeDirectFS`、`HeadlessBash`） | `corelib/desktop/session_capabilities.go`、`corelib/desktop/capabilities.go`、`desktopd/capabilities.go` | 编译通过 |
+| `desktopd` Volume-Direct FS（`read/write/edit/list/bytes/link/upload/stream` + `BotUserSep` 归一化 + 软链防逃逸 + 动态属主 + 错误路径脱敏） | `desktopd/volume_fs.go`、`desktopd/volume_fs_unix.go`、`desktopd/volume_fs_other.go`、`desktopd/container_ops.go`、`desktopd/http.go` | 单测通过；Linux `desktopd` 与测试二进制交叉编译通过 |
+| `desktop.RunWorkDir` 路径单一真相源（`bot` 清洗 + `run[:12]` 截断 + 防 `.`/`..`） | `corelib/desktop/container_ops.go`、`corelib/desktop/workdir_test.go`、`MaClawSrv/desktop_workdir.go`、`hub/internal/httpapi/bot_workspace_handler.go` | 单测通过（`TestRunWorkDir`、`TestDesktopWorkdir*`） |
+| `workspaceHasActiveProcs` 后台进程保护（精确匹配 PID 1 hold 进程）+ `WorkspaceIdleDefault = 15m` | `desktopd/workspace.go`、`desktopd/sleep.go`、`desktopd/idle_timeout_test.go`、`desktopd/workspace_test.go` | 单测通过 |
+| Stage-2 休眠态离线脏卷无容器回写（`volumeDirtyGen` / `lastSyncedGen`） | `desktopd/volume_fs.go`、`desktopd/reaper.go`、`desktopd/service.go` | 专项单测通过（`TestSyncDirtySleepingVolumesFlushesWithoutWaking`） |
+| `hub/internal/botfiles` SQLite 迁移（`botfiles.db` + 幂等 `meta.json` 归档 + `expires_at = 0` 守卫 + `CreateWithSource` + `upsertMeta` 溯源更新 + `Close()`） | `hub/internal/botfiles/store.go`、`store_sqlite_test.go`、`store_test.go`、`hub/internal/httpapi/bot_files_handler.go`、`hub/cmd/hub/main.go` | 单测通过（8/8）；`hub` 主程序编译通过 |
+| 产物溯源全链路透传（`MaClawSrv` → `Hub SQLite` → `Hub API`） | `MaClawSrv/desktop_bot_files.go`（`botFileStoreFromDesktop` 传 `workspace_path` + `artifact`）、`hub/internal/httpapi/bot_files_handler.go`（`botFileInfo` 输出溯源字段） | 编译与单测通过 |
+| Hub 零唤醒 Workspace 浏览与流式下载接口（含共享 Bot 回退 `/work/main`、空目录返回 `200 []`、`nosniff`、`Content-Disposition` 安全编码） | `hub/internal/desktoppool/pool.go`、`hub/internal/httpapi/bot_workspace_handler.go`、`bot_workspace_handler_test.go`、`hub/internal/httpapi/router.go` | 端到端单测通过 |
+| `guiapp` Go 绑定 + `guiapp/frontend` 离线云端工作区浏览表格（挂载于「产出物」Tab 下方，含 `reqIdRef` 防竞态、上级/刷新、下载并打开） | `guiapp/desktop_bot_workspace.go`、`desktop_bot_workspace_test.go`、`App.d.ts` / `App.js`、`DesktopBotCloudWorkspace.tsx`、`DesktopBotCloudWorkspace.test.tsx`、`DesktopBotWorkspace.tsx` | Go 单测与 Vitest（2/2）通过 |
+| `SessionCapabilities` / `Capabilities` 扩展（`VolumeDirectFS`、`HeadlessBash`） | `corelib/desktop/session_capabilities.go`、`corelib/desktop/capabilities.go`、`desktopd/capabilities.go` | 编译与 `go vet` 通过 |
 
-### 6.2 查缺补漏（待后续迭代补齐）
+### 6.2 剩余待后续迭代项
 
-1. **Linux CI 实跑软链逃逸单测**：Windows 下无符号链接权限，`TestVolumeDirectFSBlocksSymlinkEscapeAndRedactsHostPath` 被跳过，需在 Linux 环境实跑确认（含中间目录软链与悬空软链写入）。
-2. **`syncDirtySleepingVolumes` 专项单测**：**已完成**（`TestSyncDirtySleepingVolumesFlushesWithoutWaking`，覆盖运行中延后、休眠态无容器回写、已同步跳过）。
-3. **`GetBotWorkspaceTreeHandler` / `GetBotWorkspaceFileHandler` 单测**：**已完成**（`hub/internal/httpapi/bot_workspace_handler_test.go`，覆盖鉴权与 `DeliverableContainerPath` 越界/隐藏目录拦截）。
-4. **`GetBotWorkspaceFileHandler` 大文件流式下载**：**已完成**（`desktopd` `OpenDeliverableStream` + `POST /v1/desktops/file-stream` → `desktoppool.StreamWorkspaceFile` → `GetBotWorkspaceFileHandler`，无 512 KiB base64 上限且零容器唤醒；旧节点返回 501/404 时平滑回退 `RunFile(..., "link", ...)`）。
-5. **`run_id` / `workspace_path` / `file_kind` 透传**：**已完成**（Hub `botfiles.CreateWithSource` + `PostBotFileCreateHandler` + `MaClawSrv/desktop_bot_files.go` `botFileCreateWithSource` 默认透传 `scope.RunID`）。
-6. **GUI 前端「产物 / 工作区」Tab 接入**：后端零唤醒 API 已挂载，前端尚未接入离线目录树浏览、预览与下载界面。
-7. **乐观并发校验（`expected_mtime_ns` / `expected_sha256`）**：为后续 GUI 在线编辑工作区文件预留，当前 `WriteFile` / `EditFile` 尚未暴露该可选参数。
-8. **跨 Hub HubBus `DataGrantTicket` 共享与能力位路由消费**：`SessionCapabilities` 新增字段已就绪，跨 Hub 产物共享票据通道与上层基于 `SupportsVolumeDirectFS` 的显式分流仍待后续联调。
+1. **Linux CI 实跑软链逃逸单测**：Windows 下无符号链接权限，`TestVolumeDirectFSBlocksSymlinkEscapeAndRedactsHostPath` 被跳过，需在 Linux CI 环境实跑确认（含中间目录软链与悬空软链写入）。
+2. **乐观并发校验（`expected_mtime_ns` / `expected_sha256`）**：为后续 GUI 在线编辑工作区文件预留，当前 `WriteFile` / `EditFile` 尚未暴露该可选参数。
+3. **跨 Hub HubBus `DataGrantTicket` 共享与能力位路由消费**：`SessionCapabilities` 新增字段已就绪，跨 Hub 产物共享票据通道与上层基于 `SupportsVolumeDirectFS` 的显式分流仍待后续联调。
 

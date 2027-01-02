@@ -47,11 +47,32 @@ func GetBotWorkspaceTreeHandler(identity botAuthenticator, pool *desktoppool.Poo
 			return
 		}
 		entries, err := pool.ListDirEntries(r.Context(), principal.TenantID, principal.UserID, resolved)
-		if err != nil {
-			if strings.Contains(strings.ToLower(err.Error()), "no such file or directory") {
-				writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": resolved, "entries": []desktoppool.DirEntry{}})
-				return
+		if err != nil && isMissingDirErr(err) {
+			// Shared bots write under /home/desktop/work/main[/<run[:12]>].
+			// When the caller omitted an explicit path and /work/<botID> does not
+			// exist yet, fall back to the shared main folder so shared bots can
+			// browse their workspace files seamlessly.
+			if strings.TrimSpace(r.URL.Query().Get("path")) == "" && botID != "" && botID != "main" {
+				sharedTarget := desktop.RunWorkDir("main", runID)
+				if sharedResolved, rerr := desktop.DeliverableContainerPath(sharedTarget); rerr == nil {
+					sharedEntries, serr := pool.ListDirEntries(r.Context(), principal.TenantID, principal.UserID, sharedResolved)
+					if serr == nil {
+						if sharedEntries == nil {
+							sharedEntries = []desktoppool.DirEntry{}
+						}
+						writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": sharedResolved, "entries": sharedEntries})
+						return
+					}
+					if !isMissingDirErr(serr) {
+						writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "code": "WORKSPACE_LIST_FAILED", "error": serr.Error()})
+						return
+					}
+				}
 			}
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": resolved, "entries": []desktoppool.DirEntry{}})
+			return
+		}
+		if err != nil {
 			writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "code": "WORKSPACE_LIST_FAILED", "error": err.Error()})
 			return
 		}
@@ -118,4 +139,8 @@ func GetBotWorkspaceFileHandler(identity botAuthenticator, pool *desktoppool.Poo
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(raw)
 	}
+}
+
+func isMissingDirErr(err error) bool {
+	return err != nil && strings.Contains(strings.ToLower(err.Error()), "no such file or directory")
 }

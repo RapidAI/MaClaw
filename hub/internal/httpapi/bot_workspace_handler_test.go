@@ -112,14 +112,24 @@ func TestBotWorkspaceHandlersEndToEndWithFakeDesktopd(t *testing.T) {
 		t.Fatalf("unexpected resolved tree path: %q", gotTreePath)
 	}
 
-	// 2. Uncreated workspace dir returns 200 empty list instead of 502.
-	req = httptest.NewRequest(http.MethodGet, "/api/v1/bots/missing/workspace/tree", nil)
+	// 2. Explicit missing workspace dir returns 200 empty list without falling back to /work/main.
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/bots/missing/workspace/tree?path=/home/desktop/work/missing", nil)
 	req.Header.Set("Authorization", "Bearer alice-tok")
 	req.Header.Set("X-Machine-ID", "m1")
 	rec = httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"entries":[]`) {
 		t.Fatalf("missing dir status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 2b. Shared bot fallback: when /work/missing-shared is absent, Hub falls back to /work/main.
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/bots/missing-shared/workspace/tree?run_id=run_0123456789abcdef", nil)
+	req.Header.Set("Authorization", "Bearer alice-tok")
+	req.Header.Set("X-Machine-ID", "m1")
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || gotTreePath != "/home/desktop/work/main/0123456789ab" {
+		t.Fatalf("shared fallback status=%d gotTreePath=%q body=%s", rec.Code, gotTreePath, rec.Body.String())
 	}
 
 	// 3. Streaming download returns raw bytes with nosniff + Content-Disposition.
