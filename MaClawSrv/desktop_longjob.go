@@ -1464,6 +1464,9 @@ func desktopLongJobResumeAs(ctx context.Context, j *desktopLongJob, dec desktopL
 	if srcTask != "" {
 		watchMeta["commitment_title"] = srcTask
 	}
+	if origin := desktopControlSourceOrigin(ctx, svc, principal, j); origin != "" {
+		watchMeta["bot_origin"] = origin
+	}
 	in := agentservice.SendMessageInput{Content: prompt, SessionID: j.SessionID, Metadata: watchMeta}
 	// The turn gets its own file slot, so action=deliver works here too; the
 	// follower says the files with the turn's reply (desktop_longjob_files.go).

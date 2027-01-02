@@ -796,3 +796,36 @@ func TestBareCompletionIsNotATextDeliverable(t *testing.T) {
 		t.Fatal("a bare completion status must not satisfy a requested text report")
 	}
 }
+
+func TestScheduleResourceBlockerSkipsAutoContinue(t *testing.T) {
+	d100Env(t)
+	runID := "run-sched-resource-no-continue"
+	finishRunSteps(t, runID)
+	if _, err := desktopFinishTurn(agentruntime.Scope{RunID: runID}, map[string]any{
+		"outcome": "failed",
+		"blocker": "resource",
+		"unblock": []any{"等 Android 平板桌面恢复后再试"},
+		"next":    "improve",
+		"plan":    "换个做法再试",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	called := false
+	oldSend := desktopRunContinueSend
+	desktopRunContinueSend = func(ctx context.Context, svc *agentservice.Service, p agentservice.Principal, instanceID, sessionID, runID, status, blocker, plan string) error {
+		called = true
+		return nil
+	}
+	t.Cleanup(func() { desktopRunContinueSend = oldSend })
+
+	server := &HTTPServer{}
+	run := agentservice.Run{
+		ID:         runID,
+		InstanceID: "inst-sched",
+		Metadata:   map[string]string{"bot_origin": "schedule"},
+	}
+	_ = server.decorateAssistantMessageMetadata(context.Background(), agentservice.Principal{}, agentservice.Instance{ID: "inst-sched"}, agentservice.Session{}, run, agentservice.Message{Content: "平板桌面离线，下轮定时再查。"}, corelib.AppConfig{})
+	if called {
+		t.Fatal("scheduled run blocked by resource must not spawn immediate auto-continue")
+	}
+}

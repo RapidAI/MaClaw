@@ -1288,6 +1288,9 @@ func desktopRunContinueSendDefault(ctx context.Context, svc *agentservice.Servic
 			if botID := strings.TrimSpace(parent.Metadata["bot_id"]); botID != "" {
 				meta["bot_id"] = botID
 			}
+			if origin := strings.TrimSpace(parent.Metadata["bot_origin"]); origin != "" {
+				meta["bot_origin"] = origin
+			}
 			if commitmentID := strings.TrimSpace(parent.Metadata["commitment_id"]); commitmentID != "" {
 				meta["commitment_id"] = commitmentID
 			}

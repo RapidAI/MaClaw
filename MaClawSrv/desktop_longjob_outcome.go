@@ -70,6 +70,20 @@ func desktopControlSourceTask(ctx context.Context, svc *agentservice.Service, pr
 	return strings.TrimSpace(run.Metadata["bot_task"])
 }
 
+// desktopControlSourceOrigin propagates bot_origin (e.g. "schedule") from the
+// source run onto machine-injected follow-ups so scheduled background turns
+// keep their schedule classification (suppressing interim stall telemetry).
+func desktopControlSourceOrigin(ctx context.Context, svc *agentservice.Service, principal agentservice.Principal, j *desktopLongJob) string {
+	if svc == nil || j == nil || strings.TrimSpace(j.SourceRun) == "" {
+		return ""
+	}
+	run, err := svc.GetRun(ctx, principal, j.InstanceID, j.SourceRun)
+	if err != nil || run == nil {
+		return ""
+	}
+	return strings.TrimSpace(run.Metadata["bot_origin"])
+}
+
 // desktopLongJobGoalKey is the conversation goal, not a phrase in the command.
 // Rounds of one experiment share a lineage. Other jobs share the session they
 // were started in.
@@ -408,6 +422,9 @@ func desktopLongJobOutcomeSendDefault(ctx context.Context, j *desktopLongJob, pr
 	}
 	if srcTask != "" {
 		metadata["commitment_title"] = srcTask
+	}
+	if origin := desktopControlSourceOrigin(ctx, svc, principal, j); origin != "" {
+		metadata["bot_origin"] = origin
 	}
 	if sourceRun := strings.TrimSpace(j.SourceRun); sourceRun != "" {
 		metadata["source_run_id"] = sourceRun

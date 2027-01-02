@@ -441,7 +441,12 @@ func (s *HTTPServer) decorateAssistantMessageMetadata(ctx context.Context, p age
 			out["send_to_user_kind"] = "report"
 		}
 	}
-	if s != nil && out != nil && out["outcome_next"] == "improve" {
+	// A scheduled routine check already retries on its own timer; spawning an
+	// immediate "自动继续上一步" when blocked by an unavailable desktop/resource
+	// burns another 15+ minutes hammering the same offline device.
+	scheduleResourceBlocked := desktopRunIsScheduleOrigin(&run) &&
+		(out != nil && (out["outcome_blocker"] == "resource" || out["outcome_blocker"] == "computer"))
+	if s != nil && out != nil && out["outcome_next"] == "improve" && !scheduleResourceBlocked {
 		plan := out["outcome_plan"]
 		if plan == "" {
 			plan = out["outcome_unblock"]
