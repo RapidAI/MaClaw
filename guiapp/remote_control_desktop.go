@@ -137,11 +137,26 @@ func cropAndEncodeDesktopImage(full image.Image, srcW, srcH int, req desktopFram
 
 	var buf bytes.Buffer
 	mime := "image/jpeg"
-	if strings.EqualFold(strings.TrimSpace(req.Format), "png") {
+	format := strings.ToLower(strings.TrimSpace(req.Format))
+	if format == "png" {
 		mime = "image/png"
 		enc := png.Encoder{CompressionLevel: png.BestSpeed}
 		if err := enc.Encode(&buf, outImg); err != nil {
 			return desktopFrameResult{}, fmt.Errorf("png encode: %w", err)
+		}
+	} else if format == "auto_roi" {
+		// Try lossless RGB 4:4:4 PNG first for razor-sharp ClearType text on
+		// zoomed UI/code/documents; fall back to high-quality JPEG if the ROI is
+		// a dense photo/video exceeding 450KB.
+		const maxAutoROIPNGBytes = 450 * 1024
+		enc := png.Encoder{CompressionLevel: png.BestSpeed}
+		if err := enc.Encode(&buf, outImg); err == nil && buf.Len() <= maxAutoROIPNGBytes {
+			mime = "image/png"
+		} else {
+			buf.Reset()
+			if err := jpeg.Encode(&buf, outImg, &jpeg.Options{Quality: req.Quality}); err != nil {
+				return desktopFrameResult{}, fmt.Errorf("jpeg encode: %w", err)
+			}
 		}
 	} else {
 		if err := jpeg.Encode(&buf, outImg, &jpeg.Options{Quality: req.Quality}); err != nil {

@@ -54,3 +54,31 @@ func TestCropAndEncodeDesktopImageROI(t *testing.T) {
 		t.Fatalf("cropped pixel=(%d,%d,%d), want blue", r>>8, g>>8, b>>8)
 	}
 }
+
+func TestCropAndEncodeDesktopImageAutoROI(t *testing.T) {
+	// Solid UI-like region compresses tiny in PNG -> auto_roi picks lossless image/png.
+	uiImg := image.NewRGBA(image.Rect(0, 0, 800, 600))
+	for y := 0; y < 600; y++ {
+		for x := 0; x < 800; x++ {
+			uiImg.SetRGBA(x, y, color.RGBA{245, 245, 245, 255})
+		}
+	}
+	res, err := cropAndEncodeDesktopImage(uiImg, 800, 600, desktopFrameRequest{
+		MaxWidth: 1600,
+		Quality:  94,
+		Format:   "auto_roi",
+		CropX:    0.25,
+		CropY:    0.25,
+		CropW:    0.5,
+		CropH:    0.5,
+	})
+	if err != nil {
+		t.Fatalf("auto_roi encode: %v", err)
+	}
+	if res.MIME != "image/png" {
+		t.Fatalf("auto_roi UI MIME=%q, want image/png", res.MIME)
+	}
+	if res.Width != 400 || res.Height != 300 {
+		t.Fatalf("auto_roi size=%dx%d, want 400x300", res.Width, res.Height)
+	}
+}

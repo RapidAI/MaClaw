@@ -345,8 +345,13 @@ func captureDesktopTileFrame(maxWidth, quality int, forceFull, showCursor bool) 
 }
 
 func captureDesktopFrameROICrop(req desktopFrameRequest, showCursor bool) (desktopFrameResult, error) {
-	// Capture native full-resolution desktop (maxWidth=0) so zoomed ROI crops
-	// deliver 1:1 native pixels (e.g. crisp 4K text on mobile pinch-zoom).
+	// Fast path: directly BitBlt only the requested ROI rectangle from the
+	// primary screen DC (avoids copying & converting a full 33MB 4K desktop
+	// when the mobile user is zoomed into a small region).
+	if res, err := captureDesktopROICropDirectGDI(req, showCursor); err == nil {
+		return res, nil
+	}
+	// Fallback: capture native full-resolution desktop (maxWidth=0) and crop.
 	img, srcW, srcH, err := captureDesktopRGBA(0)
 	if err != nil {
 		return desktopFrameResult{}, err
@@ -355,6 +360,107 @@ func captureDesktopFrameROICrop(req desktopFrameRequest, showCursor bool) (deskt
 		drawRemoteCursorOverlay(img, srcW, srcH)
 	}
 	return cropAndEncodeDesktopImage(img, srcW, srcH, req)
+}
+
+func captureDesktopROICropDirectGDI(req desktopFrameRequest, showCursor bool) (desktopFrameResult, error) {
+	widthPtr, _, _ := procGetSystemMetrics.Call(uintptr(smCxScreen))
+	heightPtr, _, _ := procGetSystemMetrics.Call(uintptr(smCyScreen))
+	srcW := int(widthPtr)
+	srcH := int(heightPtr)
+	if srcW <= 0 || srcH <= 0 {
+		return desktopFrameResult{}, fmt.Errorf("invalid screen dimensions: %dx%d", srcW, srcH)
+	}
+	cx := math.Max(0, math.Min(1, req.CropX))
+	cy := math.Max(0, math.Min(1, req.CropY))
+	cw := math.Max(0.05, math.Min(1-cx, req.CropW))
+	ch := math.Max(0.05, math.Min(1-cy, req.CropH))
+
+	x0 := int(math.Floor(cx * float64(srcW)))
+	y0 := int(math.Floor(cy * float64(srcH)))
+	x1 := int(math.Ceil((cx + cw) * float64(srcW)))
+	y1 := int(math.Ceil((cy + ch) * float64(srcH)))
+	if x0 < 0 {
+		x0 = 0
+	}
+	if y0 < 0 {
+		y0 = 0
+	}
+	if x1 > srcW {
+		x1 = srcW
+	}
+	if y1 > srcH {
+		y1 = srcH
+	}
+	cropW, cropH := x1-x0, y1-y0
+	if cropW < 16 || cropH < 16 {
+		return desktopFrameResult{}, fmt.Errorf("roi too small")
+	}
+
+	hDC, _, dcErr := procRCGetDC.Call(0)
+	if hDC == 0 {
+		return desktopFrameResult{}, fmt.Errorf("GetDC failed: %v", dcErr)
+	}
+	defer procReleaseDC.Call(0, hDC)
+
+	memDC, _, _ := procCreateCompatibleDC.Call(hDC)
+	if memDC == 0 {
+		return desktopFrameResult{}, fmt.Errorf("CreateCompatibleDC failed")
+	}
+	defer procScreenshotDeleteDC.Call(memDC)
+
+	hBitmap, _, _ := procCreateCompatibleBitmap.Call(hDC, uintptr(cropW), uintptr(cropH))
+	if hBitmap == 0 {
+		return desktopFrameResult{}, fmt.Errorf("CreateCompatibleBitmap failed")
+	}
+	old, _, _ := procScreenshotSelectObject.Call(memDC, hBitmap)
+	ret, _, berr := procBitBlt.Call(memDC, 0, 0, uintptr(cropW), uintptr(cropH), hDC, uintptr(x0), uintptr(y0), srcCopy)
+	if ret == 0 {
+		ret, _, berr = procBitBlt.Call(memDC, 0, 0, uintptr(cropW), uintptr(cropH), hDC, uintptr(x0), uintptr(y0), srcCopy|rcCaptureBlt)
+	}
+	if ret == 0 {
+		_, _, _ = procScreenshotSelectObject.Call(memDC, old)
+		_, _, _ = procScreenshotDeleteObject.Call(hBitmap)
+		return desktopFrameResult{}, fmt.Errorf("BitBlt ROI failed: %v", berr)
+	}
+
+	bmi := bitmapInfoHeader{
+		BiSize:        uint32(unsafe.Sizeof(bitmapInfoHeader{})),
+		BiWidth:       int32(cropW),
+		BiHeight:      -int32(cropH),
+		BiPlanes:      1,
+		BiBitCount:    32,
+		BiCompression: biRGB,
+	}
+	pixelData := make([]byte, cropW*cropH*4)
+	r, _, derr := procGetDIBits.Call(
+		memDC, hBitmap, 0, uintptr(cropH),
+		uintptr(unsafe.Pointer(&pixelData[0])),
+		uintptr(unsafe.Pointer(&bmi)),
+		dibRGBColors,
+	)
+	_, _, _ = procScreenshotSelectObject.Call(memDC, old)
+	_, _, _ = procScreenshotDeleteObject.Call(hBitmap)
+	if r == 0 {
+		return desktopFrameResult{}, fmt.Errorf("GetDIBits ROI failed: %v", derr)
+	}
+	for i := 0; i < len(pixelData); i += 4 {
+		pixelData[i+0], pixelData[i+2] = pixelData[i+2], pixelData[i+0]
+		pixelData[i+3] = 255
+	}
+	roiImg := &image.RGBA{Pix: pixelData, Stride: cropW * 4, Rect: image.Rect(0, 0, cropW, cropH)}
+	// Reuse cropAndEncodeDesktopImage with full-rect request on roiImg, then
+	// attach the true desktop-normalized crop coordinates.
+	subReq := req
+	subReq.CropX, subReq.CropY, subReq.CropW, subReq.CropH = 0, 0, 1, 1
+	res, err := cropAndEncodeDesktopImage(roiImg, srcW, srcH, subReq)
+	if err != nil {
+		return desktopFrameResult{}, err
+	}
+	res.CropX = float64(x0) / float64(srcW)
+	res.CropY = float64(y0) / float64(srcH)
+	res.CropW = float64(cropW) / float64(srcW)
+	res.CropH = float64(cropH) / float64(srcH)
+	return res, nil
 }
 
 func captureDesktopFrameJPEG(maxWidth, quality int, showCursor bool) (desktopFrameResult, error) {
