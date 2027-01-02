@@ -1113,6 +1113,7 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 				abr.resetInflight()
 				gridHash.Reset()
 				pendingPolishDirty = image.Rectangle{}
+				lastPolishedAt = time.Time{}
 				lastPolishedSeq = 0
 				polishBackoffUntil = time.Time{}
 				log.Printf("[rdpd-mrdp3] codec switched to %s (%dx%d bitrate=%s hw=%v encoder=%q)",
@@ -1220,6 +1221,7 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 				pendingPolishDirty = image.Rectangle{}
 				hasFrame = false
 				lastSnap = nil
+				lastPolishedAt = time.Time{}
 				lastPolishedSeq = 0
 				polishBackoffUntil = time.Time{}
 				gotFirstOutput.Store(false)
