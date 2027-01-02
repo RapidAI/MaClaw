@@ -72,7 +72,9 @@ class _RemoteDesktopScreenState extends ConsumerState<RemoteDesktopScreen>
   void _onTransformChanged() {
     final s = _transformController.value.getMaxScaleOnAxis();
     final scaleChanged = (s - _currentScale).abs() > 0.05;
-    if (scaleChanged && mounted) {
+    final crossedThreshold =
+        (s > _roiZoomThreshold) != (_currentScale > _roiZoomThreshold);
+    if ((scaleChanged || crossedThreshold) && mounted) {
       setState(() {
         _currentScale = s;
         if (s <= _roiZoomThreshold) {
@@ -178,6 +180,7 @@ class _RemoteDesktopScreenState extends ConsumerState<RemoteDesktopScreen>
 
   Future<void> _toggleFullscreen() async {
     final next = !_fullscreen;
+    _resetZoom();
     setState(() => _fullscreen = next);
     await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
     if (next) {
@@ -220,13 +223,16 @@ class _RemoteDesktopScreenState extends ConsumerState<RemoteDesktopScreen>
         if (_disposed) return;
         setState(() {
           if (frame.cropW > 0 && frame.cropH > 0) {
-            _roiBytes = frame.bytes;
-            _roiRect = Rect.fromLTWH(
-              frame.cropX,
-              frame.cropY,
-              frame.cropW,
-              frame.cropH,
-            );
+            // Only apply ROI overlay if user is still zoomed in when response arrives.
+            if (_currentScale > _roiZoomThreshold) {
+              _roiBytes = frame.bytes;
+              _roiRect = Rect.fromLTWH(
+                frame.cropX,
+                frame.cropY,
+                frame.cropW,
+                frame.cropH,
+              );
+            }
           } else {
             // Older host that doesn't support crop_* yet: treat as full frame.
             _frameBytes = frame.bytes;
@@ -294,7 +300,12 @@ class _RemoteDesktopScreenState extends ConsumerState<RemoteDesktopScreen>
   void _cycleQuality() {
     const values = _QualityPreset.values;
     final next = values[(_quality.index + 1) % values.length];
-    setState(() => _quality = next);
+    setState(() {
+      _quality = next;
+      _roiBytes = null;
+      _roiRect = null;
+      _roiTickCounter = 0;
+    });
     _scheduleNext(Duration.zero);
   }
 

@@ -452,14 +452,16 @@ func captureDesktopRGBAWithDC(maxWidth int, dcKind string) (*image.RGBA, int, in
 		if r == 0 {
 			return nil, fmt.Errorf("GetDIBits failed: %v", derr)
 		}
-		out := image.NewRGBA(image.Rect(0, 0, w, h))
+		// Convert BGRA -> RGBA in-place to avoid allocating a second 33MB 4K buffer.
 		for i := 0; i < len(pixelData); i += 4 {
-			out.Pix[i+0] = pixelData[i+2]
-			out.Pix[i+1] = pixelData[i+1]
-			out.Pix[i+2] = pixelData[i+0]
-			out.Pix[i+3] = 255
+			pixelData[i+0], pixelData[i+2] = pixelData[i+2], pixelData[i+0]
+			pixelData[i+3] = 255
 		}
-		return out, nil
+		return &image.RGBA{
+			Pix:    pixelData,
+			Stride: w * 4,
+			Rect:   image.Rect(0, 0, w, h),
+		}, nil
 	}
 
 	var img *image.RGBA

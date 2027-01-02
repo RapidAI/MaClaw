@@ -52,7 +52,7 @@ type desktopFrameRequest struct {
 }
 
 func (r desktopFrameRequest) hasCrop() bool {
-	return r.CropW > 0 && r.CropH > 0 && r.CropW < 0.999 || r.CropH > 0 && r.CropW > 0 && r.CropH < 0.999
+	return r.CropW > 0 && r.CropH > 0 && (r.CropW < 0.999 || r.CropH < 0.999)
 }
 
 type desktopFrameResult struct {
