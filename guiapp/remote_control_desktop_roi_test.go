@@ -82,3 +82,20 @@ func TestCropAndEncodeDesktopImageAutoROI(t *testing.T) {
 		t.Fatalf("auto_roi size=%dx%d, want 400x300", res.Width, res.Height)
 	}
 }
+
+func TestCropPrimaryMonitorRect(t *testing.T) {
+	// Secondary monitor on the left (-2736,0) + 4K primary at (0,0) -> virtual 6576x2160.
+	r, ok := cropPrimaryMonitorRect(6576, 2160, 3840, 2160, -2736, 0)
+	if !ok || r != image.Rect(2736, 0, 6576, 2160) {
+		t.Fatalf("left-secondary got (%v, %v), want (2736,0)-(6576,2160)", r, ok)
+	}
+	// Secondary monitor on the right (0,0) -> primary at origin.
+	r2, ok2 := cropPrimaryMonitorRect(6576, 2160, 3840, 2160, 0, 0)
+	if !ok2 || r2 != image.Rect(0, 0, 3840, 2160) {
+		t.Fatalf("right-secondary got (%v, %v), want (0,0)-(3840,2160)", r2, ok2)
+	}
+	// Single monitor -> no crop needed.
+	if _, ok3 := cropPrimaryMonitorRect(3840, 2160, 3840, 2160, 0, 0); ok3 {
+		t.Fatal("single monitor should not crop")
+	}
+}

@@ -52,6 +52,12 @@ type desktopFrameRequest struct {
 }
 
 func (r desktopFrameRequest) hasCrop() bool {
+	if math.IsNaN(r.CropX) || math.IsInf(r.CropX, 0) ||
+		math.IsNaN(r.CropY) || math.IsInf(r.CropY, 0) ||
+		math.IsNaN(r.CropW) || math.IsInf(r.CropW, 0) ||
+		math.IsNaN(r.CropH) || math.IsInf(r.CropH, 0) {
+		return false
+	}
 	return r.CropW > 0 && r.CropH > 0 && (r.CropW < 0.999 || r.CropH < 0.999)
 }
 
@@ -68,6 +74,40 @@ type desktopFrameResult struct {
 	CropH      float64 `json:"crop_h,omitempty"`
 }
 
+// cropPrimaryMonitorRect locates the primary monitor (0,0,priW,priH) inside a
+// multi-monitor virtual desktop image starting at (vLeft, vTop).
+func cropPrimaryMonitorRect(srcW, srcH, priW, priH, vLeft, vTop int) (image.Rectangle, bool) {
+	if priW <= 0 || priH <= 0 || srcW <= 0 || srcH <= 0 {
+		return image.Rectangle{}, false
+	}
+	if srcW <= priW && srcH <= priH {
+		return image.Rectangle{}, false
+	}
+	px0 := -vLeft
+	py0 := -vTop
+	if px0 < 0 {
+		px0 = 0
+	}
+	if py0 < 0 {
+		py0 = 0
+	}
+	if px0+priW > srcW {
+		if srcW >= priW {
+			px0 = srcW - priW
+		} else {
+			return image.Rectangle{}, false
+		}
+	}
+	if py0+priH > srcH {
+		if srcH >= priH {
+			py0 = srcH - priH
+		} else {
+			return image.Rectangle{}, false
+		}
+	}
+	return image.Rect(px0, py0, px0+priW, py0+priH), true
+}
+
 // cropAndEncodeDesktopImage extracts a normalized ROI rectangle from a full-res
 // desktop image, scales down only if wider than maxWidth, and encodes to JPEG/PNG.
 func cropAndEncodeDesktopImage(full image.Image, srcW, srcH int, req desktopFrameRequest) (desktopFrameResult, error) {
@@ -81,6 +121,12 @@ func cropAndEncodeDesktopImage(full image.Image, srcW, srcH int, req desktopFram
 	}
 	if srcH <= 0 {
 		srcH = fh
+	}
+	if math.IsNaN(req.CropX) || math.IsInf(req.CropX, 0) ||
+		math.IsNaN(req.CropY) || math.IsInf(req.CropY, 0) ||
+		math.IsNaN(req.CropW) || math.IsInf(req.CropW, 0) ||
+		math.IsNaN(req.CropH) || math.IsInf(req.CropH, 0) {
+		return desktopFrameResult{}, errors.New("invalid crop coordinates")
 	}
 	cx := math.Max(0, math.Min(1, req.CropX))
 	cy := math.Max(0, math.Min(1, req.CropY))
@@ -232,17 +278,24 @@ func (a *App) remoteControlDesktopFrame(body json.RawMessage) (any, error) {
 		return nil, err
 	}
 	if req.hasCrop() {
+		// Fast path: if maclaw-rdpd is healthy and no cursor overlay is needed,
+		// crop directly from rdpd's live DXGI/GDI RGBA buffer (~25ms vs ~1500ms PrintWindow).
+		if !showCursor {
+			if frame, ok := defaultRDPDBridge.tryFrameWithReq(req); ok && frame.CropW > 0 && frame.CropH > 0 {
+				if rcDiagAllow(&rcDiagLastFrame, 10*time.Second) {
+					log.Printf("[rc-desktop] frame source=rdpd_roi crop=(%.2f,%.2f,%.2f,%.2f) mime=%s size=%dx%d b64_len=%d dur_ms=%d",
+						frame.CropX, frame.CropY, frame.CropW, frame.CropH, frame.MIME, frame.Width, frame.Height, len(frame.JPEGBase64), time.Since(start).Milliseconds())
+				}
+				return frame, nil
+			}
+		}
 		res, err := captureDesktopFrameROICrop(req, showCursor)
 		if err == nil {
 			if rcDiagAllow(&rcDiagLastFrame, 10*time.Second) {
-				log.Printf("[rc-desktop] frame source=builtin_roi crop=(%.2f,%.2f,%.2f,%.2f) size=%dx%d b64_len=%d dur_ms=%d",
-					res.CropX, res.CropY, res.CropW, res.CropH, res.Width, res.Height, len(res.JPEGBase64), time.Since(start).Milliseconds())
+				log.Printf("[rc-desktop] frame source=builtin_roi crop=(%.2f,%.2f,%.2f,%.2f) mime=%s size=%dx%d b64_len=%d dur_ms=%d",
+					res.CropX, res.CropY, res.CropW, res.CropH, res.MIME, res.Width, res.Height, len(res.JPEGBase64), time.Since(start).Milliseconds())
 			}
 			return res, nil
-		}
-		// Prefer direct lossless ROI crop inside maclaw-rdpd (zero double-JPEG roundtrip).
-		if frame, ok := defaultRDPDBridge.tryFrameWithReq(req); ok && frame.CropW > 0 && frame.CropH > 0 {
-			return frame, nil
 		}
 		if frame, ok := defaultRDPDBridge.tryFrame(3840, 95); ok {
 			if raw, decErr := base64.StdEncoding.DecodeString(frame.JPEGBase64); decErr == nil {

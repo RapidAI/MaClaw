@@ -260,15 +260,11 @@ func captureDesktopRGBAViaPrintWindow(maxWidth int) (*image.RGBA, int, int, erro
 	vTopPtr, _, _ := procGetSystemMetrics.Call(uintptr(smYVirtualScreen))
 	priW, priH := int(int32(priWPtr)), int(int32(priHPtr))
 	vLeft, vTop := int(int32(vLeftPtr)), int(int32(vTopPtr))
-	if priW > 0 && priH > 0 && (srcW > priW || srcH > priH) {
-		px0 := -vLeft
-		py0 := -vTop
-		if px0 >= 0 && py0 >= 0 && px0+priW <= srcW && py0+priH <= srcH {
-			cropped := image.NewRGBA(image.Rect(0, 0, priW, priH))
-			draw.Draw(cropped, cropped.Bounds(), full, image.Pt(full.Bounds().Min.X+px0, full.Bounds().Min.Y+py0), draw.Src)
-			full = cropped
-			srcW, srcH = priW, priH
-		}
+	if r, ok := cropPrimaryMonitorRect(srcW, srcH, priW, priH, vLeft, vTop); ok {
+		cropped := image.NewRGBA(image.Rect(0, 0, r.Dx(), r.Dy()))
+		draw.Draw(cropped, cropped.Bounds(), full, image.Pt(full.Bounds().Min.X+r.Min.X, full.Bounds().Min.Y+r.Min.Y), draw.Src)
+		full = cropped
+		srcW, srcH = r.Dx(), r.Dy()
 	}
 	if maxWidth <= 0 || srcW <= maxWidth {
 		return full, srcW, srcH, nil
