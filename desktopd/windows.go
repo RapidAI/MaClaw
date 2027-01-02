@@ -240,12 +240,13 @@ func (s *Service) ensureWindows(ctx context.Context, spec Spec) error {
 // openWindowsSession starts the PocketNT desktop and returns its noVNC view.
 // It never enters the Linux Restore path.
 func (s *Service) openWindowsSession(ctx context.Context, spec Spec) (Session, error) {
-	got, err := s.EnsureWindows(ctx, windowsSpecOf(spec))
+	winSpec := windowsSpecOf(spec)
+	got, err := s.EnsureWindows(ctx, winSpec)
 	if err != nil {
 		return Session{}, err
 	}
 	session := windowsSessionOf(got)
-	if resolved, normErr := desktop.NormalizeWindowsSpec(windowsSpecOf(spec)); normErr == nil && windowsSetupPending(ctx, s.windowsRuntime(), resolved) {
+	if resolved, normErr := desktop.NormalizeWindowsSpec(winSpec); normErr == nil && windowsSetupPending(ctx, s.windowsRuntime(), resolved) {
 		session.State = DesktopWindowsInstalling
 		session.Novnc = ""
 	}
@@ -276,7 +277,8 @@ func windowsSetupPending(ctx context.Context, rt WindowsRuntime, resolved deskto
 		return false
 	}
 	marker := windowsStateDir + "/" + resolved.Key + "/.maclaw-setup-accepted"
-	if rt.Exec(ctx, resolved.Container, []string{"test", "-f", marker}) != nil {
+	rootfs := windowsStateDir + "/" + resolved.Key + "/merged/rootfs/Windows"
+	if rt.Exec(ctx, resolved.Container, []string{"sh", "-c", "test -f " + shellQuote(marker) + " || test -d " + shellQuote(rootfs)}) != nil {
 		return true
 	}
 	windowsSetupDone.Store(resolved.Container, true)
@@ -296,6 +298,7 @@ func (s *Service) windowsViewState(ctx context.Context, spec Spec) (Session, err
 	}
 	session := windowsSessionOf(windowsDesktopOf(resolved, "stopped"))
 	if !current.Exists {
+		windowsSetupDone.Delete(resolved.Container)
 		session.State = DesktopAsleep
 		session.Novnc = ""
 		return session, nil
@@ -309,6 +312,7 @@ func (s *Service) windowsViewState(ctx context.Context, spec Spec) (Session, err
 		session.State = DesktopRunning
 		return session, nil
 	}
+	windowsSetupDone.Delete(resolved.Container)
 	session.State = DesktopAsleep
 	session.Novnc = ""
 	return session, nil

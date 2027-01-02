@@ -55,6 +55,9 @@ func nodeEndpoint(server Server, raw string) string {
 		return resolveWindowsEndpoint(server, raw)
 	}
 	if strings.TrimSpace(server.NodeID) == "" {
+		if strings.Contains(raw, windowsViewMarker) {
+			return attachWindowsToken(server, raw)
+		}
 		return raw
 	}
 	parsed, err := url.Parse(raw)
@@ -86,6 +89,19 @@ func nodeEndpoint(server Server, raw string) string {
 		parsed.Path = unescaped
 		parsed.RawPath = tail
 	}
+	return parsed.String()
+}
+
+func attachWindowsToken(server Server, raw string) string {
+	token := strings.TrimSpace(server.AccessToken)
+	if token == "" {
+		return raw
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Host == "" || parsed.User != nil {
+		return raw
+	}
+	parsed.User = url.UserPassword("desktopd", token)
 	return parsed.String()
 }
 

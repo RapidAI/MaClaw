@@ -3335,7 +3335,7 @@
 /* Hide the local OS cursor during live takeover so only the remote desktop's
    own cursor appears inside the H.264 stream (prevents double-cursor overlap). */
 .desktop-h264[data-input='live'] .desktop-h264__surface {
-    cursor: auto;
+    cursor: none;
 }
 
 .desktop-h264__status {

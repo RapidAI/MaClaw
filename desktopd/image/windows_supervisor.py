@@ -227,7 +227,7 @@ def start_display():
     env = os.environ.copy()
     env["DISPLAY"] = display
     sys.stderr.write("windows-supervisor: display %s ready, starting x11vnc\n" % display)
-    spawn(["x11vnc", "-display", display, "-forever", "-shared", "-nopw", "-rfbport", str(vnc_port), "-localhost"], env)
+    spawn(["x11vnc", "-display", display, "-forever", "-shared", "-nopw", "-rfbport", str(vnc_port), "-localhost", "-nocursor"], env)
     websockify = shutil.which("websockify")
     if not websockify:
         die("websockify is missing")
@@ -460,6 +460,23 @@ def start_desktop(binary, key):
     return desktop_proc
 
 
+def fit_pocketnt_window():
+    """Resize the PocketNT window to fill Xvfb so no black border surrounds it."""
+    xdotool = shutil.which("xdotool")
+    if not xdotool:
+        return False
+    geom = desktop_geometry().split("x")
+    width, height = geom[0], geom[1]
+    env = os.environ.copy()
+    env["DISPLAY"] = windows_display()
+    probe = subprocess.run([xdotool, "search", "--onlyvisible", "--name", "PocketNT"], env=env, capture_output=True, text=True, check=False)
+    wids = [line.strip() for line in probe.stdout.splitlines() if line.strip().isdigit()]
+    if not wids:
+        return False
+    res = subprocess.run([xdotool, "windowmove", wids[0], "0", "0", "windowsize", wids[0], width, height], env=env, check=False)
+    return res.returncode == 0
+
+
 def supervise(key):
     os.environ["MACLAW_WINDOWS_KEY"] = key
     signal.signal(signal.SIGTERM, stop_children)
@@ -472,7 +489,10 @@ def supervise(key):
     desktop_proc = start_desktop(binary, key)
     sys.stderr.write("windows-supervisor: overlay %s\n" % options)
     required = {proc: name for proc, name in ((xvfb, "Xvfb"), (desktop_proc, str(binary))) if proc is not None}
+    fitted = False
     while True:
+        if not fitted:
+            fitted = fit_pocketnt_window()
         for proc, name in required.items():
             code = proc.poll()
             if code is not None:
