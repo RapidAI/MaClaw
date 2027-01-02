@@ -334,15 +334,37 @@ type MRDP3VideoReassembler struct {
 	timeout time.Duration
 }
 
-// NewMRDP3VideoReassembler constructs a reassembler with the given delta timeout.
+// NewMRDP3VideoReassembler constructs a reassembler with the given timeout.
+// Passing timeout < 0 disables wall-clock expiration for reliable ordered
+// transports (TCP WebSocket); passing 0 uses MRDP3DefaultReassembleTimeout.
 func NewMRDP3VideoReassembler(timeout time.Duration) *MRDP3VideoReassembler {
-	if timeout <= 0 {
+	if timeout == 0 {
 		timeout = MRDP3DefaultReassembleTimeout
 	}
 	return &MRDP3VideoReassembler{
 		pending: make(map[uint32]*chunkAssembly),
 		timeout: timeout,
 	}
+}
+
+// SetTimeout updates the reassembly timeout dynamically (e.g. from measured SRTT
+// on WebRTC DataChannels). A negative value disables wall-clock expiration.
+func (r *MRDP3VideoReassembler) SetTimeout(d time.Duration) {
+	r.mu.Lock()
+	r.timeout = d
+	r.mu.Unlock()
+}
+
+// PruneBefore discards incomplete assemblies strictly older than seq
+// (wraparound-safe signed 32-bit comparison) once a newer keyframe completes.
+func (r *MRDP3VideoReassembler) PruneBefore(seq uint32) {
+	r.mu.Lock()
+	for k := range r.pending {
+		if int32(seq-k) > 0 {
+			delete(r.pending, k)
+		}
+	}
+	r.mu.Unlock()
 }
 
 // Push accepts one VideoChunk frame payload. When all chunks for a frame arrive,
@@ -362,12 +384,13 @@ func (r *MRDP3VideoReassembler) Push(h MRDP3Header, payload []byte, now time.Tim
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	for seq, a := range r.pending {
-		if now.Sub(a.startedAt) > r.timeout {
-			if a.keyframe {
+	if r.timeout > 0 {
+		for seq, a := range r.pending {
+			if now.Sub(a.startedAt) > r.timeout {
+				// Any expired incomplete frame (key or delta) breaks the P-frame chain.
 				needKeyframe = true
+				delete(r.pending, seq)
 			}
-			delete(r.pending, seq)
 		}
 	}
 
@@ -388,10 +411,8 @@ func (r *MRDP3VideoReassembler) Push(h MRDP3Header, payload []byte, now time.Tim
 					oldestSeq, oldestAt = s, p.startedAt
 				}
 			}
-			if evicted, ex := r.pending[oldestSeq]; ex {
-				if evicted.keyframe {
-					needKeyframe = true
-				}
+			if _, ex := r.pending[oldestSeq]; ex {
+				needKeyframe = true
 				delete(r.pending, oldestSeq)
 			}
 		}
