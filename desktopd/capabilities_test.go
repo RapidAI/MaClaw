@@ -65,6 +65,12 @@ func TestCapabilitiesReportAFullyEquippedAndroidHost(t *testing.T) {
 		t.Fatalf("an equipped host reported missing prerequisites: %+v", caps)
 	}
 	for _, item := range caps.DesktopTypes {
+		if item.Type == desktop.BotDesktopTypeMacOS {
+			if item.Supported || !strings.Contains(item.Reason, "arm64") {
+				t.Fatalf("macos must stay unsupported unless the daemon is ARM64: %+v", item)
+			}
+			continue
+		}
 		if !item.Supported {
 			t.Fatalf("%s was reported unsupported on an equipped host: %q", item.Type, item.Reason)
 		}

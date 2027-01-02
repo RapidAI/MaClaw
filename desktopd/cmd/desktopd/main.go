@@ -60,6 +60,7 @@ func main() {
 		AdvertiseHost:            strings.TrimSpace(os.Getenv("DESKTOPD_ADVERTISE_HOST")),
 		ComputerDir:              desktopd.ComputerDirFromEnv(os.Getenv("DESKTOPD_COMPUTER_DIR")),
 		IsolationManageHostFiles: true,
+		MacOSRoot:                strings.TrimSpace(os.Getenv("DESKTOPD_MACOS_ROOT")),
 	}
 	// DESKTOPD_FRAME_GAP_MS: the rest between two captures of a screen
 	// that is changing. Empty is the fastest cadence; a positive value

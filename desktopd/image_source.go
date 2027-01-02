@@ -39,6 +39,11 @@ const DefaultRedroidImageSource = desktop.RedroidImageSource
 // maclaw-win:1 is pulled from. It is never used to start a Linux desktop.
 const DefaultWindowsImageSource = "ghcr.io/rapidai/maclaw-win:1"
 
+// DefaultMacOSImageSource is the public iDroid desktop image a missing
+// maclaw-macos:1 is pulled from. It is linux/arm64 and is never used to
+// start a Linux or Windows desktop.
+const DefaultMacOSImageSource = desktop.MacOSImageSource
+
 // DefaultImagePullTimeout bounds one source pull. The image is ~800 MB
 // compressed; slow uplinks (mainland China to ghcr.io) need the margin.
 const DefaultImagePullTimeout = 30 * time.Minute
@@ -80,6 +85,15 @@ func imageContractScript(image string) string {
 			`for tool in python3 Xvfb x11vnc websockify mount tini xclip xdotool; do ` +
 			`command -v "$tool" >/dev/null || { echo "Image is missing $tool. This is not the Windows desktop image. Change DESKTOPD_IMAGE_SOURCE and pull again. Do not tag it as ` + image + `."; exit 1; }; done && ` +
 			`python3 /usr/local/lib/maclaw/windows_supervisor.py contract`
+	}
+	if image == desktop.MacOSImage {
+		return `test -x /usr/local/bin/maclaw-macos-entry && ` +
+			`test -f /usr/local/lib/maclaw/macos_supervisor.py && ` +
+			`test -f /usr/local/lib/maclaw/macos_h264.py && ` +
+			`test -d /opt/idroid && test -d /var/lib/maclaw/macos/state && ` +
+			`for tool in python3 Xvfb x11vnc websockify mount tini xdotool ffmpeg; do ` +
+			`command -v "$tool" >/dev/null || { echo "Image is missing $tool. This is not the macOS desktop image. Change DESKTOPD_IMAGE_SOURCE and pull again. Do not tag it as ` + image + `."; exit 1; }; done && ` +
+			`python3 /usr/local/lib/maclaw/macos_supervisor.py contract`
 	}
 	return `test -f /desktop_supervisor.py && test -f /usr/share/novnc/vnc.html && ` +
 		`for tool in python3 Xvfb x11vnc websockify xdotool chromium startxfce4 dbus-launch import; do ` +
@@ -137,6 +151,9 @@ func ParseImageSources(raw string) (map[string]string, error) {
 	if _, ok := out[desktop.WindowsImage]; !ok {
 		out[desktop.WindowsImage] = DefaultWindowsImageSource
 	}
+	if _, ok := out[desktop.MacOSImage]; !ok {
+		out[desktop.MacOSImage] = DefaultMacOSImageSource
+	}
 	return out, nil
 }
 
@@ -145,6 +162,7 @@ func defaultImageSources() map[string]string {
 		DefaultImage:         DefaultImageSource,
 		desktop.RedroidImage: DefaultRedroidImageSource,
 		desktop.WindowsImage: DefaultWindowsImageSource,
+		desktop.MacOSImage:   DefaultMacOSImageSource,
 	}
 }
 

@@ -71,6 +71,10 @@ type Service struct {
 	Run                   Runner
 	// Windows replaces docker for PocketNT lifecycle tests. Nil uses Run.
 	Windows WindowsRuntime
+	// MacOS is the iDroid runtime. Nil uses docker, the same way Windows does.
+	MacOS MacOSRuntime
+	// MacOSRoot is the host path mounted at /opt/idroid. Empty uses that path.
+	MacOSRoot string
 	// PocketNT replaces the GitHub release client in tests. Nil uses the
 	// official everettjf/PocketNT latest release.
 	PocketNT PocketNTFetcher
@@ -728,10 +732,20 @@ func (s *Service) Stop(ctx context.Context, tenantID, userID string) (Desktop, e
 }
 
 // StopKind stops one desktop of the named kind. Empty kind is the Linux
-// container. windows stops the PocketNT container and keeps its volume.
+// container. windows and macos stop their own containers and keep the volume.
 func (s *Service) StopKind(ctx context.Context, tenantID, userID, desktopType string) (Desktop, error) {
 	if desktop.BotDesktopTypeIsWindows(desktopType) {
 		stopped, err := s.StopWindows(ctx, tenantID, userID)
+		if err != nil {
+			return Desktop{}, err
+		}
+		return Desktop{
+			TenantID: stopped.TenantID, UserID: stopped.UserID, Container: stopped.Container,
+			Image: stopped.Image, Status: stopped.Status,
+		}, nil
+	}
+	if desktop.BotDesktopTypeIsMacOS(desktopType) {
+		stopped, err := s.StopMacOS(ctx, tenantID, userID)
 		if err != nil {
 			return Desktop{}, err
 		}
@@ -865,6 +879,11 @@ func (s *Service) OpenSession(ctx context.Context, spec Spec) (Session, error) {
 	if desktop.BotDesktopTypeIsWindows(spec.DesktopType) {
 		return s.flightSession(sessionFlightKey(spec), ctx, func(ctx context.Context) (Session, error) {
 			return s.openWindowsSession(ctx, spec)
+		})
+	}
+	if desktop.BotDesktopTypeIsMacOS(spec.DesktopType) {
+		return s.flightSession(sessionFlightKey(spec), ctx, func(ctx context.Context) (Session, error) {
+			return s.openMacOSSession(ctx, spec)
 		})
 	}
 	// One screen, one Restore. A concurrent open of another screen waits, then
@@ -1923,11 +1942,15 @@ func normalize(spec Spec) (Spec, error) {
 	if !desktop.ValidUserID(spec.UserID) {
 		return Spec{}, fmt.Errorf("%w: %s", ErrInvalid, desktopbot.MissingIdentityNextStep("user"))
 	}
-	// Windows is a PocketNT container, not a Linux GUI container. Resource
-	// defaults below would rewrite its image to maclaw-gui:2, so identity is
-	// the only check here. EnsureWindows owns image, memory, and ports.
+	// Windows and macOS are their own containers, not a Linux GUI container.
+	// Resource defaults below would rewrite the image to maclaw-gui:2, so
+	// identity is the only check here.
 	if desktop.BotDesktopTypeIsWindows(spec.DesktopType) {
 		spec.DesktopType = desktop.BotDesktopTypeWindows
+		return spec, nil
+	}
+	if desktop.BotDesktopTypeIsMacOS(spec.DesktopType) {
+		spec.DesktopType = desktop.BotDesktopTypeMacOS
 		return spec, nil
 	}
 	if choice := panelResourceChoice(); choice != nil {

@@ -46,6 +46,9 @@ const (
 	// Linux XFCE image and it is not a redroid device: docker starts it with
 	// Windows isolation, not Linux cgroup flags.
 	BotDesktopTypeWindows = "windows"
+	// BotDesktopTypeMacOS is an iDroid macOS container desktop. It runs only
+	// on an ARM64 Linux Docker host and never shares a Linux or Windows screen.
+	BotDesktopTypeMacOS = "macos"
 )
 
 // GUI device kinds.
@@ -112,6 +115,18 @@ func BotDesktopTypeIsWindows(kind string) bool {
 	return strings.TrimSpace(kind) == BotDesktopTypeWindows
 }
 
+// BotDesktopTypeIsMacOS reports whether kind is the iDroid macOS container
+// desktop. Linux, Windows, and the redroid kinds are not.
+func BotDesktopTypeIsMacOS(kind string) bool {
+	return strings.TrimSpace(kind) == BotDesktopTypeMacOS
+}
+
+// BotDesktopTypeIsOwnContainer reports a desktop that has its own container
+// and must not inherit the owner's Linux browser proxy.
+func BotDesktopTypeIsOwnContainer(kind string) bool {
+	return BotDesktopTypeIsAndroid(kind) || BotDesktopTypeIsWindows(kind) || BotDesktopTypeIsMacOS(kind)
+}
+
 // NormalizeDesktopType canonicalizes a stored or requested desktop kind.
 // Empty and "linux" both read as the Linux kind (empty). Anything else must
 // be a known Android kind.
@@ -125,8 +140,10 @@ func NormalizeDesktopType(kind string) (string, error) {
 		return BotDesktopTypeAndroidPhone, nil
 	case BotDesktopTypeWindows:
 		return BotDesktopTypeWindows, nil
+	case BotDesktopTypeMacOS:
+		return BotDesktopTypeMacOS, nil
 	}
-	return "", fmt.Errorf("%w: desktop_type must be linux, android_tablet, android_phone, or windows", ErrInvalid)
+	return "", fmt.Errorf("%w: desktop_type must be linux, android_tablet, android_phone, windows, or macos", ErrInvalid)
 }
 
 // BotDesktopTypeMetadataKey is the instance metadata Hub writes so MaClawSrv
@@ -148,6 +165,8 @@ func BotDesktopTypeLabel(kind string) string {
 		return "phone"
 	case BotDesktopTypeWindows:
 		return "windows"
+	case BotDesktopTypeMacOS:
+		return "macos"
 	default:
 		return "linux"
 	}
@@ -163,6 +182,8 @@ func BotDesktopTypeName(kind string) string {
 		return "手机"
 	case BotDesktopTypeWindows:
 		return "Windows 电脑桌面"
+	case BotDesktopTypeMacOS:
+		return "macOS 电脑桌面"
 	default:
 		return "Linux 电脑桌面"
 	}

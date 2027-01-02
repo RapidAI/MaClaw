@@ -1,0 +1,20 @@
+name: macOS Image tag (maclaw-macos:1)
+
+# Tag-only companion of macos-image.yml. A tag push has no changed-file list,
+# so it cannot share that workflow's branch path filter.
+on:
+  push:
+    tags:
+      - 'maclaw-macos-v*'
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: macos-image-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    uses: ./.github/workflows/macos-image.yml

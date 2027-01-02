@@ -43,7 +43,7 @@ var publicDocs = []hubPublicDoc{
 	},
 	{
 		Path:    "/docs/botnode",
-		Summary: "节点与桌面服务的安装运行手册。Bot 节点用注册码注册到指定 Hub 的租户，私有走内网隧道，公网另填对外地址，可选同时安装 MaClawSrv，安卓 bot 另配内核 binderfs。第一部分自装内网桌面由桌面客户端发起（原 /docs/self-desktopd，已合并到本页），只装 desktopd 或连 MaClawSrv 一起装，不安装 botnode。",
+		Summary: "节点与桌面服务的安装运行手册。Bot 节点用注册码注册到指定 Hub 的租户，私有走内网隧道，公网另填对外地址，可选同时安装 MaClawSrv，安卓 bot 另配内核 binderfs。macOS（iDroid）只在 ARM64 Linux、内核不低于 5.13 且支持 LSE、镜像 maclaw-macos:1 就绪时报告 supported=true；x86_64 服务器不支持。每 Bot 建议 6–9 GB 内存，磁盘约 25 GB 共享只读 rootfs-base 加每 Bot overlayfs。DESKTOPD_MACOS_ROOT 可覆盖默认 /opt/idroid。共享 rootfs-base 未就绪时容器内完成固件下载和 fwprep 后原子写入 ready 标记，就绪后只读挂载。第一部分自装内网桌面由桌面客户端发起（原 /docs/self-desktopd，已合并到本页），只装 desktopd 或连 MaClawSrv 一起装，不安装 botnode。",
 		Body:    botnodeDoc,
 	},
 	{

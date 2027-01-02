@@ -133,7 +133,7 @@ func canonicalDesktopOSAndForm(desktopType, desktopMode string) (osFamily, formF
 		return "android", "phone", true, true
 	case desktop.BotDesktopTypeWindows:
 		return "windows", "desktop", true, true
-	case "macos", "darwin":
+	case desktop.BotDesktopTypeMacOS, "darwin":
 		return "macos", "desktop", true, true
 	case "ios":
 		return "ios", "phone", true, true

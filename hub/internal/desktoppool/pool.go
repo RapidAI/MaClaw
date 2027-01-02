@@ -775,7 +775,7 @@ func (p *Pool) ReleaseBotDesktop(ctx context.Context, tenantID, ownerUserID, bot
 		"user_id":   strings.TrimSpace(ownerUserID),
 		"bot_id":    strings.TrimSpace(botID),
 	}
-	if kind := desktopKindOf(ctx); desktop.BotDesktopTypeIsWindows(kind) {
+	if kind := desktopKindOf(ctx); desktop.BotDesktopTypeIsWindows(kind) || desktop.BotDesktopTypeIsMacOS(kind) {
 		body["desktop_type"] = kind
 	}
 	return p.call(ctx, server, http.MethodPost, "/v1/desktops/bot-release", body, nil)
@@ -830,7 +830,7 @@ func (p *Pool) stopOnServer(ctx context.Context, server Server, tenantID, userID
 		"tenant_id": store.NormalizeTenantID(tenantID),
 		"user_id":   strings.TrimSpace(userID),
 	}
-	if kind := desktopKindOf(ctx); desktop.BotDesktopTypeIsWindows(kind) {
+	if kind := desktopKindOf(ctx); desktop.BotDesktopTypeIsWindows(kind) || desktop.BotDesktopTypeIsMacOS(kind) {
 		body["desktop_type"] = kind
 	}
 	if err := p.callIdempotent(ctx, server, http.MethodPost, "/v1/desktops/stop", body, &out); err != nil {
@@ -869,7 +869,7 @@ func (p *Pool) OpenSession(ctx context.Context, tenantID, userID string) (string
 func (p *Pool) OpenDesktop(ctx context.Context, tenantID, userID string) (DesktopSession, error) {
 	// ensureOp starts the owner's Linux container. An Android or PocketNT
 	// Windows session is itself the create-or-start of that bot's container.
-	if kind := desktopKindOf(ctx); !desktop.BotDesktopTypeIsAndroid(kind) && !desktop.BotDesktopTypeIsWindows(kind) {
+	if kind := desktopKindOf(ctx); !desktop.BotDesktopTypeIsOwnContainer(kind) {
 		if err := p.ensureOp(ctx, tenantID, userID, WakeSession); err != nil {
 			return DesktopSession{}, err
 		}
@@ -902,7 +902,7 @@ func (p *Pool) OpenDesktop(ctx context.Context, tenantID, userID string) (Deskto
 	// A non-Linux container kind (Android or PocketNT Windows) must ride on
 	// the session call with an empty image, or desktopd opens the Linux
 	// screen (or rejects the Linux image for Windows).
-	if kind := desktopKindOf(ctx); desktop.BotDesktopTypeIsAndroid(kind) || desktop.BotDesktopTypeIsWindows(kind) {
+	if kind := desktopKindOf(ctx); desktop.BotDesktopTypeIsOwnContainer(kind) {
 		body["desktop_type"] = kind
 		body["image"] = ""
 		if desktop.BotDesktopTypeIsAndroid(kind) {
@@ -952,6 +952,8 @@ func (p *Pool) OpenDesktop(ctx context.Context, tenantID, userID string) (Deskto
 		}
 	} else if !hostScreen && desktop.BotDesktopTypeIsWindows(desktopType) {
 		// PocketNT Windows returns Display ("vnc"/"rdp") and a viewer URL with no CDP URL.
+	} else if !hostScreen && desktop.BotDesktopTypeIsMacOS(desktopType) {
+		// iDroid returns a noVNC URL and no CDP URL. It is not a Linux browser.
 	} else if !hostScreen && !strings.HasPrefix(out.CDP, "http://") && !strings.HasPrefix(out.CDP, "https://") {
 		if nodeHost != "gui" {
 			return DesktopSession{}, fmt.Errorf("%w: cdp url is invalid", ErrService)
@@ -1021,7 +1023,7 @@ func (p *Pool) PeekDesktopView(ctx context.Context, tenantID, userID string) (st
 	// A phone, tablet, or PocketNT Windows desktop runs in its own container.
 	// Leaving the kind off would make desktopd answer from the owner's Linux
 	// container after its own restart lost the record.
-	if kind := desktopKindOf(ctx); desktop.BotDesktopTypeIsAndroid(kind) || desktop.BotDesktopTypeIsWindows(kind) {
+	if kind := desktopKindOf(ctx); desktop.BotDesktopTypeIsOwnContainer(kind) {
 		body["desktop_type"] = kind
 	}
 	if err := p.call(ctx, server, http.MethodPost, "/v1/desktops/view", body, &out); err != nil {
@@ -1106,7 +1108,7 @@ func (p *Pool) DesktopBotUsageSeconds(ctx context.Context, tenantID, userID, des
 		"tenant_id": store.NormalizeTenantID(tenantID),
 		"user_id":   strings.TrimSpace(userID),
 	}
-	if kind := strings.TrimSpace(desktopKind); desktop.BotDesktopTypeIsAndroid(kind) || desktop.BotDesktopTypeIsWindows(kind) {
+	if kind := strings.TrimSpace(desktopKind); desktop.BotDesktopTypeIsOwnContainer(kind) {
 		body["desktop_type"] = kind
 	}
 	if err := p.call(ctx, server, http.MethodPost, "/v1/desktops/view", body, &out); err != nil {
@@ -1138,7 +1140,7 @@ func (p *Pool) DesktopViewState(ctx context.Context, tenantID, userID string) (s
 	// desktopd needs the kind to answer from the right container when its own
 	// record was lost in a restart. A running redroid answers with no page by
 	// contract.
-	if kind := desktopKindOf(ctx); desktop.BotDesktopTypeIsAndroid(kind) || desktop.BotDesktopTypeIsWindows(kind) {
+	if kind := desktopKindOf(ctx); desktop.BotDesktopTypeIsOwnContainer(kind) {
 		body["desktop_type"] = kind
 	}
 	if err := p.call(ctx, server, http.MethodPost, "/v1/desktops/view", body, &out); err != nil {
@@ -1242,7 +1244,7 @@ func (p *Pool) RunInstall(ctx context.Context, tenantID, userID string, packages
 		"user_id":   strings.TrimSpace(userID),
 		"packages":  names,
 	}
-	if kind := desktopKindOf(ctx); desktop.BotDesktopTypeIsWindows(kind) {
+	if kind := desktopKindOf(ctx); desktop.BotDesktopTypeIsWindows(kind) || desktop.BotDesktopTypeIsMacOS(kind) {
 		body["desktop_type"] = kind
 	}
 	client, err := p.withNodeTransport(ctx, server, &http.Client{Timeout: desktop.InstallClientTimeout})
@@ -1561,7 +1563,7 @@ func (p *Pool) RunBashScreen(ctx context.Context, tenantID, userID, command stri
 		"command":      strings.TrimSpace(command),
 		"needs_screen": needsScreen,
 	}
-	if kind := desktopKindOf(ctx); desktop.BotDesktopTypeIsWindows(kind) {
+	if kind := desktopKindOf(ctx); desktop.BotDesktopTypeIsWindows(kind) || desktop.BotDesktopTypeIsMacOS(kind) {
 		body["desktop_type"] = kind
 	}
 	client, err := p.withNodeTransport(ctx, server, &http.Client{Timeout: 2 * time.Minute})
@@ -1821,7 +1823,7 @@ func (p *Pool) EnsureReason(ctx context.Context, tenantID, userID, reason string
 		"shm_size":    server.ShmSize,
 		"wake_reason": reason,
 	}
-	if kind := desktopKindOf(ctx); desktop.BotDesktopTypeIsAndroid(kind) || desktop.BotDesktopTypeIsWindows(kind) {
+	if kind := desktopKindOf(ctx); desktop.BotDesktopTypeIsOwnContainer(kind) {
 		body["desktop_type"] = kind
 		body["image"] = ""
 	}

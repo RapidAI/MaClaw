@@ -180,14 +180,14 @@ func TestParseImageSources(t *testing.T) {
 		want map[string]string
 		bad  bool
 	}{
-		{"", map[string]string{"maclaw-gui:2": DefaultImageSource, "maclaw-redroid:12": DefaultRedroidImageSource, "maclaw-win:1": DefaultWindowsImageSource}, false},
+		{"", map[string]string{"maclaw-gui:2": DefaultImageSource, "maclaw-redroid:12": DefaultRedroidImageSource, "maclaw-win:1": DefaultWindowsImageSource, "maclaw-macos:1": DefaultMacOSImageSource}, false},
 		{"off", nil, false},
 		{"OFF", nil, false},
 		{"none", nil, false},
-		{"registry.example.com/maclaw-gui:2", map[string]string{"maclaw-gui:2": "registry.example.com/maclaw-gui:2", "maclaw-redroid:12": DefaultRedroidImageSource, "maclaw-win:1": DefaultWindowsImageSource}, false},
-		{"ghcr.io/rapidai/maclaw-gui@sha256:4078a47c", map[string]string{"maclaw-gui:2": "ghcr.io/rapidai/maclaw-gui@sha256:4078a47c", "maclaw-redroid:12": DefaultRedroidImageSource, "maclaw-win:1": DefaultWindowsImageSource}, false},
+		{"registry.example.com/maclaw-gui:2", map[string]string{"maclaw-gui:2": "registry.example.com/maclaw-gui:2", "maclaw-redroid:12": DefaultRedroidImageSource, "maclaw-win:1": DefaultWindowsImageSource, "maclaw-macos:1": DefaultMacOSImageSource}, false},
+		{"ghcr.io/rapidai/maclaw-gui@sha256:4078a47c", map[string]string{"maclaw-gui:2": "ghcr.io/rapidai/maclaw-gui@sha256:4078a47c", "maclaw-redroid:12": DefaultRedroidImageSource, "maclaw-win:1": DefaultWindowsImageSource, "maclaw-macos:1": DefaultMacOSImageSource}, false},
 		{"maclaw-gui:2=ghcr.io/rapidai/maclaw-gui:2-cc24156, maclaw-gui:3=ghcr.io/rapidai/maclaw-gui:3",
-			map[string]string{"maclaw-gui:2": "ghcr.io/rapidai/maclaw-gui:2-cc24156", "maclaw-gui:3": "ghcr.io/rapidai/maclaw-gui:3", "maclaw-redroid:12": DefaultRedroidImageSource, "maclaw-win:1": DefaultWindowsImageSource}, false},
+			map[string]string{"maclaw-gui:2": "ghcr.io/rapidai/maclaw-gui:2-cc24156", "maclaw-gui:3": "ghcr.io/rapidai/maclaw-gui:3", "maclaw-redroid:12": DefaultRedroidImageSource, "maclaw-win:1": DefaultWindowsImageSource, "maclaw-macos:1": DefaultMacOSImageSource}, false},
 		{"--all-tags", nil, true},
 		{"maclaw-gui:2=-x", nil, true},
 		{"maclaw-gui:2=a b", nil, true},

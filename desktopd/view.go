@@ -311,6 +311,14 @@ func (s *Service) ViewState(ctx context.Context, spec Spec) (Session, error) {
 		session.RunningSeconds = s.botUsageSeconds(spec.TenantID, spec.UserID, spec.BotID)
 		return session, nil
 	}
+	if desktop.BotDesktopTypeIsMacOS(spec.DesktopType) {
+		got, err := s.macosViewState(ctx, spec)
+		if err != nil {
+			return Session{}, err
+		}
+		got.RunningSeconds = s.botUsageSeconds(spec.TenantID, spec.UserID, spec.BotID)
+		return got, nil
+	}
 	if desktop.BotDesktopTypeIsWindows(spec.DesktopType) {
 		got, err := s.windowsViewState(ctx, spec)
 		if err != nil {

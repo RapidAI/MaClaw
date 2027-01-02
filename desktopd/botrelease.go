@@ -36,6 +36,9 @@ func (s *Service) ReleaseBotKind(ctx context.Context, tenantID, userID, desktopT
 	if desktop.BotDesktopTypeIsWindows(spec.DesktopType) {
 		return map[string]any{"released": false, "desktop_type": desktop.BotDesktopTypeWindows}, nil
 	}
+	if desktop.BotDesktopTypeIsMacOS(spec.DesktopType) {
+		return map[string]any{"released": false, "desktop_type": desktop.BotDesktopTypeMacOS}, nil
+	}
 	if !s.dockerRuntime() {
 		return map[string]any{"released": false}, nil
 	}

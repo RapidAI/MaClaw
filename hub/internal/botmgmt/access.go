@@ -1942,7 +1942,7 @@ func (s *Service) desktopIdentityMetadata(ctx context.Context, rec *record, toke
 	}
 	// The device class and the last rotation ride with the instance so a bot
 	// can read them, and a later container open keeps the right kind.
-	if desktop.BotDesktopTypeIsAndroid(bot.DesktopType) || desktop.BotDesktopTypeIsWindows(bot.DesktopType) {
+	if desktop.BotDesktopTypeIsOwnContainer(bot.DesktopType) {
 		metadata[desktop.BotDesktopTypeMetadataKey] = bot.DesktopType
 	} else {
 		delete(metadata, desktop.BotDesktopTypeMetadataKey)
@@ -2544,7 +2544,7 @@ func (s *Service) createBot(ctx context.Context, tenantID, ownerUserID, name, de
 	// desktop type.
 	if mode == desktop.BotDesktopModeNone {
 		desktopType = ""
-	} else if desktop.BotDesktopTypeIsAndroid(desktopType) || desktop.BotDesktopTypeIsWindows(desktopType) {
+	} else if desktop.BotDesktopTypeIsOwnContainer(desktopType) {
 		mode = desktop.BotDesktopModeIsolated
 	}
 	// Which srv the agent runs on. A named node wins. Without a name the
@@ -2683,7 +2683,7 @@ func (s *Service) createBot(ctx context.Context, tenantID, ownerUserID, name, de
 	}
 	// The desktop kind rides on the instance so MaClawSrv and desktopd know
 	// to bring up a redroid or PocketNT container instead of a Linux X desktop.
-	if desktop.BotDesktopTypeIsAndroid(desktopType) || desktop.BotDesktopTypeIsWindows(desktopType) {
+	if desktop.BotDesktopTypeIsOwnContainer(desktopType) {
 		meta[desktop.BotDesktopTypeMetadataKey] = desktopType
 	}
 	var created struct {
@@ -2748,7 +2748,7 @@ func (s *Service) openDesktop(ctx context.Context, tenantID, userID, instanceID,
 		if bot, ok := s.findOwnedBot(ctx, tenantID, owner, botID); ok {
 			ctx = desktoppool.WithComputer(ctx, s.desktopComputerFor(ctx, tenantID, owner, bot))
 			ctx = withBotNetworkRoute(ctx, bot)
-			if desktop.BotDesktopTypeIsAndroid(bot.DesktopType) || desktop.BotDesktopTypeIsWindows(bot.DesktopType) {
+			if desktop.BotDesktopTypeIsOwnContainer(bot.DesktopType) {
 				ctx = withDesktopKind(ctx, bot.DesktopType)
 			}
 			if orient := strings.TrimSpace(bot.Orientation); orient != "" {

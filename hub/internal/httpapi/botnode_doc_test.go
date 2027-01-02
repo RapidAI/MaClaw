@@ -53,6 +53,11 @@ func TestBotnodeDocIsTheRunbook(t *testing.T) {
 		"DESKTOPD_USER_ISOLATION=on",
 		"用户间微隔离（desktopd 自动维护）",
 		"isolation.phase",
+		"desktop_type=macos",
+		"linux/arm64",
+		"maclaw-macos:1",
+		"ghcr.io/rapidai/maclaw-macos:1",
+		"ubuntu-24.04-arm",
 	} {
 		if !strings.Contains(body, phrase) {
 			t.Fatalf("runbook missing %q", phrase)

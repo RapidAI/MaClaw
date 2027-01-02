@@ -1,0 +1,5 @@
+#!/bin/sh
+# Container entrypoint for maclaw-macos:1. desktopd passes one user key.
+# The supervisor mounts the per-user state and starts iDroid plus H.264.
+set -eu
+exec python3 /usr/local/lib/maclaw/macos_supervisor.py "$@"

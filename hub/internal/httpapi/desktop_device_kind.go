@@ -31,7 +31,7 @@ func desktopDeviceContext(ctx context.Context, bots []*botmgmt.Service, tenantID
 		if !ok {
 			continue
 		}
-		if !desktop.BotDesktopTypeIsAndroid(kind) && !desktop.BotDesktopTypeIsWindows(kind) {
+		if !desktop.BotDesktopTypeIsOwnContainer(kind) {
 			// A Linux desktop is stored as the empty kind. It keeps the
 			// Linux screen and its browser.
 			return ctx, ""
@@ -70,12 +70,19 @@ func desktopSessionIsWindows(kind string, session desktoppool.DesktopSession) bo
 	return disp == "vnc" || disp == "rdp"
 }
 
+// desktopSessionIsMacOS reports an iDroid container. It has a viewer URL and
+// no Linux CDP browser.
+func desktopSessionIsMacOS(kind string) bool {
+	return desktop.BotDesktopTypeIsMacOS(kind)
+}
+
 // desktopSessionBrowserCDP is the CDP URL handed to MaClawSrv. The host
 // screen, a phone, and a PocketNT Windows container have none. Skipping
 // the relay must not skip the node session call that already happened
 // inside OpenDesktop.
 func desktopSessionBrowserCDP(ctx context.Context, tenantID, userID string, session desktoppool.DesktopSession) (string, error) {
-	if desktopSessionIsHostScreen(session) || desktopSessionIsAndroid(session) || desktopSessionIsWindows(desktoppool.DesktopKindOf(ctx), session) {
+	kind := desktoppool.DesktopKindOf(ctx)
+	if desktopSessionIsHostScreen(session) || desktopSessionIsAndroid(session) || desktopSessionIsWindows(kind, session) || desktopSessionIsMacOS(kind) {
 		return "", nil
 	}
 	return cdpURLForSession(ctx, tenantID, userID, session)

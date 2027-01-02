@@ -110,6 +110,7 @@ func Handler(svc *Service, token, stateDir string, proxyKeys *ProxyKeySource, eg
 		registerHubLinkRoutes(mux, svc.HubLink, authOK)
 	}
 	registerWindowsViewRoutes(mux, svc, authOK)
+	registerMacOSViewRoutes(mux, svc, authOK)
 	mux.HandleFunc("POST /v1/desktops/memory", func(w http.ResponseWriter, r *http.Request) {
 		if !authOK(r) {
 			writeErr(w, http.StatusUnauthorized, "unauthorized")
@@ -630,6 +631,19 @@ func Handler(svc *Service, token, stateDir string, proxyKeys *ProxyKeySource, eg
 		if !decodeLimited(w, r, 64<<10, &in) {
 			return
 		}
+		if desktop.BotDesktopTypeIsMacOS(in.DesktopType) {
+			text, err := svc.MacOSBash(r.Context(), in.TenantID, in.UserID, in.Command)
+			if err != nil {
+				if errors.Is(err, ErrInvalid) {
+					writeServiceErr(w, err)
+					return
+				}
+				writeJSON(w, http.StatusOK, map[string]any{"output": text, "error": err.Error()})
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"output": text})
+			return
+		}
 		if desktop.BotDesktopTypeIsWindows(in.DesktopType) {
 			text, err := svc.WindowsBash(r.Context(), in.TenantID, in.UserID, in.Command)
 			if err != nil {
@@ -711,6 +725,19 @@ func Handler(svc *Service, token, stateDir string, proxyKeys *ProxyKeySource, eg
 			DesktopType string   `json:"desktop_type"`
 		}
 		if !decodeBody(w, r, &in) {
+			return
+		}
+		if desktop.BotDesktopTypeIsMacOS(in.DesktopType) {
+			text, err := svc.MacOSInstall(r.Context(), in.TenantID, in.UserID, in.Packages)
+			if err != nil {
+				if errors.Is(err, ErrInvalid) {
+					writeServiceErr(w, err)
+					return
+				}
+				writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": err.Error(), "message": text})
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]string{"output": text})
 			return
 		}
 		if desktop.BotDesktopTypeIsWindows(in.DesktopType) {
@@ -841,8 +868,8 @@ func Handler(svc *Service, token, stateDir string, proxyKeys *ProxyKeySource, eg
 			}
 			spec := Spec{TenantID: in.TenantID, UserID: in.UserID, Image: in.Image,
 				Memory: in.Memory, CPUs: in.CPUs, ShmSize: in.ShmSize, DesktopType: in.DesktopType}
-			if desktop.BotDesktopTypeIsWindows(in.DesktopType) {
-				writeErr(w, http.StatusBadRequest, "windows desktop restart and reset are not a linux container operation")
+			if desktop.BotDesktopTypeIsWindows(in.DesktopType) || desktop.BotDesktopTypeIsMacOS(in.DesktopType) {
+				writeErr(w, http.StatusBadRequest, "this desktop restart and reset are not a linux container operation")
 				return
 			}
 			var (

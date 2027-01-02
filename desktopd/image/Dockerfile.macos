@@ -1,0 +1,39 @@
+# maclaw-macos:1 — ARM64 Linux container that hosts iDroid.
+# The shared lower layer is mounted at /opt/idroid/rootfs-base. It is not an
+# anonymous volume: desktopd owns the host tree, and the supervisor writes
+# .ready only after firmware download and fwprep succeed.
+# Per-user disks and overlays live on the state volume at
+# /var/lib/maclaw/macos/state. tini is PID 1. docker run must not stack
+# another tini or this entrypoint.
+FROM ghcr.io/ptrinh/idroid-oci-a1:latest
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    LANG=C.UTF-8 \
+    MACLAW_MACOS_LOGIN_USER=darwin \
+    MACLAW_MACOS_LOGIN_PASSWORD=darwin
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        python3 \
+        xvfb \
+        x11vnc \
+        websockify \
+        novnc \
+        tini \
+        xdotool \
+        ffmpeg \
+        mount \
+        procps \
+        ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN mkdir -p /var/lib/maclaw/macos/state /usr/local/lib/maclaw \
+    && ln -sf /usr/share/novnc/vnc.html /usr/share/novnc/index.html
+
+COPY macos_supervisor.py macos_h264.py /usr/local/lib/maclaw/
+COPY maclaw-macos-entry /usr/local/bin/maclaw-macos-entry
+RUN chmod 0755 /usr/local/bin/maclaw-macos-entry \
+    && python3 -m py_compile /usr/local/lib/maclaw/macos_supervisor.py /usr/local/lib/maclaw/macos_h264.py \
+    && test ! -e /opt/idroid/.docker-volume
+
+EXPOSE 6080
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/maclaw-macos-entry"]

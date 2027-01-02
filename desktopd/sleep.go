@@ -257,6 +257,9 @@ func (s *Service) Ensure(ctx context.Context, spec Spec) error {
 	if desktop.BotDesktopTypeIsWindows(spec.DesktopType) {
 		return s.ensureWindows(ctx, spec)
 	}
+	if desktop.BotDesktopTypeIsMacOS(spec.DesktopType) {
+		return s.ensureMacOS(ctx, spec)
+	}
 	// Announce before the user lock. Snapshot and Restore already run under
 	// that lock, and sleep holds it for the whole stop. An Ensure that waited
 	// to announce would be seen only after the machine had stopped. Waiters

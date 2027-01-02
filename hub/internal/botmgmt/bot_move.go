@@ -161,7 +161,7 @@ func (s *Service) MoveBotToSrv(ctx context.Context, tenantID, botID, targetNodeI
 	}
 	// The device class and the last rotation ride with the instance, so a
 	// later container open keeps the right kind and rotation.
-	if desktop.BotDesktopTypeIsAndroid(bot.DesktopType) || desktop.BotDesktopTypeIsWindows(bot.DesktopType) {
+	if desktop.BotDesktopTypeIsOwnContainer(bot.DesktopType) {
 		meta[desktop.BotDesktopTypeMetadataKey] = bot.DesktopType
 	} else {
 		delete(meta, desktop.BotDesktopTypeMetadataKey)

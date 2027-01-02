@@ -961,6 +961,25 @@ curl -fsS -H "Authorization: Bearer ${DESKTOPD_TOKEN}" http://127.0.0.1:18081/v1
 
 `grep` 那条要成功，说明内核的 binderfs 真的挂在 `/dev/binderfs`。`curl` 那条是 desktopd 自己的判断，`binder.available` 应为 `true`，`path` 是 `/dev/binderfs`。`desktop_types` 里的安卓项仍可能是 `supported:false`：安卓镜像还没拉到、主机还没有 adb 时都会这样，`reason` 会写明缺的是哪一件。
 
+### macOS（iDroid）：只在 ARM64 Linux 节点
+
+macOS 桌面是 `desktop_type=macos` 的 iDroid 容器，不是 Linux XFCE，也不是 PocketNT Windows。镜像 `maclaw-macos:1` 只发布 `linux/arm64`。适用范围只限 ARM64 Linux，内核不低于 5.13，且内核支持 LSE。x86_64 服务器、Windows 主机和没有该镜像的 ARM64 节点都会在 `desktop_types` 里报 `supported:false`，Hub 不会把 macOS 会话派过去。
+
+计算和存储分开：共享 lower layer 是宿主机 `/opt/idroid/rootfs-base`。desktopd 不会在空目录上写 `.ready`。标记不存在时，宿主机加锁并回收无人持有的陈旧锁，以可写方式挂载 `/opt/idroid`，由容器内 `macos_supervisor.py` 完成苹果固件下载和 `fwprep` 解包校验后，再用临时文件加 `os.replace` 原子写入 `.ready`。标记已存在时，后续容器以 `/opt/idroid:/opt/idroid:ro` 只读挂载并叠加 overlayfs。用户磁盘和 overlay 的 `{upper,work,merged}` 在卷 `maclaw-macos-data-<key>`，挂到 `/var/lib/maclaw/macos/state`。release、stop 和 sleep 只停容器并卸载 overlay，状态卷保留。根目录可用 `DESKTOPD_MACOS_ROOT` 覆盖，默认 `/opt/idroid`。收到 SIGTERM 时先卸载 overlay。画面走容器内的 `maclaw-h264/1`，鉴权通过后由 `/v1/desktops/macos/<container>/` 反代到容器的 `127.0.0.1` 端口，支持 WebSocket 与 H.264。输入断开时发 `release`，避免按键留在客户机里。启动必须带 `--platform linux/arm64`、`-t`、`--security-opt seccomp=unconfined`、`--security-opt apparmor=unconfined`、`--cap-add SYS_ADMIN`、`--memory-swap` 和 `--oom-score-adj=500`，绝不加 `--privileged`，端口只绑 `127.0.0.1`。没有 TTY 时 iDroid 早期启动会卡住。`/v1/capabilities` 只在 `runtime.GOARCH == "arm64"` 且 Linux 内核不低于 5.13、镜像就绪时报告 `macos.supported=true`；amd64 宿主机报告 `supported=false`，原因是 `requires arm64 Linux host`。
+
+节点要跑 macOS bot 时，确认架构和能力：
+
+```sh
+docker version --format '{{.Server.Arch}}' | grep -Eq '^(arm64|aarch64)$' || exit 1
+DESKTOPD_TOKEN=$(sed -n 's/^DESKTOPD_TOKEN=//p' /etc/maclaw/desktopd.env | tail -n 1 | tr -d '[:space:]')
+curl -fsS -H "Authorization: Bearer ${DESKTOPD_TOKEN}" http://127.0.0.1:18081/v1/capabilities \
+  | grep -q '"type":"macos","supported":true' || exit 1
+```
+
+资源按每 Bot 预留 6–9 GB 内存。磁盘大约是一份 25 GB 的共享只读 `rootfs-base`，再加上每个 Bot 自己的 overlayfs，不要按 Bot 数重复计算那 25 GB。`DESKTOPD_MACOS_ROOT` 可改共享根，默认 `/opt/idroid`。
+
+`supported` 不是 `true` 时看 `reason`：不是 ARM64 Linux、内核低于 5.13，或镜像 `maclaw-macos:1` 还没拉到。镜像来自 `ghcr.io/rapidai/maclaw-macos:1`，由 `.github/workflows/macos-image.yml` 在 `ubuntu-24.04-arm` 上构建。
+
 同时安装了 MaClawSrv 时：
 
 ```sh
