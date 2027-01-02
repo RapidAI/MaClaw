@@ -392,10 +392,14 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		var body struct {
-			DisplayID string `json:"display_id"`
-			MaxWidth  int    `json:"max_width,omitempty"`
-			Quality   int    `json:"quality,omitempty"`
-			Format    string `json:"format,omitempty"`
+			DisplayID string  `json:"display_id"`
+			MaxWidth  int     `json:"max_width,omitempty"`
+			Quality   int     `json:"quality,omitempty"`
+			Format    string  `json:"format,omitempty"`
+			CropX     float64 `json:"crop_x,omitempty"`
+			CropY     float64 `json:"crop_y,omitempty"`
+			CropW     float64 `json:"crop_w,omitempty"`
+			CropH     float64 `json:"crop_h,omitempty"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			writeJSON(w, http.StatusBadRequest, mrdp.ErrorPayload{Code: mrdp.ErrDisplayUnavailable, Detail: err.Error()})
@@ -414,6 +418,19 @@ func (s *Server) Handler() http.Handler {
 		if snap == nil || (len(snap.PNG) == 0 && len(snap.RGBA) == 0) {
 			w.WriteHeader(http.StatusNoContent)
 			return
+		}
+		// Direct lossless ROI crop from live DXGI/GDI RGBA buffer (zero double-JPEG roundtrip).
+		hasCrop := body.CropW > 0 && body.CropH > 0 && (body.CropW < 0.999 || body.CropH < 0.999)
+		if hasCrop && snap.Width > 0 && snap.Height > 0 && len(snap.RGBA) >= snap.Width*snap.Height*4 {
+			src := &image.RGBA{
+				Pix:    snap.RGBA[:snap.Width*snap.Height*4],
+				Stride: snap.Width * 4,
+				Rect:   image.Rect(0, 0, snap.Width, snap.Height),
+			}
+			if res, ok := encodeRGBAROIFrame(src, snap.Seq, body.MaxWidth, body.Quality, body.Format, body.CropX, body.CropY, body.CropW, body.CropH); ok {
+				writeJSON(w, http.StatusOK, res)
+				return
+			}
 		}
 		// Direct RGBA -> JPEG fast path (avoids PNG encode + decode roundtrip).
 		if strings.EqualFold(strings.TrimSpace(body.Format), "jpeg") && len(snap.PNG) == 0 && snap.Width > 0 && snap.Height > 0 && len(snap.RGBA) >= snap.Width*snap.Height*4 {
@@ -563,11 +580,15 @@ func encodeRGBAJPEG(src image.Image, maxWidth, quality int) ([]byte, int, int, e
 	var target image.Image = src
 	if dw != sw || dh != sh {
 		dst := image.NewRGBA(image.Rect(0, 0, dw, dh))
-		for dy := 0; dy < dh; dy++ {
-			sy := b.Min.Y + dy*sh/dh
-			for dx := 0; dx < dw; dx++ {
-				sx := b.Min.X + dx*sw/dw
-				dst.Set(dx, dy, src.At(sx, sy))
+		if rgbaSrc, ok := src.(*image.RGBA); ok {
+			scaleRGBAParallel(rgbaSrc, dst)
+		} else {
+			for dy := 0; dy < dh; dy++ {
+				sy := b.Min.Y + dy*sh/dh
+				for dx := 0; dx < dw; dx++ {
+					sx := b.Min.X + dx*sw/dw
+					dst.Set(dx, dy, src.At(sx, sy))
+				}
 			}
 		}
 		target = dst
@@ -577,4 +598,102 @@ func encodeRGBAJPEG(src image.Image, maxWidth, quality int) ([]byte, int, int, e
 		return nil, 0, 0, err
 	}
 	return out.Bytes(), dw, dh, nil
+}
+
+func encodeRGBAROIFrame(src *image.RGBA, seq uint64, maxWidth, quality int, format string, cropX, cropY, cropW, cropH float64) (map[string]any, bool) {
+	b := src.Bounds()
+	fw, fh := b.Dx(), b.Dy()
+	if fw <= 0 || fh <= 0 {
+		return nil, false
+	}
+	cx := math.Max(0, math.Min(1, cropX))
+	cy := math.Max(0, math.Min(1, cropY))
+	cw := math.Max(0.05, math.Min(1-cx, cropW))
+	ch := math.Max(0.05, math.Min(1-cy, cropH))
+	x0 := int(math.Floor(cx * float64(fw)))
+	y0 := int(math.Floor(cy * float64(fh)))
+	x1 := int(math.Ceil((cx + cw) * float64(fw)))
+	y1 := int(math.Ceil((cy + ch) * float64(fh)))
+	if x0 < 0 {
+		x0 = 0
+	}
+	if y0 < 0 {
+		y0 = 0
+	}
+	if x1 > fw {
+		x1 = fw
+	}
+	if y1 > fh {
+		y1 = fh
+	}
+	rw, rh := x1-x0, y1-y0
+	if rw < 16 || rh < 16 {
+		return nil, false
+	}
+	dw, dh := rw, rh
+	if maxWidth > 0 && rw > maxWidth {
+		dw = maxWidth
+		dh = int(math.Round(float64(rh) * float64(maxWidth) / float64(rw)))
+		if dh < 1 {
+			dh = 1
+		}
+	}
+	if quality <= 0 {
+		quality = 92
+	} else if quality < 30 {
+		quality = 30
+	} else if quality > 98 {
+		quality = 98
+	}
+	roi := image.NewRGBA(image.Rect(0, 0, rw, rh))
+	for y := 0; y < rh; y++ {
+		copy(roi.Pix[y*roi.Stride:y*roi.Stride+rw*4], src.Pix[(y0+y)*src.Stride+x0*4:(y0+y)*src.Stride+x1*4])
+	}
+	outImg := roi
+	if dw != rw || dh != rh {
+		outImg = image.NewRGBA(image.Rect(0, 0, dw, dh))
+		scaleRGBAParallel(roi, outImg)
+	}
+	var buf bytes.Buffer
+	mime := "image/jpeg"
+	f := strings.ToLower(strings.TrimSpace(format))
+	if f == "png" {
+		mime = "image/png"
+		if err := (&png.Encoder{CompressionLevel: png.BestSpeed}).Encode(&buf, outImg); err != nil {
+			return nil, false
+		}
+	} else if f == "auto_roi" {
+		const maxAutoROIPNGBytes = 450 * 1024
+		if err := (&png.Encoder{CompressionLevel: png.BestSpeed}).Encode(&buf, outImg); err == nil && buf.Len() <= maxAutoROIPNGBytes {
+			mime = "image/png"
+		} else {
+			buf.Reset()
+			if err := jpeg.Encode(&buf, outImg, &jpeg.Options{Quality: quality}); err != nil {
+				return nil, false
+			}
+		}
+	} else {
+		if err := jpeg.Encode(&buf, outImg, &jpeg.Options{Quality: quality}); err != nil {
+			return nil, false
+		}
+	}
+	b64 := base64.StdEncoding.EncodeToString(buf.Bytes())
+	res := map[string]any{
+		"seq":        seq,
+		"width":      dw,
+		"height":     dh,
+		"src_width":  fw,
+		"src_height": fh,
+		"mime":       mime,
+		"crop_x":     float64(x0) / float64(fw),
+		"crop_y":     float64(y0) / float64(fh),
+		"crop_w":     float64(rw) / float64(fw),
+		"crop_h":     float64(rh) / float64(fh),
+	}
+	if mime == "image/png" {
+		res["png_b64"] = b64
+	} else {
+		res["jpeg_b64"] = b64
+	}
+	return res, true
 }

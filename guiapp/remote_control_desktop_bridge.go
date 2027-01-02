@@ -145,22 +145,43 @@ func (b *localRDPDBridge) postJSON(path string, body any, out any) (status int, 
 }
 
 func (b *localRDPDBridge) tryFrame(maxWidth, quality int) (desktopFrameResult, bool) {
+	return b.tryFrameWithReq(desktopFrameRequest{MaxWidth: maxWidth, Quality: quality, Format: "jpeg"})
+}
+
+func (b *localRDPDBridge) tryFrameWithReq(req desktopFrameRequest) (desktopFrameResult, bool) {
 	if !b.isHealthy(time.Now()) {
 		return desktopFrameResult{}, false
 	}
 	var res struct {
-		Width   int    `json:"width"`
-		Height  int    `json:"height"`
-		JPEGB64 string `json:"jpeg_b64"`
-		PNGB64  string `json:"png_b64"`
-		MIME    string `json:"mime"`
+		Width     int     `json:"width"`
+		Height    int     `json:"height"`
+		SrcWidth  int     `json:"src_width"`
+		SrcHeight int     `json:"src_height"`
+		JPEGB64   string  `json:"jpeg_b64"`
+		PNGB64    string  `json:"png_b64"`
+		MIME      string  `json:"mime"`
+		CropX     float64 `json:"crop_x"`
+		CropY     float64 `json:"crop_y"`
+		CropW     float64 `json:"crop_w"`
+		CropH     float64 `json:"crop_h"`
 	}
-	status, err := b.postJSON("/v1/mrdp/frame", map[string]any{
+	format := strings.TrimSpace(req.Format)
+	if format == "" {
+		format = "jpeg"
+	}
+	payload := map[string]any{
 		"display_id": "primary",
-		"max_width":  maxWidth,
-		"quality":    quality,
-		"format":     "jpeg",
-	}, &res)
+		"max_width":  req.MaxWidth,
+		"quality":    req.Quality,
+		"format":     format,
+	}
+	if req.hasCrop() {
+		payload["crop_x"] = req.CropX
+		payload["crop_y"] = req.CropY
+		payload["crop_w"] = req.CropW
+		payload["crop_h"] = req.CropH
+	}
+	status, err := b.postJSON("/v1/mrdp/frame", payload, &res)
 	if err != nil || status != http.StatusOK {
 		return desktopFrameResult{}, false
 	}
@@ -177,13 +198,24 @@ func (b *localRDPDBridge) tryFrame(maxWidth, quality int) (desktopFrameResult, b
 	if data == "" {
 		return desktopFrameResult{}, false
 	}
+	srcW, srcH := res.SrcWidth, res.SrcHeight
+	if srcW <= 0 {
+		srcW = res.Width
+	}
+	if srcH <= 0 {
+		srcH = res.Height
+	}
 	return desktopFrameResult{
 		JPEGBase64: data,
 		Width:      res.Width,
 		Height:     res.Height,
-		SrcWidth:   res.Width,
-		SrcHeight:  res.Height,
+		SrcWidth:   srcW,
+		SrcHeight:  srcH,
 		MIME:       mime,
+		CropX:      res.CropX,
+		CropY:      res.CropY,
+		CropW:      res.CropW,
+		CropH:      res.CropH,
 	}, true
 }
 

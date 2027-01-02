@@ -240,6 +240,10 @@ func (a *App) remoteControlDesktopFrame(body json.RawMessage) (any, error) {
 			}
 			return res, nil
 		}
+		// Prefer direct lossless ROI crop inside maclaw-rdpd (zero double-JPEG roundtrip).
+		if frame, ok := defaultRDPDBridge.tryFrameWithReq(req); ok && frame.CropW > 0 && frame.CropH > 0 {
+			return frame, nil
+		}
 		if frame, ok := defaultRDPDBridge.tryFrame(3840, 95); ok {
 			if raw, decErr := base64.StdEncoding.DecodeString(frame.JPEGBase64); decErr == nil {
 				if img, _, imgErr := image.Decode(bytes.NewReader(raw)); imgErr == nil {
