@@ -249,21 +249,74 @@ def relay_tcp(client, initial, target_port):
         upstream.close()
 
 
-def handle_input(display, width, height, ev, held_keys=None, held_btns=None):
-    xdotool = shutil.which("xdotool")
-    if not xdotool:
-        return
-    env = os.environ.copy()
-    env["DISPLAY"] = display
+class FastXdo:
+    """Persistent `xdotool -` stdin pipe for sub-millisecond input injection."""
+
+    def __init__(self, display):
+        self.display = display
+        self.lock = threading.Lock()
+        self.proc = None
+        self.closed = False
+
+    def _ensure(self):
+        if self.closed:
+            return None
+        if self.proc is not None and self.proc.poll() is None:
+            return self.proc
+        xdotool = shutil.which("xdotool")
+        if not xdotool:
+            return None
+        env = os.environ.copy()
+        env["DISPLAY"] = self.display
+        self.proc = subprocess.Popen(
+            [xdotool, "-"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env=env,
+            text=True,
+            bufsize=1,
+        )
+        return self.proc
+
+    def send(self, line):
+        with self.lock:
+            p = self._ensure()
+            if p is None or p.stdin is None:
+                return
+            try:
+                p.stdin.write(line + "\n")
+                p.stdin.flush()
+            except OSError:
+                self._kill_locked()
+
+    def _kill_locked(self):
+        p, self.proc = self.proc, None
+        if p is not None:
+            try:
+                if p.stdin:
+                    p.stdin.close()
+                p.kill()
+                p.wait(timeout=1)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+
+    def close(self):
+        with self.lock:
+            self.closed = True
+            self._kill_locked()
+
+
+def handle_input(xdo, width, height, ev, held_keys=None, held_btns=None):
     kind = ev.get("t")
     if kind == "release":
         if held_btns:
             for b in list(held_btns):
-                subprocess.run([xdotool, "mouseup", str(b)], env=env, check=False)
+                xdo.send("mouseup %d" % b)
             held_btns.clear()
         if held_keys:
             for k in list(held_keys):
-                subprocess.run([xdotool, "keyup", k], env=env, check=False)
+                xdo.send("keyup %s" % k)
             held_keys.clear()
         return
     if kind in ("move", "down", "up", "wheel"):
@@ -273,7 +326,7 @@ def handle_input(display, width, height, ev, held_keys=None, held_btns=None):
             y = int(fy * height) if 0.0 <= fy < 1.0 else int(fy)
             x = max(0, min(width - 1, x))
             y = max(0, min(height - 1, y))
-            subprocess.run([xdotool, "mousemove", str(x), str(y)], env=env, check=False)
+            xdo.send("mousemove %d %d" % (x, y))
             if kind == "move":
                 return
         except (TypeError, ValueError):
@@ -281,13 +334,13 @@ def handle_input(display, width, height, ev, held_keys=None, held_btns=None):
     if kind == "down":
         b = ev.get("b", 1)
         if b in (1, 2, 3):
-            subprocess.run([xdotool, "mousedown", str(b)], env=env, check=False)
+            xdo.send("mousedown %d" % b)
             if held_btns is not None:
                 held_btns.add(b)
     elif kind == "up":
         b = ev.get("b", 1)
         if b in (1, 2, 3):
-            subprocess.run([xdotool, "mouseup", str(b)], env=env, check=False)
+            xdo.send("mouseup %d" % b)
             if held_btns is not None:
                 held_btns.discard(b)
     elif kind == "wheel":
@@ -295,15 +348,14 @@ def handle_input(display, width, height, ev, held_keys=None, held_btns=None):
             dy = int(ev.get("dy") or 0)
         except (TypeError, ValueError):
             dy = 0
-        btn = "5" if dy > 0 else "4"
+        btn = 5 if dy > 0 else 4
         for _ in range(min(abs(dy), 10)):
-            subprocess.run([xdotool, "click", btn], env=env, check=False)
+            xdo.send("click %d" % btn)
     elif kind == "key":
         ks = KEY_MAP.get(str(ev.get("code") or ""))
         if ks:
             down = bool(ev.get("down"))
-            act = "keydown" if down else "keyup"
-            subprocess.run([xdotool, act, ks], env=env, check=False)
+            xdo.send("%s %s" % ("keydown" if down else "keyup", ks))
             if held_keys is not None:
                 if down:
                     held_keys.add(ks)
@@ -328,7 +380,7 @@ def serve_h264_ws(client, head, query, display, width, height, default_fps):
 def _serve_h264_stream(client, key, query, display, width, height, default_fps):
     q = dict(item.split("=", 1) for item in query.split("&") if "=" in item)
     want_input = q.get("input") == "1" and q.get("view_only") != "1"
-    fps = default_fps
+    fps = max(default_fps, 30) if want_input else default_fps
     try:
         asked = int(q.get("fps") or 0)
         if 3 <= asked < fps:
@@ -384,6 +436,7 @@ def _serve_h264_stream(client, key, query, display, width, height, default_fps):
 
     held_keys = set()
     held_btns = set()
+    xdo = FastXdo(display) if want_input else None
 
     def reader():
         try:
@@ -396,7 +449,7 @@ def _serve_h264_stream(client, key, query, display, width, height, default_fps):
                     with send_lock:
                         client.sendall(ws_frame(data, 0x8A))
                     continue
-                if op != 1 or not want_input:
+                if op != 1 or not want_input or xdo is None:
                     continue
                 try:
                     msg = json.loads(data.decode("utf-8"))
@@ -405,11 +458,14 @@ def _serve_h264_stream(client, key, query, display, width, height, default_fps):
                 if msg.get("type") == "input":
                     events = msg.get("events")
                     if isinstance(events, list):
-                        for ev in events[:512]:
-                            if isinstance(ev, dict):
-                                handle_input(display, width, height, ev, held_keys, held_btns)
+                        batch = [e for e in events[:512] if isinstance(e, dict)]
+                        for i, ev in enumerate(batch):
+                            # Coalesce consecutive mouse moves so pointer jumps straight to latest.
+                            if ev.get("t") == "move" and i + 1 < len(batch) and batch[i + 1].get("t") == "move":
+                                continue
+                            handle_input(xdo, width, height, ev, held_keys, held_btns)
                     else:
-                        handle_input(display, width, height, msg, held_keys, held_btns)
+                        handle_input(xdo, width, height, msg, held_keys, held_btns)
         except OSError:
             stop.set()
 
@@ -436,8 +492,10 @@ def _serve_h264_stream(client, key, query, display, width, height, default_fps):
         pass
     finally:
         stop.set()
-        if want_input and (held_keys or held_btns):
-            handle_input(display, width, height, {"t": "release"}, held_keys, held_btns)
+        if xdo is not None:
+            if held_keys or held_btns:
+                handle_input(xdo, width, height, {"t": "release"}, held_keys, held_btns)
+            xdo.close()
         try:
             proc.kill()
             proc.wait(timeout=2)
