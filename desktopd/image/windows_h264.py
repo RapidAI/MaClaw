@@ -511,6 +511,33 @@ def serve_h264_ws(client, head, query, display, width, height, default_fps):
         _H264_SEM.release()
 
 
+def _enable_socket_keepalive(sock):
+    try:
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    except OSError:
+        pass
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+        if hasattr(socket, "TCP_KEEPIDLE"):
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPIDLE, 30)
+        if hasattr(socket, "TCP_KEEPINTVL"):
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPINTVL, 10)
+        if hasattr(socket, "TCP_KEEPCNT"):
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPCNT, 3)
+    except OSError:
+        pass
+
+
+def _scale_dims(src_w, src_h, want_w):
+    if want_w <= 0 or want_w >= src_w or src_w <= 0 or src_h <= 0:
+        return src_w, src_h
+    out_w = max(320, min(src_w, want_w))
+    out_w -= out_w % 2
+    out_h = max(2, int(src_h * out_w / src_w))
+    out_h -= out_h % 2
+    return out_w, out_h
+
+
 def _serve_h264_stream(client, key, query, display, width, height, default_fps):
     q = dict(item.split("=", 1) for item in query.split("&") if "=" in item)
     want_input = q.get("input") == "1" and q.get("view_only") != "1"
@@ -521,8 +548,15 @@ def _serve_h264_stream(client, key, query, display, width, height, default_fps):
             fps = asked
     except ValueError:
         pass
+    want_w = 0
+    try:
+        want_w = int(q.get("w") or 0)
+    except ValueError:
+        want_w = 0
+    out_w, out_h = _scale_dims(width, height, want_w)
     accept = base64.b64encode(hashlib.sha1((key + WS_GUID).encode("latin-1")).digest()).decode("ascii")
     client.settimeout(None)
+    _enable_socket_keepalive(client)
     client.sendall((
         "HTTP/1.1 101 Switching Protocols\r\n"
         "Upgrade: websocket\r\n"
@@ -532,6 +566,18 @@ def _serve_h264_stream(client, key, query, display, width, height, default_fps):
 
     send_lock = threading.Lock()
     stop = threading.Event()
+    proc_lock = threading.Lock()
+    cur_proc = [None]
+
+    def request_stop():
+        stop.set()
+        with proc_lock:
+            p = cur_proc[0]
+        if p is not None:
+            try:
+                p.kill()
+            except OSError:
+                pass
 
     def send_json(obj):
         data = json.dumps(obj, separators=(",", ":")).encode("utf-8")
@@ -542,11 +588,20 @@ def _serve_h264_stream(client, key, query, display, width, height, default_fps):
         with send_lock:
             client.sendall(ws_frame(payload, 0x82))
 
+    def send_ping():
+        while not stop.wait(15.0):
+            try:
+                with send_lock:
+                    client.sendall(ws_frame(b"", 0x89))
+            except OSError:
+                request_stop()
+                return
+
     send_json({
         "type": "hello",
         "proto": "maclaw-h264/1",
-        "width": width,
-        "height": height,
+        "width": out_w,
+        "height": out_h,
         "fps": fps,
         "mode": "annexb",
         "input": want_input,
@@ -554,20 +609,21 @@ def _serve_h264_stream(client, key, query, display, width, height, default_fps):
         "display_state": "running",
     })
 
+    vf = "scale=%d:%d,format=yuv420p" % (out_w, out_h) if (out_w != width or out_h != height) else "format=yuv420p"
+    maxrate, bufsize = ("6M", "3M") if out_w >= 1000 else ("2M", "1M")
     argv = [
         "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin",
         "-fflags", "nobuffer", "-flags", "low_delay", "-probesize", "32",
         "-f", "x11grab", "-draw_mouse", "0", "-framerate", str(fps),
         "-video_size", "%dx%d" % (width, height), "-i", display,
-        "-vf", "format=yuv420p",
+        "-vf", vf,
         "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
         "-profile:v", "baseline", "-level", "4.1",
         "-g", str(fps * 2), "-bf", "0",
         "-force_key_frames", "expr:gte(t,n_forced*2)",
-        "-crf", "28", "-maxrate", "6M", "-bufsize", "3M",
+        "-crf", "28", "-maxrate", maxrate, "-bufsize", bufsize,
         "-flush_packets", "1", "-f", "flv", "pipe:1",
     ]
-    proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
 
     held_keys = set()
     held_btns = set()
@@ -583,7 +639,7 @@ def _serve_h264_stream(client, key, query, display, width, height, default_fps):
             while not stop.is_set():
                 op, data = ws_recv(client)
                 if op is None or op == 8:
-                    stop.set()
+                    request_stop()
                     return
                 if op == 9:
                     with send_lock:
@@ -607,43 +663,105 @@ def _serve_h264_stream(client, key, query, display, width, height, default_fps):
                     else:
                         handle_input(xdo, width, height, msg, held_keys, held_btns)
         except OSError:
-            stop.set()
+            request_stop()
 
     threading.Thread(target=reader, daemon=True).start()
-    parser = FlvToAnnexB()
+    threading.Thread(target=send_ping, daemon=True).start()
+
     seq = 0
-    fd = proc.stdout.fileno()
+    restarts = 0
     try:
         while not stop.is_set():
-            # os.read returns as soon as ffmpeg flushes a single frame;
-            # BufferedReader.read(32768) blocks until 32KB accumulate.
-            chunk = os.read(fd, 65536)
-            if not chunk:
+            proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            with proc_lock:
+                if stop.is_set():
+                    try:
+                        proc.kill()
+                    except OSError:
+                        pass
+                cur_proc[0] = proc
+            err_tail = bytearray()
+
+            def _drain_err(p=proc, buf=err_tail):
+                try:
+                    efd = p.stderr.fileno()
+                    while True:
+                        c = os.read(efd, 4096)
+                        if not c:
+                            break
+                        buf.extend(c)
+                        if len(buf) > 2048:
+                            del buf[:-2048]
+                except (OSError, ValueError):
+                    pass
+
+            err_thread = threading.Thread(target=_drain_err, daemon=True)
+            err_thread.start()
+            parser = FlvToAnnexB()
+            fd = proc.stdout.fileno()
+            started = time.monotonic()
+            try:
+                while not stop.is_set():
+                    # os.read returns as soon as ffmpeg flushes a single frame;
+                    # BufferedReader.read(32768) blocks until 32KB accumulate.
+                    chunk = os.read(fd, 65536)
+                    if not chunk:
+                        break
+                    for annexb, is_key in parser.feed(chunk):
+                        seq += 1
+                        hdr = json.dumps({
+                            "seq": seq,
+                            "key": is_key,
+                            "ts": int(time.monotonic() * 1000000),
+                            "codec": parser.codec,
+                            "w": out_w,
+                            "h": out_h,
+                        }, separators=(",", ":")).encode("utf-8")
+                        send_bin(struct.pack(">II", len(hdr), len(annexb)) + hdr + annexb)
+            finally:
+                with proc_lock:
+                    cur_proc[0] = None
+                try:
+                    rc = proc.poll()
+                    if rc is None:
+                        proc.kill()
+                        rc = proc.wait(timeout=2)
+                    else:
+                        proc.wait(timeout=1)
+                    err_thread.join(timeout=0.5)
+                    if err_tail and not stop.is_set():
+                        sys.stderr.write("[windows_h264] ffmpeg exited (%s): %s\n" % (rc, err_tail[-512:].decode("utf-8", "replace").strip()))
+                        sys.stderr.flush()
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+                for stream in (proc.stdout, proc.stderr):
+                    if stream is not None:
+                        try:
+                            stream.close()
+                        except OSError:
+                            pass
+            if stop.is_set():
                 break
-            for annexb, is_key in parser.feed(chunk):
-                seq += 1
-                hdr = json.dumps({
-                    "seq": seq,
-                    "key": is_key,
-                    "ts": int(time.monotonic() * 1000000),
-                    "codec": parser.codec,
-                    "w": width,
-                    "h": height,
-                }, separators=(",", ":")).encode("utf-8")
-                send_bin(struct.pack(">II", len(hdr), len(annexb)) + hdr + annexb)
+            if time.monotonic() - started > 5.0:
+                restarts = 1
+            else:
+                restarts += 1
+            if restarts > 3:
+                break
+            stop.wait(0.3)
     except OSError:
         pass
     finally:
-        stop.set()
+        request_stop()
+        try:
+            with send_lock:
+                client.sendall(ws_frame(b"\x03\xe8", 0x88))
+        except OSError:
+            pass
         if xdo is not None:
             if held_keys or held_btns:
                 handle_input(xdo, width, height, {"t": "release"}, held_keys, held_btns)
             xdo.close()
-        try:
-            proc.kill()
-            proc.wait(timeout=2)
-        except (OSError, subprocess.TimeoutExpired):
-            pass
 
 
 def handle_client(client, vnc_port, display, width, height, fps):
