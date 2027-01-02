@@ -853,6 +853,7 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 					"type": "hello", "proto": "mrdp/3",
 					"width": curTargetW, "height": curTargetH,
 					"device_width": sw, "device_height": sh,
+					"role": string(role), "input": canInput,
 					"hw": enc.IsHardware(), "encoder": enc.EncoderName(),
 				})
 				if !pushFrame(true) {

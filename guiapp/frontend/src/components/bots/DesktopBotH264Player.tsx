@@ -723,7 +723,7 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
                     deviceHeight: m.device_height || 0,
                     deviceName: m.device_name || '',
                 });
-                inputOn = wantInput && !!m.input;
+                if (typeof m.input === 'boolean') inputOn = wantInput && m.input;
                 if (m.display_state && m.display_state !== 'running') noteStopped();
                 show();
             } else if (m.type === 'display_state') {
@@ -731,7 +731,7 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
             } else if (m.type === 'lease') {
                 const was = lease;
                 lease = m.holder || '';
-                inputOn = wantInput && !!m.input;
+                if (typeof m.input === 'boolean') inputOn = wantInput && m.input;
                 if (was === 'you' && lease !== 'you') releaseLocal();
                 show();
             } else if (m.type === 'clipboard' && typeof m.image_base64 === 'string' && m.image_base64) {
