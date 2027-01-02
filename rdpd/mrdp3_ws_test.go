@@ -1,6 +1,7 @@
 package rdpd
 
 import (
+	"image"
 	"testing"
 	"time"
 )
@@ -19,16 +20,51 @@ func TestMRDP3ABRBackoffAndRecovery(t *testing.T) {
 		t.Fatalf("expected ABR backoff to 3000000, got bps=%d changed=%v", bps, changed)
 	}
 
-	// Clear inflight and stay healthy (<40ms RTT) for >3s -> recover +15%.
+	// Clear inflight and stay healthy (<100ms EWMA RTT) for >2s -> recover +25%.
 	_, _ = abr.onAck(4, 130, 145, t0.Add(700*time.Millisecond))
 	abr.mu.Lock()
-	abr.healthySinc = t0.Add(-4 * time.Second)
+	abr.ewmaRTT = 15
+	abr.healthySinc = t0.Add(-3 * time.Second)
 	abr.lastAdjust = t0.Add(-2 * time.Second)
 	abr.mu.Unlock()
 	abr.onSend(5, 200)
 	bps, changed = abr.onAck(5, 200, 210, t0.Add(800*time.Millisecond))
 	if !changed || bps <= 3_000_000 {
 		t.Fatalf("expected ABR recovery above 3000000, got bps=%d changed=%v", bps, changed)
+	}
+}
+
+func TestMRDP3ABRIgnoresSingleWiFiJitterSpike(t *testing.T) {
+	abr := newMRDP3ABR(10_000_000)
+	t0 := time.Now()
+	// Normal 10ms LAN acks followed by a single 160ms WiFi jitter spike with inflight=0.
+	abr.onSend(1, 100)
+	_, _ = abr.onAck(1, 100, 110, t0.Add(100*time.Millisecond))
+	abr.onSend(2, 200)
+	bps, changed := abr.onAck(2, 200, 360, t0.Add(800*time.Millisecond))
+	if changed || bps != 10_000_000 {
+		t.Fatalf("single WiFi spike with inflight=0 must not drop bitrate, got bps=%d changed=%v", bps, changed)
+	}
+	// Resolution floor keeps 10M stream >= 2.5M.
+	if abr.minBPS != 2_500_000 {
+		t.Fatalf("expected 10M ABR floor 2500000, got %d", abr.minBPS)
+	}
+}
+
+func TestDownsample3to2RGBA(t *testing.T) {
+	src := image.NewRGBA(image.Rect(0, 0, 300, 180))
+	for i := 0; i < len(src.Pix); i += 4 {
+		src.Pix[i] = 120
+		src.Pix[i+1] = 180
+		src.Pix[i+2] = 240
+		src.Pix[i+3] = 255
+	}
+	dst := image.NewRGBA(image.Rect(0, 0, 200, 120))
+	scaleRGBAParallel(src, dst)
+	for i := 0; i < len(dst.Pix); i += 4 {
+		if dst.Pix[i] != 120 || dst.Pix[i+1] != 180 || dst.Pix[i+2] != 240 || dst.Pix[i+3] != 255 {
+			t.Fatalf("unexpected pixel at byte %d: (%d,%d,%d,%d)", i, dst.Pix[i], dst.Pix[i+1], dst.Pix[i+2], dst.Pix[i+3])
+		}
 	}
 }
 

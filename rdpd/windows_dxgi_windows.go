@@ -196,6 +196,17 @@ func (d *DXGIDuplicator) initLocked() error {
 	}
 	d.releaseLocked()
 
+	// SM_REMOTESESSION (0x1000): Windows blocks IDXGIOutput1::DuplicateOutput
+	// with E_UNEXPECTED (0x8000ffff) inside an active RDP (mstsc) session.
+	// Skip the 6x D3D11CreateDevice probe cycle and back off for 5 minutes
+	// (re-checking automatically if the host later returns to the console).
+	if r, _, _ := procWinGetSystemMetrics.Call(0x1000); r != 0 {
+		d.initFailCount = 4
+		d.initFailUntil = time.Now().Add(5 * time.Minute)
+		log.Printf("[rdpd-dxgi] active Windows RDP session (SM_REMOTESESSION=%d): DXGI Desktop Duplication is blocked by OS; using GDI capture (recheck in 5m)", r)
+		return fmt.Errorf("active Windows RDP session (SM_REMOTESESSION=%d)", r)
+	}
+
 	flagCandidates := []uintptr{
 		d3d11CreateBGRADevice | d3d11CreateVideoSupport,
 		d3d11CreateBGRADevice,

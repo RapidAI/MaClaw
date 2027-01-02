@@ -26,15 +26,28 @@ import (
 // mrdp3ABR tracks RTT and inflight frames from binary FrameAck messages and
 // adjusts encoder target bitrate online without restarting the encoder.
 type mrdp3ABR struct {
-	mu          sync.Mutex
-	sentAt      map[uint32]uint32 // seq -> relative tsMS when sent
-	minBPS      uint32
-	maxBPS      uint32
-	curBPS      uint32
-	lastRTTMS   int64
-	inflight    int
-	lastAdjust  time.Time
-	healthySinc time.Time
+	mu            sync.Mutex
+	sentAt        map[uint32]uint32 // seq -> relative tsMS when sent
+	minBPS        uint32
+	maxBPS        uint32
+	curBPS        uint32
+	lastRTTMS     int64
+	ewmaRTT       float64
+	congestedHits int
+	inflight      int
+	lastAdjust    time.Time
+	healthySinc   time.Time
+}
+
+func abrFloorBPS(maxBPS uint32) uint32 {
+	floor := maxBPS / 4
+	if floor < 400_000 {
+		floor = 400_000
+	}
+	if floor > maxBPS {
+		floor = maxBPS
+	}
+	return floor
 }
 
 func newMRDP3ABR(initialBPS uint32) *mrdp3ABR {
@@ -43,7 +56,7 @@ func newMRDP3ABR(initialBPS uint32) *mrdp3ABR {
 	}
 	return &mrdp3ABR{
 		sentAt:      make(map[uint32]uint32, 32),
-		minBPS:      400_000,
+		minBPS:      abrFloorBPS(initialBPS),
 		maxBPS:      initialBPS,
 		curBPS:      initialBPS,
 		healthySinc: time.Now(),
@@ -53,13 +66,18 @@ func newMRDP3ABR(initialBPS uint32) *mrdp3ABR {
 func (a *mrdp3ABR) setCap(maxBPS uint32) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if maxBPS < a.minBPS {
-		maxBPS = a.minBPS
+	if maxBPS < 400_000 {
+		maxBPS = 400_000
 	}
 	a.maxBPS = maxBPS
+	a.minBPS = abrFloorBPS(maxBPS)
 	if a.curBPS > maxBPS {
 		a.curBPS = maxBPS
 	}
+	if a.curBPS < a.minBPS {
+		a.curBPS = a.minBPS
+	}
+	a.congestedHits = 0
 }
 
 func (a *mrdp3ABR) onSend(seq, tsMS uint32) {
@@ -99,8 +117,22 @@ func (a *mrdp3ABR) onAck(seq, echoedTSMS, nowTSMS uint32, now time.Time) (uint32
 	} else if ok && nowTSMS >= sentTS {
 		a.lastRTTMS = int64(nowTSMS - sentTS)
 	}
+	if a.ewmaRTT == 0 {
+		a.ewmaRTT = float64(a.lastRTTMS)
+	} else {
+		a.ewmaRTT = a.ewmaRTT*0.75 + float64(a.lastRTTMS)*0.25
+	}
 
-	if a.inflight >= 3 || a.lastRTTMS > 120 {
+	// Only treat sustained RTT elevation (3+ consecutive acks >180ms EWMA) or
+	// real queue buildup (inflight >= 3) as congestion. A single WiFi jitter
+	// spike with inflight <= 1 must not ratchet 2K/4K bitrate down to <1 Mbps.
+	highRTT := a.ewmaRTT > 180 && a.lastRTTMS > 180
+	if highRTT {
+		a.congestedHits++
+	} else {
+		a.congestedHits = 0
+	}
+	if a.inflight >= 3 || a.congestedHits >= 3 {
 		a.healthySinc = now
 		if now.Sub(a.lastAdjust) >= 500*time.Millisecond && a.curBPS > a.minBPS {
 			next := uint32(float64(a.curBPS) * 0.75)
@@ -110,15 +142,16 @@ func (a *mrdp3ABR) onAck(seq, echoedTSMS, nowTSMS uint32, now time.Time) (uint32
 			if next != a.curBPS {
 				a.curBPS = next
 				a.lastAdjust = now
+				a.congestedHits = 0
 				return next, true
 			}
 		}
 		return a.curBPS, false
 	}
 
-	if a.inflight <= 1 && a.lastRTTMS < 40 {
-		if now.Sub(a.healthySinc) >= 3*time.Second && a.curBPS < a.maxBPS && now.Sub(a.lastAdjust) >= time.Second {
-			next := uint32(float64(a.curBPS) * 1.15)
+	if a.inflight <= 1 && a.ewmaRTT < 100 {
+		if now.Sub(a.healthySinc) >= 2*time.Second && a.curBPS < a.maxBPS && now.Sub(a.lastAdjust) >= time.Second {
+			next := uint32(float64(a.curBPS) * 1.25)
 			if next > a.maxBPS {
 				next = a.maxBPS
 			}
