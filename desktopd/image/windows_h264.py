@@ -249,6 +249,131 @@ def relay_tcp(client, initial, target_port):
         upstream.close()
 
 
+X_KEY_PRESS, X_KEY_RELEASE, X_BUTTON_PRESS, X_BUTTON_RELEASE, X_MOTION = 2, 3, 4, 5, 6
+KEYSYM_BY_CODE = {
+    "Escape": 0xFF1B, "Tab": 0xFF09, "CapsLock": 0xFFE5, "Enter": 0xFF0D,
+    "Backspace": 0xFF08, "Space": 0x20, "Minus": 0x2D, "Equal": 0x3D,
+    "BracketLeft": 0x5B, "BracketRight": 0x5D, "Backslash": 0x5C,
+    "Semicolon": 0x3B, "Quote": 0x27, "Backquote": 0x60, "Comma": 0x2C,
+    "Period": 0x2E, "Slash": 0x2F, "IntlBackslash": 0x3C,
+    "ShiftLeft": 0xFFE1, "ShiftRight": 0xFFE2, "ControlLeft": 0xFFE3,
+    "ControlRight": 0xFFE4, "AltLeft": 0xFFE9, "AltRight": 0xFFEA,
+    "MetaLeft": 0xFFEB, "MetaRight": 0xFFEC, "ContextMenu": 0xFF67,
+    "PrintScreen": 0xFF61, "ScrollLock": 0xFF14, "Pause": 0xFF13,
+    "Insert": 0xFF63, "Home": 0xFF50, "PageUp": 0xFF55, "Delete": 0xFFFF,
+    "End": 0xFF57, "PageDown": 0xFF56, "ArrowLeft": 0xFF51, "ArrowUp": 0xFF52,
+    "ArrowRight": 0xFF53, "ArrowDown": 0xFF54, "NumLock": 0xFF7F,
+    "NumpadDivide": 0xFFAF, "NumpadMultiply": 0xFFAA, "NumpadSubtract": 0xFFAD,
+    "NumpadAdd": 0xFFAB, "NumpadEnter": 0xFF8D, "NumpadDecimal": 0xFFAE,
+}
+for _i in range(26):
+    KEYSYM_BY_CODE["Key" + chr(65 + _i)] = 0x61 + _i
+for _i in range(10):
+    KEYSYM_BY_CODE["Digit" + str(_i)] = 0x30 + _i
+    KEYSYM_BY_CODE["Numpad" + str(_i)] = 0xFFB0 + _i
+for _i in range(1, 13):
+    KEYSYM_BY_CODE["F" + str(_i)] = 0xFFBD + _i
+
+
+def _pad4(size):
+    return (4 - size % 4) % 4
+
+
+class X11XTest:
+    """Direct Unix-socket X11 XTEST client — zero subprocess, zero pipe latency."""
+
+    def __init__(self, display):
+        num = int(str(display).lstrip(":").split(".")[0])
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(5)
+        self.sock.connect("/tmp/.X11-unix/X%d" % num)
+        self.lock = threading.Lock()
+        self.seq = 0
+        self.sock.sendall(struct.pack("<BxHHHHxx", 0x6C, 11, 0, 0, 0))
+        head = self._recv(8)
+        body = self._recv(struct.unpack_from("<H", head, 6)[0] * 4)
+        if head[0] != 1:
+            raise OSError("X11 connection refused")
+        vendor_len = struct.unpack_from("<H", body, 16)[0]
+        formats = body[21]
+        self.min_keycode, self.max_keycode = body[26], body[27]
+        screen = 32 + vendor_len + _pad4(vendor_len) + 8 * formats
+        self.root = struct.unpack_from("<I", body, screen)[0]
+        self.xtest = self._query_extension(b"XTEST")
+        if not self.xtest:
+            raise OSError("XTEST unavailable")
+        self.keycodes = self._keyboard_map()
+
+    def _recv(self, count):
+        buf = bytearray()
+        while len(buf) < count:
+            chunk = self.sock.recv(count - len(buf))
+            if not chunk:
+                raise OSError("X11 closed")
+            buf.extend(chunk)
+        return bytes(buf)
+
+    def _req(self, data):
+        self.seq = (self.seq + 1) & 0xFFFF
+        self.sock.sendall(data)
+        return self.seq
+
+    def _reply(self, seq):
+        while True:
+            pkt = self._recv(32)
+            kind = pkt[0] & 0x7F
+            if kind == 1:
+                extra = self._recv(struct.unpack_from("<I", pkt, 4)[0] * 4)
+                if struct.unpack_from("<H", pkt, 2)[0] == seq:
+                    return pkt + extra
+            elif kind == 0 and struct.unpack_from("<H", pkt, 2)[0] == seq:
+                raise OSError("X11 error %d" % pkt[1])
+
+    def _query_extension(self, name):
+        pad = _pad4(len(name))
+        data = struct.pack("<BxHHxx", 98, 2 + (len(name) + pad) // 4, len(name)) + name + b"\x00" * pad
+        r = self._reply(self._req(data))
+        return r[9] if r[8] else 0
+
+    def _keyboard_map(self):
+        count = self.max_keycode - self.min_keycode + 1
+        r = self._reply(self._req(struct.pack("<BxHBBxx", 101, 2, self.min_keycode, count)))
+        per = r[1]
+        out = {}
+        for i in range(count):
+            for col in range(per):
+                sym = struct.unpack_from("<I", r, 32 + (i * per + col) * 4)[0]
+                if sym and (sym not in out or col < out[sym][1]):
+                    out[sym] = (self.min_keycode + i, col)
+        return {sym: v[0] for sym, v in out.items()}
+
+    def fake(self, kind, detail, x=0, y=0):
+        with self.lock:
+            self._req(struct.pack(
+                "<BBHBBHIIIIhhIHBB", self.xtest, 2, 9, kind, detail, 0, 0,
+                self.root if kind == X_MOTION else 0, 0, 0, x, y, 0, 0, 0, 0,
+            ))
+
+    def move(self, x, y):
+        self.fake(X_MOTION, 0, x, y)
+
+    def button(self, btn, down):
+        self.fake(X_BUTTON_PRESS if down else X_BUTTON_RELEASE, btn)
+
+    def key(self, code_name, down):
+        sym = KEYSYM_BY_CODE.get(code_name)
+        kc = self.keycodes.get(sym) if sym is not None else None
+        if kc is not None:
+            self.fake(X_KEY_PRESS if down else X_KEY_RELEASE, kc)
+
+    def close(self):
+        with self.lock:
+            try:
+                self.sock.close()
+            except OSError:
+                pass
+
+
 class FastXdo:
     """Persistent `xdotool -` stdin pipe for sub-millisecond input injection."""
 
@@ -309,14 +434,15 @@ class FastXdo:
 
 def handle_input(xdo, width, height, ev, held_keys=None, held_btns=None):
     kind = ev.get("t")
+    is_xtest = isinstance(xdo, X11XTest)
     if kind == "release":
         if held_btns:
             for b in list(held_btns):
-                xdo.send("mouseup %d" % b)
+                xdo.button(b, False) if is_xtest else xdo.send("mouseup %d" % b)
             held_btns.clear()
         if held_keys:
             for k in list(held_keys):
-                xdo.send("keyup %s" % k)
+                xdo.key(k, False) if is_xtest else xdo.send("keyup %s" % k)
             held_keys.clear()
         return
     if kind in ("move", "down", "up", "wheel"):
@@ -326,21 +452,21 @@ def handle_input(xdo, width, height, ev, held_keys=None, held_btns=None):
             y = int(fy * height) if 0.0 <= fy < 1.0 else int(fy)
             x = max(0, min(width - 1, x))
             y = max(0, min(height - 1, y))
-            xdo.send("mousemove %d %d" % (x, y))
+            xdo.move(x, y) if is_xtest else xdo.send("mousemove %d %d" % (x, y))
             if kind == "move":
                 return
         except (TypeError, ValueError):
             pass
     if kind == "down":
         b = ev.get("b", 1)
-        if b in (1, 2, 3):
-            xdo.send("mousedown %d" % b)
+        if b in (1, 2, 3, 8, 9):
+            xdo.button(b, True) if is_xtest else xdo.send("mousedown %d" % b)
             if held_btns is not None:
                 held_btns.add(b)
     elif kind == "up":
         b = ev.get("b", 1)
-        if b in (1, 2, 3):
-            xdo.send("mouseup %d" % b)
+        if b in (1, 2, 3, 8, 9):
+            xdo.button(b, False) if is_xtest else xdo.send("mouseup %d" % b)
             if held_btns is not None:
                 held_btns.discard(b)
     elif kind == "wheel":
@@ -350,17 +476,25 @@ def handle_input(xdo, width, height, ev, held_keys=None, held_btns=None):
             dy = 0
         btn = 5 if dy > 0 else 4
         for _ in range(min(abs(dy), 10)):
-            xdo.send("click %d" % btn)
+            if is_xtest:
+                xdo.button(btn, True)
+                xdo.button(btn, False)
+            else:
+                xdo.send("click %d" % btn)
     elif kind == "key":
-        ks = KEY_MAP.get(str(ev.get("code") or ""))
-        if ks:
-            down = bool(ev.get("down"))
-            xdo.send("%s %s" % ("keydown" if down else "keyup", ks))
-            if held_keys is not None:
-                if down:
-                    held_keys.add(ks)
-                else:
-                    held_keys.discard(ks)
+        code_name = str(ev.get("code") or "")
+        down = bool(ev.get("down"))
+        if is_xtest:
+            if code_name in KEYSYM_BY_CODE:
+                xdo.key(code_name, down)
+                if held_keys is not None:
+                    held_keys.add(code_name) if down else held_keys.discard(code_name)
+        else:
+            ks = KEY_MAP.get(code_name)
+            if ks:
+                xdo.send("%s %s" % ("keydown" if down else "keyup", ks))
+                if held_keys is not None:
+                    held_keys.add(ks) if down else held_keys.discard(ks)
 
 
 def serve_h264_ws(client, head, query, display, width, height, default_fps):
@@ -422,6 +556,7 @@ def _serve_h264_stream(client, key, query, display, width, height, default_fps):
 
     argv = [
         "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin",
+        "-fflags", "nobuffer", "-flags", "low_delay", "-probesize", "32",
         "-f", "x11grab", "-draw_mouse", "0", "-framerate", str(fps),
         "-video_size", "%dx%d" % (width, height), "-i", display,
         "-vf", "format=yuv420p",
@@ -436,7 +571,12 @@ def _serve_h264_stream(client, key, query, display, width, height, default_fps):
 
     held_keys = set()
     held_btns = set()
-    xdo = FastXdo(display) if want_input else None
+    xdo = None
+    if want_input:
+        try:
+            xdo = X11XTest(display)
+        except OSError:
+            xdo = FastXdo(display)
 
     def reader():
         try:
@@ -472,9 +612,12 @@ def _serve_h264_stream(client, key, query, display, width, height, default_fps):
     threading.Thread(target=reader, daemon=True).start()
     parser = FlvToAnnexB()
     seq = 0
+    fd = proc.stdout.fileno()
     try:
         while not stop.is_set():
-            chunk = proc.stdout.read(32768)
+            # os.read returns as soon as ffmpeg flushes a single frame;
+            # BufferedReader.read(32768) blocks until 32KB accumulate.
+            chunk = os.read(fd, 65536)
             if not chunk:
                 break
             for annexb, is_key in parser.feed(chunk):
