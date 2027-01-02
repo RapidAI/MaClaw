@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { WindowFullscreen, WindowIsFullscreen, WindowUnfullscreen } from '../../../wailsjs/runtime';
 import { tailText } from '../../i18n/mnTail';
-import { DesktopBotH264Player } from '../bots/DesktopBotH264Player';
+import { DesktopBotH264Player, type RemoteMonitorInfo } from '../bots/DesktopBotH264Player';
 import type { RemoteControlGrant } from './RemoteControlPanel';
 
 type RemoteOpFn = (grantID: string, op: string, body: string) => Promise<string>;
@@ -24,6 +24,8 @@ type FrameResponse = {
     tiles?: TilePatch[];
     jpeg_b64?: string;
     mime?: string;
+    display_id?: string;
+    monitors?: RemoteMonitorInfo[];
 };
 
 function remoteOpFn(): RemoteOpFn | null {
@@ -152,6 +154,10 @@ export function RemoteDesktopViewport({
     const [h264Disabled, setH264Disabled] = useState(false);
     const [transportBadge, setTransportBadge] = useState('');
     const [streamStats, setStreamStats] = useState<{ fps: number; rttMs?: number; transport: 'webrtc' | 'ws'; width?: number; height?: number } | null>(null);
+    const [monitors, setMonitors] = useState<RemoteMonitorInfo[]>([]);
+    const [selectedDisplayId, setSelectedDisplayId] = useState('');
+    const [sideBySide, setSideBySide] = useState(false);
+    const popoutWinsRef = useRef<Window[]>([]);
     const h264CandidatesRef = useRef<string[]>([]);
     const h264IdxRef = useRef(0);
     const [frameSrc, setFrameSrc] = useState('');
@@ -217,25 +223,85 @@ export function RemoteDesktopViewport({
         };
     }, [clearFsHideTimer]);
 
+    const closePopoutScreens = useCallback(() => {
+        for (const w of popoutWinsRef.current) {
+            try { if (w && !w.closed) w.close(); } catch { /* ignore */ }
+        }
+        popoutWinsRef.current = [];
+    }, []);
+
+    // Open secondary remote monitors as separate windows mapped 1:1 to host physical
+    // screens (using Screen Details API when available, or movable windows otherwise).
+    const openSecondaryMonitorWindows = useCallback(async () => {
+        if (!h264URL || monitors.length <= 1) return;
+        closePopoutScreens();
+        const primaryId = selectedDisplayId || monitors[0]?.id || '0';
+        const extras = monitors.filter((m) => m.id !== primaryId);
+        if (extras.length === 0) return;
+
+        let hostScreens: Array<{ availLeft: number; availTop: number; availWidth: number; availHeight: number; isPrimary?: boolean }> = [];
+        try {
+            const winWithDetails = window as unknown as {
+                getScreenDetails?: () => Promise<{ screens: typeof hostScreens; currentScreen?: { availLeft: number; availTop: number } }>;
+            };
+            if (typeof winWithDetails.getScreenDetails === 'function') {
+                const details = await winWithDetails.getScreenDetails();
+                if (Array.isArray(details?.screens) && details.screens.length > 1) {
+                    const cur = details.currentScreen;
+                    hostScreens = details.screens.filter(
+                        (s) => !cur || s.availLeft !== cur.availLeft || s.availTop !== cur.availTop,
+                    );
+                }
+            }
+        } catch {
+            // Fall back to standard popup placement when Window Management API is unavailable.
+        }
+
+        extras.forEach((mon, idx) => {
+            try {
+                const u = new URL(h264URL, window.location.href);
+                u.searchParams.set('display_id', mon.id);
+                const targetScreen = hostScreens[idx];
+                const isPortrait = mon.height > mon.width;
+                const w = targetScreen ? targetScreen.availWidth : (isPortrait ? 720 : 1280);
+                const h = targetScreen ? targetScreen.availHeight : (isPortrait ? 1180 : 760);
+                const left = targetScreen ? targetScreen.availLeft : (window.screenX + 60 + idx * 40);
+                const top = targetScreen ? targetScreen.availTop : (window.screenY + 60 + idx * 40);
+                const features = `popup=yes,left=${left},top=${top},width=${w},height=${h}`;
+                const win = window.open(u.toString(), `maclaw-rc-mon-${grant.id}-${mon.id}`, features);
+                if (win) popoutWinsRef.current.push(win);
+            } catch {
+                // Ignore popup blocker errors.
+            }
+        });
+    }, [closePopoutScreens, grant.id, h264URL, monitors, selectedDisplayId]);
+
     useEffect(() => {
         const wasFullscreen = prevFullscreenRef.current;
         prevFullscreenRef.current = fullscreen;
         if (fullscreen) {
             enterOSFullscreen(enteredOSFullscreenRef);
             fsRevealBtnRef.current?.focus();
+            // When entering fullscreen on a multi-monitor remote host while in side-by-side
+            // mode, pop out secondary monitors to map 1:1 onto host secondary screens.
+            if (sideBySide && monitors.length > 1 && h264URL) {
+                void openSecondaryMonitorWindows();
+            }
         } else {
             exitOSFullscreen(enteredOSFullscreenRef);
+            closePopoutScreens();
             if (wasFullscreen) {
                 fullscreenBtnRef.current?.focus();
             }
         }
-    }, [fullscreen]);
+    }, [fullscreen, sideBySide, monitors.length, h264URL, openSecondaryMonitorWindows, closePopoutScreens]);
 
     useEffect(() => {
         return () => {
+            closePopoutScreens();
             exitOSFullscreen(enteredOSFullscreenRef);
         };
-    }, []);
+    }, [closePopoutScreens]);
 
     // Explicitly acquire/release the human takeover lease on the controlled desktop
     // so MBot input is paused while a human is driving and resumes immediately on close.
@@ -406,18 +472,29 @@ export function RemoteDesktopViewport({
             if (cancelled) return;
             try {
                 const preset = QUALITY_PRESETS[qualityPreset];
-                const reqBody = JSON.stringify({
+                const reqObj: Record<string, unknown> = {
                     max_width: preset.maxWidth,
                     quality: preset.quality,
-                    mode: 'tiles',
-                    since_seq: lastFrameSeqRef.current,
                     // In operate mode the controller displays its own 0ms native OS cursor
                     // (no fake cursor burned into the frame, zero double cursors).
                     show_cursor: !isOperate,
-                });
+                };
+                if (selectedDisplayId) {
+                    reqObj.display_id = selectedDisplayId;
+                } else {
+                    reqObj.mode = 'tiles';
+                    reqObj.since_seq = lastFrameSeqRef.current;
+                }
+                const reqBody = JSON.stringify(reqObj);
                 const raw = await op(grant.id, 'desktop_frame', reqBody);
                 if (cancelled) return;
                 const parsed = JSON.parse(raw || '{}') as FrameResponse;
+                if (Array.isArray(parsed.monitors) && parsed.monitors.length > 0) {
+                    setMonitors(parsed.monitors);
+                    if (!selectedDisplayId && parsed.display_id) {
+                        setSelectedDisplayId(parsed.display_id);
+                    }
+                }
 
                 // New incremental dirty-tile response
                 if (parsed.unchanged === true) {
@@ -484,7 +561,7 @@ export function RemoteDesktopViewport({
                 window.clearTimeout(timer);
             }
         };
-    }, [grant.id, resolvedURL, h264URL, lang, retryTick, qualityPreset, isOperate]);
+    }, [grant.id, resolvedURL, h264URL, lang, retryTick, qualityPreset, isOperate, selectedDisplayId]);
 
     // Optional remote audio polling via RemoteControlOp("desktop_audio") when user unmutes.
     // Queues WAV chunks sequentially (capped at 3 to bound latency) so jitter never clips playback.
@@ -559,8 +636,9 @@ export function RemoteDesktopViewport({
         if (!isOperate || resolvedURL) return;
         const op = remoteOpFn();
         if (!op) return;
-        void op(grant.id, 'desktop_input', JSON.stringify(payload)).catch(() => undefined);
-    }, [grant.id, isOperate, resolvedURL]);
+        const body = selectedDisplayId ? { ...payload, display_id: selectedDisplayId } : payload;
+        void op(grant.id, 'desktop_input', JSON.stringify(body)).catch(() => undefined);
+    }, [grant.id, isOperate, resolvedURL, selectedDisplayId]);
 
     const pointFromEvent = (el: HTMLElement | null, clientX: number, clientY: number) => {
         const img = imgRef.current;
@@ -707,6 +785,44 @@ export function RemoteDesktopViewport({
                     <div className="rc-viewport__controls">
                         {!resolvedURL ? (
                             <>
+                                {monitors.length > 1 ? (
+                                    <>
+                                        <button
+                                            type="button"
+                                            className="rc-viewport__btn"
+                                            data-testid="remote-desktop-monitor-toggle"
+                                            title={tailText(lang, 'Switch remote display', '切换被控端屏幕')}
+                                            onClick={() => {
+                                                setSideBySide(false);
+                                                const idx = monitors.findIndex((m) => m.id === selectedDisplayId);
+                                                const next = monitors[((idx < 0 ? 0 : idx) + 1) % monitors.length];
+                                                if (next) setSelectedDisplayId(next.id);
+                                            }}
+                                        >
+                                            {(() => {
+                                                const idx = monitors.findIndex((m) => m.id === selectedDisplayId);
+                                                const active = monitors[idx < 0 ? 0 : idx];
+                                                const n = (idx < 0 ? 0 : idx) + 1;
+                                                const orient = active && active.height > active.width ? tailText(lang, ' V', ' 竖') : '';
+                                                return tailText(lang, `Disp ${n}/${monitors.length}${orient}`, `屏${n}/${monitors.length}${orient}`);
+                                            })()}
+                                        </button>
+                                        {h264URL ? (
+                                            <button
+                                                type="button"
+                                                className="rc-viewport__btn"
+                                                data-testid="remote-desktop-multiview-toggle"
+                                                aria-pressed={sideBySide}
+                                                title={tailText(lang, 'Show all remote monitors side-by-side (fullscreen maps 1:1 to host screens)', '同屏显示多块屏幕（全屏时自动一一对应到主控多屏）')}
+                                                onClick={() => setSideBySide((prev) => !prev)}
+                                            >
+                                                {sideBySide
+                                                    ? tailText(lang, 'Single', '单屏')
+                                                    : tailText(lang, 'All screens', '同屏多显')}
+                                            </button>
+                                        ) : null}
+                                    </>
+                                ) : null}
                                 <button
                                     type="button"
                                     className="rc-viewport__btn"
@@ -833,9 +949,40 @@ export function RemoteDesktopViewport({
                             allow="clipboard-read; clipboard-write; fullscreen"
                             className="rc-viewport__frame"
                         />
+                    ) : h264URL && sideBySide && monitors.length > 1 && !fullscreen ? (
+                        <div className="rc-viewport__multistage" data-testid="remote-desktop-multistage">
+                            {monitors.map((mon) => {
+                                const monURL = (() => {
+                                    try {
+                                        const u = new URL(h264URL, window.location.href);
+                                        u.searchParams.set('display_id', mon.id);
+                                        return u.toString();
+                                    } catch {
+                                        return h264URL;
+                                    }
+                                })();
+                                return (
+                                    <div key={mon.id} className="rc-viewport__multistage-pane" data-portrait={mon.height > mon.width ? 'true' : 'false'}>
+                                        <DesktopBotH264Player
+                                            url={monURL}
+                                            displayId={mon.id}
+                                            streamWidth={Math.min(QUALITY_PRESETS[qualityPreset].maxWidth, 1920)}
+                                            silentFallbackMs={8000}
+                                            onFrame={() => setH264Ready(true)}
+                                            onStats={mon.primary ? setStreamStats : undefined}
+                                        />
+                                    </div>
+                                );
+                            })}
+                        </div>
                     ) : h264URL ? (
                         <DesktopBotH264Player
                             url={h264URL}
+                            displayId={selectedDisplayId || undefined}
+                            onMonitors={(list, activeId) => {
+                                setMonitors(list);
+                                if (!selectedDisplayId && activeId) setSelectedDisplayId(activeId);
+                            }}
                             streamWidth={QUALITY_PRESETS[qualityPreset].maxWidth}
                             silentFallbackMs={8000}
                             onFrame={() => setH264Ready(true)}

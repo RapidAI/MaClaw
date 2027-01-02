@@ -21,6 +21,7 @@ import (
 	"unicode/utf16"
 	"unsafe"
 
+	"github.com/RapidAI/CodeClaw/corelib/mrdp"
 	"github.com/RapidAI/CodeClaw/corelib/remote"
 	"github.com/RapidAI/CodeClaw/rdpd"
 	xdraw "golang.org/x/image/draw"
@@ -57,8 +58,9 @@ const (
 	rcMouseEventFRightUp    = 0x0010
 	rcMouseEventFMiddleDown = 0x0020
 	rcMouseEventFMiddleUp   = 0x0040
-	rcMouseEventFWheel      = 0x0800
-	rcMouseEventFAbsolute   = 0x8000
+	rcMouseEventFWheel       = 0x0800
+	rcMouseEventFVirtualDesk = 0x4000
+	rcMouseEventFAbsolute    = 0x8000
 
 	rcKeyEventFExtendedKey = 0x0001
 	rcKeyEventFKeyUp       = 0x0002
@@ -223,6 +225,10 @@ func captureDesktopRGBA(maxWidth int) (*image.RGBA, int, int, error) {
 }
 
 func captureDesktopRGBAViaPrintWindow(maxWidth int) (*image.RGBA, int, int, error) {
+	return captureDesktopRGBAViaPrintWindowForMonitor(maxWidth, nil)
+}
+
+func captureDesktopRGBAViaPrintWindowForMonitor(maxWidth int, targetMon *mrdp.Monitor) (*image.RGBA, int, int, error) {
 	b64, err := remote.NativeScreenshot()
 	if err != nil {
 		return nil, 0, 0, err
@@ -248,19 +254,18 @@ func captureDesktopRGBAViaPrintWindow(maxWidth int) (*image.RGBA, int, int, erro
 		draw.Draw(full, full.Bounds(), src, sb.Min, draw.Src)
 	}
 	// If NativeScreenshot captured a multi-monitor virtual desktop (e.g. 6576x2160),
-	// crop to the primary monitor (0,0,SM_CXSCREEN,SM_CYSCREEN) so 4K text isn't
+	// crop to the requested monitor (or primary monitor by default) so 4K text isn't
 	// squashed vertically to ~631px and normalized SendInput coords stay 1:1.
-	const (
-		smXVirtualScreen = 76
-		smYVirtualScreen = 77
-	)
-	priWPtr, _, _ := procGetSystemMetrics.Call(uintptr(smCxScreen))
-	priHPtr, _, _ := procGetSystemMetrics.Call(uintptr(smCyScreen))
-	vLeftPtr, _, _ := procGetSystemMetrics.Call(uintptr(smXVirtualScreen))
-	vTopPtr, _, _ := procGetSystemMetrics.Call(uintptr(smYVirtualScreen))
-	priW, priH := int(int32(priWPtr)), int(int32(priHPtr))
-	vLeft, vTop := int(int32(vLeftPtr)), int(int32(vTopPtr))
-	if r, ok := cropPrimaryMonitorRect(srcW, srcH, priW, priH, vLeft, vTop); ok {
+	vLeft, vTop, _, _ := rdpd.VirtualDesktopBounds()
+	monX, monY, monW, monH := 0, 0, 0, 0
+	if targetMon != nil && targetMon.Width > 0 && targetMon.Height > 0 {
+		monX, monY, monW, monH = targetMon.X, targetMon.Y, targetMon.Width, targetMon.Height
+	} else {
+		priWPtr, _, _ := procGetSystemMetrics.Call(uintptr(smCxScreen))
+		priHPtr, _, _ := procGetSystemMetrics.Call(uintptr(smCyScreen))
+		monW, monH = int(int32(priWPtr)), int(int32(priHPtr))
+	}
+	if r, ok := cropPrimaryMonitorRect(srcW, srcH, monW, monH, vLeft-monX, vTop-monY); ok {
 		cropped := image.NewRGBA(image.Rect(0, 0, r.Dx(), r.Dy()))
 		draw.Draw(cropped, cropped.Bounds(), full, image.Pt(full.Bounds().Min.X+r.Min.X, full.Bounds().Min.Y+r.Min.Y), draw.Src)
 		full = cropped
@@ -364,31 +369,55 @@ func captureDesktopTileFrame(maxWidth, quality int, forceFull, showCursor bool) 
 }
 
 func captureDesktopFrameROICrop(req desktopFrameRequest, showCursor bool) (desktopFrameResult, error) {
+	monitors := rdpd.EnumWindowsMonitors()
+	targetMon, hasMon := rdpd.ResolveMonitor(monitors, req.DisplayID)
 	// Fast path: directly BitBlt only the requested ROI rectangle from the
-	// primary screen DC (avoids copying & converting a full 33MB 4K desktop
-	// when the mobile user is zoomed into a small region). Skip when cursor
-	// overlay is requested so drawRemoteCursorOverlay paints accurately.
+	// target monitor's DC region (avoids copying & converting a full 33MB 4K
+	// desktop when the mobile user is zoomed into a small region). Skip when
+	// cursor overlay is requested so drawRemoteCursorOverlay paints accurately.
 	if !showCursor {
-		if res, err := captureDesktopROICropDirectGDI(req); err == nil {
+		if res, err := captureDesktopROICropDirectGDI(req, targetMon, hasMon); err == nil {
+			if hasMon {
+				res.DisplayID = targetMon.ID
+			}
 			return res, nil
 		}
 	}
-	// Fallback: capture native full-resolution desktop (maxWidth=0) and crop.
-	img, srcW, srcH, err := captureDesktopRGBA(0)
+	// Fallback: capture full-resolution target monitor and crop.
+	var (
+		img        *image.RGBA
+		srcW, srcH int
+		err        error
+	)
+	if hasMon && (!targetMon.Primary || targetMon.X != 0 || targetMon.Y != 0) {
+		img, srcW, srcH, err = captureDesktopMonitorRGBA(targetMon, 0)
+	} else {
+		img, srcW, srcH, err = captureDesktopRGBA(0)
+	}
 	if err != nil {
 		return desktopFrameResult{}, err
 	}
 	if showCursor {
 		drawRemoteCursorOverlay(img, srcW, srcH)
 	}
-	return cropAndEncodeDesktopImage(img, srcW, srcH, req)
+	res, err := cropAndEncodeDesktopImage(img, srcW, srcH, req)
+	if err == nil && hasMon {
+		res.DisplayID = targetMon.ID
+	}
+	return res, err
 }
 
-func captureDesktopROICropDirectGDI(req desktopFrameRequest) (desktopFrameResult, error) {
-	widthPtr, _, _ := procGetSystemMetrics.Call(uintptr(smCxScreen))
-	heightPtr, _, _ := procGetSystemMetrics.Call(uintptr(smCyScreen))
-	srcW := int(widthPtr)
-	srcH := int(heightPtr)
+func captureDesktopROICropDirectGDI(req desktopFrameRequest, mon mrdp.Monitor, hasMon bool) (desktopFrameResult, error) {
+	originX, originY := 0, 0
+	var srcW, srcH int
+	if hasMon && mon.Width > 0 && mon.Height > 0 {
+		originX, originY, srcW, srcH = mon.X, mon.Y, mon.Width, mon.Height
+	} else {
+		widthPtr, _, _ := procGetSystemMetrics.Call(uintptr(smCxScreen))
+		heightPtr, _, _ := procGetSystemMetrics.Call(uintptr(smCyScreen))
+		srcW = int(widthPtr)
+		srcH = int(heightPtr)
+	}
 	if srcW <= 0 || srcH <= 0 {
 		return desktopFrameResult{}, fmt.Errorf("invalid screen dimensions: %dx%d", srcW, srcH)
 	}
@@ -435,9 +464,10 @@ func captureDesktopROICropDirectGDI(req desktopFrameRequest) (desktopFrameResult
 		return desktopFrameResult{}, fmt.Errorf("CreateCompatibleBitmap failed")
 	}
 	old, _, _ := procScreenshotSelectObject.Call(memDC, hBitmap)
-	ret, _, berr := procBitBlt.Call(memDC, 0, 0, uintptr(cropW), uintptr(cropH), hDC, uintptr(x0), uintptr(y0), srcCopy)
+	srcX, srcY := uintptr(int32(originX+x0)), uintptr(int32(originY+y0))
+	ret, _, berr := procBitBlt.Call(memDC, 0, 0, uintptr(cropW), uintptr(cropH), hDC, srcX, srcY, srcCopy)
 	if ret == 0 {
-		ret, _, berr = procBitBlt.Call(memDC, 0, 0, uintptr(cropW), uintptr(cropH), hDC, uintptr(x0), uintptr(y0), srcCopy|rcCaptureBlt)
+		ret, _, berr = procBitBlt.Call(memDC, 0, 0, uintptr(cropW), uintptr(cropH), hDC, srcX, srcY, srcCopy|rcCaptureBlt)
 	}
 	if ret == 0 {
 		_, _, _ = procScreenshotSelectObject.Call(memDC, old)
@@ -470,8 +500,6 @@ func captureDesktopROICropDirectGDI(req desktopFrameRequest) (desktopFrameResult
 		pixelData[i+3] = 255
 	}
 	roiImg := &image.RGBA{Pix: pixelData, Stride: cropW * 4, Rect: image.Rect(0, 0, cropW, cropH)}
-	// Reuse cropAndEncodeDesktopImage with full-rect request on roiImg, then
-	// attach the true desktop-normalized crop coordinates.
 	subReq := req
 	subReq.CropX, subReq.CropY, subReq.CropW, subReq.CropH = 0, 0, 1, 1
 	res, err := cropAndEncodeDesktopImage(roiImg, srcW, srcH, subReq)
@@ -485,8 +513,97 @@ func captureDesktopROICropDirectGDI(req desktopFrameRequest) (desktopFrameResult
 	return res, nil
 }
 
-func captureDesktopFrameJPEG(maxWidth, quality int, showCursor bool) (desktopFrameResult, error) {
-	img, srcW, srcH, err := captureDesktopRGBA(maxWidth)
+func captureDesktopMonitorRGBA(mon mrdp.Monitor, maxWidth int) (*image.RGBA, int, int, error) {
+	if mon.Width <= 0 || mon.Height <= 0 {
+		return captureDesktopRGBA(maxWidth)
+	}
+	// Try direct GDI BitBlt from the monitor's virtual desktop rect first.
+	hDC, _, dcErr := procRCGetDC.Call(0)
+	if hDC != 0 {
+		defer procReleaseDC.Call(0, hDC)
+		memDC, _, _ := procCreateCompatibleDC.Call(hDC)
+		if memDC != 0 {
+			defer procScreenshotDeleteDC.Call(memDC)
+			dstW, dstH := mon.Width, mon.Height
+			if maxWidth > 0 && mon.Width > maxWidth {
+				dstW = maxWidth
+				dstH = int(math.Round(float64(mon.Height) * float64(maxWidth) / float64(mon.Width)))
+				if dstH < 1 {
+					dstH = 1
+				}
+			}
+			hBitmap, _, _ := procCreateCompatibleBitmap.Call(hDC, uintptr(dstW), uintptr(dstH))
+			if hBitmap != 0 {
+				old, _, _ := procScreenshotSelectObject.Call(memDC, hBitmap)
+				var ret uintptr
+				if dstW != mon.Width || dstH != mon.Height {
+					_, _, _ = procRCSetStretchBlt.Call(memDC, rcStretchHalftone)
+					_, _, _ = procRCSetBrushOrgEx.Call(memDC, 0, 0, 0)
+					ret, _, _ = procRCStretchBlt.Call(
+						memDC, 0, 0, uintptr(dstW), uintptr(dstH),
+						hDC, uintptr(int32(mon.X)), uintptr(int32(mon.Y)), uintptr(mon.Width), uintptr(mon.Height),
+						srcCopy,
+					)
+				} else {
+					ret, _, _ = procBitBlt.Call(
+						memDC, 0, 0, uintptr(dstW), uintptr(dstH),
+						hDC, uintptr(int32(mon.X)), uintptr(int32(mon.Y)),
+						srcCopy,
+					)
+				}
+				if ret != 0 {
+					bmi := bitmapInfoHeader{
+						BiSize:        uint32(unsafe.Sizeof(bitmapInfoHeader{})),
+						BiWidth:       int32(dstW),
+						BiHeight:      -int32(dstH),
+						BiPlanes:      1,
+						BiBitCount:    32,
+						BiCompression: biRGB,
+					}
+					pixelData := make([]byte, dstW*dstH*4)
+					r, _, _ := procGetDIBits.Call(
+						memDC, hBitmap, 0, uintptr(dstH),
+						uintptr(unsafe.Pointer(&pixelData[0])),
+						uintptr(unsafe.Pointer(&bmi)),
+						dibRGBColors,
+					)
+					_, _, _ = procScreenshotSelectObject.Call(memDC, old)
+					_, _, _ = procScreenshotDeleteObject.Call(hBitmap)
+					if r != 0 {
+						for i := 0; i < len(pixelData); i += 4 {
+							pixelData[i+0], pixelData[i+2] = pixelData[i+2], pixelData[i+0]
+							pixelData[i+3] = 255
+						}
+						return &image.RGBA{Pix: pixelData, Stride: dstW * 4, Rect: image.Rect(0, 0, dstW, dstH)}, mon.Width, mon.Height, nil
+					}
+				} else {
+					_, _, _ = procScreenshotSelectObject.Call(memDC, old)
+					_, _, _ = procScreenshotDeleteObject.Call(hBitmap)
+				}
+			}
+		}
+	}
+	// Fallback: PrintWindow virtual desktop cropped to target monitor.
+	img, sw, sh, pwErr := captureDesktopRGBAViaPrintWindowForMonitor(maxWidth, &mon)
+	if pwErr == nil {
+		return img, sw, sh, nil
+	}
+	return nil, 0, 0, fmt.Errorf("monitor %s capture failed: dc=%v pw=%v", mon.ID, dcErr, pwErr)
+}
+
+func captureDesktopFrameJPEG(maxWidth, quality int, showCursor bool, displayID string) (desktopFrameResult, error) {
+	monitors := rdpd.EnumWindowsMonitors()
+	targetMon, hasMon := rdpd.ResolveMonitor(monitors, displayID)
+	var (
+		img        *image.RGBA
+		srcW, srcH int
+		err        error
+	)
+	if hasMon && (!targetMon.Primary || targetMon.X != 0 || targetMon.Y != 0) {
+		img, srcW, srcH, err = captureDesktopMonitorRGBA(targetMon, maxWidth)
+	} else {
+		img, srcW, srcH, err = captureDesktopRGBA(maxWidth)
+	}
 	if err != nil {
 		return desktopFrameResult{}, err
 	}
@@ -498,14 +615,18 @@ func captureDesktopFrameJPEG(maxWidth, quality int, showCursor bool) (desktopFra
 	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: quality}); err != nil {
 		return desktopFrameResult{}, fmt.Errorf("jpeg encode: %w", err)
 	}
-	return desktopFrameResult{
+	res := desktopFrameResult{
 		JPEGBase64: base64.StdEncoding.EncodeToString(buf.Bytes()),
 		Width:      b.Dx(),
 		Height:     b.Dy(),
 		SrcWidth:   srcW,
 		SrcHeight:  srcH,
 		MIME:       "image/jpeg",
-	}, nil
+	}
+	if hasMon {
+		res.DisplayID = targetMon.ID
+	}
+	return res, nil
 }
 
 func captureDesktopRGBAWithDC(maxWidth int, dcKind string) (*image.RGBA, int, int, error) {
@@ -661,7 +782,7 @@ func withInputDesktop(fn func()) {
 	fn()
 }
 
-func sendMouseInputAbs(nx, ny float64, flags uint32, mouseData uint32) bool {
+func sendMouseInputAbs(nx, ny float64, flags uint32, mouseData uint32, displayID string) bool {
 	if nx < 0 {
 		nx = 0
 	} else if nx > 1 {
@@ -674,13 +795,23 @@ func sendMouseInputAbs(nx, ny float64, flags uint32, mouseData uint32) bool {
 	}
 	ax := int32(math.Round(nx * 65535))
 	ay := int32(math.Round(ny * 65535))
+	extraFlags := uint32(0)
+	if id := strings.TrimSpace(displayID); id != "" && !strings.EqualFold(id, "primary") && id != "0" {
+		if mon, ok := rdpd.ResolveMonitor(rdpd.EnumWindowsMonitors(), id); ok {
+			vx, vy, vw, vh := rdpd.VirtualDesktopBounds()
+			if vw > 1 && vh > 1 {
+				ax, ay = rdpd.MonitorNormToVirtualAbs(mon, nx, ny, vx, vy, vw, vh)
+				extraFlags = rcMouseEventFVirtualDesk
+			}
+		}
+	}
 	in := rcMouseInputWrap{
 		Type: rcInputMouse,
 		Mi: rcMouseInput{
 			Dx:        ax,
 			Dy:        ay,
 			MouseData: mouseData,
-			DwFlags:   flags | rcMouseEventFMove | rcMouseEventFAbsolute,
+			DwFlags:   flags | rcMouseEventFMove | rcMouseEventFAbsolute | extraFlags,
 		},
 	}
 	ret, _, err := procRCSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
@@ -709,8 +840,8 @@ func sendMouseInputAbs(nx, ny float64, flags uint32, mouseData uint32) bool {
 	return false
 }
 
-func moveCursorNormalized(nx, ny float64) bool {
-	if sendMouseInputAbs(nx, ny, 0, 0) {
+func moveCursorNormalized(nx, ny float64, displayID string) bool {
+	if sendMouseInputAbs(nx, ny, 0, 0, displayID) {
 		return true
 	}
 	if nx < 0 {
@@ -723,15 +854,21 @@ func moveCursorNormalized(nx, ny float64) bool {
 	} else if ny > 1 {
 		ny = 1
 	}
-	wPtr, _, _ := procGetSystemMetrics.Call(uintptr(smCxScreen))
-	hPtr, _, _ := procGetSystemMetrics.Call(uintptr(smCyScreen))
-	w, h := int(wPtr), int(hPtr)
-	if w <= 1 || h <= 1 {
-		return false
+	var px, py int
+	if mon, ok := rdpd.ResolveMonitor(rdpd.EnumWindowsMonitors(), displayID); ok && mon.Width > 1 && mon.Height > 1 {
+		px = mon.X + int(math.Round(nx*float64(mon.Width-1)))
+		py = mon.Y + int(math.Round(ny*float64(mon.Height-1)))
+	} else {
+		wPtr, _, _ := procGetSystemMetrics.Call(uintptr(smCxScreen))
+		hPtr, _, _ := procGetSystemMetrics.Call(uintptr(smCyScreen))
+		w, h := int(wPtr), int(hPtr)
+		if w <= 1 || h <= 1 {
+			return false
+		}
+		px = int(math.Round(nx * float64(w-1)))
+		py = int(math.Round(ny * float64(h-1)))
 	}
-	px := int(math.Round(nx * float64(w-1)))
-	py := int(math.Round(ny * float64(h-1)))
-	ret, _, err := procRCSetCursorPos.Call(uintptr(px), uintptr(py))
+	ret, _, err := procRCSetCursorPos.Call(uintptr(int32(px)), uintptr(int32(py)))
 	if ret != 0 {
 		return true
 	}
@@ -756,14 +893,14 @@ func applyRemoteDesktopInput(ev desktopInputEvent) error {
 	kind := strings.ToLower(strings.TrimSpace(ev.Kind))
 	switch kind {
 	case "move":
-		if !moveCursorNormalized(ev.X, ev.Y) {
+		if !moveCursorNormalized(ev.X, ev.Y, ev.DisplayID) {
 			return fmt.Errorf("mouse move denied")
 		}
 		return nil
 	case "down":
 		down, _ := mouseButtonFlags(ev.Button)
-		if !sendMouseInputAbs(ev.X, ev.Y, down, 0) {
-			if !moveCursorNormalized(ev.X, ev.Y) {
+		if !sendMouseInputAbs(ev.X, ev.Y, down, 0, ev.DisplayID) {
+			if !moveCursorNormalized(ev.X, ev.Y, ev.DisplayID) {
 				return fmt.Errorf("mouse down denied")
 			}
 			_, _, _ = procRCMouseEvent.Call(uintptr(down), 0, 0, 0, 0)
@@ -771,8 +908,8 @@ func applyRemoteDesktopInput(ev desktopInputEvent) error {
 		return nil
 	case "up":
 		_, up := mouseButtonFlags(ev.Button)
-		if !sendMouseInputAbs(ev.X, ev.Y, up, 0) {
-			if !moveCursorNormalized(ev.X, ev.Y) {
+		if !sendMouseInputAbs(ev.X, ev.Y, up, 0, ev.DisplayID) {
+			if !moveCursorNormalized(ev.X, ev.Y, ev.DisplayID) {
 				return fmt.Errorf("mouse up denied")
 			}
 			_, _, _ = procRCMouseEvent.Call(uintptr(up), 0, 0, 0, 0)
@@ -780,8 +917,8 @@ func applyRemoteDesktopInput(ev desktopInputEvent) error {
 		return nil
 	case "click":
 		down, up := mouseButtonFlags(ev.Button)
-		if !sendMouseInputAbs(ev.X, ev.Y, down, 0) || !sendMouseInputAbs(ev.X, ev.Y, up, 0) {
-			moveCursorNormalized(ev.X, ev.Y)
+		if !sendMouseInputAbs(ev.X, ev.Y, down, 0, ev.DisplayID) || !sendMouseInputAbs(ev.X, ev.Y, up, 0, ev.DisplayID) {
+			moveCursorNormalized(ev.X, ev.Y, ev.DisplayID)
 			_, _, _ = procRCMouseEvent.Call(uintptr(down), 0, 0, 0, 0)
 			_, _, _ = procRCMouseEvent.Call(uintptr(up), 0, 0, 0, 0)
 		}
@@ -789,8 +926,8 @@ func applyRemoteDesktopInput(ev desktopInputEvent) error {
 	case "dblclick":
 		down, up := mouseButtonFlags(ev.Button)
 		for i := 0; i < 2; i++ {
-			if !sendMouseInputAbs(ev.X, ev.Y, down, 0) || !sendMouseInputAbs(ev.X, ev.Y, up, 0) {
-				moveCursorNormalized(ev.X, ev.Y)
+			if !sendMouseInputAbs(ev.X, ev.Y, down, 0, ev.DisplayID) || !sendMouseInputAbs(ev.X, ev.Y, up, 0, ev.DisplayID) {
+				moveCursorNormalized(ev.X, ev.Y, ev.DisplayID)
 				_, _, _ = procRCMouseEvent.Call(uintptr(down), 0, 0, 0, 0)
 				_, _, _ = procRCMouseEvent.Call(uintptr(up), 0, 0, 0, 0)
 			}
@@ -802,8 +939,8 @@ func applyRemoteDesktopInput(ev desktopInputEvent) error {
 		if delta == 0 {
 			return nil
 		}
-		if !sendMouseInputAbs(ev.X, ev.Y, rcMouseEventFWheel, uint32(delta)) {
-			moveCursorNormalized(ev.X, ev.Y)
+		if !sendMouseInputAbs(ev.X, ev.Y, rcMouseEventFWheel, uint32(delta), ev.DisplayID) {
+			moveCursorNormalized(ev.X, ev.Y, ev.DisplayID)
 			_, _, _ = procRCMouseEvent.Call(uintptr(rcMouseEventFWheel), 0, 0, uintptr(uint32(delta)), 0)
 		}
 		return nil

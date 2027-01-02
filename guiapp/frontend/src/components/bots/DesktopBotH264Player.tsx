@@ -64,12 +64,24 @@ function isMRDP3StreamURL(raw: string): boolean {
     }
 }
 
-function mrdp3SocketURL(raw: string, wantInput: boolean, streamW?: number): string {
+export type RemoteMonitorInfo = {
+    id: string;
+    name: string;
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    scale_factor?: number;
+    primary?: boolean;
+};
+
+function mrdp3SocketURL(raw: string, wantInput: boolean, streamW?: number, displayID?: string): string {
     const u = new URL(raw, window.location.href);
     u.protocol = u.protocol === 'https:' || u.protocol === 'wss:' ? 'wss:' : 'ws:';
     u.searchParams.set('input', wantInput ? '1' : '0');
     u.searchParams.set('proto', 'mrdp3');
     if (streamW && streamW >= 320) u.searchParams.set('w', String(streamW));
+    if (displayID && displayID.trim()) u.searchParams.set('display_id', displayID.trim());
     return u.toString();
 }
 
@@ -140,16 +152,25 @@ type Props = {
     // Live 1Hz stream telemetry (rendered FPS, ping/pong RTT, active transport)
     // for displaying network health in the top status bar.
     onStats?: (stats: { fps: number; rttMs?: number; transport: 'webrtc' | 'ws'; width?: number; height?: number }) => void;
+    // Target monitor ID on multi-monitor hosts (changing sends in-band set_display).
+    displayId?: string;
+    // Reported monitor list from MRDP/3 hello handshake.
+    onMonitors?: (monitors: RemoteMonitorInfo[], activeDisplayId: string) => void;
 };
 
 type Badge = { text: string; cls: string };
 
-export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, onFrame, onStopped, onUnsupported, onStreamFailed, silentFallbackMs = 0, wheelEnabled = true, onStats }: Props) {
+export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, onFrame, onStopped, onUnsupported, onStreamFailed, silentFallbackMs = 0, wheelEnabled = true, onStats, displayId, onMonitors }: Props) {
     const surfaceRef = useRef<HTMLCanvasElement | HTMLVideoElement | null>(null);
     const localCursorRef = useRef<HTMLDivElement | null>(null);
     const [statusText, setStatusText] = useState('连接中…');
     const [badge, setBadge] = useState<Badge>({ text: '连接中…', cls: '' });
     const renegotiateRef = useRef<(w: number) => void>(() => undefined);
+    const switchDisplayRef = useRef<(id: string) => void>(() => undefined);
+    const displayIdRef = useRef(displayId || '');
+    displayIdRef.current = displayId || '';
+    const onMonitorsRef = useRef(onMonitors);
+    onMonitorsRef.current = onMonitors;
     const disconnectRef = useRef(onDisconnect);
     disconnectRef.current = onDisconnect;
     // The picture callback runs on every painted frame, so it lives in a ref
@@ -663,7 +684,7 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
             // the effect; surface it as a player failure instead.
             let sockURL: string;
             try {
-                sockURL = isMRDP3 ? mrdp3SocketURL(url, wantInput, streamW || undefined) : mrdpSocketURL(url, useMSE, wantInput, streamW || undefined);
+                sockURL = isMRDP3 ? mrdp3SocketURL(url, wantInput, streamW || undefined, displayIdRef.current) : mrdpSocketURL(url, useMSE, wantInput, streamW || undefined);
             } catch {
                 diag('fallback', { reason: 'bad-url' });
                 if (unsupportedRef.current && params.vnc) { unsupportedRef.current(params.vnc); return; }
@@ -785,7 +806,7 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
             try { ws?.close(); } catch { /* already closing */ }
         };
         const cursorCache = new Map<string, string>();
-        const control = (m: { type?: string; proto?: string; session_id?: string; webrtc_signal?: boolean; webrtc_inband?: boolean; sdp?: string; candidate?: string; sdp_mid?: string; sdp_mline_index?: number; input?: boolean; hw?: boolean; encoder?: string; display_state?: string; state?: string; holder?: string; text?: string; image_base64?: string; name?: string; path?: string; code?: string; expected?: number; width?: number; height?: number; device_width?: number; device_height?: number; device_name?: string; cursor_id?: string; hotspot_x?: number; hotspot_y?: number; data_url?: string; visible?: boolean; x?: number; y?: number }) => {
+        const control = (m: { type?: string; proto?: string; session_id?: string; webrtc_signal?: boolean; webrtc_inband?: boolean; display_id?: string; monitors?: RemoteMonitorInfo[]; sdp?: string; candidate?: string; sdp_mid?: string; sdp_mline_index?: number; input?: boolean; hw?: boolean; encoder?: string; display_state?: string; state?: string; holder?: string; text?: string; image_base64?: string; name?: string; path?: string; code?: string; expected?: number; width?: number; height?: number; device_width?: number; device_height?: number; device_name?: string; cursor_id?: string; hotspot_x?: number; hotspot_y?: number; data_url?: string; visible?: boolean; x?: number; y?: number }) => {
             if (m.type === 'pong') {
                 if (lastPingSent > 0) {
                     lastRttMs = Math.max(1, Math.round(performance.now() - lastPingSent));
@@ -806,6 +827,9 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
                     deviceHeight: m.device_height || 0,
                     deviceName: m.device_name || '',
                 });
+                if (Array.isArray(m.monitors) && m.monitors.length > 0) {
+                    onMonitorsRef.current?.(m.monitors as RemoteMonitorInfo[], typeof m.display_id === 'string' ? m.display_id : '0');
+                }
                 if (typeof m.input === 'boolean') inputOn = wantInput && m.input;
                 if (m.display_state && m.display_state !== 'running') noteStopped();
                 show();
@@ -875,6 +899,9 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
             } else if (m.type === 'lease') {
                 const was = lease;
                 lease = m.holder || '';
+                if (Array.isArray(m.monitors) && m.monitors.length > 0) {
+                    onMonitorsRef.current?.(m.monitors as RemoteMonitorInfo[], typeof m.display_id === 'string' ? m.display_id : '0');
+                }
                 if (typeof m.input === 'boolean') inputOn = wantInput && m.input;
                 if (was === 'you' && lease !== 'you') releaseLocal();
                 show();
@@ -1143,6 +1170,11 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
             }
         }, 1000);
 
+        switchDisplayRef.current = (nextID: string) => {
+            if (!isMRDP3 || !nextID || closed) return;
+            send('set_display', { display_id: nextID });
+        };
+
         if (useMSE) {
             setupMSE();
             video.addEventListener('playing', markRender);
@@ -1178,6 +1210,7 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
                 surface.removeEventListener('pointerdown', resumeAudio);
             }
             renegotiateRef.current = () => undefined;
+            switchDisplayRef.current = () => undefined;
             window.clearInterval(watchTimer);
             surface.removeEventListener('pointerdown', onPointerDown);
             surface.removeEventListener('pointermove', onPointerMove);
@@ -1214,6 +1247,12 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
     useEffect(() => {
         renegotiateRef.current(streamWidth);
     }, [streamWidth]);
+
+    useEffect(() => {
+        if (displayId) {
+            switchDisplayRef.current(displayId);
+        }
+    }, [displayId]);
 
     const surfaceClass = 'desktop-h264__surface';
     return (

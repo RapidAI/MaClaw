@@ -292,12 +292,27 @@ func winSendMouseAbs(x, y float64, flags, mouseData uint32) bool {
 }
 
 func winSendMouseAbsErr(x, y float64, flags, mouseData uint32) error {
+	const winMouseVirtualDesk = 0x4000
 	w, h := winScreenSize()
 	if w <= 1 || h <= 1 {
 		return fmt.Errorf("invalid screen size %dx%d", w, h)
 	}
-	nx := x / float64(w-1)
-	ny := y / float64(h-1)
+	extraFlags := uint32(0)
+	var nx, ny float64
+	if x < 0 || y < 0 || x >= float64(w) || y >= float64(h) {
+		vx, vy, vw, vh := VirtualDesktopBounds()
+		if vw > 1 && vh > 1 {
+			nx = (x - float64(vx)) / float64(vw-1)
+			ny = (y - float64(vy)) / float64(vh-1)
+			extraFlags = winMouseVirtualDesk
+		} else {
+			nx = x / float64(w-1)
+			ny = y / float64(h-1)
+		}
+	} else {
+		nx = x / float64(w-1)
+		ny = y / float64(h-1)
+	}
 	if nx < 0 {
 		nx = 0
 	} else if nx > 1 {
@@ -314,7 +329,7 @@ func winSendMouseAbsErr(x, y float64, flags, mouseData uint32) error {
 			Dx:        int32(math.Round(nx * 65535)),
 			Dy:        int32(math.Round(ny * 65535)),
 			MouseData: mouseData,
-			DwFlags:   flags | winMouseMove | winMouseAbsolute,
+			DwFlags:   flags | winMouseMove | winMouseAbsolute | extraFlags,
 		},
 	}
 	ret, _, err := procWinSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))

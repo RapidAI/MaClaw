@@ -7657,6 +7657,34 @@ fieldset.expert-editor__body {
     color: #a1a1aa;
 }
 
+.rc-viewport__multistage {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: stretch;
+    justify-content: center;
+    gap: 6px;
+    padding: 4px;
+    box-sizing: border-box;
+    background: #09090b;
+}
+
+.rc-viewport__multistage-pane {
+    position: relative;
+    flex: 16 1 0;
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    background: #000;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 6px;
+    overflow: hidden;
+}
+
+.rc-viewport__multistage-pane[data-portrait="true"] {
+    flex: 9 1 0;
+}
+
 .rc-viewport__frame {
     width: 100%;
     height: 100%;

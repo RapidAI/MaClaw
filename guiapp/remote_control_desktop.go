@@ -16,6 +16,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/RapidAI/CodeClaw/corelib/mrdp"
+	"github.com/RapidAI/CodeClaw/rdpd"
 	xdraw "golang.org/x/image/draw"
 )
 
@@ -39,10 +41,11 @@ func rcDiagAllow(slot *time.Time, interval time.Duration) bool {
 }
 
 type desktopFrameRequest struct {
+	DisplayID  string  `json:"display_id,omitempty"`
 	MaxWidth   int     `json:"max_width,omitempty"`
 	Quality    int     `json:"quality,omitempty"`
 	Mode       string  `json:"mode,omitempty"`        // "" (legacy full JPEG) | "tiles"
-	Format     string  `json:"format,omitempty"`      // "" / "jpeg" | "png"
+	Format     string  `json:"format,omitempty"`      // "" / "jpeg" | "png" | "auto_roi"
 	SinceSeq   uint64  `json:"since_seq,omitempty"`   // 0 forces a full tile frame
 	ShowCursor *bool   `json:"show_cursor,omitempty"` // nil/false in operate mode (controller uses native 0ms cursor)
 	CropX      float64 `json:"crop_x,omitempty"`      // normalized [0..1] ROI left
@@ -62,16 +65,18 @@ func (r desktopFrameRequest) hasCrop() bool {
 }
 
 type desktopFrameResult struct {
-	JPEGBase64 string  `json:"jpeg_b64"`
-	Width      int     `json:"width"`
-	Height     int     `json:"height"`
-	SrcWidth   int     `json:"src_width"`
-	SrcHeight  int     `json:"src_height"`
-	MIME       string  `json:"mime"`
-	CropX      float64 `json:"crop_x,omitempty"`
-	CropY      float64 `json:"crop_y,omitempty"`
-	CropW      float64 `json:"crop_w,omitempty"`
-	CropH      float64 `json:"crop_h,omitempty"`
+	JPEGBase64 string         `json:"jpeg_b64"`
+	Width      int            `json:"width"`
+	Height     int            `json:"height"`
+	SrcWidth   int            `json:"src_width"`
+	SrcHeight  int            `json:"src_height"`
+	MIME       string         `json:"mime"`
+	DisplayID  string         `json:"display_id,omitempty"`
+	Monitors   []mrdp.Monitor `json:"monitors,omitempty"`
+	CropX      float64        `json:"crop_x,omitempty"`
+	CropY      float64        `json:"crop_y,omitempty"`
+	CropW      float64        `json:"crop_w,omitempty"`
+	CropH      float64        `json:"crop_h,omitempty"`
 }
 
 // cropPrimaryMonitorRect locates the primary monitor (0,0,priW,priH) inside a
@@ -224,14 +229,15 @@ func cropAndEncodeDesktopImage(full image.Image, srcW, srcH int, req desktopFram
 }
 
 type desktopInputEvent struct {
-	Kind   string  `json:"kind"`             // move | down | up | click | dblclick | wheel | keydown | keyup | text
-	X      float64 `json:"x,omitempty"`      // normalized [0..1]
-	Y      float64 `json:"y,omitempty"`      // normalized [0..1]
-	Button string  `json:"button,omitempty"` // left | middle | right
-	DeltaY float64 `json:"delta_y,omitempty"`
-	Code   string  `json:"code,omitempty"` // W3C KeyboardEvent.code
-	Key    string  `json:"key,omitempty"`  // W3C KeyboardEvent.key
-	Text   string  `json:"text,omitempty"` // UTF-8 text commit
+	DisplayID string  `json:"display_id,omitempty"`
+	Kind      string  `json:"kind"`             // move | down | up | click | dblclick | wheel | keydown | keyup | text
+	X         float64 `json:"x,omitempty"`      // normalized [0..1]
+	Y         float64 `json:"y,omitempty"`      // normalized [0..1]
+	Button    string  `json:"button,omitempty"` // left | middle | right
+	DeltaY    float64 `json:"delta_y,omitempty"`
+	Code      string  `json:"code,omitempty"` // W3C KeyboardEvent.code
+	Key       string  `json:"key,omitempty"`  // W3C KeyboardEvent.key
+	Text      string  `json:"text,omitempty"` // UTF-8 text commit
 }
 
 func (a *App) remoteControlDesktopFrame(body json.RawMessage) (any, error) {
@@ -277,25 +283,39 @@ func (a *App) remoteControlDesktopFrame(body json.RawMessage) (any, error) {
 		log.Printf("[rc-desktop] frame source=builtin_tiles since_seq=%d dur_ms=%d err=%v", req.SinceSeq, time.Since(start).Milliseconds(), err)
 		return nil, err
 	}
+	monitors := rdpd.EnumWindowsMonitors()
+	attachMonitors := func(res desktopFrameResult) desktopFrameResult {
+		if len(monitors) > 0 {
+			res.Monitors = monitors
+			if res.DisplayID == "" {
+				if mon, ok := rdpd.ResolveMonitor(monitors, req.DisplayID); ok {
+					res.DisplayID = mon.ID
+				}
+			}
+		}
+		return res
+	}
 	if req.hasCrop() {
 		// Fast path: if maclaw-rdpd is healthy and no cursor overlay is needed,
 		// crop directly from rdpd's live DXGI/GDI RGBA buffer (~25ms vs ~1500ms PrintWindow).
-		if !showCursor {
+		// Only use rdpd fast path for primary monitor unless rdpd supports the target display.
+		isPrimaryReq := strings.TrimSpace(req.DisplayID) == "" || strings.EqualFold(strings.TrimSpace(req.DisplayID), "primary") || strings.TrimSpace(req.DisplayID) == "0"
+		if !showCursor && isPrimaryReq {
 			if frame, ok := defaultRDPDBridge.tryFrameWithReq(req); ok && frame.CropW > 0 && frame.CropH > 0 {
 				if rcDiagAllow(&rcDiagLastFrame, 10*time.Second) {
 					log.Printf("[rc-desktop] frame source=rdpd_roi crop=(%.2f,%.2f,%.2f,%.2f) mime=%s size=%dx%d b64_len=%d dur_ms=%d",
 						frame.CropX, frame.CropY, frame.CropW, frame.CropH, frame.MIME, frame.Width, frame.Height, len(frame.JPEGBase64), time.Since(start).Milliseconds())
 				}
-				return frame, nil
+				return attachMonitors(frame), nil
 			}
 		}
 		res, err := captureDesktopFrameROICrop(req, showCursor)
 		if err == nil {
 			if rcDiagAllow(&rcDiagLastFrame, 10*time.Second) {
-				log.Printf("[rc-desktop] frame source=builtin_roi crop=(%.2f,%.2f,%.2f,%.2f) mime=%s size=%dx%d b64_len=%d dur_ms=%d",
-					res.CropX, res.CropY, res.CropW, res.CropH, res.MIME, res.Width, res.Height, len(res.JPEGBase64), time.Since(start).Milliseconds())
+				log.Printf("[rc-desktop] frame source=builtin_roi display=%s crop=(%.2f,%.2f,%.2f,%.2f) mime=%s size=%dx%d b64_len=%d dur_ms=%d",
+					res.DisplayID, res.CropX, res.CropY, res.CropW, res.CropH, res.MIME, res.Width, res.Height, len(res.JPEGBase64), time.Since(start).Milliseconds())
 			}
-			return res, nil
+			return attachMonitors(res), nil
 		}
 		if frame, ok := defaultRDPDBridge.tryFrame(3840, 95); ok {
 			if raw, decErr := base64.StdEncoding.DecodeString(frame.JPEGBase64); decErr == nil {
@@ -306,7 +326,7 @@ func (a *App) remoteControlDesktopFrame(body json.RawMessage) (any, error) {
 						subReq.Format = "jpeg"
 					}
 					if cropped, cErr := cropAndEncodeDesktopImage(img, frame.SrcWidth, frame.SrcHeight, subReq); cErr == nil {
-						return cropped, nil
+						return attachMonitors(cropped), nil
 					}
 				}
 			}
@@ -314,19 +334,19 @@ func (a *App) remoteControlDesktopFrame(body json.RawMessage) (any, error) {
 		log.Printf("[rc-desktop] frame source=builtin_roi dur_ms=%d err=%v", time.Since(start).Milliseconds(), err)
 		return nil, err
 	}
-	res, err := captureDesktopFrameJPEG(req.MaxWidth, req.Quality, showCursor)
+	res, err := captureDesktopFrameJPEG(req.MaxWidth, req.Quality, showCursor, req.DisplayID)
 	if err == nil {
 		if rcDiagAllow(&rcDiagLastFrame, 10*time.Second) {
-			log.Printf("[rc-desktop] frame source=builtin_jpeg size=%dx%d b64_len=%d dur_ms=%d", res.Width, res.Height, len(res.JPEGBase64), time.Since(start).Milliseconds())
+			log.Printf("[rc-desktop] frame source=builtin_jpeg display=%s size=%dx%d b64_len=%d dur_ms=%d", res.DisplayID, res.Width, res.Height, len(res.JPEGBase64), time.Since(start).Milliseconds())
 		}
-		return res, nil
+		return attachMonitors(res), nil
 	}
 	if frame, ok := defaultRDPDBridge.tryFrame(req.MaxWidth, req.Quality); ok {
 		if rcDiagAllow(&rcDiagLastFrame, 10*time.Second) {
 			log.Printf("[rc-desktop] frame source=rdpd_fallback mode=%s mime=%s size=%dx%d b64_len=%d dur_ms=%d",
 				req.Mode, frame.MIME, frame.Width, frame.Height, len(frame.JPEGBase64), time.Since(start).Milliseconds())
 		}
-		return frame, nil
+		return attachMonitors(frame), nil
 	}
 	log.Printf("[rc-desktop] frame source=builtin_jpeg dur_ms=%d err=%v", time.Since(start).Milliseconds(), err)
 	return nil, err
@@ -363,7 +383,8 @@ func (a *App) remoteControlDesktopInput(body json.RawMessage) (any, error) {
 	// Prefer MaClawRDPD (LocalSystem bound to the real WTSActive session via
 	// <1ms POST /v1/mrdp/input), which works across elevated windows and RDP
 	// sessions where non-elevated MaClaw.exe SendInput/mouse_event is denied.
-	if defaultRDPDBridge.tryInput(ev) {
+	isPrimaryInput := strings.TrimSpace(ev.DisplayID) == "" || strings.EqualFold(strings.TrimSpace(ev.DisplayID), "primary") || strings.TrimSpace(ev.DisplayID) == "0"
+	if isPrimaryInput && defaultRDPDBridge.tryInput(ev) {
 		if rcDiagAllow(&rcDiagLastInput, 10*time.Second) {
 			log.Printf("[rc-desktop] input via=rdpd kind=%s ok=true", ev.Kind)
 		}

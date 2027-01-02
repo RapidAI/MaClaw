@@ -115,6 +115,8 @@ type DXGIDuplicator struct {
 	staging       uintptr
 	width           int
 	height          int
+	targetRect      dxgiRect
+	hasTargetRect   bool
 	last            *image.RGBA
 	ring            [3]*image.RGBA
 	ringSlot        int
@@ -126,6 +128,32 @@ type DXGIDuplicator struct {
 // NewDXGIDuplicator creates a lazy-initialized DXGIDuplicator.
 func NewDXGIDuplicator() *DXGIDuplicator {
 	return &DXGIDuplicator{}
+}
+
+// SetTargetRect selects a specific desktop monitor rectangle (left, top, width,
+// height) for DXGI output duplication. Passing w<=0 || h<=0 resets to primary.
+func (d *DXGIDuplicator) SetTargetRect(x, y, w, h int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if w <= 0 || h <= 0 {
+		if d.hasTargetRect {
+			d.hasTargetRect = false
+			d.targetRect = dxgiRect{}
+			d.releaseLocked()
+		}
+		return
+	}
+	next := dxgiRect{
+		Left:   int32(x),
+		Top:    int32(y),
+		Right:  int32(x + w),
+		Bottom: int32(y + h),
+	}
+	if !d.hasTargetRect || d.targetRect != next {
+		d.hasTargetRect = true
+		d.targetRect = next
+		d.releaseLocked()
+	}
 }
 
 // Close releases all held COM interfaces.
@@ -271,8 +299,13 @@ func (d *DXGIDuplicator) initLocked() error {
 							comRelease(output)
 							continue
 						}
-						isPrimary := desc.DesktopCoordinates.Left == 0 && desc.DesktopCoordinates.Top == 0
-						if (pass == 0 && !isPrimary) || (pass == 1 && isPrimary) {
+						var isPreferred bool
+						if d.hasTargetRect {
+							isPreferred = desc.DesktopCoordinates == d.targetRect
+						} else {
+							isPreferred = desc.DesktopCoordinates.Left == 0 && desc.DesktopCoordinates.Top == 0
+						}
+						if (pass == 0 && !isPreferred) || (pass == 1 && isPreferred) {
 							comRelease(output)
 							continue
 						}
@@ -536,10 +569,16 @@ func (d *DXGIDuplicator) CaptureRGBADirty(maxWidth int) (*image.RGBA, int, int, 
 		_, _, _ = syscall.SyscallN(comMethod(d.dupl, 14), d.dupl) // ReleaseFrame
 	}()
 
-	// Pointer-only update (no desktop pixel changes): skip GPU->CPU copy & encode.
-	if frameInfo.LastPresentTime == 0 && d.last != nil {
-		img, sw, sh := scaleRGBAIfNeeded(d.last, maxWidth)
-		return img, sw, sh, false, nil
+	// Pointer-only update (no desktop pixel changes): NEVER copy srcTex when
+	// LastPresentTime == 0 because Windows DXGI leaves the desktop surface
+	// uninitialized/all-black on pointer-only updates (causes ~0.5Hz black flash
+	// on ARM64 / quiet desktops right after DXGI init or ACCESS_LOST reset).
+	if frameInfo.LastPresentTime == 0 {
+		if d.last != nil {
+			img, sw, sh := scaleRGBAIfNeeded(d.last, maxWidth)
+			return img, sw, sh, false, nil
+		}
+		return nil, 0, 0, false, fmt.Errorf("AcquireNextFrame pointer-only (no initial desktop image)")
 	}
 
 	var srcTex uintptr

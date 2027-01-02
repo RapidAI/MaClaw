@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/theme.dart';
 import '../bots/bots_controller.dart' show failureMessage;
+import 'remote_api.dart' show RemoteMonitorInfo;
 import 'remote_models.dart';
 import 'remote_screen.dart' show remoteApiProvider;
 
@@ -36,6 +37,8 @@ class RemoteDesktopScreen extends ConsumerStatefulWidget {
 class _RemoteDesktopScreenState extends ConsumerState<RemoteDesktopScreen>
     with WidgetsBindingObserver {
   _QualityPreset _quality = _QualityPreset.hd;
+  List<RemoteMonitorInfo> _monitors = const [];
+  String _selectedDisplayId = '';
   Uint8List? _frameBytes;
   int _frameW = 0;
   int _frameH = 0;
@@ -165,19 +168,62 @@ class _RemoteDesktopScreenState extends ConsumerState<RemoteDesktopScreen>
     super.dispose();
   }
 
-  Future<void> _toggleFullscreen() async {
-    final next = !_fullscreen;
-    _resetZoom();
-    setState(() => _fullscreen = next);
+  bool get _isPortraitMonitor {
+    if (_monitors.isNotEmpty) {
+      final active = _monitors.where((m) => m.id == _selectedDisplayId);
+      if (active.isNotEmpty) return active.first.isPortrait;
+    }
+    return _frameH > _frameW && _frameW > 0;
+  }
+
+  Future<void> _applyFullscreenOrientation() async {
     await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
-    if (next) {
+    if (!_fullscreen) {
+      await SystemChrome.setPreferredOrientations(const []);
+      return;
+    }
+    // Match fullscreen orientation to the active remote monitor's aspect ratio:
+    // vertical monitors (height > width) stay portrait; horizontal monitors lock landscape.
+    if (_isPortraitMonitor) {
+      await SystemChrome.setPreferredOrientations(const [
+        DeviceOrientation.portraitUp,
+        DeviceOrientation.portraitDown,
+      ]);
+    } else {
       await SystemChrome.setPreferredOrientations(const [
         DeviceOrientation.landscapeLeft,
         DeviceOrientation.landscapeRight,
       ]);
-    } else {
-      await SystemChrome.setPreferredOrientations(const []);
     }
+  }
+
+  Future<void> _toggleFullscreen() async {
+    final next = !_fullscreen;
+    _resetZoom();
+    setState(() => _fullscreen = next);
+    await _applyFullscreenOrientation();
+  }
+
+  void _cycleMonitor() {
+    if (_monitors.length <= 1) return;
+    final curIdx = _monitors.indexWhere((m) => m.id == _selectedDisplayId);
+    final nextMon = _monitors[((curIdx < 0 ? 0 : curIdx) + 1) % _monitors.length];
+    _requestGen += 1;
+    _roiDebounceTimer?.cancel();
+    _transformController.value = Matrix4.identity();
+    setState(() {
+      _selectedDisplayId = nextMon.id;
+      _frameW = nextMon.width;
+      _frameH = nextMon.height;
+      _currentScale = 1.0;
+      _roiBytes = null;
+      _roiRect = null;
+      _roiTickCounter = 0;
+    });
+    if (_fullscreen) {
+      unawaited(_applyFullscreenOrientation());
+    }
+    _scheduleNext(Duration.zero);
   }
 
   void _scheduleNext(Duration delay) {
@@ -206,6 +252,7 @@ class _RemoteDesktopScreenState extends ConsumerState<RemoteDesktopScreen>
           maxWidth: roiMaxW,
           quality: 94,
           format: 'auto_roi',
+          displayId: _selectedDisplayId,
           cropX: roiCrop.left,
           cropY: roiCrop.top,
           cropW: roiCrop.width,
@@ -213,6 +260,12 @@ class _RemoteDesktopScreenState extends ConsumerState<RemoteDesktopScreen>
         );
         if (_disposed || reqGen != _requestGen) return;
         setState(() {
+          if (frame.monitors.isNotEmpty) {
+            _monitors = frame.monitors;
+            if (_selectedDisplayId.isEmpty && frame.displayId.isNotEmpty) {
+              _selectedDisplayId = frame.displayId;
+            }
+          }
           if (frame.cropW > 0 && frame.cropH > 0) {
             if (frame.srcWidth > 0) _frameW = frame.srcWidth;
             if (frame.srcHeight > 0) _frameH = frame.srcHeight;
@@ -250,10 +303,18 @@ class _RemoteDesktopScreenState extends ConsumerState<RemoteDesktopScreen>
         widget.grant.id,
         maxWidth: _quality.maxWidth,
         quality: _quality.quality,
+        displayId: _selectedDisplayId,
       );
       if (_disposed || reqGen != _requestGen) return;
+      final prevPortrait = _isPortraitMonitor;
       setState(() {
         _frameBytes = frame.bytes;
+        if (frame.monitors.isNotEmpty) {
+          _monitors = frame.monitors;
+          if (_selectedDisplayId.isEmpty && frame.displayId.isNotEmpty) {
+            _selectedDisplayId = frame.displayId;
+          }
+        }
         if (frame.srcWidth > 0) {
           _frameW = frame.srcWidth;
         } else if (frame.width > 0) {
@@ -267,6 +328,9 @@ class _RemoteDesktopScreenState extends ConsumerState<RemoteDesktopScreen>
         _error = '';
         _consecutiveFailures = 0;
       });
+      if (_fullscreen && _isPortraitMonitor != prevPortrait) {
+        unawaited(_applyFullscreenOrientation());
+      }
       _scheduleNext(const Duration(milliseconds: 180));
     } catch (err) {
       if (_disposed || reqGen != _requestGen) return;
@@ -308,7 +372,10 @@ class _RemoteDesktopScreenState extends ConsumerState<RemoteDesktopScreen>
     final api = ref.read(remoteApiProvider);
     if (api == null) return;
     try {
-      await api.desktopInput(widget.grant.id, event);
+      final payload = _selectedDisplayId.isNotEmpty
+          ? <String, dynamic>{...event, 'display_id': _selectedDisplayId}
+          : event;
+      await api.desktopInput(widget.grant.id, payload);
       // Prompt an immediate screen refresh so clicks/keystrokes feel snappy.
       _scheduleNext(const Duration(milliseconds: 50));
     } catch (_) {
@@ -523,6 +590,23 @@ class _RemoteDesktopScreenState extends ConsumerState<RemoteDesktopScreen>
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
+                  if (_monitors.length > 1)
+                    TextButton(
+                      onPressed: _cycleMonitor,
+                      style: TextButton.styleFrom(
+                        foregroundColor: Colors.white,
+                        minimumSize: const Size(0, 34),
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                      ),
+                      child: Text(
+                        () {
+                          final idx = _monitors.indexWhere((m) => m.id == _selectedDisplayId);
+                          final n = (idx < 0 ? 0 : idx) + 1;
+                          return '屏$n/${_monitors.length}${_isPortraitMonitor ? '竖' : ''}';
+                        }(),
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                    ),
                   TextButton(
                     onPressed: _cycleQuality,
                     style: TextButton.styleFrom(
@@ -554,7 +638,9 @@ class _RemoteDesktopScreenState extends ConsumerState<RemoteDesktopScreen>
                     ),
                   ],
                   IconButton(
-                    tooltip: _fullscreen ? '退出横屏' : '横屏全屏',
+                    tooltip: _fullscreen
+                        ? '退出全屏'
+                        : (_isPortraitMonitor ? '竖屏全屏' : '横屏全屏'),
                     iconSize: 19,
                     color: Colors.white,
                     visualDensity: VisualDensity.compact,

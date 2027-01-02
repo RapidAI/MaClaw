@@ -8,7 +8,7 @@ func captureDesktopFrameROICrop(req desktopFrameRequest, showCursor bool) (deskt
 	return desktopFrameResult{}, errors.New("当前平台暂不支持远控画面采集")
 }
 
-func captureDesktopFrameJPEG(maxWidth, quality int, showCursor bool) (desktopFrameResult, error) {
+func captureDesktopFrameJPEG(maxWidth, quality int, showCursor bool, displayID string) (desktopFrameResult, error) {
 	return desktopFrameResult{}, errors.New("当前平台暂不支持远控画面采集")
 }
 

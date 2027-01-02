@@ -11,6 +11,7 @@ import (
 	"image"
 	"log"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -179,11 +180,12 @@ type WindowsCaptureBackend struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 
-	mu     sync.RWMutex
-	width  int
-	height int
-	dxgi   *DXGIDuplicator
-	gdi    winGDIDIBCache
+	mu        sync.RWMutex
+	width     int
+	height    int
+	displayID string
+	dxgi      *DXGIDuplicator
+	gdi       winGDIDIBCache
 
 	lastCapMS     atomic.Int64
 	lastCapMethod atomic.Value // string: "dxgi", "gdi", "printwindow"
@@ -386,7 +388,14 @@ func (b *WindowsCaptureBackend) winCaptureFrameGDIDIB(seq uint64) (*FrameSnapsho
 }
 
 func (b *WindowsCaptureBackend) winCaptureFrameGDIDIBCurrentDesktop(seq uint64) (*FrameSnapshot, error) {
+	b.mu.RLock()
+	did := b.displayID
+	b.mu.RUnlock()
+	originX, originY := 0, 0
 	w, h := winScreenSize()
+	if mon, ok := ResolveMonitor(EnumWindowsMonitors(), did); ok && mon.Width > 0 && mon.Height > 0 {
+		originX, originY, w, h = mon.X, mon.Y, mon.Width, mon.Height
+	}
 	var hDesktop uintptr
 	hDC, _, err := procWinGetDC.Call(0)
 	if hDC == 0 {
@@ -401,9 +410,10 @@ func (b *WindowsCaptureBackend) winCaptureFrameGDIDIBCurrentDesktop(seq uint64) 
 	if err := b.gdi.ensure(hDC, w, h); err != nil {
 		return nil, err
 	}
-	ret, _, berr := procWinBitBlt.Call(b.gdi.memDC, 0, 0, uintptr(w), uintptr(h), hDC, 0, 0, winSrcCopy)
+	sx, sy := uintptr(int32(originX)), uintptr(int32(originY))
+	ret, _, berr := procWinBitBlt.Call(b.gdi.memDC, 0, 0, uintptr(w), uintptr(h), hDC, sx, sy, winSrcCopy)
 	if ret == 0 {
-		ret, _, berr = procWinBitBlt.Call(b.gdi.memDC, 0, 0, uintptr(w), uintptr(h), hDC, 0, 0, winSrcCopy|winCaptureBlt)
+		ret, _, berr = procWinBitBlt.Call(b.gdi.memDC, 0, 0, uintptr(w), uintptr(h), hDC, sx, sy, winSrcCopy|winCaptureBlt)
 	}
 	if ret == 0 {
 		b.gdi.release()
@@ -431,11 +441,27 @@ func (b *WindowsCaptureBackend) Resize(int, int, int) error {
 	return errors.New("rdpd: dynamic resize is not supported on physical Windows displays")
 }
 
+func (b *WindowsCaptureBackend) SetDisplayID(id string) {
+	b.mu.Lock()
+	b.displayID = strings.TrimSpace(id)
+	b.mu.Unlock()
+	if b.dxgi != nil {
+		if mon, ok := ResolveMonitor(EnumWindowsMonitors(), id); ok && mon.Width > 0 && mon.Height > 0 {
+			b.dxgi.SetTargetRect(mon.X, mon.Y, mon.Width, mon.Height)
+		} else {
+			b.dxgi.SetTargetRect(0, 0, 0, 0)
+		}
+	}
+}
+
 func (b *WindowsCaptureBackend) Monitors() []mrdp.Monitor {
+	if mons := EnumWindowsMonitors(); len(mons) > 0 {
+		return mons
+	}
 	b.mu.RLock()
 	w, h := b.width, b.height
 	b.mu.RUnlock()
-	return []mrdp.Monitor{{ID: "primary", Name: "DISPLAY1", Width: w, Height: h, ScaleFactor: 1.0, Primary: true}}
+	return []mrdp.Monitor{{ID: "0", Name: "DISPLAY1", Width: w, Height: h, ScaleFactor: 1.0, Primary: true}}
 }
 
 func (b *WindowsCaptureBackend) Close() error {

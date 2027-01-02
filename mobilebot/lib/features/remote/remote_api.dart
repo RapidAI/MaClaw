@@ -21,6 +21,35 @@ class AccountEventStream {
   final Future<void> Function() close;
 }
 
+/// One display monitor reported by the controlled host.
+class RemoteMonitorInfo {
+  const RemoteMonitorInfo({
+    required this.id,
+    required this.name,
+    required this.width,
+    required this.height,
+    required this.primary,
+  });
+
+  final String id;
+  final String name;
+  final int width;
+  final int height;
+  final bool primary;
+
+  bool get isPortrait => height > width;
+
+  factory RemoteMonitorInfo.fromJson(Map<dynamic, dynamic> j) {
+    return RemoteMonitorInfo(
+      id: (j['id'] ?? '').toString(),
+      name: (j['name'] ?? '').toString(),
+      width: (j['width'] is num) ? (j['width'] as num).toInt() : 0,
+      height: (j['height'] is num) ? (j['height'] as num).toInt() : 0,
+      primary: j['primary'] == true,
+    );
+  }
+}
+
 /// Thin client over `/api/remote-control/*` — the same surface the desktop
 /// GUI drives through `App.RemoteControlOp` → `remote_control.exec`. Every op
 /// goes through `POST /grants/{id}/op`; the Hub relays it to the controlled
@@ -104,6 +133,8 @@ class RemoteControlApi {
     int srcWidth,
     int srcHeight,
     String mime,
+    String displayId,
+    List<RemoteMonitorInfo> monitors,
     double cropX,
     double cropY,
     double cropW,
@@ -113,6 +144,7 @@ class RemoteControlApi {
     int maxWidth = 1920,
     int quality = 88,
     String format = '',
+    String displayId = '',
     double? cropX,
     double? cropY,
     double? cropW,
@@ -122,6 +154,7 @@ class RemoteControlApi {
       'max_width': maxWidth,
       'quality': quality,
       if (format.isNotEmpty) 'format': format,
+      if (displayId.isNotEmpty) 'display_id': displayId,
       if (cropX != null && cropY != null && cropW != null && cropH != null) ...{
         'crop_x': cropX,
         'crop_y': cropY,
@@ -143,6 +176,13 @@ class RemoteControlApi {
     final srcHeight =
         (result['src_height'] is num) ? (result['src_height'] as num).toInt() : height;
     final mime = (result['mime'] ?? 'image/jpeg').toString();
+    final resDisplayId = (result['display_id'] ?? '').toString();
+    final rawMonitors = result['monitors'];
+    final monitors = <RemoteMonitorInfo>[
+      if (rawMonitors is List)
+        for (final item in rawMonitors)
+          if (item is Map) RemoteMonitorInfo.fromJson(item),
+    ];
     final resCropX =
         (result['crop_x'] is num) ? (result['crop_x'] as num).toDouble() : 0.0;
     final resCropY =
@@ -158,6 +198,8 @@ class RemoteControlApi {
       srcWidth: srcWidth,
       srcHeight: srcHeight,
       mime: mime,
+      displayId: resDisplayId,
+      monitors: monitors,
       cropX: resCropX,
       cropY: resCropY,
       cropW: resCropW,

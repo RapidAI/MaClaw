@@ -393,8 +393,23 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 		return
 	}
 
+	monitors := wk.capture.Monitors()
+	activeMon, hasActiveMon := ResolveMonitor(monitors, displayID)
+	type displaySwitcher interface {
+		SetDisplayID(string)
+	}
+	if ds, ok := wk.capture.(displaySwitcher); ok {
+		ds.SetDisplayID(displayID)
+	}
+	var activeDisplayMu sync.RWMutex
+	activeDisplayID := displayID
+	if hasActiveMon {
+		activeDisplayID = activeMon.ID
+	}
 	srcW, srcH := 1280, 720
-	if monitors := wk.capture.Monitors(); len(monitors) > 0 && monitors[0].Width > 0 && monitors[0].Height > 0 {
+	if hasActiveMon && activeMon.Width > 0 && activeMon.Height > 0 {
+		srcW, srcH = activeMon.Width, activeMon.Height
+	} else if len(monitors) > 0 && monitors[0].Width > 0 && monitors[0].Height > 0 {
 		srcW, srcH = monitors[0].Width, monitors[0].Height
 	} else if snap := wk.capture.LatestFrame(); snap != nil && snap.Width > 0 && snap.Height > 0 {
 		srcW, srcH = snap.Width, snap.Height
@@ -528,6 +543,8 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 		"session_id":    sessionID,
 		"webrtc_signal": !isRelay,
 		"webrtc_inband": true,
+		"display_id":    activeDisplayID,
+		"monitors":      monitors,
 		"width":         targetW,
 		"height":        targetH,
 		"device_width":  srcW,
@@ -727,9 +744,16 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 				return
 			case task := <-inputCh:
 				woke := false
+				activeDisplayMu.RLock()
+				curDID := activeDisplayID
+				activeDisplayMu.RUnlock()
+				offX, offY := 0.0, 0.0
+				if mon, ok := ResolveMonitor(wk.capture.Monitors(), curDID); ok {
+					offX, offY = float64(mon.X), float64(mon.Y)
+				}
 				for _, ev := range task.evs {
-					px := mrdp.UnnormalizeCoordU16(ev.NX, task.sw)
-					py := mrdp.UnnormalizeCoordU16(ev.NY, task.sh)
+					px := offX + mrdp.UnnormalizeCoordU16(ev.NX, task.sw)
+					py := offY + mrdp.UnnormalizeCoordU16(ev.NY, task.sh)
 					switch ev.EvType {
 					case mrdp.MRDP3InputMove:
 						_ = wk.input.ExecuteAction(ctx, mrdp.BotAction{Kind: "move", X: px, Y: py}, nil)
@@ -1374,6 +1398,7 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 			var ctrl struct {
 				Type            string   `json:"type"`
 				Width           int      `json:"width"`
+				DisplayID       string   `json:"display_id"`
 				Codecs          []string `json:"codecs"`
 				PreferTrueColor bool     `json:"prefer_true_color"`
 				ClientIsRDP     bool     `json:"client_is_rdp"`
@@ -1527,6 +1552,29 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 				select {
 				case keyReqCh <- struct{}{}:
 				default:
+				}
+			case "set_display":
+				nextID := strings.TrimSpace(ctrl.DisplayID)
+				if nextID != "" {
+					mons := wk.capture.Monitors()
+					if mon, ok := ResolveMonitor(mons, nextID); ok {
+						activeDisplayMu.Lock()
+						activeDisplayID = mon.ID
+						activeDisplayMu.Unlock()
+						if ds, ok := wk.capture.(displaySwitcher); ok {
+							ds.SetDisplayID(mon.ID)
+						}
+						_ = writeCtrl(map[string]any{
+							"type":       "hello",
+							"proto":      "mrdp/3",
+							"display_id": mon.ID,
+							"monitors":   mons,
+						})
+						select {
+						case keyReqCh <- struct{}{}:
+						default:
+						}
+					}
 				}
 			case "set_resolution":
 				if ctrl.Width >= 320 {
