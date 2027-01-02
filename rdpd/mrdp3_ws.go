@@ -676,10 +676,19 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 		var hasSig bool
 		var lastSentAt time.Time
 		var lastPolishedSeq uint32
+		var polishBackoffUntil time.Time
 		hasFrame := false
 
 		trySendPolish := func() {
 			if !hasFrame || !gotFirstOutput.Load() || lastSnap == nil {
+				return
+			}
+			// Full-frame PNG at 2K/4K takes >550ms and produces 4-8MB (>600KB limit).
+			if curTargetW*curTargetH > 1920*1080 {
+				return
+			}
+			now := time.Now()
+			if !polishBackoffUntil.IsZero() && now.Before(polishBackoffUntil) {
 				return
 			}
 			baseSeq := lastVideoSeq.Load()
@@ -690,7 +699,6 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 			if inflight > 0 || rttMS > 80 {
 				return
 			}
-			now := time.Now()
 			// Never stall click-to-display latency behind synchronous PNG encoding.
 			if now.UnixNano()-lastInputNano.Load() < int64(600*time.Millisecond) {
 				return
@@ -716,6 +724,7 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 			pngMS := time.Since(p0).Milliseconds()
 			if buf.Len() > mrdp.MRDP3MaxPolishRectBytes {
 				lastPolishedSeq = baseSeq
+				polishBackoffUntil = time.Now().Add(10 * time.Second)
 				polishDrops.Add(1)
 				log.Printf("[rdpd-mrdp3] polish drop seq=%d target=%dx%d bytes=%d limit=%d png_ms=%d",
 					baseSeq, curTargetW, curTargetH, buf.Len(), mrdp.MRDP3MaxPolishRectBytes, pngMS)
@@ -920,6 +929,7 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 				lastSnap = nil
 				hasSig = false
 				lastPolishedSeq = 0
+				polishBackoffUntil = time.Time{}
 				gotFirstOutput.Store(false)
 				_ = writeCtrl(map[string]any{
 					"type": "hello", "proto": "mrdp/3",

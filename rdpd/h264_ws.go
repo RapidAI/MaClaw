@@ -715,34 +715,56 @@ func parseH264MouseButton(raw any) int {
 // so non-2x ratios (e.g. 4K -> 2560x1440 or 4K -> 1280x720) stay under ~5ms.
 func scaleRGBAParallel(src, dst *image.RGBA) {
 	sb, db := src.Bounds(), dst.Bounds()
-	dstH := db.Dy()
+	srcW, srcH := sb.Dx(), sb.Dy()
+	dstW, dstH := db.Dx(), db.Dy()
+	if srcW <= 0 || srcH <= 0 || dstW <= 0 || dstH <= 0 {
+		return
+	}
+	// Precompute horizontal indices once for all rows.
+	// Replaces slow float ApproxBiLinear (124ms at 4K->2K) with integer row indexing (~15ms).
+	xIdx := make([]int, dstW)
+	for x := 0; x < dstW; x++ {
+		sx := x * srcW / dstW
+		if sx >= srcW {
+			sx = srcW - 1
+		}
+		xIdx[x] = sx * 4
+	}
+	scaleRows := func(dy0, dy1 int) {
+		for dy := dy0; dy < dy1; dy++ {
+			sy := dy * srcH / dstH
+			if sy >= srcH {
+				sy = srcH - 1
+			}
+			sRow := src.Pix[sy*src.Stride : sy*src.Stride+srcW*4]
+			dRow := dst.Pix[dy*dst.Stride : dy*dst.Stride+dstW*4]
+			for x := 0; x < dstW; x++ {
+				sp := xIdx[x]
+				dp := x * 4
+				dRow[dp] = sRow[sp]
+				dRow[dp+1] = sRow[sp+1]
+				dRow[dp+2] = sRow[sp+2]
+				dRow[dp+3] = 255
+			}
+		}
+	}
 	workers := runtime.NumCPU()
 	if workers > 8 {
 		workers = 8
 	}
 	if workers <= 1 || dstH < 64 {
-		xdraw.ApproxBiLinear.Scale(dst, db, src, sb, draw.Src, nil)
+		scaleRows(0, dstH)
 		return
 	}
 	var wg sync.WaitGroup
 	wg.Add(workers)
 	for i := 0; i < workers; i++ {
-		dy0 := db.Min.Y + i*dstH/workers
-		dy1 := db.Min.Y + (i+1)*dstH/workers
-		sy0 := sb.Min.Y + (dy0-db.Min.Y)*sb.Dy()/dstH
-		sy1 := sb.Min.Y + (dy1-db.Min.Y)*sb.Dy()/dstH
-		if sy1 <= sy0 {
-			sy1 = sy0 + 1
-		}
-		if sy1 > sb.Max.Y {
-			sy1 = sb.Max.Y
-		}
-		dr := image.Rect(db.Min.X, dy0, db.Max.X, dy1)
-		sr := image.Rect(sb.Min.X, sy0, sb.Max.X, sy1)
-		go func(dRect, sRect image.Rectangle) {
+		dy0 := i * dstH / workers
+		dy1 := (i + 1) * dstH / workers
+		go func(y0, y1 int) {
 			defer wg.Done()
-			xdraw.ApproxBiLinear.Scale(dst, dRect, src, sRect, draw.Src, nil)
-		}(dr, sr)
+			scaleRows(y0, y1)
+		}(dy0, dy1)
 	}
 	wg.Wait()
 }
@@ -750,8 +772,8 @@ func scaleRGBAParallel(src, dst *image.RGBA) {
 // downsample2xRGBA performs a parallel 2x2 integer box filter (e.g. 3840x2160 -> 1920x1080).
 func downsample2xRGBA(src []byte, srcW int, dst []byte, dstW, dstH int) {
 	workers := runtime.NumCPU()
-	if workers > 4 {
-		workers = 4
+	if workers > 8 {
+		workers = 8
 	}
 	if workers <= 1 || dstH < 64 {
 		downsample2xRGBARange(src, srcW, dst, dstW, 0, dstH)
