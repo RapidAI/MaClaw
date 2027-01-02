@@ -598,7 +598,16 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 				}
 				abr.onSend(seq, ts)
 				for _, ch := range chunks {
-					if err := writeVideoBin(ch); err != nil {
+					// Send IDR keyframes over the reliable channel (mrdp-ctrl / WS) so
+					// multi-chunk 2K/4K keyframes never drop a packet over UDP; send
+					// delta P-frames over unordered UDP (mrdp-video) for zero HOL blocking.
+					var sendErr error
+					if u.Key {
+						sendErr = writeBin(ch)
+					} else {
+						sendErr = writeVideoBin(ch)
+					}
+					if sendErr != nil {
 						cancel()
 						return
 					}
@@ -1066,18 +1075,26 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 					newW = 3840
 				}
 				// When ParsecVDD virtual display is active (defaults to 1920x1080) and
-				// the user explicitly selects 2K (2560) or 4K (3840), dynamically switch
-				// the virtual monitor resolution via ChangeDisplaySettingsExW so they get
-				// true native 2K/4K instead of 1080p clamped & upscaled.
+				// the user explicitly selects 2K (2560) or 4K (3840), switch the virtual
+				// monitor to the exact 16:9 native mode via ChangeDisplaySettingsExW,
+				// then wait for capture to deliver real frames at that resolution (which
+				// triggers auto-reconfig cleanly with zero black borders or coordinate skew).
 				if newW > sw && IsHeadlessVDDActive() {
-					wantH := sh * newW / sw
-					wantH -= wantH % 2
-					if err := SetPrimaryDisplayResolution(newW, wantH); err == nil {
-						sw, sh = newW, wantH
-						liveSrcW.Store(int64(sw))
-						liveSrcH.Store(int64(sh))
+					var wantW, wantH int
+					switch {
+					case newW >= 3840:
+						wantW, wantH = 3840, 2160
+					case newW >= 2560:
+						wantW, wantH = 2560, 1440
+					default:
+						wantW, wantH = 1920, 1080
+					}
+					if err := SetPrimaryDisplayResolution(wantW, wantH); err == nil {
+						// Do not fabricate sw/sh before Windows finishes switching;
+						// pushFrame will detect snap.Width==wantW and auto-reconfigure.
+						continue
 					} else {
-						log.Printf("[rdpd-mrdp3] virtual display resize to %dx%d skipped: %v", newW, wantH, err)
+						log.Printf("[rdpd-mrdp3] virtual display resize to %dx%d skipped: %v", wantW, wantH, err)
 					}
 				}
 				if newW > sw {

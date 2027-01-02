@@ -843,7 +843,7 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
                             return;
                         }
                         webrtcHandle = handle;
-                        mrdp3Reasm.setTimeoutMS(15);
+                        mrdp3Reasm.setTimeoutMS(80);
                         diag('webrtc-upgraded', { session: sid, inband: !!m.webrtc_inband });
                     }).catch((err) => {
                         if (webrtcInband && !webrtcHandle) webrtcInband = null;
