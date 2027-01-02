@@ -153,6 +153,29 @@ func (d *DXGIDuplicator) noteInitFail() {
 	d.initFailUntil = time.Now().Add(backoff)
 }
 
+func duplicateOutputWithDesktopRetry(output1, dev uintptr) (dupl, hr uintptr) {
+	hr, _, _ = syscall.SyscallN(comMethod(output1, 22), output1, dev, uintptr(unsafe.Pointer(&dupl)))
+	if (uint32(hr) == 0x8000ffff || uint32(hr) == winErrAccessDeniedHR) && dupl == 0 {
+		// Session 1+ services often hit E_UNEXPECTED/E_ACCESSDENIED when DuplicateOutput
+		// runs on a thread whose desktop is stale or already holds GDI DCs. Retry once
+		// on a clean OS thread attached to the active input desktop.
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			runtime.LockOSThread()
+			defer runtime.UnlockOSThread()
+			hInput, _, _ := procWinOpenInputDesktop.Call(0, 0, winDesktopReadObject|winDesktopWriteObj)
+			if hInput != 0 {
+				_, _, _ = procWinSetThreadDesktop.Call(hInput)
+				defer procWinCloseDesktop.Call(hInput)
+			}
+			hr, _, _ = syscall.SyscallN(comMethod(output1, 22), output1, dev, uintptr(unsafe.Pointer(&dupl)))
+		}()
+		<-done
+	}
+	return dupl, hr
+}
+
 func (d *DXGIDuplicator) initLocked() error {
 	if d.dupl != 0 && d.device != 0 && d.ctx != 0 {
 		return nil
@@ -206,7 +229,8 @@ func (d *DXGIDuplicator) initLocked() error {
 						hrD, _, _ = procD3D11CreateDevice.Call(adapter, 0, 0, d3d11CreateBGRADevice, 0, 0, d3d11SDKVersion, uintptr(unsafe.Pointer(&dev)), uintptr(unsafe.Pointer(&fl)), uintptr(unsafe.Pointer(&ctx)))
 					}
 					if uint32(hrD) == 0 && dev != 0 && ctx != 0 {
-						hrDup, _, _ := syscall.SyscallN(comMethod(output1, 22), output1, dev, uintptr(unsafe.Pointer(&dupl)))
+						var hrDup uintptr
+						dupl, hrDup = duplicateOutputWithDesktopRetry(output1, dev)
 						if uint32(hrDup) == 0 && dupl != 0 {
 							var mt uintptr
 							if hrMT, _, _ := syscall.SyscallN(comMethod(ctx, 0), ctx, uintptr(unsafe.Pointer(&iidID3D10Multithread)), uintptr(unsafe.Pointer(&mt))); uint32(hrMT) == 0 && mt != 0 {
@@ -305,31 +329,7 @@ func (d *DXGIDuplicator) initLocked() error {
 	}
 	defer comRelease(output1)
 
-	hr, _, _ = syscall.SyscallN(comMethod(output1, 22), output1, d.device, uintptr(unsafe.Pointer(&d.dupl)))
-	if (uint32(hr) == 0x8000ffff || uint32(hr) == winErrAccessDeniedHR) && d.dupl == 0 {
-		// Session 1+ services often hit E_UNEXPECTED/E_ACCESSDENIED when DuplicateOutput
-		// runs on a thread whose desktop is stale or already holds GDI DCs. Retry once
-		// on a clean OS thread attached to the active input desktop.
-		var retryHR uintptr
-		var retryDupl uintptr
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			runtime.LockOSThread()
-			defer runtime.UnlockOSThread()
-			hInput, _, _ := procWinOpenInputDesktop.Call(0, 0, winDesktopReadObject|winDesktopWriteObj)
-			if hInput != 0 {
-				_, _, _ = procWinSetThreadDesktop.Call(hInput)
-				defer procWinCloseDesktop.Call(hInput)
-			}
-			retryHR, _, _ = syscall.SyscallN(comMethod(output1, 22), output1, d.device, uintptr(unsafe.Pointer(&retryDupl)))
-		}()
-		<-done
-		if uint32(retryHR) == 0 && retryDupl != 0 {
-			hr = 0
-			d.dupl = retryDupl
-		}
-	}
+	d.dupl, hr = duplicateOutputWithDesktopRetry(output1, d.device)
 	if hr != 0 || d.dupl == 0 {
 		d.releaseLocked()
 		d.noteInitFail()
