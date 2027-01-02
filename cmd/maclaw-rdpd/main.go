@@ -73,6 +73,15 @@ func main() {
 			log.Printf("[maclaw-rdpd] WARN: MACLAW_MRDP_TOKEN / --token is empty; all HTTP requests will return 401")
 		}
 		srv := rdpd.NewServer(resolvedToken, serviceVersion, *executorID, rdpd.DefaultWorkerFactory())
+		if metricsDir := defaultMetricsDir(); metricsDir != "" {
+			if ms, mErr := rdpd.OpenMetricsStore(filepath.Join(metricsDir, "rdpd_metrics.db")); mErr == nil {
+				srv.SetMetricsStore(ms)
+				defer ms.Close()
+				log.Printf("[maclaw-rdpd] sqlite metrics enabled at %s", filepath.Join(metricsDir, "rdpd_metrics.db"))
+			} else {
+				log.Printf("[maclaw-rdpd] WARN: sqlite metrics disabled: %v", mErr)
+			}
+		}
 		closeAudio := registerPlatformAudio(srv)
 		defer closeAudio()
 		httpSrv := &http.Server{Handler: srv.Handler()}
@@ -123,4 +132,14 @@ func main() {
 	}
 
 	runHTTP(nil)
+}
+
+func defaultMetricsDir() string {
+	if pd := strings.TrimSpace(os.Getenv("ProgramData")); pd != "" {
+		return filepath.Join(pd, "MaClaw", "metrics")
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		return filepath.Join(home, ".maclaw", "metrics")
+	}
+	return ""
 }

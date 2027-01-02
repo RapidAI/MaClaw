@@ -17,6 +17,64 @@ import {
     mrdpSocketURL,
     mrdpTextCommitPayload,
 } from './desktopH264';
+import {
+    MRDP3_CODEC_AV1,
+    MRDP3_CODEC_HEVC,
+    MRDP3_INPUT_DOWN,
+    MRDP3_INPUT_FLAG_KEYDOWN,
+    MRDP3_INPUT_KEY,
+    MRDP3_INPUT_MOVE,
+    MRDP3_INPUT_UP,
+    MRDP3_INPUT_WHEEL,
+    MRDP3_MSG_CONTROL_JSON,
+    MRDP3_MSG_CURSOR_POS,
+    MRDP3_MSG_CURSOR_SHAPE,
+    MRDP3_MSG_POLISH_RECT,
+    MRDP3_MSG_VIDEO_CHUNK,
+    MRDP3ChunkReassembler,
+    decodeMRDP3CursorPos,
+    decodeMRDP3CursorShape,
+    decodeMRDP3Frame,
+    decodeMRDP3PolishRect,
+    encodeMRDP3ControlJSON,
+    encodeMRDP3FrameAck,
+    encodeMRDP3InputBatch,
+    encodeMRDP3TextCommit,
+    mapCodeToVK,
+    probeMRDP3HardwareCodecs,
+    shouldApplyPolishRect,
+    type MRDP3InputEvent,
+} from './mrdp3';
+
+function isMRDP3StreamURL(raw: string): boolean {
+    try {
+        const u = new URL(raw, window.location.href);
+        return u.pathname.endsWith('/mrdp3/stream') || u.searchParams.get('proto') === 'mrdp3';
+    } catch {
+        return raw.includes('/mrdp3/stream') || raw.includes('proto=mrdp3');
+    }
+}
+
+function mrdp3SocketURL(raw: string, wantInput: boolean, streamW?: number): string {
+    const u = new URL(raw, window.location.href);
+    u.protocol = u.protocol === 'https:' || u.protocol === 'wss:' ? 'wss:' : 'ws:';
+    u.searchParams.set('input', wantInput ? '1' : '0');
+    u.searchParams.set('proto', 'mrdp3');
+    if (streamW && streamW >= 320) u.searchParams.set('w', String(streamW));
+    return u.toString();
+}
+
+function mrdp3BtnCode(b: unknown): number {
+    if (b === 2 || b === 'middle') return 1;
+    if (b === 3 || b === 'right') return 2;
+    return 0;
+}
+
+function mrdp3CodecString(codecID: number): string {
+    if (codecID === MRDP3_CODEC_AV1) return 'av01.0.08M.08';
+    if (codecID === MRDP3_CODEC_HEVC) return 'hvc1.1.6.L123.B0';
+    return 'avc1.64002A';
+}
 
 // DesktopBotH264Player renders the desktop H.264 stream inside the app
 // document — same wire protocol as the gate's h264.html page, but without
@@ -130,11 +188,17 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
         const surface = surfaceRef.current as HTMLElement | null;
         if (!surface) return;
 
+        const isMRDP3 = isMRDP3StreamURL(url) && !useMSE;
+        const mrdp3Reasm = new MRDP3ChunkReassembler(15);
+        let lastPaintedVideoSeq = 0;
+        let mrdp3CtrlSeq = 1;
+        let mrdp3CursorBlobURLs: string[] = [];
+
         let ws: WebSocket | null = null;
         let decoder: VideoDecoder | null = null;
         let activeCodec = '';
         let hwDecodeFailed = false;
-        let protoMrdp2 = false;
+        let protoMrdp2 = isMRDP3;
         let needKey = true;
         let lastKeyReq = 0;
         let fails = 0;
@@ -199,7 +263,42 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
             paintedRef.current?.();
         };
         const send = (type: string, payload?: Record<string, unknown>) => {
-            if (ws && ws.readyState === 1) ws.send(JSON.stringify(Object.assign({ type }, payload)));
+            if (!ws || ws.readyState !== 1) return;
+            if (!isMRDP3) {
+                ws.send(JSON.stringify(Object.assign({ type }, payload)));
+                return;
+            }
+            if (type === 'input' && Array.isArray(payload?.events)) {
+                const evs: MRDP3InputEvent[] = [];
+                for (const rawEv of payload!.events as Array<Record<string, unknown>>) {
+                    const t = String(rawEv.t || '');
+                    const nx = typeof rawEv.x === 'number' ? rawEv.x : 0;
+                    const ny = typeof rawEv.y === 'number' ? rawEv.y : 0;
+                    if (t === 'move') evs.push({ evType: MRDP3_INPUT_MOVE, nx, ny });
+                    else if (t === 'down') evs.push({ evType: MRDP3_INPUT_DOWN, btnOrMod: mrdp3BtnCode(rawEv.b), nx, ny });
+                    else if (t === 'up') evs.push({ evType: MRDP3_INPUT_UP, btnOrMod: mrdp3BtnCode(rawEv.b), nx, ny });
+                    else if (t === 'wheel') evs.push({ evType: MRDP3_INPUT_WHEEL, nx, ny, dxOrVK: Number(rawEv.dx || 0), dyOrExtra: Number(rawEv.dy || 0) });
+                    else if (t === 'key') {
+                        const vk = typeof rawEv.vk === 'number' ? rawEv.vk : mapCodeToVK(String(rawEv.code || ''));
+                        if (vk > 0) {
+                            evs.push({ evType: MRDP3_INPUT_KEY, flags: rawEv.down === false ? 0 : MRDP3_INPUT_FLAG_KEYDOWN, dxOrVK: vk });
+                        }
+                    }
+                }
+                if (evs.length > 0) {
+                    ws.send(encodeMRDP3InputBatch(mrdp3CtrlSeq++, Math.round(performance.now()), evs));
+                }
+                return;
+            }
+            if (type === 'text_commit' && typeof payload?.text_utf8 === 'string') {
+                ws.send(encodeMRDP3TextCommit(mrdp3CtrlSeq++, payload.text_utf8));
+                return;
+            }
+            if (type === 'frame_ack') {
+                ws.send(encodeMRDP3FrameAck(Number(payload?.seq || 0), Number(payload?.ts || 0)));
+                return;
+            }
+            ws.send(encodeMRDP3ControlJSON(mrdp3CtrlSeq++, Object.assign({ type }, payload)));
         };
         const requestKey = (reason: string) => {
             const n = performance.now();
@@ -225,18 +324,17 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
             activeCodec = '';
             needKey = true;
         };
-        const onVideo = (buf: ArrayBuffer) => {
-            const { h, data } = h264VideoMessage(buf);
-            const wantedCodec = h.codec || 'avc1.42C029';
+        const decodeVideoChunkData = (codec: string, key: boolean, ts: number, frameSeq: number, data: Uint8Array | ArrayBuffer, ackTs?: number) => {
             const hwAccel = (preferMSE === true || hwDecodeFailed) ? 'prefer-software' : 'prefer-hardware';
             if (!decoder || decoder.state === 'closed') {
-                if (!h.key) { requestKey('missing_key'); return; }
+                if (!key) { requestKey('missing_key'); return; }
                 decoder = new VideoDecoder({
                     output: (f) => {
                         try {
                             if (canvas.width !== f.displayWidth) canvas.width = f.displayWidth;
                             if (canvas.height !== f.displayHeight) canvas.height = f.displayHeight;
                             ctx?.drawImage(f, 0, 0);
+                            lastPaintedVideoSeq = Math.max(lastPaintedVideoSeq, frameSeq);
                             markRender();
                             if (!pixelChecked && ctx) {
                                 pixelChecked = true;
@@ -256,28 +354,19 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
                     },
                 });
                 try {
-                    decoder.configure({
-                        codec: wantedCodec, optimizeForLatency: true,
-                        // RDP: hardware H.264 decode yields black VideoFrames;
-                        // software output rasterizes correctly through drawImage.
-                        // Physical displays force GPU hardware decoding and fall back
-                        // automatically if the GPU rejects a profile/level (e.g. 4K High).
-                        hardwareAcceleration: hwAccel,
-                    });
+                    decoder.configure({ codec, optimizeForLatency: true, hardwareAcceleration: hwAccel });
                 } catch {
                     if (hwAccel === 'prefer-hardware') hwDecodeFailed = true;
                     resetDecoder();
                     requestKey('decoder_error');
                     return;
                 }
-                activeCodec = wantedCodec;
+                activeCodec = codec;
                 needKey = true;
-            } else if (h.key && wantedCodec !== activeCodec) {
-                // Seamless in-band resolution/profile switch (e.g. 1080p -> 4K):
-                // reconfigure the open decoder without clearing the canvas.
+            } else if (key && codec !== activeCodec) {
                 try {
-                    decoder.configure({ codec: wantedCodec, optimizeForLatency: true, hardwareAcceleration: hwAccel });
-                    activeCodec = wantedCodec;
+                    decoder.configure({ codec, optimizeForLatency: true, hardwareAcceleration: hwAccel });
+                    activeCodec = codec;
                 } catch {
                     if (hwAccel === 'prefer-hardware') hwDecodeFailed = true;
                     resetDecoder();
@@ -285,13 +374,66 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
                     return;
                 }
             }
-            if (needKey && !h.key) { requestKey('missing_key'); return; }
-            if (decoder.decodeQueueSize > 4 && !h.key) { needKey = true; requestKey('decoder_busy'); return; }
-            if (h.key) needKey = false;
+            if (needKey && !key) { requestKey('missing_key'); return; }
+            if (decoder.decodeQueueSize > 4 && !key) { needKey = true; requestKey('decoder_busy'); return; }
+            if (key) needKey = false;
             try {
-                decoder.decode(new EncodedVideoChunk({ type: h.key ? 'key' : 'delta', timestamp: h.ts || 0, data }));
+                decoder.decode(new EncodedVideoChunk({ type: key ? 'key' : 'delta', timestamp: ts || 0, data }));
             } catch { resetDecoder(); requestKey('decoder_error'); return; }
-            send('frame_ack', { seq: h.seq });
+            send('frame_ack', { seq: frameSeq, ts: ackTs ?? 0 });
+        };
+        const onVideo = (buf: ArrayBuffer) => {
+            const { h, data } = h264VideoMessage(buf);
+            decodeVideoChunkData(h.codec || 'avc1.42C029', !!h.key, h.ts || 0, h.seq ?? 0, data);
+        };
+        const onMRDP3Binary = (buf: ArrayBuffer) => {
+            const frame = decodeMRDP3Frame(buf);
+            if (!frame) return;
+            const { header, payload } = frame;
+            if (header.msgType === MRDP3_MSG_VIDEO_CHUNK) {
+                const res = mrdp3Reasm.push(header, payload);
+                if (res.needKeyframe) requestKey('chunk_timeout');
+                if (res.complete && res.data) {
+                    decodeVideoChunkData(mrdp3CodecString(res.codecID), res.keyframe, res.tsMS * 1000, header.seq, res.data, res.tsMS);
+                }
+                return;
+            }
+            if (header.msgType === MRDP3_MSG_POLISH_RECT && ctx) {
+                if (!shouldApplyPolishRect(header.aux, lastPaintedVideoSeq)) return;
+                const rect = decodeMRDP3PolishRect(payload);
+                if (!rect || typeof createImageBitmap !== 'function') return;
+                const blob = new Blob([rect.image as BlobPart], { type: 'image/png' });
+                const baseSeq = header.aux;
+                void createImageBitmap(blob).then((bmp) => {
+                    if (!closed && shouldApplyPolishRect(baseSeq, lastPaintedVideoSeq)) {
+                        ctx.drawImage(bmp, rect.x, rect.y, rect.w, rect.h);
+                    }
+                    bmp.close();
+                }).catch(() => undefined);
+                return;
+            }
+            if (header.msgType === MRDP3_MSG_CURSOR_SHAPE) {
+                const cs = decodeMRDP3CursorShape(payload);
+                if (!cs) return;
+                const blobURL = URL.createObjectURL(new Blob([cs.png as BlobPart], { type: 'image/png' }));
+                mrdp3CursorBlobURLs.push(blobURL);
+                if (mrdp3CursorBlobURLs.length > 32) {
+                    const old = mrdp3CursorBlobURLs.shift();
+                    if (old) URL.revokeObjectURL(old);
+                }
+                surface.style.cursor = `url("${blobURL}") ${cs.hotX} ${cs.hotY}, auto`;
+                return;
+            }
+            if (header.msgType === MRDP3_MSG_CURSOR_POS) {
+                const cp = decodeMRDP3CursorPos(payload);
+                if (cp) control({ type: 'cursor_pos', x: cp.nx, y: cp.ny, visible: cp.visible });
+                return;
+            }
+            if (header.msgType === MRDP3_MSG_CONTROL_JSON) {
+                try {
+                    control(JSON.parse(new TextDecoder().decode(payload)));
+                } catch { /* ignore malformed control JSON */ }
+            }
         };
         const pump = () => {
             if (!sb || sb.updating || !mq.length) return;
@@ -376,7 +518,7 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
             // the effect; surface it as a player failure instead.
             let sockURL: string;
             try {
-                sockURL = mrdpSocketURL(url, useMSE, wantInput, streamW || undefined);
+                sockURL = isMRDP3 ? mrdp3SocketURL(url, wantInput, streamW || undefined) : mrdpSocketURL(url, useMSE, wantInput, streamW || undefined);
             } catch {
                 diag('fallback', { reason: 'bad-url' });
                 if (unsupportedRef.current && params.vnc) { unsupportedRef.current(params.vnc); return; }
@@ -388,11 +530,18 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
             const sock = new WebSocket(sockURL);
             ws = sock;
             sock.binaryType = 'arraybuffer';
-            sock.onopen = () => {
+                sock.onopen = () => {
                 opened = true;
                 everOpened = true;
                 socketLive = true;
                 diag('open');
+                if (isMRDP3) {
+                    void probeMRDP3HardwareCodecs().then((codecs) => {
+                        if (!closed && ws === sock && sock.readyState === 1) {
+                            send('client_hello', { codecs, client_is_rdp: preferMSE === true });
+                        }
+                    }).catch(() => undefined);
+                }
                 // onclose took the listener off so a wheel in the gap could
                 // not start a gesture on a dead picture. The next socket is
                 // live, so the same listener has to come back. addEventListener
@@ -402,6 +551,7 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
             show();
             sock.onmessage = (e) => {
                 if (typeof e.data === 'string') { control(JSON.parse(e.data)); return; }
+                if (isMRDP3) { onMRDP3Binary(e.data as ArrayBuffer); return; }
                 if (!useMSE) { onVideo(e.data as ArrayBuffer); return; }
                 if (!dumpedFirst) {
                     dumpedFirst = true;
@@ -479,8 +629,8 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
         const cursorCache = new Map<string, string>();
         const control = (m: { type?: string; proto?: string; input?: boolean; hw?: boolean; encoder?: string; display_state?: string; state?: string; holder?: string; text?: string; image_base64?: string; name?: string; path?: string; code?: string; expected?: number; width?: number; height?: number; device_width?: number; device_height?: number; device_name?: string; cursor_id?: string; hotspot_x?: number; hotspot_y?: number; data_url?: string; visible?: boolean; x?: number; y?: number }) => {
             if (m.type === 'hello') {
-                protoMrdp2 = mrdpIsHelloAck(m);
-                diag('hello', { proto: protoMrdp2 ? 'mrdp/2' : 'maclaw-h264/1', w: m.width || 0, h: m.height || 0, hw: m.hw, encoder: m.encoder });
+                protoMrdp2 = isMRDP3 || mrdpIsHelloAck(m);
+                diag('hello', { proto: isMRDP3 ? 'mrdp/3' : (protoMrdp2 ? 'mrdp/2' : 'maclaw-h264/1'), w: m.width || 0, h: m.height || 0, hw: m.hw, encoder: m.encoder });
                 helloRef.current?.({
                     width: m.width || 0,
                     height: m.height || 0,
@@ -792,6 +942,8 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
             try { ws?.close(); } catch { /* already closed */ }
             ws = null;
             resetDecoder();
+            for (const u of mrdp3CursorBlobURLs) { try { URL.revokeObjectURL(u); } catch { /* ignore */ } }
+            mrdp3CursorBlobURLs = [];
             if (ms) { try { if (ms.readyState === 'open') ms.endOfStream(); } catch { /* already ended */ } ms = null; }
             if (video.src) { try { URL.revokeObjectURL(video.src); } catch { /* ignore */ } }
         };

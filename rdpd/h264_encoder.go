@@ -400,6 +400,14 @@ func (e *H264Encoder) RequestKeyFrame() {
 	}
 }
 
+// SetBitrate requests an online ABR bitrate update (bits per second) without
+// restarting the encoder or flashing a black frame.
+func (e *H264Encoder) SetBitrate(bps uint32) {
+	if e.mf != nil {
+		e.mf.setBitrate(bps)
+	}
+}
+
 // NextHeader builds the next monotonically numbered envelope header.
 func (e *H264Encoder) NextHeader(u H264AccessUnit) H264FrameHeader {
 	e.mu.Lock()

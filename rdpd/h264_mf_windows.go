@@ -88,6 +88,7 @@ var (
 	codecAPIMPAGOPSize         = winGUID{0x95f31b26, 0x95a4, 0x41aa, [8]byte{0x93, 0x03, 0x24, 0x6a, 0x7f, 0xc6, 0xee, 0xf1}}
 	codecAPIQualityVsSpeed     = winGUID{0x98332df8, 0x03cd, 0x476b, [8]byte{0x89, 0xfa, 0x3f, 0x9e, 0x44, 0x2d, 0xec, 0x9f}}
 	codecAPIForceKeyFrame      = winGUID{0x398c1b98, 0x8353, 0x475a, [8]byte{0x9e, 0xf2, 0x8f, 0x26, 0x5d, 0x26, 0x03, 0x45}}
+	codecAPIMeanBitRate        = winGUID{0xf7222374, 0x2144, 0x4815, [8]byte{0xb5, 0x50, 0xa3, 0x7f, 0x8e, 0x12, 0xee, 0x52}}
 
 	mfMediaTypeVideo = winGUID{0x73646976, 0x0000, 0x0010, [8]byte{0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}}
 	mfVideoFmtH264   = winGUID{0x34363248, 0x0000, 0x0010, [8]byte{0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}}
@@ -337,16 +338,17 @@ type mfWriteReq struct {
 }
 
 type mfH264Backend struct {
-	cfg         H264EncoderConfig
-	reqCh       chan mfWriteReq
-	doneCh      chan struct{}
-	outCh       chan H264AccessUnit
-	assembler   *H264StreamAssembler
-	forceKey    atomic.Bool
-	hwActive    atomic.Bool
-	encoderName atomic.Value
-	mu          sync.Mutex
-	closed      bool
+	cfg           H264EncoderConfig
+	reqCh         chan mfWriteReq
+	doneCh        chan struct{}
+	outCh         chan H264AccessUnit
+	assembler     *H264StreamAssembler
+	forceKey      atomic.Bool
+	targetBitrate atomic.Uint32
+	hwActive      atomic.Bool
+	encoderName   atomic.Value
+	mu            sync.Mutex
+	closed        bool
 }
 
 func (b *mfH264Backend) isHardware() bool { return b.hwActive.Load() }
@@ -357,6 +359,15 @@ func (b *mfH264Backend) name() string {
 	return "h264_mf"
 }
 func (b *mfH264Backend) requestKeyFrame() { b.forceKey.Store(true) }
+func (b *mfH264Backend) setBitrate(bps uint32) {
+	if bps < 300_000 {
+		bps = 300_000
+	}
+	if bps > 40_000_000 {
+		bps = 40_000_000
+	}
+	b.targetBitrate.Store(bps)
+}
 
 func startMFH264Encoder(cfg H264EncoderConfig) (*mfH264Backend, error) {
 	b := &mfH264Backend{
@@ -399,6 +410,7 @@ func mfPackU32Pair(hi, lo uint32) uint64 {
 func (b *mfH264Backend) runThread(initErr chan<- error) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
+	defer boostThreadMMCSS("Games")()
 	defer close(b.outCh)
 	defer close(b.doneCh)
 
@@ -941,6 +953,12 @@ func (b *mfH264Backend) runThread(initErr chan<- error) {
 			*(*uint16)(unsafe.Pointer(&va[0])) = 19 // VT_UI4
 			*(*uint32)(unsafe.Pointer(&va[8])) = 1
 			_, _, _ = syscall.SyscallN(comMethod(forceKeyAPI, 9), forceKeyAPI, uintptr(unsafe.Pointer(&codecAPIForceKeyFrame)), uintptr(unsafe.Pointer(&va[0])))
+		}
+		if newBPS := b.targetBitrate.Swap(0); newBPS > 0 && forceKeyAPI != 0 {
+			var va [24]byte
+			*(*uint16)(unsafe.Pointer(&va[0])) = 19 // VT_UI4
+			*(*uint32)(unsafe.Pointer(&va[8])) = newBPS
+			_, _, _ = syscall.SyscallN(comMethod(forceKeyAPI, 9), forceKeyAPI, uintptr(unsafe.Pointer(&codecAPIMeanBitRate)), uintptr(unsafe.Pointer(&va[0])))
 		}
 		var inBuf uintptr
 		hrB, _, _ := procMFCreateMemoryBuf.Call(uintptr(nv12Size), uintptr(unsafe.Pointer(&inBuf)))

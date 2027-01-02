@@ -16,8 +16,10 @@ import (
 )
 
 var (
-	winD3D11              = syscall.NewLazyDLL("d3d11.dll")
-	procD3D11CreateDevice = winD3D11.NewProc("D3D11CreateDevice")
+	winD3D11                = syscall.NewLazyDLL("d3d11.dll")
+	winDXGI                 = syscall.NewLazyDLL("dxgi.dll")
+	procD3D11CreateDevice   = winD3D11.NewProc("D3D11CreateDevice")
+	procCreateDXGIFactory1  = winDXGI.NewProc("CreateDXGIFactory1")
 )
 
 const (
@@ -35,10 +37,23 @@ const (
 )
 
 var (
+	iidIDXGIFactory1    = winGUID{0x770AAE78, 0xF26F, 0x4DBA, [8]byte{0xA8, 0x29, 0x25, 0x3C, 0x83, 0xD1, 0xB3, 0x87}}
 	iidIDXGIDevice      = winGUID{0x54EC77FA, 0x1377, 0x44E6, [8]byte{0x8C, 0x32, 0x88, 0xFD, 0x5F, 0x44, 0xC8, 0x4C}}
 	iidIDXGIOutput1     = winGUID{0x00CDDEA8, 0x939B, 0x4B83, [8]byte{0xA3, 0x40, 0xA6, 0x85, 0x22, 0x66, 0x66, 0xCC}}
 	iidID3D11Texture2D  = winGUID{0x6F15AAF2, 0xD208, 0x4E89, [8]byte{0x9A, 0xB4, 0x48, 0x95, 0x35, 0xD3, 0x4F, 0x9C}}
 )
+
+type dxgiRect struct {
+	Left, Top, Right, Bottom int32
+}
+
+type dxgiOutputDesc struct {
+	DeviceName         [32]uint16
+	DesktopCoordinates dxgiRect
+	AttachedToDesktop  int32
+	Rotation           uint32
+	Monitor            uintptr
+}
 
 type dxgiTexture2DDesc struct {
 	Width          uint32
@@ -130,6 +145,63 @@ func (d *DXGIDuplicator) initLocked() error {
 		return fmt.Errorf("DXGI init in backoff until %s", d.initFailUntil.Format(time.RFC3339))
 	}
 	d.releaseLocked()
+
+	// Prefer CreateDXGIFactory1 multi-adapter/output enumeration so laptops with
+	// hybrid GPUs or ParsecVDD virtual displays pick the active desktop output.
+	if procCreateDXGIFactory1.Find() == nil {
+		var factory uintptr
+		hrF, _, _ := procCreateDXGIFactory1.Call(uintptr(unsafe.Pointer(&iidIDXGIFactory1)), uintptr(unsafe.Pointer(&factory)))
+		if uint32(hrF) == 0 && factory != 0 {
+			defer comRelease(factory)
+			for ai := uintptr(0); ai < 8; ai++ {
+				var adapter uintptr
+				// IDXGIFactory1::EnumAdapters1 is vtable slot 12.
+				hrA, _, _ := syscall.SyscallN(comMethod(factory, 12), factory, ai, uintptr(unsafe.Pointer(&adapter)))
+				if uint32(hrA) != 0 || adapter == 0 {
+					break
+				}
+				for oi := uintptr(0); oi < 8; oi++ {
+					var output uintptr
+					// IDXGIAdapter::EnumOutputs is vtable slot 7.
+					hrO, _, _ := syscall.SyscallN(comMethod(adapter, 7), adapter, oi, uintptr(unsafe.Pointer(&output)))
+					if uint32(hrO) != 0 || output == 0 {
+						break
+					}
+					var desc dxgiOutputDesc
+					// IDXGIOutput::GetDesc is vtable slot 7.
+					_, _, _ = syscall.SyscallN(comMethod(output, 7), output, uintptr(unsafe.Pointer(&desc)))
+					if desc.AttachedToDesktop == 0 {
+						comRelease(output)
+						continue
+					}
+					var output1 uintptr
+					hr1, _, _ := syscall.SyscallN(comMethod(output, 0), output, uintptr(unsafe.Pointer(&iidIDXGIOutput1)), uintptr(unsafe.Pointer(&output1)))
+					comRelease(output)
+					if uint32(hr1) != 0 || output1 == 0 {
+						continue
+					}
+					var dev, ctx, dupl uintptr
+					var fl uint32
+					// Use D3D_DRIVER_TYPE_UNKNOWN (0) when passing an explicit IDXGIAdapter.
+					hrD, _, _ := procD3D11CreateDevice.Call(adapter, 0, 0, d3d11CreateBGRADevice, 0, 0, d3d11SDKVersion, uintptr(unsafe.Pointer(&dev)), uintptr(unsafe.Pointer(&fl)), uintptr(unsafe.Pointer(&ctx)))
+					if uint32(hrD) == 0 && dev != 0 && ctx != 0 {
+						hrDup, _, _ := syscall.SyscallN(comMethod(output1, 22), output1, dev, uintptr(unsafe.Pointer(&dupl)))
+						if uint32(hrDup) == 0 && dupl != 0 {
+							comRelease(output1)
+							comRelease(adapter)
+							d.device, d.ctx, d.dupl = dev, ctx, dupl
+							d.initFailUntil = time.Time{}
+							return nil
+						}
+						comRelease(ctx)
+						comRelease(dev)
+					}
+					comRelease(output1)
+				}
+				comRelease(adapter)
+			}
+		}
+	}
 
 	var featureLevel uint32
 	hr, _, _ := procD3D11CreateDevice.Call(
@@ -241,6 +313,12 @@ func (d *DXGIDuplicator) CaptureRGBADirty(maxWidth int) (*image.RGBA, int, int, 
 		comRelease(resource)
 		_, _, _ = syscall.SyscallN(comMethod(d.dupl, 14), d.dupl) // ReleaseFrame
 	}()
+
+	// Pointer-only update (no desktop pixel changes): skip GPU->CPU copy & encode.
+	if frameInfo.LastPresentTime == 0 && d.last != nil {
+		img, sw, sh := scaleRGBAIfNeeded(d.last, maxWidth)
+		return img, sw, sh, false, nil
+	}
 
 	var srcTex uintptr
 	hr, _, _ = syscall.SyscallN(comMethod(resource, 0), resource, uintptr(unsafe.Pointer(&iidID3D11Texture2D)), uintptr(unsafe.Pointer(&srcTex)))

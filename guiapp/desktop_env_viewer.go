@@ -74,7 +74,21 @@ view.addEventListener('pointerdown',ev=>{
   view.focus();
   showRipple(ev.clientX,ev.clientY);
   try{view.setPointerCapture(ev.pointerId);}catch(_){}
-  if(frameW){press=point(ev);pressBtn=ev.button||0;}
+  if(frameW){
+    press=point(ev);pressBtn=ev.button||0;
+    // Send right/left clicks immediately on pointerdown to eliminate release lag.
+    if(pressBtn===2){
+      send({action:'right_click',x:press.x,y:press.y,scale:scale,origin_x:originX,origin_y:originY});
+      press=null;
+    }else if(pressBtn===0){
+      const now=Date.now();
+      if(lastClickPt&&(now-lastClickAt)<350&&Math.abs(press.x-lastClickPt.x)<12&&Math.abs(press.y-lastClickPt.y)<12){
+        lastClickAt=0;lastClickPt=null;
+        send({action:'double_click',x:press.x,y:press.y,scale:scale,origin_x:originX,origin_y:originY});
+        press=null;
+      }
+    }
+  }
   ev.preventDefault();
 });
 view.addEventListener('pointermove',ev=>{

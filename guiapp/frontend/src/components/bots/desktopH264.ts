@@ -75,9 +75,9 @@ export function mrdpSocketURL(pageURL: string, useMSE: boolean, wantInput: boole
     return u.toString();
 }
 
-// mrdpIsHelloAck returns true when a decoded control payload negotiates MRDP/2.
+// mrdpIsHelloAck returns true when a decoded control payload negotiates MRDP/2 or MRDP/3.
 export function mrdpIsHelloAck(msg: { proto?: unknown } | null | undefined): boolean {
-    return !!msg && msg.proto === 'mrdp/2';
+    return !!msg && (msg.proto === 'mrdp/2' || msg.proto === 'mrdp/3');
 }
 
 // mrdpClipboardShouldSkip prevents bidirectional clipboard echo loops.

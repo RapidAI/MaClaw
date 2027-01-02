@@ -361,9 +361,13 @@ func (b *localRDPDBridge) releaseTakeover(sessionID string) bool {
 
 type h264StreamProbeResult struct {
 	Available    bool     `json:"available"`
+	Proto        string   `json:"proto,omitempty"`
 	Codec        string   `json:"codec,omitempty"`
 	URL          string   `json:"url,omitempty"`
 	DirectURLs   []string `json:"direct_urls,omitempty"`
+	MRDP3URL     string   `json:"mrdp3_url,omitempty"`
+	MRDP3URLs    []string `json:"mrdp3_direct_urls,omitempty"`
+	Caps         []string `json:"caps,omitempty"`
 	VDDInstalled bool     `json:"vdd_installed,omitempty"`
 	Reason       string   `json:"reason,omitempty"`
 }
@@ -442,18 +446,64 @@ func (b *localRDPDBridge) probeH264Stream() h264StreamProbeResult {
 		parsed.Available = false
 		return parsed
 	}
+	// Also probe MRDP/3 binary endpoint (/v1/mrdp3/probe) if supported by the daemon.
+	hasMRDP3 := false
+	if req3, err3 := http.NewRequest(http.MethodGet, baseURL+"/v1/mrdp3/probe", nil); err3 == nil {
+		req3.Header.Set("Authorization", "Bearer "+token)
+		if resp3, err3 := b.client.Do(req3); err3 == nil {
+			var p3 struct {
+				Available bool     `json:"available"`
+				Caps      []string `json:"caps"`
+			}
+			_ = json.NewDecoder(resp3.Body).Decode(&p3)
+			_ = resp3.Body.Close()
+			if resp3.StatusCode == http.StatusOK && p3.Available {
+				hasMRDP3 = true
+				parsed.Proto = "mrdp/3"
+				parsed.Caps = p3.Caps
+			}
+		}
+	}
+
 	q := "/v1/mrdp/h264.html?view_only=0&w=1920&fps=30&token=" + url.QueryEscape(token)
+	q3 := "/v1/mrdp3/stream?input=1&w=1920&fps=30&proto=mrdp3&token=" + url.QueryEscape(token)
 	directBase := strings.TrimRight(strings.TrimSpace(os.Getenv("MACLAW_MRDP_DIRECT_URL")), "/")
 	if directBase != "" {
-		parsed.URL = directBase + q
-		parsed.DirectURLs = []string{parsed.URL}
+		if hasMRDP3 {
+			parsed.MRDP3URL = directBase + q3
+			parsed.MRDP3URLs = []string{parsed.MRDP3URL}
+			parsed.URL = parsed.MRDP3URL
+			parsed.DirectURLs = []string{parsed.MRDP3URL}
+		} else {
+			parsed.URL = directBase + q
+			parsed.DirectURLs = []string{parsed.URL}
+		}
 		return parsed
 	}
 	// Auto-discover local LAN IPv4 addresses so same-LAN controllers connect
 	// directly with zero manual configuration and zero Hub bandwidth.
+	// Prefer MRDP/3 binary endpoint by default whenever the daemon supports it.
 	lanBases := discoverLocalLANBaseURLs(baseURL)
 	for _, lb := range lanBases {
-		parsed.DirectURLs = append(parsed.DirectURLs, lb+q)
+		if hasMRDP3 {
+			u3 := lb + q3
+			parsed.MRDP3URLs = append(parsed.MRDP3URLs, u3)
+			parsed.DirectURLs = append(parsed.DirectURLs, u3)
+		} else {
+			parsed.DirectURLs = append(parsed.DirectURLs, lb+q)
+		}
+	}
+	if hasMRDP3 {
+		if len(parsed.MRDP3URLs) > 0 {
+			parsed.MRDP3URL = parsed.MRDP3URLs[0]
+		} else {
+			parsed.MRDP3URL = baseURL + q3
+		}
+		parsed.URL = parsed.MRDP3URL
+		if len(parsed.DirectURLs) == 0 {
+			parsed.DirectURLs = []string{parsed.MRDP3URL}
+		}
+		return parsed
 	}
 	if len(parsed.DirectURLs) > 0 {
 		parsed.URL = parsed.DirectURLs[0]

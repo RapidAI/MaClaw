@@ -1,0 +1,875 @@
+package rdpd
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"image"
+	"image/draw"
+	"image/png"
+	"log"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/RapidAI/CodeClaw/corelib/mrdp"
+	"github.com/gorilla/websocket"
+	xdraw "golang.org/x/image/draw"
+)
+
+// mrdp3ABR tracks RTT and inflight frames from binary FrameAck messages and
+// adjusts encoder target bitrate online without restarting the encoder.
+type mrdp3ABR struct {
+	mu          sync.Mutex
+	sentAt      map[uint32]uint32 // seq -> relative tsMS when sent
+	minBPS      uint32
+	maxBPS      uint32
+	curBPS      uint32
+	lastRTTMS   int64
+	inflight    int
+	lastAdjust  time.Time
+	healthySinc time.Time
+}
+
+func newMRDP3ABR(initialBPS uint32) *mrdp3ABR {
+	if initialBPS < 400_000 {
+		initialBPS = 400_000
+	}
+	return &mrdp3ABR{
+		sentAt:      make(map[uint32]uint32, 32),
+		minBPS:      400_000,
+		maxBPS:      initialBPS,
+		curBPS:      initialBPS,
+		healthySinc: time.Now(),
+	}
+}
+
+func (a *mrdp3ABR) setCap(maxBPS uint32) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if maxBPS < a.minBPS {
+		maxBPS = a.minBPS
+	}
+	a.maxBPS = maxBPS
+	if a.curBPS > maxBPS {
+		a.curBPS = maxBPS
+	}
+}
+
+func (a *mrdp3ABR) onSend(seq, tsMS uint32) {
+	a.mu.Lock()
+	a.sentAt[seq] = tsMS
+	if len(a.sentAt) > 64 {
+		// Evict oldest entries so map stays bounded under severe packet loss.
+		cutoff := seq - 48
+		for k := range a.sentAt {
+			if k < cutoff {
+				delete(a.sentAt, k)
+			}
+		}
+	}
+	a.inflight = len(a.sentAt)
+	a.mu.Unlock()
+}
+
+// onAck updates RTT/inflight and returns (newBPS, changed).
+func (a *mrdp3ABR) onAck(seq, echoedTSMS, nowTSMS uint32, now time.Time) (uint32, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	sentTS, ok := a.sentAt[seq]
+	if ok {
+		delete(a.sentAt, seq)
+	}
+	// Clear any older frames implicitly acknowledged by monotonic seq
+	// (using signed int32 diff to handle uint32 wraparound cleanly).
+	for k := range a.sentAt {
+		if int32(seq-k) > 0 {
+			delete(a.sentAt, k)
+		}
+	}
+	a.inflight = len(a.sentAt)
+	if echoedTSMS > 0 && nowTSMS >= echoedTSMS {
+		a.lastRTTMS = int64(nowTSMS - echoedTSMS)
+	} else if ok && nowTSMS >= sentTS {
+		a.lastRTTMS = int64(nowTSMS - sentTS)
+	}
+
+	if a.inflight >= 3 || a.lastRTTMS > 120 {
+		a.healthySinc = now
+		if now.Sub(a.lastAdjust) >= 500*time.Millisecond && a.curBPS > a.minBPS {
+			next := uint32(float64(a.curBPS) * 0.75)
+			if next < a.minBPS {
+				next = a.minBPS
+			}
+			if next != a.curBPS {
+				a.curBPS = next
+				a.lastAdjust = now
+				return next, true
+			}
+		}
+		return a.curBPS, false
+	}
+
+	if a.inflight <= 1 && a.lastRTTMS < 40 {
+		if now.Sub(a.healthySinc) >= 3*time.Second && a.curBPS < a.maxBPS && now.Sub(a.lastAdjust) >= time.Second {
+			next := uint32(float64(a.curBPS) * 1.15)
+			if next > a.maxBPS {
+				next = a.maxBPS
+			}
+			if next != a.curBPS {
+				a.curBPS = next
+				a.lastAdjust = now
+				a.healthySinc = now
+				return next, true
+			}
+		}
+	} else {
+		a.healthySinc = now
+	}
+	return a.curBPS, false
+}
+
+func (a *mrdp3ABR) snapshot() (bps uint32, rttMS int64, inflight int) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.curBPS, a.lastRTTMS, a.inflight
+}
+
+func parseBitrateStringBPS(s string) uint32 {
+	t := strings.TrimSpace(strings.ToUpper(s))
+	if t == "" {
+		return 2_500_000
+	}
+	mult := uint64(1)
+	if strings.HasSuffix(t, "M") {
+		mult = 1_000_000
+		t = strings.TrimSuffix(t, "M")
+	} else if strings.HasSuffix(t, "K") {
+		mult = 1_000
+		t = strings.TrimSuffix(t, "K")
+	}
+	v, err := strconv.ParseFloat(strings.TrimSpace(t), 64)
+	if err != nil || v <= 0 {
+		return 2_500_000
+	}
+	return uint32(v * float64(mult))
+}
+
+func vkToCode(vk int16) string {
+	switch {
+	case vk >= 'A' && vk <= 'Z':
+		return fmt.Sprintf("Key%c", byte(vk))
+	case vk >= '0' && vk <= '9':
+		return fmt.Sprintf("Digit%c", byte(vk))
+	}
+	switch vk {
+	case 0x0D:
+		return "Enter"
+	case 0x08:
+		return "Backspace"
+	case 0x09:
+		return "Tab"
+	case 0x1B:
+		return "Escape"
+	case 0x20:
+		return "Space"
+	case 0x2E:
+		return "Delete"
+	case 0x2D:
+		return "Insert"
+	case 0x24:
+		return "Home"
+	case 0x23:
+		return "End"
+	case 0x21:
+		return "PageUp"
+	case 0x22:
+		return "PageDown"
+	case 0x25:
+		return "ArrowLeft"
+	case 0x26:
+		return "ArrowUp"
+	case 0x27:
+		return "ArrowRight"
+	case 0x28:
+		return "ArrowDown"
+	case 0xA2, 0x11:
+		return "ControlLeft"
+	case 0xA3:
+		return "ControlRight"
+	case 0xA0, 0x10:
+		return "ShiftLeft"
+	case 0xA1:
+		return "ShiftRight"
+	case 0xA4, 0x12:
+		return "AltLeft"
+	case 0xA5:
+		return "AltRight"
+	case 0x5B:
+		return "MetaLeft"
+	case 0x5C:
+		return "MetaRight"
+	}
+	if vk >= 0x70 && vk <= 0x7B {
+		return fmt.Sprintf("F%d", vk-0x70+1)
+	}
+	return ""
+}
+
+// handleMRDP3WS serves the clean-slate binary MRDP/3 WebSocket endpoint
+// (/v1/mrdp3/stream). It reuses the exact same 16-byte binary header and
+// 12KB VideoChunk framing designed for WebRTC DataChannels, plus ABR from
+// FrameAck, idle lossless PolishRect patches, remote CursorShape sync,
+// 12-byte InputBatch with uint16 normalized coords, and UTF-8 TextCommit.
+func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBearer func(*http.Request) bool) {
+	q := r.URL.Query()
+	displayID := strings.TrimSpace(q.Get("display_id"))
+	if displayID == "" {
+		displayID = "primary"
+	}
+	wantInput := q.Get("input") == "1"
+	role := RoleObserver
+	canInput := false
+	sessionID := strings.TrimSpace(q.Get("session_id"))
+	if sessionID == "" {
+		sessionID = fmt.Sprintf("mrdp3-%d", time.Now().UnixNano())
+	}
+
+	// Authenticate via signed DataGrantTicket (?ticket=...) or Bearer token.
+	if rawTicket := strings.TrimSpace(q.Get("ticket")); rawTicket != "" {
+		s.mu.Lock()
+		secret := s.ticketSecret
+		s.mu.Unlock()
+		if len(secret) == 0 {
+			writeJSON(w, http.StatusUnauthorized, mrdp.ErrorPayload{Code: mrdp.ErrUnauthorized, Detail: "ticket verification not configured"})
+			return
+		}
+		ticket, err := mrdp.VerifyTicket(secret, rawTicket, time.Now())
+		if err != nil {
+			writeJSON(w, http.StatusUnauthorized, mrdp.ErrorPayload{Code: mrdp.ErrUnauthorized, Detail: err.Error()})
+			return
+		}
+		if ticket.TicketID != "" {
+			sessionID = ticket.TicketID
+		}
+		if ticket.DisplayID != "" {
+			displayID = ticket.DisplayID
+		}
+		switch ticket.Role {
+		case "human", string(RoleHumanTakeover):
+			if wantInput {
+				role = RoleHumanTakeover
+				canInput = true
+			}
+		case "bot", string(RoleMBotAgent):
+			if wantInput {
+				role = RoleMBotAgent
+				canInput = true
+			}
+		default:
+			role = RoleObserver
+			canInput = false
+		}
+	} else {
+		ok := authBearer(r)
+		if !ok {
+			if tok := strings.TrimSpace(q.Get("token")); tok != "" && mrdp.EqualTokenDigest(tok, s.tokenDigest) {
+				ok = true
+			}
+		}
+		if !ok {
+			writeJSON(w, http.StatusUnauthorized, mrdp.ErrorPayload{Code: mrdp.ErrUnauthorized})
+			return
+		}
+		if wantInput {
+			role = RoleHumanTakeover
+			canInput = true
+		}
+	}
+
+	wk, err := s.worker(displayID)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, mrdp.ErrorPayload{Code: mrdp.ErrDisplayUnavailable, Detail: err.Error()})
+		return
+	}
+	_, detectedCodec, probeErr := ProbeH264Encoder()
+	if probeErr != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"code": "H264_ENCODER_UNAVAILABLE", "detail": probeErr.Error()})
+		return
+	}
+
+	srcW, srcH := 1280, 720
+	if monitors := wk.capture.Monitors(); len(monitors) > 0 && monitors[0].Width > 0 && monitors[0].Height > 0 {
+		srcW, srcH = monitors[0].Width, monitors[0].Height
+	} else if snap := wk.capture.LatestFrame(); snap != nil && snap.Width > 0 && snap.Height > 0 {
+		srcW, srcH = snap.Width, snap.Height
+	}
+	targetW := srcW
+	if rawW, err := strconv.Atoi(strings.TrimSpace(q.Get("w"))); err == nil && rawW >= 320 {
+		targetW = rawW
+	}
+	if targetW > 3840 {
+		targetW = 3840
+	}
+	if targetW > srcW {
+		targetW = srcW
+	}
+	targetH := srcH * targetW / srcW
+	if targetH < 240 {
+		targetH = 240
+	}
+	targetW -= targetW % 2
+	targetH -= targetH % 2
+
+	fps := 30
+	if rawFPS, err := strconv.Atoi(strings.TrimSpace(q.Get("fps"))); err == nil && rawFPS >= 5 && rawFPS <= 60 {
+		fps = rawFPS
+	}
+
+	conn, err := h264WSUpgrader.Upgrade(w, r, nil)
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	// Bound incoming WS message size (1 MiB) so oversized frames cannot OOM the worker.
+	conn.SetReadLimit(1 << 20)
+
+	if role == RoleHumanTakeover && canInput {
+		authz := s.controlGate.AcquireHumanTakeover(sessionID, true)
+		if !authz.Allowed {
+			role = RoleObserver
+			canInput = false
+		} else {
+			defer s.controlGate.ReleaseHumanTakeover(sessionID)
+		}
+	}
+
+	sessionStart := time.Now()
+	relMS := func() uint32 {
+		return uint32(time.Since(sessionStart).Milliseconds())
+	}
+
+	var writeMu sync.Mutex
+	var ctrlSeq atomic.Uint32
+	writeBin := func(frame []byte) error {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		return conn.WriteMessage(websocket.BinaryMessage, frame)
+	}
+	writeCtrl := func(v any) error {
+		raw, err := mrdp.EncodeMRDP3ControlJSON(ctrlSeq.Add(1), v)
+		if err != nil {
+			return err
+		}
+		return writeBin(raw)
+	}
+
+	isRelay := q.Get("relay") == "1"
+	bitrateFor := func(w int) string {
+		if isRelay {
+			return h264RelayBitrateForWidth(w)
+		}
+		return h264BitrateForWidth(w)
+	}
+	enc, err := StartH264Encoder(H264EncoderConfig{
+		Width:   targetW,
+		Height:  targetH,
+		FPS:     fps,
+		Bitrate: bitrateFor(targetW),
+		Codec:   detectedCodec,
+	})
+	if err != nil {
+		_ = writeCtrl(map[string]any{"type": "error", "code": "H264_START_FAILED", "message": err.Error()})
+		return
+	}
+
+	abr := newMRDP3ABR(parseBitrateStringBPS(bitrateFor(targetW)))
+	vddInstalled := IsParsecVDDInstalled()
+	caps := []string{"h264", "abr", "polish_rect", "cursor_shape", "inband_resize", "text_commit"}
+	_ = writeCtrl(map[string]any{
+		"type":          "hello",
+		"proto":         "mrdp/3",
+		"width":         targetW,
+		"height":        targetH,
+		"device_width":  srcW,
+		"device_height": srcH,
+		"device_name":   s.executorID,
+		"role":          string(role),
+		"input":         canInput,
+		"codec":         detectedCodec,
+		"hw":            enc.IsHardware(),
+		"encoder":       enc.EncoderName(),
+		"vdd_installed": vddInstalled,
+		"caps":          caps,
+	})
+	if role == RoleHumanTakeover && canInput {
+		_ = writeCtrl(map[string]any{"type": "lease", "holder": "you", "input": true})
+	}
+	log.Printf("[rdpd-mrdp3] ws open display=%s role=%s can_input=%v src=%dx%d target=%dx%d fps=%d hw=%v encoder=%q",
+		displayID, role, canInput, srcW, srcH, targetW, targetH, fps, enc.IsHardware(), enc.EncoderName())
+
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+
+	var (
+		gotFirstOutput atomic.Bool
+		lastInputNano  atomic.Int64
+		activeGen      atomic.Uint64
+		videoSeq       atomic.Uint32
+		lastVideoSeq   atomic.Uint32
+		polishSeq      atomic.Uint32
+		liveSrcW       atomic.Int64
+		liveSrcH       atomic.Int64
+		sentUnits      atomic.Int64
+		sentBytes      atomic.Int64
+		polishCount    atomic.Int64
+		encCalls       atomic.Int64
+		encTotalUS     atomic.Int64
+	)
+	activeGen.Store(1)
+	liveSrcW.Store(int64(srcW))
+	liveSrcH.Store(int64(srcH))
+
+	pumpOutput := func(e *H264Encoder, gen uint64) {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case u, ok := <-e.Output():
+				if !ok {
+					return
+				}
+				if activeGen.Load() != gen {
+					continue
+				}
+				gotFirstOutput.Store(true)
+				seq := videoSeq.Add(1)
+				ts := relMS()
+				chunks := mrdp.SplitMRDP3VideoChunks(mrdp.MRDP3CodecH264, seq, ts, u.Key, u.Data, mrdp.MRDP3VideoChunkSize)
+				abr.onSend(seq, ts)
+				for _, ch := range chunks {
+					if err := writeBin(ch); err != nil {
+						cancel()
+						return
+					}
+					sentBytes.Add(int64(len(ch)))
+				}
+				lastVideoSeq.Store(seq)
+				sentUnits.Add(1)
+			}
+		}
+	}
+	go pumpOutput(enc, 1)
+
+	// Independent CursorShape push (even in operate mode -> 0ms native cursor with real shape)
+	// and CursorPos push (observer mode only).
+	go func() {
+		ticker := time.NewTicker(33 * time.Millisecond)
+		defer ticker.Stop()
+		var lastShapeID uint32
+		var lastNX, lastNY uint16
+		var lastVis bool
+		hasPos := false
+		isOperate := role == RoleHumanTakeover && canInput
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if shape, vis := CurrentCursorShape(); vis && shape != nil && shape.ID != lastShapeID {
+					lastShapeID = shape.ID
+					pkt := mrdp.EncodeMRDP3CursorShape(ctrlSeq.Add(1), shape.ID, shape.HotX, shape.HotY, shape.PNG)
+					if err := writeBin(pkt); err != nil {
+						cancel()
+						return
+					}
+				}
+				if !isOperate {
+					fx, fy, vis := CurrentCursorNormalized(int(liveSrcW.Load()), int(liveSrcH.Load()))
+					nx, ny := mrdp.NormalizeCoordU16(fx), mrdp.NormalizeCoordU16(fy)
+					if hasPos && vis == lastVis && (!vis || (nx == lastNX && ny == lastNY)) {
+						continue
+					}
+					hasPos = true
+					lastNX, lastNY, lastVis = nx, ny, vis
+					if err := writeBin(mrdp.EncodeMRDP3CursorPos(ctrlSeq.Add(1), nx, ny, vis)); err != nil {
+						cancel()
+						return
+					}
+				}
+			}
+		}
+	}()
+
+	reconfigCh := make(chan int, 1)
+	keyReqCh := make(chan struct{}, 1)
+
+	// Capture -> Encode -> Idle Lossless PolishRect loop.
+	go func() {
+		defer func() {
+			if enc != nil {
+				_ = enc.Close()
+			}
+		}()
+		type frameNotifier interface {
+			FrameNotify() <-chan struct{}
+		}
+		type captureStatsProvider interface {
+			CaptureStats() (method string, capMS int64)
+		}
+		notifier, hasNotifier := wk.capture.(frameNotifier)
+		statsProv, hasStatsProv := wk.capture.(captureStatsProvider)
+
+		minInterval := time.Second / time.Duration(fps)
+		ticker := time.NewTicker(minInterval)
+		defer ticker.Stop()
+		statsTicker := time.NewTicker(5 * time.Second)
+		defer statsTicker.Stop()
+
+		curTargetW, curTargetH := targetW, targetH
+		scaled := image.NewRGBA(image.Rect(0, 0, curTargetW, curTargetH))
+		var lastSnap *FrameSnapshot
+		var lastSentAt time.Time
+		var lastPolishedSeq uint32
+		hasFrame := false
+
+		trySendPolish := func() {
+			if !hasFrame || !gotFirstOutput.Load() || lastSnap == nil {
+				return
+			}
+			baseSeq := lastVideoSeq.Load()
+			if baseSeq == 0 || baseSeq == lastPolishedSeq {
+				return
+			}
+			_, rttMS, inflight := abr.snapshot()
+			if inflight > 0 || rttMS > 80 {
+				return
+			}
+			// Only polish a bounded region (<=25% area) or full frame if PNG fits <=150KB.
+			var buf bytes.Buffer
+			pngEnc := png.Encoder{CompressionLevel: png.BestSpeed}
+			if err := pngEnc.Encode(&buf, scaled); err != nil {
+				return
+			}
+			if buf.Len() > mrdp.MRDP3MaxPolishRectBytes {
+				return
+			}
+			pkt, err := mrdp.EncodeMRDP3PolishRect(polishSeq.Add(1), baseSeq, 0, 0, uint16(curTargetW), uint16(curTargetH), buf.Bytes())
+			if err != nil {
+				return
+			}
+			if err := writeBin(pkt); err == nil {
+				lastPolishedSeq = baseSeq
+				polishCount.Add(1)
+				sentBytes.Add(int64(len(pkt)))
+			}
+		}
+
+		pushFrame := func(force bool) bool {
+			snap := wk.capture.LatestFrame()
+			if snap == nil || (len(snap.RGBA) == 0 && len(snap.PNG) == 0) {
+				return true
+			}
+			now := time.Now()
+			_, _, inflight := abr.snapshot()
+			if !force && inflight >= 5 {
+				return true // backpressure: pause feeding until client catches up
+			}
+			if !force && hasFrame && gotFirstOutput.Load() && snap == lastSnap {
+				if now.Sub(lastSentAt) >= 250*time.Millisecond {
+					trySendPolish()
+				}
+				return true
+			}
+			pace := minInterval
+			if now.UnixNano()-lastInputNano.Load() < int64(1500*time.Millisecond) && pace > 16*time.Millisecond {
+				pace = 16 * time.Millisecond
+			}
+			if !force && hasFrame && gotFirstOutput.Load() && snap != lastSnap && now.Sub(lastSentAt) < pace {
+				return true
+			}
+
+			framePix := scaled.Pix
+			if snap != lastSnap || !hasFrame {
+				if snap.Width > 0 && snap.Height > 0 && len(snap.RGBA) >= snap.Width*snap.Height*4 {
+					liveSrcW.Store(int64(snap.Width))
+					liveSrcH.Store(int64(snap.Height))
+					rawPix := snap.RGBA[:snap.Width*snap.Height*4]
+					if snap.Width == curTargetW && snap.Height == curTargetH {
+						framePix = rawPix
+						copy(scaled.Pix, rawPix)
+					} else if snap.Width == curTargetW*2 && snap.Height == curTargetH*2 {
+						downsample2xRGBA(rawPix, snap.Width, scaled.Pix, curTargetW, curTargetH)
+					} else {
+						src := &image.RGBA{Pix: rawPix, Stride: snap.Width * 4, Rect: image.Rect(0, 0, snap.Width, snap.Height)}
+						scaleRGBAParallel(src, scaled)
+					}
+				} else {
+					img, _, decErr := image.Decode(bytes.NewReader(snap.PNG))
+					if decErr != nil {
+						return true
+					}
+					b := img.Bounds()
+					if b.Dx() > 0 && b.Dy() > 0 {
+						liveSrcW.Store(int64(b.Dx()))
+						liveSrcH.Store(int64(b.Dy()))
+					}
+					if b.Dx() == curTargetW && b.Dy() == curTargetH {
+						draw.Draw(scaled, scaled.Bounds(), img, b.Min, draw.Src)
+					} else {
+						xdraw.ApproxBiLinear.Scale(scaled, scaled.Bounds(), img, b, draw.Src, nil)
+					}
+				}
+				lastSnap = snap
+				hasFrame = true
+			}
+
+			t0 := time.Now()
+			if err := enc.WriteRGBA(framePix); err != nil {
+				cancel()
+				return false
+			}
+			encCalls.Add(1)
+			encTotalUS.Add(time.Since(t0).Microseconds())
+			lastSentAt = now
+			return true
+		}
+
+		if !pushFrame(true) {
+			return
+		}
+		for {
+			var notifyCh <-chan struct{}
+			if hasNotifier {
+				notifyCh = notifier.FrameNotify()
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-keyReqCh:
+				if enc != nil {
+					enc.RequestKeyFrame()
+				}
+				if !pushFrame(true) {
+					return
+				}
+			case reqW := <-reconfigCh:
+				sw, sh := int(liveSrcW.Load()), int(liveSrcH.Load())
+				if sw <= 0 || sh <= 0 {
+					sw, sh = srcW, srcH
+				}
+				newW := reqW
+				if newW < 320 {
+					newW = 320
+				}
+				if newW > 3840 {
+					newW = 3840
+				}
+				if newW > sw {
+					newW = sw
+				}
+				newH := sh * newW / sw
+				if newH < 240 {
+					newH = 240
+				}
+				newW -= newW % 2
+				newH -= newH % 2
+				if newW == curTargetW && newH == curTargetH {
+					continue
+				}
+				newBR := bitrateFor(newW)
+				newEnc, startErr := StartH264Encoder(H264EncoderConfig{
+					Width: newW, Height: newH, FPS: fps, Bitrate: newBR, Codec: detectedCodec,
+				})
+				if startErr != nil {
+					continue
+				}
+				gen := activeGen.Add(1)
+				go pumpOutput(newEnc, gen)
+				oldEnc := enc
+				enc = newEnc
+				go oldEnc.Close()
+				abr.setCap(parseBitrateStringBPS(newBR))
+				curTargetW, curTargetH = newW, newH
+				scaled = image.NewRGBA(image.Rect(0, 0, curTargetW, curTargetH))
+				hasFrame = false
+				lastSnap = nil
+				lastPolishedSeq = 0
+				gotFirstOutput.Store(false)
+				_ = writeCtrl(map[string]any{
+					"type": "hello", "proto": "mrdp/3",
+					"width": curTargetW, "height": curTargetH,
+					"device_width": sw, "device_height": sh,
+					"hw": enc.IsHardware(), "encoder": enc.EncoderName(),
+				})
+				if !pushFrame(true) {
+					return
+				}
+			case <-statsTicker.C:
+				units := sentUnits.Swap(0)
+				nBytes := sentBytes.Swap(0)
+				calls := encCalls.Swap(0)
+				totUS := encTotalUS.Swap(0)
+				pol := polishCount.Swap(0)
+				avgEncMS := 0.0
+				if calls > 0 {
+					avgEncMS = float64(totUS) / float64(calls) / 1000.0
+				}
+				capMethod := "unknown"
+				var capMS int64
+				if hasStatsProv {
+					capMethod, capMS = statsProv.CaptureStats()
+				}
+				bps, rttMS, inflight := abr.snapshot()
+				fpsX10 := int(float64(units)*10.0/5.0 + 0.5)
+				bitrateKBPS := int(float64(nBytes) * 8.0 / 5000.0)
+				log.Printf("[rdpd-mrdp3] stats target=%dx%d fps=%.1f cap_ms=%d enc_ms=%.1f rtt_ms=%d inflight=%d abr_kbps=%d kb/s=%d polish=%d method=%s hw=%v",
+					curTargetW, curTargetH, float64(fpsX10)/10.0, capMS, avgEncMS, rttMS, inflight, bps/1000, bitrateKBPS, pol, capMethod, enc.IsHardware())
+				s.mu.Lock()
+				ms := s.metrics
+				s.mu.Unlock()
+				if ms != nil {
+					transport := "lan_ws"
+					if isRelay {
+						transport = "hub_relay"
+					}
+					_ = ms.Record(StreamMetricRow{
+						RecordedAtMS:   time.Now().UnixMilli(),
+						SessionID:      sessionID,
+						Transport:      transport,
+						CaptureMethod:  capMethod,
+						Codec:          "h264",
+						EncoderName:    enc.EncoderName(),
+						HWEncode:       enc.IsHardware(),
+						Width:          curTargetW,
+						Height:         curTargetH,
+						FPSx10:         fpsX10,
+						BitrateKBPS:    bitrateKBPS,
+						CapMS:          capMS,
+						EncMSx10:       int(avgEncMS*10.0 + 0.5),
+						NetRTTMS:       rttMS,
+						InflightFrames: inflight,
+						PolishFrames:   int(pol),
+					})
+				}
+			case <-notifyCh:
+				if !pushFrame(false) {
+					return
+				}
+			case <-ticker.C:
+				if !pushFrame(false) {
+					return
+				}
+			}
+		}
+	}()
+
+	// Reader loop: strictly binary MRDP/3 frames (zero JSON hot path).
+	for {
+		msgType, raw, err := conn.ReadMessage()
+		if err != nil {
+			cancel()
+			return
+		}
+		if msgType != websocket.BinaryMessage {
+			continue
+		}
+		h, payload, err := mrdp.DecodeMRDP3Frame(raw)
+		if err != nil {
+			continue
+		}
+		switch h.MsgType {
+		case mrdp.MRDP3MsgFrameAck:
+			if newBPS, changed := abr.onAck(h.Seq, h.Aux, relMS(), time.Now()); changed && enc != nil {
+				enc.SetBitrate(newBPS)
+			}
+		case mrdp.MRDP3MsgInputBatch:
+			lastInputNano.Store(time.Now().UnixNano())
+			authz := s.controlGate.AuthorizeInput(role, sessionID, canInput)
+			if !authz.Allowed {
+				_ = writeCtrl(map[string]any{"type": "error", "code": authz.Code, "message": authz.Message})
+				continue
+			}
+			evs, err := mrdp.DecodeMRDP3InputBatch(payload)
+			if err != nil || wk.input == nil {
+				continue
+			}
+			sw, sh := int(liveSrcW.Load()), int(liveSrcH.Load())
+			for _, ev := range evs {
+				px := mrdp.UnnormalizeCoordU16(ev.NX, sw)
+				py := mrdp.UnnormalizeCoordU16(ev.NY, sh)
+				switch ev.EvType {
+				case mrdp.MRDP3InputMove:
+					_ = wk.input.ExecuteAction(ctx, mrdp.BotAction{Kind: "move", X: px, Y: py}, nil)
+				case mrdp.MRDP3InputDown:
+					_ = wk.input.ExecuteAction(ctx, mrdp.BotAction{Kind: "down", X: px, Y: py, Button: int(ev.BtnOrMod)}, nil)
+				case mrdp.MRDP3InputUp:
+					_ = wk.input.ExecuteAction(ctx, mrdp.BotAction{Kind: "up", X: px, Y: py, Button: int(ev.BtnOrMod)}, nil)
+				case mrdp.MRDP3InputWheel:
+					_ = wk.input.ExecuteAction(ctx, mrdp.BotAction{Kind: "wheel", X: px, Y: py, DeltaY: float64(ev.DYOrExtra)}, nil)
+				case mrdp.MRDP3InputKey:
+					if (ev.Flags & mrdp.MRDP3InputFlagKeyDown) == 0 {
+						continue
+					}
+					if code := vkToCode(ev.DXOrVK); code != "" {
+						_ = wk.input.ExecuteAction(ctx, mrdp.BotAction{Kind: "key", Code: code}, nil)
+					}
+				}
+			}
+		case mrdp.MRDP3MsgTextCommit:
+			lastInputNano.Store(time.Now().UnixNano())
+			if authz := s.controlGate.AuthorizeInput(role, sessionID, canInput); authz.Allowed && wk.input != nil && len(payload) > 0 {
+				_ = wk.input.TextCommit(ctx, mrdp.TextCommit{TextUTF8: string(payload)})
+			}
+		case mrdp.MRDP3MsgControlJSON:
+			var ctrl struct {
+				Type            string   `json:"type"`
+				Width           int      `json:"width"`
+				Codecs          []string `json:"codecs"`
+				PreferTrueColor bool     `json:"prefer_true_color"`
+				ClientIsRDP     bool     `json:"client_is_rdp"`
+			}
+			if json.Unmarshal(payload, &ctrl) != nil {
+				continue
+			}
+			switch ctrl.Type {
+			case "client_hello":
+				hostCodecs := []string{"h264"}
+				if enc != nil && enc.IsHardware() {
+					hostCodecs = append(hostCodecs, "h264_hw")
+				}
+				pref := mrdp.NegotiateMRDP3Codec(ctrl.Codecs, hostCodecs, ctrl.PreferTrueColor, ctrl.ClientIsRDP)
+				_ = writeCtrl(map[string]any{
+					"type":             "codec_selected",
+					"proto":            "mrdp/3",
+					"codec_id":         pref.CodecID,
+					"codec":            pref.Name,
+					"web_codec":        pref.WebCodec,
+					"true_color":       pref.TrueColor,
+					"hardware_decode":  pref.Hardware,
+					"hardware_encode":  enc != nil && enc.IsHardware(),
+				})
+			case "ping":
+				_ = writeCtrl(map[string]any{"type": "pong"})
+			case "request_keyframe":
+				select {
+				case keyReqCh <- struct{}{}:
+				default:
+				}
+			case "set_resolution":
+				if ctrl.Width >= 320 {
+					select {
+					case <-reconfigCh:
+					default:
+					}
+					reconfigCh <- ctrl.Width
+				}
+			}
+		}
+	}
+}

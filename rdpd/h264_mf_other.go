@@ -20,3 +20,4 @@ func (b *mfH264Backend) close() error                 { return nil }
 func (b *mfH264Backend) isHardware() bool             { return false }
 func (b *mfH264Backend) name() string                 { return "" }
 func (b *mfH264Backend) requestKeyFrame()             {}
+func (b *mfH264Backend) setBitrate(uint32)            {}

@@ -31,6 +31,7 @@ type Server struct {
 	audios       map[string]AudioBackend
 	controlGate  *DesktopControlGate
 	ticketSecret []byte
+	metrics      *MetricsStore
 }
 
 // NewServer constructs a maclaw-rdpd HTTP server authenticated by a bearer token
@@ -53,11 +54,18 @@ func (s *Server) ControlGate() *DesktopControlGate {
 }
 
 // SetTicketSecret configures the HMAC secret used to verify short-lived
-// HubBus DataGrantTicket tokens on /v1/mrdp/h264.
+// HubBus DataGrantTicket tokens on /v1/mrdp/h264 and /v1/mrdp3/stream.
 func (s *Server) SetTicketSecret(secret []byte) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.ticketSecret = append([]byte(nil), secret...)
+}
+
+// SetMetricsStore attaches an optional SQLite MetricsStore for MRDP/3 telemetry.
+func (s *Server) SetMetricsStore(ms *MetricsStore) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.metrics = ms
 }
 
 // RegisterWorker attaches a pre-built worker (used in tests and embedded mode).
@@ -221,6 +229,35 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("GET /v1/mrdp/h264", func(w http.ResponseWriter, r *http.Request) {
 		s.handleH264WS(w, r, auth)
+	})
+
+	mux.HandleFunc("GET /v1/mrdp3/probe", func(w http.ResponseWriter, r *http.Request) {
+		if !auth(r) {
+			writeJSON(w, http.StatusUnauthorized, mrdp.ErrorPayload{Code: mrdp.ErrUnauthorized})
+			return
+		}
+		_, codec, err := ProbeH264Encoder()
+		vdd := IsParsecVDDInstalled()
+		if err != nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+				"available":     false,
+				"proto":         "mrdp/3",
+				"vdd_installed": vdd,
+				"reason":        err.Error(),
+			})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"available":     true,
+			"proto":         "mrdp/3",
+			"codec":         codec,
+			"vdd_installed": vdd,
+			"caps":          []string{"h264", "abr", "polish_rect", "cursor_shape", "inband_resize", "text_commit"},
+		})
+	})
+
+	mux.HandleFunc("GET /v1/mrdp3/stream", func(w http.ResponseWriter, r *http.Request) {
+		s.handleMRDP3WS(w, r, auth)
 	})
 
 	mux.HandleFunc("POST /v1/mrdp/lease/acquire", func(w http.ResponseWriter, r *http.Request) {

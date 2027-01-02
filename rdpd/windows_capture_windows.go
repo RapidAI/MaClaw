@@ -251,6 +251,7 @@ func (b *WindowsCaptureBackend) loop(ctx context.Context, interval time.Duration
 	defer b.wg.Done()
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
+	defer boostThreadMMCSS("Capture")()
 	defer b.gdi.release()
 
 	for {
