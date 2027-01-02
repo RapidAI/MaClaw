@@ -247,6 +247,29 @@ func captureDesktopRGBAViaPrintWindow(maxWidth int) (*image.RGBA, int, int, erro
 		full = image.NewRGBA(image.Rect(0, 0, srcW, srcH))
 		draw.Draw(full, full.Bounds(), src, sb.Min, draw.Src)
 	}
+	// If NativeScreenshot captured a multi-monitor virtual desktop (e.g. 6576x2160),
+	// crop to the primary monitor (0,0,SM_CXSCREEN,SM_CYSCREEN) so 4K text isn't
+	// squashed vertically to ~631px and normalized SendInput coords stay 1:1.
+	const (
+		smXVirtualScreen = 76
+		smYVirtualScreen = 77
+	)
+	priWPtr, _, _ := procGetSystemMetrics.Call(uintptr(smCxScreen))
+	priHPtr, _, _ := procGetSystemMetrics.Call(uintptr(smCyScreen))
+	vLeftPtr, _, _ := procGetSystemMetrics.Call(uintptr(smXVirtualScreen))
+	vTopPtr, _, _ := procGetSystemMetrics.Call(uintptr(smYVirtualScreen))
+	priW, priH := int(int32(priWPtr)), int(int32(priHPtr))
+	vLeft, vTop := int(int32(vLeftPtr)), int(int32(vTopPtr))
+	if priW > 0 && priH > 0 && (srcW > priW || srcH > priH) {
+		px0 := -vLeft
+		py0 := -vTop
+		if px0 >= 0 && py0 >= 0 && px0+priW <= srcW && py0+priH <= srcH {
+			cropped := image.NewRGBA(image.Rect(0, 0, priW, priH))
+			draw.Draw(cropped, cropped.Bounds(), full, image.Pt(full.Bounds().Min.X+px0, full.Bounds().Min.Y+py0), draw.Src)
+			full = cropped
+			srcW, srcH = priW, priH
+		}
+	}
 	if maxWidth <= 0 || srcW <= maxWidth {
 		return full, srcW, srcH, nil
 	}
