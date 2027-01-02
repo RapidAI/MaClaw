@@ -46,3 +46,32 @@ func TestDXGIDuplicatorRingReuse(t *testing.T) {
 		t.Fatalf("unexpected resized bounds: %v", bResized.Bounds())
 	}
 }
+
+func TestRGBAToNV12EvenFastPath(t *testing.T) {
+	// 4x2 pure white + pure black 2x2 blocks to verify BT.601 Y (235/16) and neutral UV (128/128).
+	w, h := 4, 2
+	rgba := make([]byte, w*h*4)
+	for y := 0; y < h; y++ {
+		for x := 0; x < 2; x++ {
+			off := (y*w + x) * 4
+			rgba[off], rgba[off+1], rgba[off+2], rgba[off+3] = 255, 255, 255, 255
+		}
+		for x := 2; x < 4; x++ {
+			off := (y*w + x) * 4
+			rgba[off], rgba[off+1], rgba[off+2], rgba[off+3] = 0, 0, 0, 255
+		}
+	}
+	nv12 := make([]byte, w*h*3/2)
+	rgbaToNV12(rgba, nv12, w, h)
+	// Row 0 & Row 1 Y: [235, 235, 16, 16]
+	for _, row := range []int{0, 1} {
+		base := row * w
+		if nv12[base] != 235 || nv12[base+1] != 235 || nv12[base+2] != 16 || nv12[base+3] != 16 {
+			t.Fatalf("row %d Y=%v, want [235 235 16 16]", row, nv12[base:base+w])
+		}
+	}
+	uv := nv12[w*h:]
+	if uv[0] != 128 || uv[1] != 128 || uv[2] != 128 || uv[3] != 128 {
+		t.Fatalf("UV=%v, want [128 128 128 128]", uv)
+	}
+}

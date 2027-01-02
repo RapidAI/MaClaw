@@ -1376,10 +1376,12 @@ func (b *mfH264Backend) writeRGBA(pix []byte) error {
 		b.mu.Unlock()
 		return nil // drop frame under backpressure instead of stalling capture loop
 	}
+	timer := time.NewTimer(2 * time.Second)
 	select {
 	case err := <-req.err:
+		timer.Stop()
 		return err
-	case <-time.After(2 * time.Second):
+	case <-timer.C:
 		return errors.New("media foundation encode timeout")
 	}
 }
@@ -1427,9 +1429,13 @@ func rgbaToNV12(rgba, nv12 []byte, width, height int) {
 }
 
 func rgbaToNV12Range(rgba, nv12 []byte, width, height, y0, y1 int) {
+	if width <= 0 || height <= 0 || y0 >= y1 {
+		return
+	}
 	yPlane := nv12[:width*height]
 	uvPlane := nv12[width*height:]
 	rowBytes := width * 4
+	evenWidth := width >= 2 && (width&1) == 0
 	// Process even+odd row pairs together so every RGBA row is read from RAM
 	// exactly once (halving memory bandwidth at 4K/2K) while computing both
 	// luma rows and the 2x2 ClearType box-filtered chroma row in one pass.
@@ -1438,6 +1444,34 @@ func rgbaToNV12Range(rgba, nv12 []byte, width, height, y0, y1 int) {
 		yRow0 := yPlane[y*width : y*width+width]
 		uvRow := uvPlane[(y>>1)*width : (y>>1)*width+width]
 		hasNext := y+1 < height && y+1 < y1
+		if evenWidth && hasNext {
+			sRow1 := rgba[(y+1)*rowBytes : (y+1)*rowBytes+rowBytes]
+			yRow1 := yPlane[(y+1)*width : (y+1)*width+width]
+			// BCE hints eliminate ~24 slice bounds checks per 2x2 block (~50M/frame at 4K).
+			_ = sRow0[rowBytes-1]
+			_ = sRow1[rowBytes-1]
+			_ = yRow0[width-1]
+			_ = yRow1[width-1]
+			_ = uvRow[width-1]
+			for x, p := 0, 0; x < width; x, p = x+2, p+8 {
+				r0, g0, b0 := int(sRow0[p]), int(sRow0[p+1]), int(sRow0[p+2])
+				r1, g1, b1 := int(sRow0[p+4]), int(sRow0[p+5]), int(sRow0[p+6])
+				r2, g2, b2 := int(sRow1[p]), int(sRow1[p+1]), int(sRow1[p+2])
+				r3, g3, b3 := int(sRow1[p+4]), int(sRow1[p+5]), int(sRow1[p+6])
+				yRow0[x] = byte(((66*r0 + 129*g0 + 25*b0 + 128) >> 8) + 16)
+				yRow0[x+1] = byte(((66*r1 + 129*g1 + 25*b1 + 128) >> 8) + 16)
+				yRow1[x] = byte(((66*r2 + 129*g2 + 25*b2 + 128) >> 8) + 16)
+				yRow1[x+1] = byte(((66*r3 + 129*g3 + 25*b3 + 128) >> 8) + 16)
+				// 2x2 box-filter chroma averages opposite Windows ClearType subpixel
+				// fringes (R/B) into neutral gray, eliminating rainbow text halos.
+				rA := (r0 + r1 + r2 + r3 + 2) >> 2
+				gA := (g0 + g1 + g2 + g3 + 2) >> 2
+				bA := (b0 + b1 + b2 + b3 + 2) >> 2
+				uvRow[x] = byte(((-38*rA - 74*gA + 112*bA + 128) >> 8) + 128)
+				uvRow[x+1] = byte(((112*rA - 94*gA - 18*bA + 128) >> 8) + 128)
+			}
+			continue
+		}
 		sRow1 := sRow0
 		var yRow1 []byte
 		if hasNext {
@@ -1464,8 +1498,6 @@ func rgbaToNV12Range(rgba, nv12 []byte, width, height, y0, y1 int) {
 					yRow1[x+1] = byte(((66*r3 + 129*g3 + 25*b3 + 128) >> 8) + 16)
 				}
 			}
-			// 2x2 box-filter chroma averages opposite Windows ClearType subpixel
-			// fringes (R/B) into neutral gray, eliminating rainbow text halos.
 			rA := (r0 + r1 + r2 + r3 + 2) >> 2
 			gA := (g0 + g1 + g2 + g3 + 2) >> 2
 			bA := (b0 + b1 + b2 + b3 + 2) >> 2
