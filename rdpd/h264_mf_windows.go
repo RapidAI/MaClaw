@@ -1240,19 +1240,26 @@ func rgbaToNV12Range(rgba, nv12 []byte, width, height, y0, y1 int) {
 			for x := 0; x < width; x += 2 {
 				p0 := x * 4
 				p1 := p0 + 4
+				if p1+2 >= rowBytes {
+					p1 = p0
+				}
 				r0, g0, b0 := int(sRow[p0]), int(sRow[p0+1]), int(sRow[p0+2])
 				r1, g1, b1 := int(sRow[p1]), int(sRow[p1+1]), int(sRow[p1+2])
 				r2, g2, b2 := int(sRow1[p0]), int(sRow1[p0+1]), int(sRow1[p0+2])
 				r3, g3, b3 := int(sRow1[p1]), int(sRow1[p1+1]), int(sRow1[p1+2])
 				yRow[x] = byte(((66*r0 + 129*g0 + 25*b0 + 128) >> 8) + 16)
-				yRow[x+1] = byte(((66*r1 + 129*g1 + 25*b1 + 128) >> 8) + 16)
+				if x+1 < width {
+					yRow[x+1] = byte(((66*r1 + 129*g1 + 25*b1 + 128) >> 8) + 16)
+				}
 				// 2x2 box-filter chroma averages opposite Windows ClearType subpixel
 				// fringes (R/B) into neutral gray, eliminating rainbow text halos.
 				rA := (r0 + r1 + r2 + r3 + 2) >> 2
 				gA := (g0 + g1 + g2 + g3 + 2) >> 2
 				bA := (b0 + b1 + b2 + b3 + 2) >> 2
 				uvRow[x] = byte(((-38*rA - 74*gA + 112*bA + 128) >> 8) + 128)
-				uvRow[x+1] = byte(((112*rA - 94*gA - 18*bA + 128) >> 8) + 128)
+				if x+1 < width {
+					uvRow[x+1] = byte(((112*rA - 94*gA - 18*bA + 128) >> 8) + 128)
+				}
 			}
 		} else {
 			for x := 0; x < width; x++ {
