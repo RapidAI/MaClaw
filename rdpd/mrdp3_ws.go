@@ -455,6 +455,11 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 		sentUnits      atomic.Int64
 		sentBytes      atomic.Int64
 		polishCount    atomic.Int64
+		polishDrops    atomic.Int64
+		keyReqCount    atomic.Int64
+		inputCount     atomic.Int64
+		scaleCalls     atomic.Int64
+		scaleTotalUS   atomic.Int64
 		encCalls       atomic.Int64
 		encTotalUS     atomic.Int64
 	)
@@ -569,12 +574,14 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 		sh  int
 	}
 	inputCh := make(chan inputTask, 256)
+	inputWakeCh := make(chan struct{}, 1)
 	go func() {
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case task := <-inputCh:
+				woke := false
 				for _, ev := range task.evs {
 					px := mrdp.UnnormalizeCoordU16(ev.NX, task.sw)
 					py := mrdp.UnnormalizeCoordU16(ev.NY, task.sh)
@@ -583,17 +590,28 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 						_ = wk.input.ExecuteAction(ctx, mrdp.BotAction{Kind: "move", X: px, Y: py}, nil)
 					case mrdp.MRDP3InputDown:
 						_ = wk.input.ExecuteAction(ctx, mrdp.BotAction{Kind: "down", X: px, Y: py, Button: int(ev.BtnOrMod)}, nil)
+						woke = true
 					case mrdp.MRDP3InputUp:
 						_ = wk.input.ExecuteAction(ctx, mrdp.BotAction{Kind: "up", X: px, Y: py, Button: int(ev.BtnOrMod)}, nil)
+						woke = true
 					case mrdp.MRDP3InputWheel:
 						_ = wk.input.ExecuteAction(ctx, mrdp.BotAction{Kind: "wheel", X: px, Y: py, DeltaY: float64(ev.DYOrExtra)}, nil)
+						woke = true
 					case mrdp.MRDP3InputKey:
 						if (ev.Flags & mrdp.MRDP3InputFlagKeyDown) == 0 {
 							continue
 						}
 						if code := vkToCode(ev.DXOrVK); code != "" {
 							_ = wk.input.ExecuteAction(ctx, mrdp.BotAction{Kind: "key", Code: code}, nil)
+							woke = true
 						}
+					}
+					inputCount.Add(1)
+				}
+				if woke {
+					select {
+					case inputWakeCh <- struct{}{}:
+					default:
 					}
 				}
 			}
@@ -649,7 +667,7 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 			if now.UnixNano()-lastInputNano.Load() < int64(600*time.Millisecond) {
 				return
 			}
-			// Only polish a bounded region (<=25% area) or full frame if PNG fits <=150KB.
+			// Only polish a bounded region (<=25% area) or full frame if PNG fits <=MRDP3MaxPolishRectBytes.
 			var imgToEncode *image.RGBA
 			if lastSnap.Width == curTargetW && lastSnap.Height == curTargetH && len(lastSnap.RGBA) >= curTargetW*curTargetH*4 {
 				imgToEncode = &image.RGBA{
@@ -662,12 +680,17 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 			}
 			var buf bytes.Buffer
 			pngEnc := png.Encoder{CompressionLevel: png.BestSpeed}
+			p0 := time.Now()
 			if err := pngEnc.Encode(&buf, imgToEncode); err != nil {
 				lastPolishedSeq = baseSeq
 				return
 			}
+			pngMS := time.Since(p0).Milliseconds()
 			if buf.Len() > mrdp.MRDP3MaxPolishRectBytes {
 				lastPolishedSeq = baseSeq
+				polishDrops.Add(1)
+				log.Printf("[rdpd-mrdp3] polish drop seq=%d target=%dx%d bytes=%d limit=%d png_ms=%d",
+					baseSeq, curTargetW, curTargetH, buf.Len(), mrdp.MRDP3MaxPolishRectBytes, pngMS)
 				return
 			}
 			pkt, err := mrdp.EncodeMRDP3PolishRect(polishSeq.Add(1), baseSeq, 0, 0, uint16(curTargetW), uint16(curTargetH), buf.Bytes())
@@ -678,6 +701,8 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 				lastPolishedSeq = baseSeq
 				polishCount.Add(1)
 				sentBytes.Add(int64(len(pkt)))
+				log.Printf("[rdpd-mrdp3] polish sent seq=%d target=%dx%d bytes=%d png_ms=%d",
+					baseSeq, curTargetW, curTargetH, buf.Len(), pngMS)
 			}
 		}
 
@@ -714,10 +739,16 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 					if snap.Width == curTargetW && snap.Height == curTargetH {
 						framePix = rawPix
 					} else if snap.Width == curTargetW*2 && snap.Height == curTargetH*2 {
+						st0 := time.Now()
 						downsample2xRGBA(rawPix, snap.Width, scaled.Pix, curTargetW, curTargetH)
+						scaleCalls.Add(1)
+						scaleTotalUS.Add(time.Since(st0).Microseconds())
 					} else {
+						st0 := time.Now()
 						src := &image.RGBA{Pix: rawPix, Stride: snap.Width * 4, Rect: image.Rect(0, 0, snap.Width, snap.Height)}
 						scaleRGBAParallel(src, scaled)
+						scaleCalls.Add(1)
+						scaleTotalUS.Add(time.Since(st0).Microseconds())
 					}
 				} else {
 					img, _, decErr := image.Decode(bytes.NewReader(snap.PNG))
@@ -762,11 +793,16 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 			case <-ctx.Done():
 				return
 			case <-keyReqCh:
+				keyReqCount.Add(1)
 				abr.resetInflight()
 				if cur := activeEnc.Load(); cur != nil {
 					cur.RequestKeyFrame()
 				}
 				if !pushFrame(true) {
+					return
+				}
+			case <-inputWakeCh:
+				if !pushFrame(false) {
 					return
 				}
 			case reqW := <-reconfigCh:
@@ -828,6 +864,15 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 				calls := encCalls.Swap(0)
 				totUS := encTotalUS.Swap(0)
 				pol := polishCount.Swap(0)
+				polDrop := polishDrops.Swap(0)
+				kReq := keyReqCount.Swap(0)
+				inCnt := inputCount.Swap(0)
+				sCalls := scaleCalls.Swap(0)
+				sTotUS := scaleTotalUS.Swap(0)
+				avgScaleMS := 0.0
+				if sCalls > 0 {
+					avgScaleMS = float64(sTotUS) / float64(sCalls) / 1000.0
+				}
 				avgEncMS := 0.0
 				if calls > 0 {
 					avgEncMS = float64(totUS) / float64(calls) / 1000.0
@@ -840,8 +885,8 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 				bps, rttMS, inflight := abr.snapshot()
 				fpsX10 := int(float64(units)*10.0/5.0 + 0.5)
 				bitrateKBPS := int(float64(nBytes) * 8.0 / 5000.0)
-				log.Printf("[rdpd-mrdp3] stats target=%dx%d fps=%.1f cap_ms=%d enc_ms=%.1f rtt_ms=%d inflight=%d abr_kbps=%d kb/s=%d polish=%d method=%s hw=%v",
-					curTargetW, curTargetH, float64(fpsX10)/10.0, capMS, avgEncMS, rttMS, inflight, bps/1000, bitrateKBPS, pol, capMethod, enc.IsHardware())
+				log.Printf("[rdpd-mrdp3] stats target=%dx%d fps=%.1f cap_ms=%d scale_ms=%.1f enc_ms=%.1f rtt_ms=%d inflight=%d/%d abr_kbps=%d kb/s=%d polish=%d/%d key_req=%d inputs=%d method=%s hw=%v",
+					curTargetW, curTargetH, float64(fpsX10)/10.0, capMS, avgScaleMS, avgEncMS, rttMS, inflight, maxInflightFor(fps, rttMS), bps/1000, bitrateKBPS, pol, polDrop, kReq, inCnt, capMethod, enc.IsHardware())
 				s.mu.Lock()
 				ms := s.metrics
 				s.mu.Unlock()

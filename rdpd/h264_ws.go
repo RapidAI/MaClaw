@@ -791,15 +791,15 @@ func downsample2xRGBARange(src []byte, srcW int, dst []byte, dstW, y0, y1 int) {
 func h264BitrateForWidth(w int) string {
 	switch {
 	case w >= 3840:
-		return "6M"
+		return "16M"
 	case w >= 2560:
-		return "4M"
+		return "10M"
 	case w >= 1920:
-		return "2500k"
+		return "6M"
 	case w >= 1280:
-		return "1200k"
+		return "3M"
 	default:
-		return "800k"
+		return "1500k"
 	}
 }
 

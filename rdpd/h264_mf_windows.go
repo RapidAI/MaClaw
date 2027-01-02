@@ -516,7 +516,8 @@ func (b *mfH264Backend) runThread(initErr chan<- error) {
 			// 4s GOP (over reliable TCP WS) avoids 1s 4K I-frame spikes while keeping text razor-sharp.
 			setCodecU32("GOPSize", &codecAPIMPAGOPSize, fps*4)
 			// Bias encoder toward lowest latency (fast mode) for interactive desktop.
-			setCodecU32("QualityVsSpeed", &codecAPIQualityVsSpeed, 15)
+			// Balanced quality/speed for sharp desktop text edges without losing low latency.
+			setCodecU32("QualityVsSpeed", &codecAPIQualityVsSpeed, 40)
 			comRelease(codecAPI)
 		}
 		setOutProfile := func(profile uint32) (uintptr, uint32) {
