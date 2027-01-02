@@ -218,6 +218,122 @@ func TestOpenMacOSSessionDoesNotUseLinuxPorts(t *testing.T) {
 	}
 }
 
+func TestMacOSPrepareFirmwareProductionNilUsesDocker(t *testing.T) {
+	root := t.TempDir()
+	prev := loadFirmwareDockerRun()
+	t.Cleanup(func() { restoreFirmwareDockerRun(prev) })
+	if prev != nil {
+		t.Fatal("production firmware seam must stay nil so docker() owns defaultRun")
+	}
+	var calls int
+	var got []string
+	restoreFirmwareDockerRun(func(_ context.Context, args ...string) (string, error) {
+		calls++
+		got = append([]string(nil), args...)
+		return "", writeMacOSFirmwareSeed(root)
+	})
+
+	svc := &Service{MacOSRoot: root}
+	if svc.Run != nil || svc.MacOS != nil {
+		t.Fatal("production fixture must leave Run and MacOS nil")
+	}
+	err := svc.prepareMacOSFirmware(context.Background(), svc.MacOSRoot, desktop.MacOSImage)
+	if err != nil {
+		t.Fatalf("production nil Run/MacOS must reach the docker seam, got %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("docker seam calls = %d, want 1; args=%v", calls, got)
+	}
+	joined := strings.Join(got, "\n")
+	if len(got) == 0 || got[0] != "run" || !strings.Contains(joined, root) || !strings.Contains(joined, "fwprep") {
+		t.Fatalf("docker seam was not the firmware prep for %s: %v", root, got)
+	}
+
+	explicitRoot := t.TempDir()
+	explicit := 0
+	svc.Run = func(_ context.Context, args ...string) (string, error) {
+		explicit++
+		if err := writeMacOSFirmwareSeed(explicitRoot); err != nil {
+			return "", err
+		}
+		return "", nil
+	}
+	err = svc.prepareMacOSFirmware(context.Background(), explicitRoot, desktop.MacOSImage)
+	if err != nil {
+		t.Fatalf("explicit Run must use docker(), got %v", err)
+	}
+	if explicit != 1 || calls != 1 {
+		t.Fatalf("explicit Run calls=%d seam calls=%d, want 1 and 1", explicit, calls)
+	}
+
+	ownedRoot := t.TempDir()
+	ownedRT := &firmwareMacOS{root: ownedRoot}
+	owned := &Service{
+		MacOS: ownedRT,
+		Run: func(context.Context, ...string) (string, error) {
+			t.Fatal("MacOS runtime must own firmware prep when it is set")
+			return "", nil
+		},
+	}
+	if err := owned.prepareMacOSFirmware(context.Background(), ownedRoot, desktop.MacOSImage); err != nil {
+		t.Fatalf("MacOS runtime must prepare firmware, got %v", err)
+	}
+	if ownedRT.runs != 1 || calls != 1 || explicit != 1 {
+		t.Fatalf("MacOS runtime routing runs=%d seam=%d explicit=%d", ownedRT.runs, calls, explicit)
+	}
+
+	// A cleared seam must not stay installed. Do not call prepare here: with
+	// both runners nil, docker() would exec the real docker binary.
+	restoreFirmwareDockerRun(nil)
+	svc.Run = nil
+	svc.MacOS = nil
+	if loadFirmwareDockerRun() != nil || svc.Run != nil || svc.MacOS != nil {
+		t.Fatal("cleared seam leaked back into the production nil pair")
+	}
+
+	var nilSvc *Service
+	err = nilSvc.prepareMacOSFirmware(context.Background(), root, desktop.MacOSImage)
+	if err == nil || !strings.Contains(err.Error(), "macos firmware runtime is not configured") {
+		t.Fatalf("nil service must stay unconfigured, got %v", err)
+	}
+	if calls != 1 || explicit != 1 {
+		t.Fatalf("nil service called a runner, seam=%d explicit=%d", calls, explicit)
+	}
+	if loadFirmwareDockerRun() != nil {
+		t.Fatal("nil service installed a firmware runner")
+	}
+}
+
+type firmwareMacOS struct {
+	fakeMacOS
+	runs int
+	root string
+}
+
+func (f *firmwareMacOS) Run(context.Context, []string) error {
+	f.runs++
+	return writeMacOSFirmwareSeed(f.root)
+}
+
+func writeMacOSFirmwareSeed(root string) error {
+	base := filepath.Join(root, "rootfs-base")
+	for _, rel := range []string{
+		filepath.Join("root", ".system-volume"),
+		filepath.Join("root", "private", "var", ".data-volume"),
+		filepath.Join("firmware", "DeviceTree.MacBookAir10,1.im4p"),
+		".ready",
+	} {
+		path := filepath.Join(base, rel)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(path, []byte("seed\n"), 0o644); err != nil {
+			return err
+		}
+	}
+	return os.MkdirAll(filepath.Join(base, "root", "System"), 0o755)
+}
+
 func TestMacOSFirmwareArtifactsRejectEmptyTree(t *testing.T) {
 	root := t.TempDir()
 	base := filepath.Join(root, "rootfs-base")
@@ -271,8 +387,8 @@ func TestMacOSRootfsLockWaitsThenTimesOut(t *testing.T) {
 	}
 	defer held()
 	oldWait := macosRootfsLockWait
-	macosRootfsLockWait = 20 * time.Millisecond
 	t.Cleanup(func() { macosRootfsLockWait = oldWait })
+	macosRootfsLockWait = 20 * time.Millisecond
 	started := time.Now()
 	_, err = acquireMacOSRootfsLock(root)
 	if err == nil || !strings.Contains(err.Error(), "timed out") {

@@ -262,11 +262,35 @@ func macosRootfsMarkerReady(ready string) bool {
 	return err == nil && info.Mode().IsRegular() && info.Size() > 0
 }
 
+// firmwareDockerRun is only a test seam. Production leaves it nil so an
+// empty Run and MacOS pair still goes through docker(), which selects
+// defaultRun. Tests replace it and restore it; a leftover stub would skip
+// docker, and a cleared seam must not.
+var (
+	firmwareDockerRun Runner
+	firmwareDockerMu  sync.Mutex
+)
+
+func loadFirmwareDockerRun() Runner {
+	firmwareDockerMu.Lock()
+	defer firmwareDockerMu.Unlock()
+	return firmwareDockerRun
+}
+
+func restoreFirmwareDockerRun(run Runner) {
+	firmwareDockerMu.Lock()
+	firmwareDockerRun = run
+	firmwareDockerMu.Unlock()
+}
+
 // prepareMacOSFirmware runs the upstream firmware chain once. A local
 // *.ipsw is installed with -local-ipsw; otherwise fetch-firmware.py downloads
 // it first. fwprep lives at /usr/local/bin/fwprep inside the image.
+// Production leaves both Run and MacOS nil and uses defaultRun (docker).
+// Only a nil Service has no runtime; treating the production nil pair as
+// unconfigured skips the seed and never writes the ready marker.
 func (s *Service) prepareMacOSFirmware(ctx context.Context, root, image string) error {
-	if s == nil || (s.Run == nil && s.MacOS == nil) {
+	if s == nil {
 		return fmt.Errorf("%w: macos firmware runtime is not configured", ErrDocker)
 	}
 	base := filepath.Join(root, "rootfs-base")
@@ -296,6 +320,13 @@ func (s *Service) prepareMacOSFirmware(ctx context.Context, root, image string) 
 	var err error
 	if s.MacOS != nil {
 		err = s.MacOS.Run(ctx, args)
+	} else if s.Run == nil {
+		if run := loadFirmwareDockerRun(); run != nil {
+			// Snapshot the test seam so restoring it cannot clear the call.
+			_, err = run(ctx, args...)
+		} else {
+			_, err = s.docker(ctx, args...)
+		}
 	} else {
 		_, err = s.docker(ctx, args...)
 	}
