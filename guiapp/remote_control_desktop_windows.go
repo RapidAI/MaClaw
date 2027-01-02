@@ -347,9 +347,12 @@ func captureDesktopTileFrame(maxWidth, quality int, forceFull, showCursor bool) 
 func captureDesktopFrameROICrop(req desktopFrameRequest, showCursor bool) (desktopFrameResult, error) {
 	// Fast path: directly BitBlt only the requested ROI rectangle from the
 	// primary screen DC (avoids copying & converting a full 33MB 4K desktop
-	// when the mobile user is zoomed into a small region).
-	if res, err := captureDesktopROICropDirectGDI(req, showCursor); err == nil {
-		return res, nil
+	// when the mobile user is zoomed into a small region). Skip when cursor
+	// overlay is requested so drawRemoteCursorOverlay paints accurately.
+	if !showCursor {
+		if res, err := captureDesktopROICropDirectGDI(req); err == nil {
+			return res, nil
+		}
 	}
 	// Fallback: capture native full-resolution desktop (maxWidth=0) and crop.
 	img, srcW, srcH, err := captureDesktopRGBA(0)
@@ -362,7 +365,7 @@ func captureDesktopFrameROICrop(req desktopFrameRequest, showCursor bool) (deskt
 	return cropAndEncodeDesktopImage(img, srcW, srcH, req)
 }
 
-func captureDesktopROICropDirectGDI(req desktopFrameRequest, showCursor bool) (desktopFrameResult, error) {
+func captureDesktopROICropDirectGDI(req desktopFrameRequest) (desktopFrameResult, error) {
 	widthPtr, _, _ := procGetSystemMetrics.Call(uintptr(smCxScreen))
 	heightPtr, _, _ := procGetSystemMetrics.Call(uintptr(smCyScreen))
 	srcW := int(widthPtr)

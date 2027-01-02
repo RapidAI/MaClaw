@@ -243,7 +243,12 @@ func (a *App) remoteControlDesktopFrame(body json.RawMessage) (any, error) {
 		if frame, ok := defaultRDPDBridge.tryFrame(3840, 95); ok {
 			if raw, decErr := base64.StdEncoding.DecodeString(frame.JPEGBase64); decErr == nil {
 				if img, _, imgErr := image.Decode(bytes.NewReader(raw)); imgErr == nil {
-					if cropped, cErr := cropAndEncodeDesktopImage(img, frame.SrcWidth, frame.SrcHeight, req); cErr == nil {
+					subReq := req
+					// Don't re-encode an already-lossy JPEG source as PNG.
+					if strings.EqualFold(strings.TrimSpace(subReq.Format), "auto_roi") && frame.MIME == "image/jpeg" {
+						subReq.Format = "jpeg"
+					}
+					if cropped, cErr := cropAndEncodeDesktopImage(img, frame.SrcWidth, frame.SrcHeight, subReq); cErr == nil {
 						return cropped, nil
 					}
 				}

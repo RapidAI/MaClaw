@@ -618,8 +618,7 @@ class _RemoteDesktopScreenState extends ConsumerState<RemoteDesktopScreen>
         final boxSize = Size(constraints.maxWidth, constraints.maxHeight);
         _devicePixelRatio = MediaQuery.devicePixelRatioOf(context);
         if (_stageSize != Size.zero &&
-            (_stageSize.width - boxSize.width).abs() > 2 ||
-            (_stageSize != Size.zero &&
+            ((_stageSize.width - boxSize.width).abs() > 2 ||
                 (_stageSize.height - boxSize.height).abs() > 2)) {
           // Physical orientation / viewport size changed: reset zoom post-frame
           // so stale transform matrix & ROI overlay never misalign.
