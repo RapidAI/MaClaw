@@ -1,0 +1,56 @@
+package guiapp
+
+import (
+	"bytes"
+	"encoding/base64"
+	"image"
+	"image/color"
+	"testing"
+)
+
+func TestCropAndEncodeDesktopImageROI(t *testing.T) {
+	// 400x200 image: top-left quadrant red, bottom-right quadrant blue.
+	full := image.NewRGBA(image.Rect(0, 0, 400, 200))
+	for y := 0; y < 200; y++ {
+		for x := 0; x < 400; x++ {
+			if x >= 200 && y >= 100 {
+				full.SetRGBA(x, y, color.RGBA{0, 0, 255, 255})
+			} else {
+				full.SetRGBA(x, y, color.RGBA{255, 0, 0, 255})
+			}
+		}
+	}
+	res, err := cropAndEncodeDesktopImage(full, 400, 200, desktopFrameRequest{
+		MaxWidth: 1600,
+		Quality:  94,
+		Format:   "png",
+		CropX:    0.5,
+		CropY:    0.5,
+		CropW:    0.5,
+		CropH:    0.5,
+	})
+	if err != nil {
+		t.Fatalf("cropAndEncodeDesktopImage: %v", err)
+	}
+	if res.Width != 200 || res.Height != 100 {
+		t.Fatalf("crop size=%dx%d, want 200x100", res.Width, res.Height)
+	}
+	if res.SrcWidth != 400 || res.SrcHeight != 200 {
+		t.Fatalf("src size=%dx%d, want 400x200", res.SrcWidth, res.SrcHeight)
+	}
+	if res.MIME != "image/png" {
+		t.Fatalf("mime=%q, want image/png", res.MIME)
+	}
+	raw, err := base64.StdEncoding.DecodeString(res.JPEGBase64)
+	if err != nil {
+		t.Fatalf("base64 decode: %v", err)
+	}
+	decoded, _, err := image.Decode(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatalf("image decode: %v", err)
+	}
+	r, g, b, _ := decoded.At(50, 50).RGBA()
+	if b>>8 < 250 || r>>8 > 5 || g>>8 > 5 {
+		t.Fatalf("cropped pixel=(%d,%d,%d), want blue", r>>8, g>>8, b>>8)
+	}
+}

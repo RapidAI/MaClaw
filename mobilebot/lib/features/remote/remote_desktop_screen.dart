@@ -10,9 +10,10 @@ import 'remote_models.dart';
 import 'remote_screen.dart' show remoteApiProvider;
 
 enum _QualityPreset {
-  smooth(960, 62, '流畅'),
-  hd(1280, 76, '高清'),
-  ultra(1920, 86, '原画');
+  smooth(1280, 78, '流畅'),
+  hd(1920, 88, '高清'),
+  ultra(2560, 92, '原画'),
+  uhd(3840, 94, '4K');
 
   const _QualityPreset(this.maxWidth, this.quality, this.label);
   final int maxWidth;
@@ -38,6 +39,11 @@ class _RemoteDesktopScreenState extends ConsumerState<RemoteDesktopScreen>
   Uint8List? _frameBytes;
   int _frameW = 0;
   int _frameH = 0;
+  Uint8List? _roiBytes;
+  Rect? _roiRect; // normalized [0..1] desktop region of _roiBytes
+  Size _stageSize = Size.zero;
+  int _roiTickCounter = 0;
+  Timer? _roiDebounceTimer;
   String _error = '';
   bool _paused = false;
   bool _zoomMode = false;
@@ -49,6 +55,8 @@ class _RemoteDesktopScreenState extends ConsumerState<RemoteDesktopScreen>
   final _transformController = TransformationController();
   final Set<int> _activePointers = <int>{};
   double _currentScale = 1.0;
+
+  static const double _roiZoomThreshold = 1.35;
 
   bool get _canOperate => widget.grant.canOperate;
 
@@ -63,14 +71,83 @@ class _RemoteDesktopScreenState extends ConsumerState<RemoteDesktopScreen>
 
   void _onTransformChanged() {
     final s = _transformController.value.getMaxScaleOnAxis();
-    if ((s - _currentScale).abs() > 0.05 && mounted) {
-      setState(() => _currentScale = s);
+    final scaleChanged = (s - _currentScale).abs() > 0.05;
+    if (scaleChanged && mounted) {
+      setState(() {
+        _currentScale = s;
+        if (s <= _roiZoomThreshold) {
+          _roiBytes = null;
+          _roiRect = null;
+        }
+      });
+    }
+    if (s > _roiZoomThreshold) {
+      _roiDebounceTimer?.cancel();
+      _roiDebounceTimer = Timer(const Duration(milliseconds: 140), () {
+        if (!_disposed && _currentScale > _roiZoomThreshold) {
+          _scheduleNext(Duration.zero);
+        }
+      });
+    } else {
+      _roiDebounceTimer?.cancel();
     }
   }
 
   void _resetZoom() {
+    _roiDebounceTimer?.cancel();
     _transformController.value = Matrix4.identity();
-    if (mounted) setState(() => _currentScale = 1.0);
+    if (mounted) {
+      setState(() {
+        _currentScale = 1.0;
+        _roiBytes = null;
+        _roiRect = null;
+      });
+    }
+    _scheduleNext(Duration.zero);
+  }
+
+  /// Computes the fitted image draw rect inside [boxSize] for `BoxFit.contain`.
+  Rect _imageDrawRect(Size boxSize) {
+    final boxW = boxSize.width;
+    final boxH = boxSize.height;
+    if (boxW <= 0 || boxH <= 0) return Rect.zero;
+    final natW = _frameW > 0 ? _frameW.toDouble() : boxW;
+    final natH = _frameH > 0 ? _frameH.toDouble() : boxH;
+    final scale = (boxW / natW) < (boxH / natH) ? (boxW / natW) : (boxH / natH);
+    final drawW = natW * scale;
+    final drawH = natH * scale;
+    return Rect.fromLTWH((boxW - drawW) / 2, (boxH - drawH) / 2, drawW, drawH);
+  }
+
+  /// Computes the normalized [0..1] desktop region currently visible when zoomed.
+  Rect? _visibleNormalizedCrop() {
+    if (_currentScale <= _roiZoomThreshold ||
+        _stageSize.width <= 0 ||
+        _stageSize.height <= 0 ||
+        _frameBytes == null) {
+      return null;
+    }
+    final draw = _imageDrawRect(_stageSize);
+    if (draw.width <= 0 || draw.height <= 0) return null;
+    final tl = _transformController.toScene(Offset.zero);
+    final br = _transformController.toScene(
+      Offset(_stageSize.width, _stageSize.height),
+    );
+    var nx0 = ((tl.dx - draw.left) / draw.width).clamp(0.0, 1.0);
+    var ny0 = ((tl.dy - draw.top) / draw.height).clamp(0.0, 1.0);
+    var nx1 = ((br.dx - draw.left) / draw.width).clamp(0.0, 1.0);
+    var ny1 = ((br.dy - draw.top) / draw.height).clamp(0.0, 1.0);
+    final w = nx1 - nx0;
+    final h = ny1 - ny0;
+    if (w < 0.04 || h < 0.04 || (w >= 0.96 && h >= 0.96)) return null;
+    // Expand by 8% margin so minor pan gestures stay sharp.
+    final padX = w * 0.08;
+    final padY = h * 0.08;
+    nx0 = (nx0 - padX).clamp(0.0, 1.0);
+    ny0 = (ny0 - padY).clamp(0.0, 1.0);
+    nx1 = (nx1 + padX).clamp(0.0, 1.0);
+    ny1 = (ny1 + padY).clamp(0.0, 1.0);
+    return Rect.fromLTRB(nx0, ny0, nx1, ny1);
   }
 
   @override
@@ -90,6 +167,7 @@ class _RemoteDesktopScreenState extends ConsumerState<RemoteDesktopScreen>
   void dispose() {
     _disposed = true;
     _pollTimer?.cancel();
+    _roiDebounceTimer?.cancel();
     _transformController.removeListener(_onTransformChanged);
     _transformController.dispose();
     WidgetsBinding.instance.removeObserver(this);
@@ -124,6 +202,51 @@ class _RemoteDesktopScreenState extends ConsumerState<RemoteDesktopScreen>
     if (api == null) return;
     _inFlight = true;
     try {
+      final roiCrop = _visibleNormalizedCrop();
+      // When zoomed in, fetch 1:1 native-pixel ROI patches on most ticks so text
+      // stays razor-sharp, while refreshing the full background frame every 6th tick.
+      final wantROI = roiCrop != null && (_roiBytes == null || _roiTickCounter % 6 != 5);
+      if (wantROI) {
+        _roiTickCounter += 1;
+        final frame = await api.desktopFrame(
+          widget.grant.id,
+          maxWidth: 1600,
+          quality: 94,
+          cropX: roiCrop.left,
+          cropY: roiCrop.top,
+          cropW: roiCrop.width,
+          cropH: roiCrop.height,
+        );
+        if (_disposed) return;
+        setState(() {
+          if (frame.cropW > 0 && frame.cropH > 0) {
+            _roiBytes = frame.bytes;
+            _roiRect = Rect.fromLTWH(
+              frame.cropX,
+              frame.cropY,
+              frame.cropW,
+              frame.cropH,
+            );
+          } else {
+            // Older host that doesn't support crop_* yet: treat as full frame.
+            _frameBytes = frame.bytes;
+            if (frame.width > 0) _frameW = frame.width;
+            if (frame.height > 0) _frameH = frame.height;
+            _roiBytes = null;
+            _roiRect = null;
+          }
+          _error = '';
+          _consecutiveFailures = 0;
+        });
+        _scheduleNext(const Duration(milliseconds: 200));
+        return;
+      }
+
+      if (roiCrop != null) {
+        _roiTickCounter += 1;
+      } else {
+        _roiTickCounter = 0;
+      }
       final frame = await api.desktopFrame(
         widget.grant.id,
         maxWidth: _quality.maxWidth,
@@ -132,8 +255,16 @@ class _RemoteDesktopScreenState extends ConsumerState<RemoteDesktopScreen>
       if (_disposed) return;
       setState(() {
         _frameBytes = frame.bytes;
-        if (frame.width > 0) _frameW = frame.width;
-        if (frame.height > 0) _frameH = frame.height;
+        if (frame.srcWidth > 0) {
+          _frameW = frame.srcWidth;
+        } else if (frame.width > 0) {
+          _frameW = frame.width;
+        }
+        if (frame.srcHeight > 0) {
+          _frameH = frame.srcHeight;
+        } else if (frame.height > 0) {
+          _frameH = frame.height;
+        }
         _error = '';
         _consecutiveFailures = 0;
       });
@@ -487,14 +618,46 @@ class _RemoteDesktopScreenState extends ConsumerState<RemoteDesktopScreen>
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        final image = Image.memory(
+        final boxSize = Size(constraints.maxWidth, constraints.maxHeight);
+        _stageSize = boxSize;
+        final draw = _imageDrawRect(boxSize);
+        final baseImage = Image.memory(
           _frameBytes!,
           gaplessPlayback: true,
           fit: BoxFit.contain,
           width: constraints.maxWidth,
           height: constraints.maxHeight,
-          filterQuality: FilterQuality.medium,
+          filterQuality: FilterQuality.high,
         );
+
+        final Widget stageChild =
+            (_roiBytes != null &&
+                    _roiRect != null &&
+                    _currentScale > _roiZoomThreshold &&
+                    draw.width > 0 &&
+                    draw.height > 0)
+                ? SizedBox(
+                    width: constraints.maxWidth,
+                    height: constraints.maxHeight,
+                    child: Stack(
+                      children: [
+                        baseImage,
+                        Positioned(
+                          left: draw.left + _roiRect!.left * draw.width,
+                          top: draw.top + _roiRect!.top * draw.height,
+                          width: _roiRect!.width * draw.width,
+                          height: _roiRect!.height * draw.height,
+                          child: Image.memory(
+                            _roiBytes!,
+                            gaplessPlayback: true,
+                            fit: BoxFit.fill,
+                            filterQuality: FilterQuality.high,
+                          ),
+                        ),
+                      ],
+                    ),
+                  )
+                : baseImage;
 
         final interactive = InteractiveViewer(
           transformationController: _transformController,
@@ -502,7 +665,7 @@ class _RemoteDesktopScreenState extends ConsumerState<RemoteDesktopScreen>
           maxScale: 5.0,
           panEnabled: !_canOperate || _zoomMode || _currentScale > 1.05,
           scaleEnabled: true,
-          child: image,
+          child: stageChild,
         );
 
         final withPointerTrack = Listener(

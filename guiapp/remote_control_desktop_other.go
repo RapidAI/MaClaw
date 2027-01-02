@@ -4,6 +4,10 @@ package guiapp
 
 import "errors"
 
+func captureDesktopFrameROICrop(req desktopFrameRequest, showCursor bool) (desktopFrameResult, error) {
+	return desktopFrameResult{}, errors.New("当前平台暂不支持远控画面采集")
+}
+
 func captureDesktopFrameJPEG(maxWidth, quality int, showCursor bool) (desktopFrameResult, error) {
 	return desktopFrameResult{}, errors.New("当前平台暂不支持远控画面采集")
 }

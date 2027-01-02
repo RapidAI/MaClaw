@@ -1,12 +1,22 @@
 package guiapp
 
 import (
+	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"image"
+	"image/draw"
+	"image/jpeg"
+	"image/png"
 	"log"
+	"math"
 	"strings"
 	"sync"
 	"time"
+
+	xdraw "golang.org/x/image/draw"
 )
 
 var (
@@ -29,20 +39,127 @@ func rcDiagAllow(slot *time.Time, interval time.Duration) bool {
 }
 
 type desktopFrameRequest struct {
-	MaxWidth   int    `json:"max_width,omitempty"`
-	Quality    int    `json:"quality,omitempty"`
-	Mode       string `json:"mode,omitempty"`        // "" (legacy full JPEG) | "tiles"
-	SinceSeq   uint64 `json:"since_seq,omitempty"`   // 0 forces a full tile frame
-	ShowCursor *bool  `json:"show_cursor,omitempty"` // nil/false in operate mode (controller uses native 0ms cursor)
+	MaxWidth   int     `json:"max_width,omitempty"`
+	Quality    int     `json:"quality,omitempty"`
+	Mode       string  `json:"mode,omitempty"`        // "" (legacy full JPEG) | "tiles"
+	Format     string  `json:"format,omitempty"`      // "" / "jpeg" | "png"
+	SinceSeq   uint64  `json:"since_seq,omitempty"`   // 0 forces a full tile frame
+	ShowCursor *bool   `json:"show_cursor,omitempty"` // nil/false in operate mode (controller uses native 0ms cursor)
+	CropX      float64 `json:"crop_x,omitempty"`      // normalized [0..1] ROI left
+	CropY      float64 `json:"crop_y,omitempty"`      // normalized [0..1] ROI top
+	CropW      float64 `json:"crop_w,omitempty"`      // normalized (0..1] ROI width
+	CropH      float64 `json:"crop_h,omitempty"`      // normalized (0..1] ROI height
+}
+
+func (r desktopFrameRequest) hasCrop() bool {
+	return r.CropW > 0 && r.CropH > 0 && r.CropW < 0.999 || r.CropH > 0 && r.CropW > 0 && r.CropH < 0.999
 }
 
 type desktopFrameResult struct {
-	JPEGBase64 string `json:"jpeg_b64"`
-	Width      int    `json:"width"`
-	Height     int    `json:"height"`
-	SrcWidth   int    `json:"src_width"`
-	SrcHeight  int    `json:"src_height"`
-	MIME       string `json:"mime"`
+	JPEGBase64 string  `json:"jpeg_b64"`
+	Width      int     `json:"width"`
+	Height     int     `json:"height"`
+	SrcWidth   int     `json:"src_width"`
+	SrcHeight  int     `json:"src_height"`
+	MIME       string  `json:"mime"`
+	CropX      float64 `json:"crop_x,omitempty"`
+	CropY      float64 `json:"crop_y,omitempty"`
+	CropW      float64 `json:"crop_w,omitempty"`
+	CropH      float64 `json:"crop_h,omitempty"`
+}
+
+// cropAndEncodeDesktopImage extracts a normalized ROI rectangle from a full-res
+// desktop image, scales down only if wider than maxWidth, and encodes to JPEG/PNG.
+func cropAndEncodeDesktopImage(full image.Image, srcW, srcH int, req desktopFrameRequest) (desktopFrameResult, error) {
+	b := full.Bounds()
+	fw, fh := b.Dx(), b.Dy()
+	if fw <= 0 || fh <= 0 {
+		return desktopFrameResult{}, errors.New("empty desktop image")
+	}
+	if srcW <= 0 {
+		srcW = fw
+	}
+	if srcH <= 0 {
+		srcH = fh
+	}
+	cx := math.Max(0, math.Min(1, req.CropX))
+	cy := math.Max(0, math.Min(1, req.CropY))
+	cw := math.Max(0.05, math.Min(1-cx, req.CropW))
+	ch := math.Max(0.05, math.Min(1-cy, req.CropH))
+
+	x0 := int(math.Floor(cx * float64(fw)))
+	y0 := int(math.Floor(cy * float64(fh)))
+	x1 := int(math.Ceil((cx + cw) * float64(fw)))
+	y1 := int(math.Ceil((cy + ch) * float64(fh)))
+	if x0 < 0 {
+		x0 = 0
+	}
+	if y0 < 0 {
+		y0 = 0
+	}
+	if x1 > fw {
+		x1 = fw
+	}
+	if y1 > fh {
+		y1 = fh
+	}
+	if x1-x0 < 16 {
+		x1 = x0 + 16
+		if x1 > fw {
+			x1 = fw
+			x0 = max(0, fw-16)
+		}
+	}
+	if y1-y0 < 16 {
+		y1 = y0 + 16
+		if y1 > fh {
+			y1 = fh
+			y0 = max(0, fh-16)
+		}
+	}
+
+	cropW, cropH := x1-x0, y1-y0
+	dstW, dstH := cropW, cropH
+	if req.MaxWidth > 0 && cropW > req.MaxWidth {
+		dstW = req.MaxWidth
+		dstH = int(math.Round(float64(cropH) * float64(req.MaxWidth) / float64(cropW)))
+		if dstH < 1 {
+			dstH = 1
+		}
+	}
+	outImg := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
+	srcRect := image.Rect(b.Min.X+x0, b.Min.Y+y0, b.Min.X+x1, b.Min.Y+y1)
+	if dstW == cropW && dstH == cropH {
+		draw.Draw(outImg, outImg.Bounds(), full, srcRect.Min, draw.Src)
+	} else {
+		xdraw.ApproxBiLinear.Scale(outImg, outImg.Bounds(), full, srcRect, draw.Src, nil)
+	}
+
+	var buf bytes.Buffer
+	mime := "image/jpeg"
+	if strings.EqualFold(strings.TrimSpace(req.Format), "png") {
+		mime = "image/png"
+		enc := png.Encoder{CompressionLevel: png.BestSpeed}
+		if err := enc.Encode(&buf, outImg); err != nil {
+			return desktopFrameResult{}, fmt.Errorf("png encode: %w", err)
+		}
+	} else {
+		if err := jpeg.Encode(&buf, outImg, &jpeg.Options{Quality: req.Quality}); err != nil {
+			return desktopFrameResult{}, fmt.Errorf("jpeg encode: %w", err)
+		}
+	}
+	return desktopFrameResult{
+		JPEGBase64: base64.StdEncoding.EncodeToString(buf.Bytes()),
+		Width:      dstW,
+		Height:     dstH,
+		SrcWidth:   srcW,
+		SrcHeight:  srcH,
+		MIME:       mime,
+		CropX:      float64(x0) / float64(fw),
+		CropY:      float64(y0) / float64(fh),
+		CropW:      float64(cropW) / float64(fw),
+		CropH:      float64(cropH) / float64(fh),
+	}, nil
 }
 
 type desktopInputEvent struct {
@@ -97,6 +214,27 @@ func (a *App) remoteControlDesktopFrame(body json.RawMessage) (any, error) {
 			return frame, nil
 		}
 		log.Printf("[rc-desktop] frame source=builtin_tiles since_seq=%d dur_ms=%d err=%v", req.SinceSeq, time.Since(start).Milliseconds(), err)
+		return nil, err
+	}
+	if req.hasCrop() {
+		res, err := captureDesktopFrameROICrop(req, showCursor)
+		if err == nil {
+			if rcDiagAllow(&rcDiagLastFrame, 10*time.Second) {
+				log.Printf("[rc-desktop] frame source=builtin_roi crop=(%.2f,%.2f,%.2f,%.2f) size=%dx%d b64_len=%d dur_ms=%d",
+					res.CropX, res.CropY, res.CropW, res.CropH, res.Width, res.Height, len(res.JPEGBase64), time.Since(start).Milliseconds())
+			}
+			return res, nil
+		}
+		if frame, ok := defaultRDPDBridge.tryFrame(3840, 95); ok {
+			if raw, decErr := base64.StdEncoding.DecodeString(frame.JPEGBase64); decErr == nil {
+				if img, _, imgErr := image.Decode(bytes.NewReader(raw)); imgErr == nil {
+					if cropped, cErr := cropAndEncodeDesktopImage(img, frame.SrcWidth, frame.SrcHeight, req); cErr == nil {
+						return cropped, nil
+					}
+				}
+			}
+		}
+		log.Printf("[rc-desktop] frame source=builtin_roi dur_ms=%d err=%v", time.Since(start).Milliseconds(), err)
 		return nil, err
 	}
 	res, err := captureDesktopFrameJPEG(req.MaxWidth, req.Quality, showCursor)

@@ -96,16 +96,40 @@ class RemoteControlApi {
     return null;
   }
 
-  /// Fetch a live JPEG desktop frame from the controlled machine via Hub relay.
-  Future<({Uint8List bytes, int width, int height, String mime})> desktopFrame(
+  /// Fetch a live desktop frame (or normalized 1:1 ROI crop when zoomed) via Hub relay.
+  Future<({
+    Uint8List bytes,
+    int width,
+    int height,
+    int srcWidth,
+    int srcHeight,
+    String mime,
+    double cropX,
+    double cropY,
+    double cropW,
+    double cropH,
+  })> desktopFrame(
     String grantId, {
-    int maxWidth = 1280,
-    int quality = 75,
+    int maxWidth = 1920,
+    int quality = 88,
+    String format = '',
+    double? cropX,
+    double? cropY,
+    double? cropW,
+    double? cropH,
   }) async {
-    final result = await _op(grantId, 'desktop_frame', {
+    final body = <String, dynamic>{
       'max_width': maxWidth,
       'quality': quality,
-    });
+      if (format.isNotEmpty) 'format': format,
+      if (cropX != null && cropY != null && cropW != null && cropH != null) ...{
+        'crop_x': cropX,
+        'crop_y': cropY,
+        'crop_w': cropW,
+        'crop_h': cropH,
+      },
+    };
+    final result = await _op(grantId, 'desktop_frame', body);
     final b64 = (result['jpeg_b64'] ?? result['png_b64'] ?? '').toString();
     if (b64.isEmpty) {
       throw StateError('对端未返回桌面画面');
@@ -114,8 +138,31 @@ class RemoteControlApi {
     final width = (result['width'] is num) ? (result['width'] as num).toInt() : 0;
     final height =
         (result['height'] is num) ? (result['height'] as num).toInt() : 0;
+    final srcWidth =
+        (result['src_width'] is num) ? (result['src_width'] as num).toInt() : width;
+    final srcHeight =
+        (result['src_height'] is num) ? (result['src_height'] as num).toInt() : height;
     final mime = (result['mime'] ?? 'image/jpeg').toString();
-    return (bytes: bytes, width: width, height: height, mime: mime);
+    final resCropX =
+        (result['crop_x'] is num) ? (result['crop_x'] as num).toDouble() : 0.0;
+    final resCropY =
+        (result['crop_y'] is num) ? (result['crop_y'] as num).toDouble() : 0.0;
+    final resCropW =
+        (result['crop_w'] is num) ? (result['crop_w'] as num).toDouble() : 0.0;
+    final resCropH =
+        (result['crop_h'] is num) ? (result['crop_h'] as num).toDouble() : 0.0;
+    return (
+      bytes: bytes,
+      width: width,
+      height: height,
+      srcWidth: srcWidth,
+      srcHeight: srcHeight,
+      mime: mime,
+      cropX: resCropX,
+      cropY: resCropY,
+      cropW: resCropW,
+      cropH: resCropH,
+    );
   }
 
   /// Send a normalized mouse/keyboard/text input event to the controlled machine.

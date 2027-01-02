@@ -344,6 +344,19 @@ func captureDesktopTileFrame(maxWidth, quality int, forceFull, showCursor bool) 
 	return rcTileDiffer.Diff(img, quality, forceFull), nil
 }
 
+func captureDesktopFrameROICrop(req desktopFrameRequest, showCursor bool) (desktopFrameResult, error) {
+	// Capture native full-resolution desktop (maxWidth=0) so zoomed ROI crops
+	// deliver 1:1 native pixels (e.g. crisp 4K text on mobile pinch-zoom).
+	img, srcW, srcH, err := captureDesktopRGBA(0)
+	if err != nil {
+		return desktopFrameResult{}, err
+	}
+	if showCursor {
+		drawRemoteCursorOverlay(img, srcW, srcH)
+	}
+	return cropAndEncodeDesktopImage(img, srcW, srcH, req)
+}
+
 func captureDesktopFrameJPEG(maxWidth, quality int, showCursor bool) (desktopFrameResult, error) {
 	img, srcW, srcH, err := captureDesktopRGBA(maxWidth)
 	if err != nil {
