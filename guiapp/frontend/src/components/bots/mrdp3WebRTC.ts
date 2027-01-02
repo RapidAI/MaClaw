@@ -81,6 +81,11 @@ export async function connectMRDP3WebRTC(
     };
 
     const deleteURL = derived.signalURL.replace(/\/signal$/, `/session?session_id=${encodeURIComponent(sessionID)}`);
+    const deleteRemoteSession = () => {
+        if (deleted) return;
+        deleted = true;
+        void fetchFn(deleteURL, { method: 'DELETE', headers }).catch(() => undefined);
+    };
 
     const postSignal = async (body: Record<string, unknown>) => {
         const resp = await fetchFn(derived.signalURL, {
@@ -150,6 +155,7 @@ export async function connectMRDP3WebRTC(
         };
     });
 
+    let offerPosted = false;
     try {
         const offer = await pc.createOffer();
         await pc.setLocalDescription(offer);
@@ -158,6 +164,7 @@ export async function connectMRDP3WebRTC(
             session_id: sessionID,
             sdp: offer.sdp || '',
         });
+        offerPosted = true;
         if (!ans?.sdp) {
             throw new Error('webrtc_missing_answer');
         }
@@ -165,22 +172,29 @@ export async function connectMRDP3WebRTC(
         await opened;
     } catch (err) {
         cleanup();
+        if (offerPosted) {
+            deleteRemoteSession();
+        }
         throw err;
     }
 
     return {
         sessionID,
         sendVideo: (frame) => {
-            if (!closed && vdc.readyState === 'open') vdc.send(frame as ArrayBuffer);
+            if (closed || vdc.readyState !== 'open') {
+                throw new Error('webrtc_video_not_open');
+            }
+            vdc.send(frame as ArrayBuffer);
         },
         sendCtrl: (frame) => {
-            if (!closed && cdc.readyState === 'open') cdc.send(frame as ArrayBuffer);
+            if (closed || cdc.readyState !== 'open') {
+                throw new Error('webrtc_ctrl_not_open');
+            }
+            cdc.send(frame as ArrayBuffer);
         },
         close: () => {
             cleanup();
-            if (deleted) return;
-            deleted = true;
-            void fetchFn(deleteURL, { method: 'DELETE', headers }).catch(() => undefined);
+            deleteRemoteSession();
         },
     };
 }
