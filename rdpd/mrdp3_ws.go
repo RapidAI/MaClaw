@@ -365,13 +365,14 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 	} else if snap := wk.capture.LatestFrame(); snap != nil && snap.Width > 0 && snap.Height > 0 {
 		srcW, srcH = snap.Width, snap.Height
 	}
-	targetW := srcW
+	desiredW := srcW
 	if rawW, err := strconv.Atoi(strings.TrimSpace(q.Get("w"))); err == nil && rawW >= 320 {
-		targetW = rawW
+		desiredW = rawW
 	}
-	if targetW > 3840 {
-		targetW = 3840
+	if desiredW > 3840 {
+		desiredW = 3840
 	}
+	targetW := desiredW
 	if targetW > srcW {
 		targetW = srcW
 	}
@@ -786,9 +787,20 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 
 			framePix := scaled.Pix
 			if !sameContent || !hasFrame {
+				prevSrcW, prevSrcH := int(liveSrcW.Load()), int(liveSrcH.Load())
 				if snap.Width > 0 && snap.Height > 0 && len(snap.RGBA) >= snap.Width*snap.Height*4 {
 					liveSrcW.Store(int64(snap.Width))
 					liveSrcH.Store(int64(snap.Height))
+					if prevSrcW > 0 && prevSrcH > 0 && (snap.Width != prevSrcW || snap.Height != prevSrcH) {
+						// Host desktop resolution changed (e.g. PIN login unlocked from
+						// 1024x768 lock screen to full 1080p/2K/4K, or Display Settings
+						// changed): automatically reconfigure the encoder to match the
+						// new aspect ratio and desired width without reconnecting.
+						select {
+						case reconfigCh <- desiredW:
+						default:
+						}
+					}
 					rawPix := snap.RGBA[:snap.Width*snap.Height*4]
 					if snap.Width == curTargetW && snap.Height == curTargetH {
 						framePix = rawPix
@@ -879,6 +891,9 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 					return
 				}
 			case reqW := <-reconfigCh:
+				if reqW >= 320 && reqW <= 3840 {
+					desiredW = reqW
+				}
 				sw, sh := int(liveSrcW.Load()), int(liveSrcH.Load())
 				if sw <= 0 || sh <= 0 {
 					sw, sh = srcW, srcH

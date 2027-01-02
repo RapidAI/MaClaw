@@ -696,6 +696,13 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
                 if (wheelEnabled && !wasRenegotiating) surface.removeEventListener('wheel', onWheel);
                 show();
                 if (closed) return;
+                if (gotFrame) {
+                    // A live session dropped (e.g. remote maclaw-rdpd upgraded/restarted):
+                    // grant a fresh reconnect window instead of firing the 8s silent
+                    // fallback immediately against the original mount timestamp.
+                    attemptAt = performance.now();
+                    silentReported = false;
+                }
                 if (streamStopped) { status('桌面画面未运行（可能正在休眠）\n桌面任务本身可能仍在继续'); window.setTimeout(connect, 5000); return; }
                 if (renegotiating) { renegotiating = false; window.setTimeout(connect, 80); return; }
                 fails += 1;
