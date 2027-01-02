@@ -239,13 +239,21 @@ func EncodeMRDP3PolishRect(seq, baseSeq uint32, x, y, w, h uint16, imgBytes []by
 	if len(imgBytes) > MRDP3MaxPolishRectBytes {
 		return nil, fmt.Errorf("mrdp3: polish rect exceeds %d bytes (%d)", MRDP3MaxPolishRectBytes, len(imgBytes))
 	}
-	payload := make([]byte, 8+len(imgBytes))
-	binary.BigEndian.PutUint16(payload[0:2], x)
-	binary.BigEndian.PutUint16(payload[2:4], y)
-	binary.BigEndian.PutUint16(payload[4:6], w)
-	binary.BigEndian.PutUint16(payload[6:8], h)
-	copy(payload[8:], imgBytes)
-	return EncodeMRDP3Frame(MRDP3MsgPolishRect, MRDP3FlagLossless, MRDP3CodecNone, seq, baseSeq, payload), nil
+	payloadLen := 8 + len(imgBytes)
+	out := make([]byte, MRDP3HeaderSize+payloadLen)
+	out[0] = MRDP3Version
+	out[1] = MRDP3MsgPolishRect
+	out[2] = MRDP3FlagLossless
+	out[3] = MRDP3CodecNone
+	binary.BigEndian.PutUint32(out[4:8], seq)
+	binary.BigEndian.PutUint32(out[8:12], baseSeq)
+	binary.BigEndian.PutUint32(out[12:16], uint32(payloadLen))
+	binary.BigEndian.PutUint16(out[16:18], x)
+	binary.BigEndian.PutUint16(out[18:20], y)
+	binary.BigEndian.PutUint16(out[20:22], w)
+	binary.BigEndian.PutUint16(out[22:24], h)
+	copy(out[24:], imgBytes)
+	return out, nil
 }
 
 // DecodeMRDP3PolishRect parses a PolishRect payload into target rectangle + image bytes.
@@ -307,11 +315,19 @@ func SplitMRDP3VideoChunks(codecID byte, seq, tsMS uint32, keyframe bool, data [
 		if end > len(data) {
 			end = len(data)
 		}
-		payload := make([]byte, 4+(end-start))
-		binary.BigEndian.PutUint16(payload[0:2], uint16(i))
-		binary.BigEndian.PutUint16(payload[2:4], uint16(total))
-		copy(payload[4:], data[start:end])
-		out[i] = EncodeMRDP3Frame(MRDP3MsgVideoChunk, flags, codecID, seq, tsMS, payload)
+		payloadLen := 4 + (end - start)
+		frame := make([]byte, MRDP3HeaderSize+payloadLen)
+		frame[0] = MRDP3Version
+		frame[1] = MRDP3MsgVideoChunk
+		frame[2] = flags
+		frame[3] = codecID
+		binary.BigEndian.PutUint32(frame[4:8], seq)
+		binary.BigEndian.PutUint32(frame[8:12], tsMS)
+		binary.BigEndian.PutUint32(frame[12:16], uint32(payloadLen))
+		binary.BigEndian.PutUint16(frame[16:18], uint16(i))
+		binary.BigEndian.PutUint16(frame[18:20], uint16(total))
+		copy(frame[20:], data[start:end])
+		out[i] = frame
 	}
 	return out
 }
