@@ -377,10 +377,51 @@ type winDevModeW struct {
 	DmPanningHeight    uint32
 }
 
+type displayModeCandidate struct {
+	W, H, Freq int
+}
+
+// pickNearestDisplayMode selects the closest supported widescreen mode to
+// (wantW, wantH), preferring exact matches and skipping 4:3 fallback modes
+// like 1024x768 so virtual displays never shrink 4K text 3x into 720p.
+func pickNearestDisplayMode(modes []displayModeCandidate, wantW, wantH int) (displayModeCandidate, bool) {
+	var best displayModeCandidate
+	bestScore := int(^uint(0) >> 1)
+	found := false
+	for _, m := range modes {
+		if m.W < 1024 || m.H < 600 || m.W > 3840 || m.H > 2160 {
+			continue
+		}
+		// Require widescreen aspect ratio (>= ~16:10, i.e. W/H >= 1.55) to avoid 4:3 1024x768.
+		if m.W*100 < m.H*155 {
+			continue
+		}
+		dw := m.W - wantW
+		if dw < 0 {
+			dw = -dw
+		}
+		dh := m.H - wantH
+		if dh < 0 {
+			dh = -dh
+		}
+		score := dw*10 + dh*10
+		if m.Freq < 59 {
+			score += 5
+		}
+		if !found || score < bestScore {
+			best = m
+			bestScore = score
+			found = true
+		}
+	}
+	return best, found
+}
+
 // SetPrimaryDisplayResolution switches the active primary display (e.g. a
 // ParsecVDD virtual monitor) to w x h via ChangeDisplaySettingsExW on a thread
-// attached to the interactive input desktop, so clicking 2K/4K delivers true
-// native 2560x1440 / 3840x2160 instead of upscaled 1080p.
+// attached to the interactive input desktop. If (w, h) returns DISP_CHANGE_BADMODE
+// (e.g. 1280x720 absent from ParsecVDD's preset table), it enumerates supported
+// modes via EnumDisplaySettingsW and picks the closest native widescreen mode.
 func SetPrimaryDisplayResolution(w, h int) error {
 	if w < 640 || h < 480 || w > 3840 || h > 2160 {
 		return errors.New("vdd: unsupported display resolution")
@@ -414,11 +455,45 @@ func SetPrimaryDisplayResolution(w, h int) error {
 		dm.DmPelsWidth = uint32(w)
 		dm.DmPelsHeight = uint32(h)
 		rc, _, _ := procWinChangeDisplaySettingsEx.Call(0, uintptr(unsafe.Pointer(&dm)), 0, 0, 0)
-		if int32(rc) != dispChangeSuccess {
+		if int32(rc) == dispChangeSuccess {
+			log.Printf("[rdpd-vdd] switched primary virtual display mode to %dx%d", w, h)
+			return
+		}
+
+		// Exact mode rejected (e.g. DISP_CHANGE_BADMODE): enumerate supported modes
+		// and switch to the nearest native widescreen mode so Windows renders crisp
+		// native text instead of software-downscaling 4K by 3x.
+		var candidates []displayModeCandidate
+		for modeNum := uintptr(0); modeNum < 256; modeNum++ {
+			var cm winDevModeW
+			cm.DmSize = uint16(unsafe.Sizeof(cm))
+			okM, _, _ := procWinEnumDisplaySettingsW.Call(0, modeNum, uintptr(unsafe.Pointer(&cm)))
+			if okM == 0 {
+				break
+			}
+			if cm.DmBitsPerPel != 0 && cm.DmBitsPerPel != 32 {
+				continue
+			}
+			candidates = append(candidates, displayModeCandidate{
+				W:    int(cm.DmPelsWidth),
+				H:    int(cm.DmPelsHeight),
+				Freq: int(cm.DmDisplayFrequency),
+			})
+		}
+		best, found := pickNearestDisplayMode(candidates, w, h)
+		if !found || (best.W == w && best.H == h) {
 			outErr = fmt.Errorf("vdd: ChangeDisplaySettingsExW(%dx%d) rc=%d", w, h, int32(rc))
 			return
 		}
-		log.Printf("[rdpd-vdd] switched primary virtual display mode to %dx%d", w, h)
+		dm.DmFields = dmPelsWidthFlag | dmPelsHeightFlag
+		dm.DmPelsWidth = uint32(best.W)
+		dm.DmPelsHeight = uint32(best.H)
+		rc2, _, _ := procWinChangeDisplaySettingsEx.Call(0, uintptr(unsafe.Pointer(&dm)), 0, 0, 0)
+		if int32(rc2) != dispChangeSuccess {
+			outErr = fmt.Errorf("vdd: ChangeDisplaySettingsExW(%dx%d -> nearest %dx%d) rc=%d", w, h, best.W, best.H, int32(rc2))
+			return
+		}
+		log.Printf("[rdpd-vdd] switched primary virtual display mode to nearest native %dx%d (requested %dx%d)", best.W, best.H, w, h)
 	}()
 	<-done
 	return outErr

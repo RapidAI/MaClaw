@@ -50,3 +50,22 @@ func TestWinDevModeWLayout(t *testing.T) {
 		t.Fatalf("DmPelsHeight offset = %d, want 176", got)
 	}
 }
+
+func TestPickNearestDisplayMode(t *testing.T) {
+	modes := []displayModeCandidate{
+		{W: 1024, H: 768, Freq: 60},  // 4:3 should be skipped
+		{W: 1366, H: 768, Freq: 60},  // closest widescreen to 1280x720
+		{W: 1600, H: 900, Freq: 60},
+		{W: 1920, H: 1080, Freq: 60},
+		{W: 2560, H: 1440, Freq: 60},
+		{W: 3840, H: 2160, Freq: 60},
+	}
+	got, ok := pickNearestDisplayMode(modes, 1280, 720)
+	if !ok || got.W != 1366 || got.H != 768 {
+		t.Fatalf("expected 1366x768 for missing 1280x720, got %+v ok=%v", got, ok)
+	}
+	got2, ok2 := pickNearestDisplayMode(modes, 2560, 1440)
+	if !ok2 || got2.W != 2560 || got2.H != 1440 {
+		t.Fatalf("expected exact 2560x1440, got %+v ok=%v", got2, ok2)
+	}
+}
