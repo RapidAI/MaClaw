@@ -383,7 +383,11 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
         const decodeVideoChunkData = (codec: string, key: boolean, ts: number, frameSeq: number, data: Uint8Array | ArrayBuffer, ackTs?: number) => {
             const hwAccel = (preferMSE === true || hwDecodeFailed) ? 'prefer-software' : 'prefer-hardware';
             if (!decoder || decoder.state === 'closed') {
-                if (!key) { requestKey('missing_key'); return; }
+                if (!key) {
+                    if (isMRDP3) send('frame_ack', { seq: frameSeq, ts: ackTs ?? 0 });
+                    requestKey('missing_key');
+                    return;
+                }
                 decoder = new VideoDecoder({
                     output: (f) => {
                         try {
