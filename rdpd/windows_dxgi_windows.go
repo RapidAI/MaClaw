@@ -116,8 +116,9 @@ type DXGIDuplicator struct {
 	width         int
 	height        int
 	last          *image.RGBA
-	initFailCount int
-	initFailUntil time.Time
+	initFailCount   int
+	initFailUntil   time.Time
+	inRemoteSession bool
 }
 
 // NewDXGIDuplicator creates a lazy-initialized DXGIDuplicator.
@@ -191,21 +192,28 @@ func (d *DXGIDuplicator) initLocked() error {
 	if d.dupl != 0 && d.device != 0 && d.ctx != 0 {
 		return nil
 	}
+	// SM_REMOTESESSION (0x1000): Windows blocks IDXGIOutput1::DuplicateOutput
+	// with E_UNEXPECTED (0x8000ffff) inside an active RDP (mstsc) session.
+	// Check this cheap syscall before initFailUntil so that the moment the user
+	// disconnects RDP back to the console (SM_REMOTESESSION flips 1 -> 0), DXGI
+	// recovers immediately instead of waiting out a 5-minute backoff.
+	if r, _, _ := procWinGetSystemMetrics.Call(0x1000); r != 0 {
+		if !d.inRemoteSession || time.Now().After(d.initFailUntil) {
+			d.inRemoteSession = true
+			d.initFailUntil = time.Now().Add(5 * time.Minute)
+			log.Printf("[rdpd-dxgi] active Windows RDP session (SM_REMOTESESSION=%d): DXGI Desktop Duplication is blocked by OS; using GDI capture", r)
+		}
+		return fmt.Errorf("active Windows RDP session (SM_REMOTESESSION=%d)", r)
+	}
+	if d.inRemoteSession {
+		d.inRemoteSession = false
+		d.initFailCount = 0
+		d.initFailUntil = time.Time{}
+	}
 	if !d.initFailUntil.IsZero() && time.Now().Before(d.initFailUntil) {
 		return fmt.Errorf("DXGI init in backoff until %s", d.initFailUntil.Format(time.RFC3339))
 	}
 	d.releaseLocked()
-
-	// SM_REMOTESESSION (0x1000): Windows blocks IDXGIOutput1::DuplicateOutput
-	// with E_UNEXPECTED (0x8000ffff) inside an active RDP (mstsc) session.
-	// Skip the 6x D3D11CreateDevice probe cycle and back off for 5 minutes
-	// (re-checking automatically if the host later returns to the console).
-	if r, _, _ := procWinGetSystemMetrics.Call(0x1000); r != 0 {
-		d.initFailCount = 4
-		d.initFailUntil = time.Now().Add(5 * time.Minute)
-		log.Printf("[rdpd-dxgi] active Windows RDP session (SM_REMOTESESSION=%d): DXGI Desktop Duplication is blocked by OS; using GDI capture (recheck in 5m)", r)
-		return fmt.Errorf("active Windows RDP session (SM_REMOTESESSION=%d)", r)
-	}
 
 	flagCandidates := []uintptr{
 		d3d11CreateBGRADevice | d3d11CreateVideoSupport,
