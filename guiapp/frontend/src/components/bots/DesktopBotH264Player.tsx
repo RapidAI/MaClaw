@@ -327,11 +327,13 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
         const canvas = surface as HTMLCanvasElement;
         const ctx = useMSE ? null : canvas.getContext('2d');
 
+        let pendingVideoSeqs: number[] = [];
         const resetDecoder = () => {
             try { if (decoder && decoder.state !== 'closed') decoder.close(); } catch { /* decoder already gone */ }
             decoder = null;
             activeCodec = '';
             needKey = true;
+            pendingVideoSeqs = [];
         };
         const decodeVideoChunkData = (codec: string, key: boolean, ts: number, frameSeq: number, data: Uint8Array | ArrayBuffer, ackTs?: number) => {
             const hwAccel = (preferMSE === true || hwDecodeFailed) ? 'prefer-software' : 'prefer-hardware';
@@ -343,7 +345,8 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
                             if (canvas.width !== f.displayWidth) canvas.width = f.displayWidth;
                             if (canvas.height !== f.displayHeight) canvas.height = f.displayHeight;
                             ctx?.drawImage(f, 0, 0);
-                            lastPaintedVideoSeq = Math.max(lastPaintedVideoSeq, frameSeq);
+                            const paintedSeq = pendingVideoSeqs.shift() ?? 0;
+                            if (paintedSeq > lastPaintedVideoSeq) lastPaintedVideoSeq = paintedSeq;
                             markRender();
                             if (!pixelChecked && ctx) {
                                 pixelChecked = true;
@@ -400,9 +403,16 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
                 return;
             }
             if (key) needKey = false;
+            pendingVideoSeqs.push(frameSeq);
+            if (pendingVideoSeqs.length > 32) pendingVideoSeqs.splice(0, pendingVideoSeqs.length - 32);
             try {
                 decoder.decode(new EncodedVideoChunk({ type: key ? 'key' : 'delta', timestamp: ts || 0, data }));
-            } catch { resetDecoder(); requestKey('decoder_error'); return; }
+            } catch {
+                if (isMRDP3) send('frame_ack', { seq: frameSeq, ts: ackTs ?? 0 });
+                resetDecoder();
+                requestKey('decoder_error');
+                return;
+            }
             send('frame_ack', { seq: frameSeq, ts: ackTs ?? 0 });
         };
         const onVideo = (buf: ArrayBuffer) => {
@@ -429,7 +439,8 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
                 const blob = new Blob([rect.image as BlobPart], { type: 'image/png' });
                 const baseSeq = header.aux;
                 void createImageBitmap(blob).then((bmp) => {
-                    if (!closed && shouldApplyPolishRect(baseSeq, lastPaintedVideoSeq)) {
+                    if (!closed && shouldApplyPolishRect(baseSeq, lastPaintedVideoSeq) &&
+                        rect.x + rect.w <= canvas.width && rect.y + rect.h <= canvas.height) {
                         ctx.drawImage(bmp, rect.x, rect.y, rect.w, rect.h);
                     }
                     bmp.close();
@@ -596,6 +607,9 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
             connectAt = performance.now();
             gotFrame = false;
             streamStopped = false;
+            lastPaintedVideoSeq = 0;
+            pendingVideoSeqs = [];
+            mrdp3Reasm.reset();
             // A page URL the parser rejects leaves connect() throwing inside
             // the effect; surface it as a player failure instead.
             let sockURL: string;

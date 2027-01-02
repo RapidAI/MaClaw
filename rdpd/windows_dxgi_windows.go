@@ -478,12 +478,16 @@ func (d *DXGIDuplicator) CaptureRGBADirty(maxWidth int) (*image.RGBA, int, int, 
 		return nil, 0, 0, false, err
 	}
 
+	timeoutMS := uintptr(33) // 33ms (1 frame @30fps): wakes immediately on DWM present
+	if d.last == nil {
+		timeoutMS = 150 // give DWM slightly more time for the very first frame on a quiet desktop
+	}
 	var frameInfo dxgiOutduplFrameInfo
 	var resource uintptr
 	hr, _, _ := syscall.SyscallN(
 		comMethod(d.dupl, 8), // AcquireNextFrame
 		d.dupl,
-		33, // 33ms timeout (1 frame @30fps): wakes immediately on DWM present
+		timeoutMS,
 		uintptr(unsafe.Pointer(&frameInfo)),
 		uintptr(unsafe.Pointer(&resource)),
 	)

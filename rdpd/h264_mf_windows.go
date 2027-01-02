@@ -1225,47 +1225,48 @@ func rgbaToNV12Range(rgba, nv12 []byte, width, height, y0, y1 int) {
 	yPlane := nv12[:width*height]
 	uvPlane := nv12[width*height:]
 	rowBytes := width * 4
-	for y := y0; y < y1; y++ {
-		sRow := rgba[y*rowBytes : y*rowBytes+rowBytes]
-		yRow := yPlane[y*width : y*width+width]
-		if (y & 1) == 0 {
-			uvRow := uvPlane[(y>>1)*width : (y>>1)*width+width]
-			hasNext := y+1 < height
-			var sRow1 []byte
+	// Process even+odd row pairs together so every RGBA row is read from RAM
+	// exactly once (halving memory bandwidth at 4K/2K) while computing both
+	// luma rows and the 2x2 ClearType box-filtered chroma row in one pass.
+	for y := y0; y < y1; y += 2 {
+		sRow0 := rgba[y*rowBytes : y*rowBytes+rowBytes]
+		yRow0 := yPlane[y*width : y*width+width]
+		uvRow := uvPlane[(y>>1)*width : (y>>1)*width+width]
+		hasNext := y+1 < height && y+1 < y1
+		sRow1 := sRow0
+		var yRow1 []byte
+		if hasNext {
+			sRow1 = rgba[(y+1)*rowBytes : (y+1)*rowBytes+rowBytes]
+			yRow1 = yPlane[(y+1)*width : (y+1)*width+width]
+		}
+		for x := 0; x < width; x += 2 {
+			p0 := x * 4
+			p1 := p0 + 4
+			if p1+2 >= rowBytes {
+				p1 = p0
+			}
+			r0, g0, b0 := int(sRow0[p0]), int(sRow0[p0+1]), int(sRow0[p0+2])
+			r1, g1, b1 := int(sRow0[p1]), int(sRow0[p1+1]), int(sRow0[p1+2])
+			r2, g2, b2 := int(sRow1[p0]), int(sRow1[p0+1]), int(sRow1[p0+2])
+			r3, g3, b3 := int(sRow1[p1]), int(sRow1[p1+1]), int(sRow1[p1+2])
+			yRow0[x] = byte(((66*r0 + 129*g0 + 25*b0 + 128) >> 8) + 16)
+			if x+1 < width {
+				yRow0[x+1] = byte(((66*r1 + 129*g1 + 25*b1 + 128) >> 8) + 16)
+			}
 			if hasNext {
-				sRow1 = rgba[(y+1)*rowBytes : (y+1)*rowBytes+rowBytes]
-			} else {
-				sRow1 = sRow
-			}
-			for x := 0; x < width; x += 2 {
-				p0 := x * 4
-				p1 := p0 + 4
-				if p1+2 >= rowBytes {
-					p1 = p0
-				}
-				r0, g0, b0 := int(sRow[p0]), int(sRow[p0+1]), int(sRow[p0+2])
-				r1, g1, b1 := int(sRow[p1]), int(sRow[p1+1]), int(sRow[p1+2])
-				r2, g2, b2 := int(sRow1[p0]), int(sRow1[p0+1]), int(sRow1[p0+2])
-				r3, g3, b3 := int(sRow1[p1]), int(sRow1[p1+1]), int(sRow1[p1+2])
-				yRow[x] = byte(((66*r0 + 129*g0 + 25*b0 + 128) >> 8) + 16)
+				yRow1[x] = byte(((66*r2 + 129*g2 + 25*b2 + 128) >> 8) + 16)
 				if x+1 < width {
-					yRow[x+1] = byte(((66*r1 + 129*g1 + 25*b1 + 128) >> 8) + 16)
-				}
-				// 2x2 box-filter chroma averages opposite Windows ClearType subpixel
-				// fringes (R/B) into neutral gray, eliminating rainbow text halos.
-				rA := (r0 + r1 + r2 + r3 + 2) >> 2
-				gA := (g0 + g1 + g2 + g3 + 2) >> 2
-				bA := (b0 + b1 + b2 + b3 + 2) >> 2
-				uvRow[x] = byte(((-38*rA - 74*gA + 112*bA + 128) >> 8) + 128)
-				if x+1 < width {
-					uvRow[x+1] = byte(((112*rA - 94*gA - 18*bA + 128) >> 8) + 128)
+					yRow1[x+1] = byte(((66*r3 + 129*g3 + 25*b3 + 128) >> 8) + 16)
 				}
 			}
-		} else {
-			for x := 0; x < width; x++ {
-				p := x * 4
-				r, g, b := int(sRow[p]), int(sRow[p+1]), int(sRow[p+2])
-				yRow[x] = byte(((66*r + 129*g + 25*b + 128) >> 8) + 16)
+			// 2x2 box-filter chroma averages opposite Windows ClearType subpixel
+			// fringes (R/B) into neutral gray, eliminating rainbow text halos.
+			rA := (r0 + r1 + r2 + r3 + 2) >> 2
+			gA := (g0 + g1 + g2 + g3 + 2) >> 2
+			bA := (b0 + b1 + b2 + b3 + 2) >> 2
+			uvRow[x] = byte(((-38*rA - 74*gA + 112*bA + 128) >> 8) + 128)
+			if x+1 < width {
+				uvRow[x+1] = byte(((112*rA - 94*gA - 18*bA + 128) >> 8) + 128)
 			}
 		}
 	}

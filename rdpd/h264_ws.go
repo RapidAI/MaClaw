@@ -723,7 +723,9 @@ func scaleRGBAParallel(src, dst *image.RGBA) {
 	// Dedicated exact 3:2 integer bilinear fast path (e.g. 3840x2160 -> 2560x1440):
 	// maps each 3x3 source block to a 2x2 destination block with fixed /16 weights
 	// and zero lookup tables, ~4x faster than generic bilinear.
-	if srcW*2 == dstW*3 && srcH*2 == dstH*3 && dstW%2 == 0 && dstH%2 == 0 {
+	if sb.Min.X == 0 && sb.Min.Y == 0 && db.Min.X == 0 && db.Min.Y == 0 &&
+		srcW*2 == dstW*3 && srcH*2 == dstH*3 && dstW%2 == 0 && dstH%2 == 0 &&
+		len(src.Pix) >= srcH*src.Stride && len(dst.Pix) >= dstH*dst.Stride {
 		downsample3to2RGBA(src.Pix, src.Stride, dst.Pix, dst.Stride, dstW, dstH)
 		return
 	}
@@ -814,6 +816,12 @@ func downsample3to2RGBA(src []byte, srcStride int, dst []byte, dstStride, dstW, 
 			for bx := 0; bx < blocksX; bx++ {
 				sp := bx * 12
 				dp := bx * 8
+				// BCE hints: prove slice bounds once per 3x3 -> 2x2 block.
+				_ = r0[sp+10]
+				_ = r1[sp+10]
+				_ = r2[sp+10]
+				_ = d0[dp+7]
+				_ = d1[dp+7]
 				// Pre-load 3x3 R,G,B (offset +0,+1,+2) and combine with fixed /16 weights:
 				// (0,0) = (9*s00 + 3*s01 + 3*s10 + 1*s11 + 8) >> 4
 				// (0,1) = (3*s01 + 9*s02 + 1*s11 + 3*s12 + 8) >> 4
@@ -895,6 +903,9 @@ func downsample2xRGBARange(src []byte, srcW int, dst []byte, dstW, y0, y1 int) {
 		for x := 0; x < dstW; x++ {
 			sx := x * 8
 			dx := x * 4
+			_ = sRow0[sx+6]
+			_ = sRow1[sx+6]
+			_ = dRow[dx+3]
 			dRow[dx+0] = byte((uint32(sRow0[sx+0]) + uint32(sRow0[sx+4]) + uint32(sRow1[sx+0]) + uint32(sRow1[sx+4]) + 2) >> 2)
 			dRow[dx+1] = byte((uint32(sRow0[sx+1]) + uint32(sRow0[sx+5]) + uint32(sRow1[sx+1]) + uint32(sRow1[sx+5]) + 2) >> 2)
 			dRow[dx+2] = byte((uint32(sRow0[sx+2]) + uint32(sRow0[sx+6]) + uint32(sRow1[sx+2]) + uint32(sRow1[sx+6]) + 2) >> 2)

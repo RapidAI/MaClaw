@@ -71,13 +71,11 @@ func (a *mrdp3ABR) setCap(maxBPS uint32) {
 	}
 	a.maxBPS = maxBPS
 	a.minBPS = abrFloorBPS(maxBPS)
-	if a.curBPS > maxBPS {
-		a.curBPS = maxBPS
-	}
-	if a.curBPS < a.minBPS {
-		a.curBPS = a.minBPS
-	}
+	// A resolution switch starts a fresh encoder at maxBPS, so reset curBPS
+	// to maxBPS instead of leaving 2K/4K throttled at the old lower-res cap.
+	a.curBPS = maxBPS
 	a.congestedHits = 0
+	a.healthySinc = time.Now()
 }
 
 func (a *mrdp3ABR) onSend(seq, tsMS uint32) {
@@ -842,6 +840,9 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 				framePix = snap.RGBA[:curTargetW*curTargetH*4]
 			}
 
+			if len(framePix) < curTargetW*curTargetH*4 {
+				return true
+			}
 			t0 := time.Now()
 			if err := enc.WriteRGBA(framePix); err != nil {
 				cancel()

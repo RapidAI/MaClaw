@@ -274,6 +274,11 @@ func (b *WindowsCaptureBackend) loop(ctx context.Context, interval time.Duration
 		wait := interval - elapsed
 		if usedDXGI {
 			wait = 16*time.Millisecond - elapsed
+		} else if elapsed > 80*time.Millisecond && wait < 20*time.Millisecond {
+			// In slow software GDI fallback (e.g. 4K inside RDP), leave a brief
+			// 20ms yield between captures so parallel BGRA->RGBA conversion does
+			// not starve the H.264 encoder and scaler on low-core CPUs.
+			wait = 20 * time.Millisecond
 		}
 		if wait > 0 {
 			timer := time.NewTimer(wait)

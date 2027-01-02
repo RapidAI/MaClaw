@@ -49,6 +49,11 @@ func TestMRDP3ABRIgnoresSingleWiFiJitterSpike(t *testing.T) {
 	if abr.minBPS != 2_500_000 {
 		t.Fatalf("expected 10M ABR floor 2500000, got %d", abr.minBPS)
 	}
+	// Switching up to 4K (16M) resets curBPS to 16M immediately instead of staying at 10M.
+	abr.setCap(16_000_000)
+	if got, _, _ := abr.snapshot(); got != 16_000_000 {
+		t.Fatalf("expected setCap(16M) to raise curBPS to 16000000, got %d", got)
+	}
 }
 
 func TestDownsample3to2RGBA(t *testing.T) {

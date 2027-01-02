@@ -293,6 +293,10 @@ export class MRDP3ChunkReassembler {
         this.timeoutMS = ms > 0 ? ms : 0;
     }
 
+    reset(): void {
+        this.pending.clear();
+    }
+
     pruneBefore(seq: number): void {
         for (const k of this.pending.keys()) {
             // Signed 32-bit difference handles uint32 sequence wraparound cleanly.
