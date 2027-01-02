@@ -2,6 +2,7 @@ package agentservice
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -230,5 +231,50 @@ func TestScheduleCommitmentReopenedToTimerStillDeliversUserSupplementedAndNonSil
 	}
 	if !strings.Contains(delivered[3], "WXYZ-9999") {
 		t.Fatalf("fourth delivery = %q, want WXYZ-9999", delivered[3])
+	}
+}
+
+func TestIsScheduledRestartRunMultiHopLineage(t *testing.T) {
+	store, err := NewSQLiteStore(filepath.Join(t.TempDir(), "service.db"))
+	if err != nil {
+		t.Fatalf("NewSQLiteStore: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	svc := &Service{store: store}
+	now := time.Now().UTC()
+
+	rootSched := Run{
+		ID: "run_root_sched", TenantID: "t1", UserID: "u1", InstanceID: "inst1", SessionID: "s1",
+		Status: RunStatusSucceeded, Metadata: map[string]string{"bot_origin": "schedule"}, StartedAt: now,
+	}
+	hop1 := Run{
+		ID: "run_hop1", TenantID: "t1", UserID: "u1", InstanceID: "inst1", SessionID: "s1",
+		Status: RunStatusSucceeded, Metadata: map[string]string{"source_run_id": rootSched.ID, "control_input": "true"}, StartedAt: now,
+	}
+	hop2 := Run{
+		ID: "run_hop2", TenantID: "t1", UserID: "u1", InstanceID: "inst1", SessionID: "s1",
+		Status: RunStatusRunning, Metadata: map[string]string{"restart_from": hop1.ID, "control_input": "true"}, StartedAt: now,
+	}
+	interactive := Run{
+		ID: "run_interactive", TenantID: "t1", UserID: "u1", InstanceID: "inst1", SessionID: "s2",
+		Status: RunStatusRunning, Metadata: map[string]string{"bot_task": "帮我查一下天气"}, StartedAt: now,
+	}
+	for _, r := range []Run{rootSched, hop1, hop2, interactive} {
+		if err := store.SaveRun(r); err != nil {
+			t.Fatalf("SaveRun %s: %v", r.ID, err)
+		}
+	}
+
+	if !svc.isScheduledRestartRun(rootSched) {
+		t.Fatal("root schedule run must be detected")
+	}
+	if !svc.isScheduledRestartRun(hop2) {
+		t.Fatal("2-hop child of schedule run (source_run_id -> restart_from) must be detected")
+	}
+	if !svc.isScheduledRestartRun(Run{ID: "run_comm", Metadata: map[string]string{"commitment_id": "commitment_schedule_abc"}}) {
+		t.Fatal("commitment_schedule_* metadata must be detected")
+	}
+	if svc.isScheduledRestartRun(interactive) {
+		t.Fatal("interactive user run must NOT be classified as scheduled")
 	}
 }

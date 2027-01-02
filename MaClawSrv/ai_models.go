@@ -443,10 +443,15 @@ func (s *HTTPServer) decorateAssistantMessageMetadata(ctx context.Context, p age
 	}
 	// A scheduled routine check already retries on its own timer; spawning an
 	// immediate "自动继续上一步" when blocked by an unavailable desktop/resource
-	// burns another 15+ minutes hammering the same offline device.
+	// burns another 15+ minutes hammering the same offline device. Clear
+	// outcome_next to "none" so downstream task_outcome does not treat the run
+	// as having an in-flight improvement child.
 	scheduleResourceBlocked := desktopRunIsScheduleOrigin(&run) &&
 		(out != nil && (out["outcome_blocker"] == "resource" || out["outcome_blocker"] == "computer"))
-	if s != nil && out != nil && out["outcome_next"] == "improve" && !scheduleResourceBlocked {
+	if scheduleResourceBlocked && out["outcome_next"] == "improve" {
+		out["outcome_next"] = "none"
+	}
+	if s != nil && out != nil && out["outcome_next"] == "improve" {
 		plan := out["outcome_plan"]
 		if plan == "" {
 			plan = out["outcome_unblock"]

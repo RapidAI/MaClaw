@@ -801,12 +801,10 @@ func TestScheduleResourceBlockerSkipsAutoContinue(t *testing.T) {
 	d100Env(t)
 	runID := "run-sched-resource-no-continue"
 	finishRunSteps(t, runID)
+	desktopNoteRunBlocker(runID, "infra_timeout")
 	if _, err := desktopFinishTurn(agentruntime.Scope{RunID: runID}, map[string]any{
 		"outcome": "failed",
-		"blocker": "resource",
-		"unblock": []any{"等 Android 平板桌面恢复后再试"},
-		"next":    "improve",
-		"plan":    "换个做法再试",
+		"text":    "平板桌面离线，下轮定时再查。",
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -824,8 +822,11 @@ func TestScheduleResourceBlockerSkipsAutoContinue(t *testing.T) {
 		InstanceID: "inst-sched",
 		Metadata:   map[string]string{"bot_origin": "schedule"},
 	}
-	_ = server.decorateAssistantMessageMetadata(context.Background(), agentservice.Principal{}, agentservice.Instance{ID: "inst-sched"}, agentservice.Session{}, run, agentservice.Message{Content: "平板桌面离线，下轮定时再查。"}, corelib.AppConfig{})
+	out := server.decorateAssistantMessageMetadata(context.Background(), agentservice.Principal{}, agentservice.Instance{ID: "inst-sched"}, agentservice.Session{}, run, agentservice.Message{Content: "平板桌面离线，下轮定时再查。"}, corelib.AppConfig{})
 	if called {
 		t.Fatal("scheduled run blocked by resource must not spawn immediate auto-continue")
+	}
+	if out["outcome_next"] != "none" {
+		t.Fatalf("expected outcome_next normalized to none when schedule resource-blocked, got %q", out["outcome_next"])
 	}
 }

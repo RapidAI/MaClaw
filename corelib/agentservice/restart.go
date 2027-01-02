@@ -647,14 +647,14 @@ func (s *Service) resumeOneWithOptions(ctx context.Context, p Principal, inst In
 	notice.InstanceID = cp.InstanceID
 	notice.SessionID = cp.SessionID
 	alreadyNoticed := s.sessionEndsWithRestartNotice(cp.SessionID, restartNoticeContinue)
-	if !isScheduledRestartRun(run) && !alreadyNoticed {
+	if !s.isScheduledRestartRun(run) && !alreadyNoticed {
 		s.writeRestartNotice(p, notice, cp.Attempts, restartNoticeContinue)
 	}
 	meta := map[string]string{"restart_resume": "1", "restart_from": run.ID}
 	// A timer firing is its own recovery task. Dropping bot_origin here made
 	// the continuation look like the long-lived chat, so the 90-minute span
 	// of the first weather PDF refused the resumed one.
-	for _, key := range []string{"bot_id", "bot_phase", "bot_origin", "bot_desktop", "computer_helper", "bot_task", "schedule_task", "control_input", "user_supplemented"} {
+	for _, key := range []string{"bot_id", "bot_phase", "bot_origin", "bot_desktop", "computer_helper", "bot_task", "schedule_task", "commitment_id", "source_run_id", "control_input", "user_supplemented"} {
 		if v := strings.TrimSpace(run.Metadata[key]); v != "" {
 			meta[key] = v
 		}
@@ -728,7 +728,7 @@ func (s *Service) resumeOneWithOptions(ctx context.Context, p Principal, inst In
 	// carries on. Before this point the line is only a session receipt: a
 	// promise the person must not read as a fact, because an admission
 	// that fails leaves the stop line as the only true sentence.
-	if !isScheduledRestartRun(run) && !alreadyNoticed {
+	if !s.isScheduledRestartRun(run) && !alreadyNoticed {
 		s.offerRestartNotice(notice, cp.Attempts, restartNoticeContinue)
 	}
 	return true
@@ -1295,15 +1295,51 @@ func (s *Service) endInterrupted(p Principal, run Run, text string) {
 }
 
 // isScheduledRestartRun reports whether run was triggered by a recurring
-// scheduled timer rather than an interactive user request. A routine scheduled
-// check interrupted by a server restart must not spam "服务刚重启，这项任务…"
-// into the user's chat; the series simply continues or waits for its next tick.
+// scheduled timer (directly or via an auto-continue/recovery child run on a
+// commitment_schedule_* commitment) rather than an interactive user request.
+// A routine scheduled check interrupted by a server restart must not spam
+// "服务刚重启，这项任务…" into the user's chat; the series simply continues
+// or waits for its next tick.
 func isScheduledRestartRun(run Run) bool {
 	if run.Metadata == nil {
 		return false
 	}
 	return strings.EqualFold(strings.TrimSpace(run.Metadata["bot_origin"]), "schedule") ||
-		strings.TrimSpace(run.Metadata["schedule_task"]) != ""
+		strings.TrimSpace(run.Metadata["schedule_task"]) != "" ||
+		ScheduleTaskIDFromCommitmentID(run.Metadata["commitment_id"]) != ""
+}
+
+func (s *Service) isScheduledRestartRun(run Run) bool {
+	if isScheduledRestartRun(run) {
+		return true
+	}
+	if s == nil || s.store == nil {
+		return false
+	}
+	if c, err := s.GetCommitmentForRun(context.Background(), run.ID); err == nil && ScheduleTaskIDFromCommitmentID(c.ID) != "" {
+		return true
+	}
+	seen := map[string]bool{strings.TrimSpace(run.ID): true}
+	cur := run
+	for depth := 0; depth < 5 && cur.Metadata != nil; depth++ {
+		nextID := strings.TrimSpace(cur.Metadata["source_run_id"])
+		if nextID == "" {
+			nextID = strings.TrimSpace(cur.Metadata["restart_from"])
+		}
+		if nextID == "" || seen[nextID] {
+			break
+		}
+		seen[nextID] = true
+		parent, err := s.store.GetRun(cur.TenantID, cur.UserID, cur.InstanceID, nextID)
+		if err != nil {
+			break
+		}
+		if isScheduledRestartRun(parent) {
+			return true
+		}
+		cur = parent
+	}
+	return false
 }
 
 func (s *Service) endInterruptedWithNotice(p Principal, run Run, text string, notify bool) {
@@ -1328,7 +1364,7 @@ func (s *Service) endInterruptedWithNotice(p Principal, run Run, text string, no
 		// that was still alive read as dead.
 		text = restartNoticeKeptGoing
 	}
-	if notify && isScheduledRestartRun(run) && (text == restartNoticeStopped || text == restartNoticeKeptGoing) {
+	if notify && s.isScheduledRestartRun(run) && (text == restartNoticeStopped || text == restartNoticeKeptGoing) {
 		notify = false
 	}
 	attempt := restartAttemptOf(run)

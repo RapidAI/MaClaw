@@ -56,32 +56,19 @@ func desktopControlTaskLabel(kind, reference string) string {
 	return "Resuming the previous step"
 }
 
-// desktopControlSourceTask reads the task line of the run that started this
-// job — the person's own words, in their own language. Any failure is quiet:
-// the label helper treats an empty reference as Chinese.
-func desktopControlSourceTask(ctx context.Context, svc *agentservice.Service, principal agentservice.Principal, j *desktopLongJob) string {
+// desktopControlSourceMeta reads the task line and bot_origin of the run that
+// started this job in a single lookup. Task drives the UI label language;
+// bot_origin (e.g. "schedule") keeps scheduled background follow-ups silent on
+// interim stall telemetry.
+func desktopControlSourceMeta(ctx context.Context, svc *agentservice.Service, principal agentservice.Principal, j *desktopLongJob) (string, string) {
 	if svc == nil || j == nil || strings.TrimSpace(j.SourceRun) == "" {
-		return ""
+		return "", ""
 	}
 	run, err := svc.GetRun(ctx, principal, j.InstanceID, j.SourceRun)
 	if err != nil || run == nil {
-		return ""
+		return "", ""
 	}
-	return strings.TrimSpace(run.Metadata["bot_task"])
-}
-
-// desktopControlSourceOrigin propagates bot_origin (e.g. "schedule") from the
-// source run onto machine-injected follow-ups so scheduled background turns
-// keep their schedule classification (suppressing interim stall telemetry).
-func desktopControlSourceOrigin(ctx context.Context, svc *agentservice.Service, principal agentservice.Principal, j *desktopLongJob) string {
-	if svc == nil || j == nil || strings.TrimSpace(j.SourceRun) == "" {
-		return ""
-	}
-	run, err := svc.GetRun(ctx, principal, j.InstanceID, j.SourceRun)
-	if err != nil || run == nil {
-		return ""
-	}
-	return strings.TrimSpace(run.Metadata["bot_origin"])
+	return strings.TrimSpace(run.Metadata["bot_task"]), strings.TrimSpace(run.Metadata["bot_origin"])
 }
 
 // desktopLongJobGoalKey is the conversation goal, not a phrase in the command.
@@ -412,7 +399,7 @@ func desktopLongJobOutcomeSendDefault(ctx context.Context, j *desktopLongJob, pr
 		return "", fmt.Errorf("no service principal for this job")
 	}
 	principal := agentservice.Principal{TenantID: j.PrincipalTenant, UserID: j.PrincipalUser}
-	srcTask := desktopControlSourceTask(ctx, svc, principal, j)
+	srcTask, srcOrigin := desktopControlSourceMeta(ctx, svc, principal, j)
 	metadata := map[string]string{
 		"long_job_id":       j.ID,
 		"long_job_outcome":  desktopLongJobGoalKey(j),
@@ -423,8 +410,8 @@ func desktopLongJobOutcomeSendDefault(ctx context.Context, j *desktopLongJob, pr
 	if srcTask != "" {
 		metadata["commitment_title"] = srcTask
 	}
-	if origin := desktopControlSourceOrigin(ctx, svc, principal, j); origin != "" {
-		metadata["bot_origin"] = origin
+	if srcOrigin != "" {
+		metadata["bot_origin"] = srcOrigin
 	}
 	if sourceRun := strings.TrimSpace(j.SourceRun); sourceRun != "" {
 		metadata["source_run_id"] = sourceRun
