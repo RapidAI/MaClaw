@@ -188,6 +188,25 @@ func (a *mrdp3ABR) resetInflight() {
 	a.mu.Unlock()
 }
 
+// evictStale drops unacknowledged frames older than maxAgeMS so lossy UDP
+// (WebRTC mrdp-video) packet drops can never deadlock inflight at cap forever.
+func (a *mrdp3ABR) evictStale(nowTSMS, maxAgeMS uint32) int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if len(a.sentAt) == 0 {
+		return 0
+	}
+	evicted := 0
+	for seq, sentTS := range a.sentAt {
+		if nowTSMS >= sentTS && nowTSMS-sentTS >= maxAgeMS {
+			delete(a.sentAt, seq)
+			evicted++
+		}
+	}
+	a.inflight = len(a.sentAt)
+	return evicted
+}
+
 func maxInflightFor(fps int, rttMS int64) int {
 	if fps <= 0 {
 		fps = 30
@@ -861,6 +880,17 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 			}
 			now := time.Now()
 			_, rttMS, inflight := abr.snapshot()
+			if !force && inflight >= maxInflightFor(fps, rttMS) {
+				// Evict stale unacked frames (e.g. lost over UDP WebRTC) so
+				// inflight can never deadlock at 4/4 forever.
+				staleMS := uint32(500)
+				if rttMS > 100 {
+					staleMS = uint32(rttMS * 4)
+				}
+				if abr.evictStale(relMS(), staleMS) > 0 {
+					_, rttMS, inflight = abr.snapshot()
+				}
+			}
 			if !force && inflight >= maxInflightFor(fps, rttMS) {
 				return true // BDP-scaled backpressure: pause until client catches up
 			}

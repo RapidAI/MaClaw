@@ -69,6 +69,28 @@ func TestMRDP3ABRIgnoresSingleWiFiJitterSpike(t *testing.T) {
 	}
 }
 
+func TestMRDP3ABREvictsStaleUDPInflight(t *testing.T) {
+	abr := newMRDP3ABR(6_000_000)
+	abr.onSend(1, 100)
+	abr.onSend(2, 120)
+	abr.onSend(3, 140)
+	abr.onSend(4, 160)
+	if _, _, inflight := abr.snapshot(); inflight != 4 {
+		t.Fatalf("expected inflight=4, got %d", inflight)
+	}
+	// Before 500ms age: nothing evicted.
+	if evicted := abr.evictStale(400, 500); evicted != 0 {
+		t.Fatalf("expected 0 evicted at 400ms, got %d", evicted)
+	}
+	// After 500ms age: all 4 lost UDP frames evicted -> deadlock broken.
+	if evicted := abr.evictStale(700, 500); evicted != 4 {
+		t.Fatalf("expected 4 evicted at 700ms, got %d", evicted)
+	}
+	if _, _, inflight := abr.snapshot(); inflight != 0 {
+		t.Fatalf("expected inflight=0 after eviction, got %d", inflight)
+	}
+}
+
 func TestDownsample3to2RGBA(t *testing.T) {
 	src := image.NewRGBA(image.Rect(0, 0, 300, 180))
 	for i := 0; i < len(src.Pix); i += 4 {
