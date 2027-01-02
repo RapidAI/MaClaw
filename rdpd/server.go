@@ -442,11 +442,13 @@ func (s *Server) Handler() http.Handler {
 			jpegBytes, dw, dh, jErr := encodeRGBAJPEG(src, body.MaxWidth, body.Quality)
 			if jErr == nil && len(jpegBytes) > 0 {
 				writeJSON(w, http.StatusOK, map[string]any{
-					"seq":      snap.Seq,
-					"width":    dw,
-					"height":   dh,
-					"jpeg_b64": base64.StdEncoding.EncodeToString(jpegBytes),
-					"mime":     "image/jpeg",
+					"seq":        snap.Seq,
+					"width":      dw,
+					"height":     dh,
+					"src_width":  snap.Width,
+					"src_height": snap.Height,
+					"jpeg_b64":   base64.StdEncoding.EncodeToString(jpegBytes),
+					"mime":       "image/jpeg",
 				})
 				return
 			}
@@ -471,11 +473,13 @@ func (s *Server) Handler() http.Handler {
 			jpegBytes, dw, dh, jErr := transcodePNGToJPEG(pngBytes, body.MaxWidth, body.Quality)
 			if jErr == nil && len(jpegBytes) > 0 {
 				writeJSON(w, http.StatusOK, map[string]any{
-					"seq":      snap.Seq,
-					"width":    dw,
-					"height":   dh,
-					"jpeg_b64": base64.StdEncoding.EncodeToString(jpegBytes),
-					"mime":     "image/jpeg",
+					"seq":        snap.Seq,
+					"width":      dw,
+					"height":     dh,
+					"src_width":  snap.Width,
+					"src_height": snap.Height,
+					"jpeg_b64":   base64.StdEncoding.EncodeToString(jpegBytes),
+					"mime":       "image/jpeg",
 				})
 				return
 			}
