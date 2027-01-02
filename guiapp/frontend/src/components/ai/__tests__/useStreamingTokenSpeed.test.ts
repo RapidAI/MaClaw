@@ -173,4 +173,13 @@ describe("useStreamingTokenSpeed", () => {
         act(() => { vi.advanceTimersByTime(2000); });
         expect(result.current.speedBySession["desktop-user:D:/repo"]).toBeUndefined();
     });
+
+    it("ignores skydive action captions on ai-assistant-token", () => {
+        const { result } = renderHook(() => useStreamingTokenSpeed());
+        emitTokenEvent({ request_id: "skydive-123-1", session_key: "desktop-user:D:/repo", text: CJK_DELTA });
+        act(() => { vi.advanceTimersByTime(1000); });
+        emitTokenEvent({ request_id: "skydive-123-2", session_key: "desktop-user:D:/repo", text: CJK_DELTA });
+        act(() => { vi.advanceTimersByTime(500); });
+        expect(result.current.speedBySession["desktop-user:D:/repo"]).toBeUndefined();
+    });
 });

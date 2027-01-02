@@ -149,22 +149,107 @@ describe('SkydiveWorkWindow', () => {
         expect(workRoot().getAttribute('data-state')).toBe('on');
     });
 
-    it('is a pure HUD: no interactive controls, the hint teaches the stop gestures', async () => {
+    it('renders a clickable stop button and teaches the stop gestures on the full card', async () => {
+        const disarm = installDisarmBinding();
         render(<StrictMode><SkydiveWorkWindow /></StrictMode>);
         await waitFor(() => expect(mockState.SkydiveStatus).toHaveBeenCalled());
         act(() => {
             emit('skydive:status', { seq: 2, armed: true, phase: 'on' });
         });
-        // The window is WS_EX_TRANSPARENT click-through — a rendered button
-        // would be dead and a lie. The stop gestures live in the hint.
-        expect(document.querySelectorAll('button').length).toBe(0);
+        const stopBtn = screen.getByTestId('skydive-work-stop-btn');
+        expect(stopBtn.textContent).toContain('停止');
+        act(() => {
+            stopBtn.click();
+        });
+        expect(disarm).toHaveBeenCalledTimes(1);
         expect(screen.getByTestId('skydive-work-hint').textContent).toContain('「停止」');
         expect(screen.getByTestId('skydive-work-hint').textContent).toContain('Ctrl+Shift+M');
         expect(screen.getByTestId('skydive-work-hint').textContent).not.toContain('回布宝侧栏');
         act(() => {
             emit('skydive:status', { seq: 3, armed: true, phase: 'on', stop_shortcut_available: false, stop_shortcut: 'Ctrl+Shift+M' });
         });
-        expect(screen.getByTestId('skydive-work-hint').textContent).toContain('托盘恢复主窗口');
+        expect(screen.getByTestId('skydive-work-hint').textContent).toContain('点击「停止」');
+    });
+
+    it('mini-bar stop button calls SkydiveDisarm without starting a drag', async () => {
+        const disarm = installDisarmBinding();
+        const move = vi.fn();
+        (window as unknown as { go: { main: { App: Record<string, unknown> } } }).go.main.App.SkydiveMoveWorkCard = move;
+        render(<StrictMode><SkydiveWorkWindow /></StrictMode>);
+        await waitFor(() => expect(mockState.SkydiveStatus).toHaveBeenCalled());
+        act(() => {
+            emit('skydive:status', { seq: 2, armed: true, phase: 'on', work_card_compact: true });
+        });
+        const stopBtn = screen.getByTestId('skydive-work-stop-btn');
+        act(() => {
+            stopBtn.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }));
+            stopBtn.click();
+        });
+        expect(disarm).toHaveBeenCalledTimes(1);
+        expect(move).not.toHaveBeenCalled();
+    });
+
+    it('mini-bar shows friendly LLM error on the error lane and clears on recovery', async () => {
+        render(<StrictMode><SkydiveWorkWindow /></StrictMode>);
+        await waitFor(() => expect(mockState.SkydiveStatus).toHaveBeenCalled());
+        act(() => {
+            emit('skydive:status', {
+                seq: 2,
+                armed: true,
+                phase: 'on',
+                work_card_compact: true,
+                last_error: 'LLM额度不足',
+                last_error_detail: '模型服务额度已耗尽，请在设置中切换 Skydive 模型或充值后重试。',
+            });
+        });
+        const text = screen.getByTestId('skydive-work-compact-text');
+        expect(text.getAttribute('data-tone')).toBe('error');
+        expect(text.textContent).toBe('LLM额度不足');
+        const chip = document.querySelector('.skydive-work__card--compact .skydive-panel__chip') as HTMLElement | null;
+        expect(chip?.getAttribute('data-error')).toBe('true');
+        expect(chip?.textContent).toBe('异常');
+        act(() => {
+            emit('skydive:status', {
+                seq: 3,
+                armed: true,
+                phase: 'on',
+                work_card_compact: true,
+                last_error: '',
+                last_error_detail: '',
+            });
+        });
+        expect(screen.getByTestId('skydive-work-compact-text').getAttribute('data-tone')).toBe('normal');
+        expect(chip?.textContent).toBe('聆听中');
+    });
+
+    it('full card shows friendly LLM error banner and clears on recovery', async () => {
+        render(<StrictMode><SkydiveWorkWindow /></StrictMode>);
+        await waitFor(() => expect(mockState.SkydiveStatus).toHaveBeenCalled());
+        act(() => {
+            emit('skydive:status', {
+                seq: 2,
+                armed: true,
+                phase: 'on',
+                work_card_compact: false,
+                last_error: 'LLM额度不足',
+                last_error_detail: '模型服务额度已耗尽，请在设置中切换 Skydive 模型或充值后重试。',
+            });
+        });
+        const alert = screen.getByTestId('skydive-work-error');
+        expect(alert.getAttribute('role')).toBe('alert');
+        expect(alert.textContent).toContain('LLM额度不足');
+        expect(alert.textContent).toContain('模型服务额度已耗尽');
+        act(() => {
+            emit('skydive:status', {
+                seq: 3,
+                armed: true,
+                phase: 'on',
+                work_card_compact: false,
+                last_error: '',
+                last_error_detail: '',
+            });
+        });
+        expect(screen.queryByTestId('skydive-work-error')).toBeNull();
     });
 
     it('seeds the transcript line from the status utterance when it mounts mid-listening', async () => {

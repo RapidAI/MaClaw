@@ -1483,3 +1483,85 @@ func TestRunLoopSkippedRepeatDoesNotAskTheModelToContinue(t *testing.T) {
 		}
 	}
 }
+
+type unsettledRepeatCallbacks struct {
+	consumedGrantSurfaceCallbacks
+	calls int
+}
+
+func (m *unsettledRepeatCallbacks) OpenNextRepeatWave(string) bool { return false }
+
+func (m *unsettledRepeatCallbacks) UnsettledToolDenial(name string) string {
+	if name == "ssh" && m.calls >= 1 {
+		return "Error: ssh 上一步的调用结果未定，命令可能还在远端运行。"
+	}
+	return ""
+}
+
+func (m *unsettledRepeatCallbacks) ExecuteToolStructured(name, argsJSON string) ToolExecutionResult {
+	m.calls++
+	return ToolExecutionResult{Result: "ok", Outcome: ToolExecutionOutcomeOK}
+}
+
+func TestRunLoopUsesUnsettledToolDenialBeforeConsumedGrantDenial(t *testing.T) {
+	callCount := 0
+	var seenToolMsg string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		callCount++
+		body, _ := io.ReadAll(r.Body)
+		if callCount == 3 {
+			seenToolMsg = string(body)
+		}
+		var resp map[string]interface{}
+		switch callCount {
+		case 1:
+			resp = map[string]interface{}{"choices": []map[string]interface{}{{
+				"message": map[string]interface{}{
+					"role": "assistant", "content": "",
+					"tool_calls": []map[string]interface{}{{
+						"id": "call_1", "type": "function",
+						"function": map[string]interface{}{"name": "ssh", "arguments": `{"command":"uname"}`},
+					}},
+				},
+				"finish_reason": "tool_calls",
+			}}}
+		case 2:
+			resp = map[string]interface{}{"choices": []map[string]interface{}{{
+				"message": map[string]interface{}{
+					"role": "assistant", "content": "",
+					"tool_calls": []map[string]interface{}{{
+						"id": "call_2", "type": "function",
+						"function": map[string]interface{}{"name": "ssh", "arguments": `{"command":"uptime"}`},
+					}},
+				},
+				"finish_reason": "tool_calls",
+			}}}
+		default:
+			resp = map[string]interface{}{"choices": []map[string]interface{}{{
+				"message":       map[string]interface{}{"role": "assistant", "content": "done"},
+				"finish_reason": "stop",
+			}}}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(resp)
+	}))
+	defer server.Close()
+
+	cb := &unsettledRepeatCallbacks{consumedGrantSurfaceCallbacks: consumedGrantSurfaceCallbacks{mockCallbacks: mockCallbacks{
+		config:    corelib.MaclawLLMConfig{URL: server.URL, Model: "test", Key: "test-key"},
+		maxIter:   5,
+		sysPrompt: "test",
+		tools: []map[string]interface{}{
+			{"type": "function", "function": map[string]interface{}{
+				"name": "ssh", "parameters": map[string]interface{}{"type": "object"},
+			}},
+		},
+	}}}
+	_ = RunLoop(cb, "检查远端", nil, nil)
+	if !strings.Contains(seenToolMsg, "结果未定") {
+		t.Fatalf("expected unsettled denial in next request, got: %s", seenToolMsg)
+	}
+	if strings.Contains(seenToolMsg, "already ran successfully") {
+		t.Fatalf("must not emit misleading consumed-grant success denial: %s", seenToolMsg)
+	}
+}

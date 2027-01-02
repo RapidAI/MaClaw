@@ -45,7 +45,7 @@ describe('reduceSkydiveStatus', () => {
         expect(paused.phase).toBe('on');
         expect(paused.armed).toBe(true);
         expect(paused.sessionKey).toBe('sess');
-        expect(Object.keys(paused).sort()).toEqual(['armed', 'painting', 'pendingConfirm', 'pendingWake', 'phase', 'reason', 'seq', 'sessionKey', 'stopShortcutAvailable', 'stopShortcutChord', 'workCardCompact']);
+        expect(Object.keys(paused).sort()).toEqual(['armed', 'captureMode', 'lastError', 'lastErrorDetail', 'painting', 'pendingConfirm', 'pendingWake', 'phase', 'reason', 'seq', 'sessionKey', 'stopShortcutAvailable', 'stopShortcutChord', 'workCardCompact']);
         expect(paused.pendingConfirm).toBeNull();
     });
 
@@ -95,6 +95,24 @@ describe('reduceSkydiveStatus', () => {
             seq: 2, armed: true, phase: 'on', reason: '', pending_wake: false, session_key: 'sess',
         });
         expect(kept.painting).toBe(true);
+    });
+
+    it('carries last_error and last_error_detail and clears them on empty string', () => {
+        const errored = reduceSkydiveStatus(SKYDIVE_INITIAL_STATE, {
+            seq: 1, armed: true, phase: 'on', last_error: 'LLM额度不足', last_error_detail: '请充值或切换模型',
+        });
+        expect(errored.lastError).toBe('LLM额度不足');
+        expect(errored.lastErrorDetail).toBe('请充值或切换模型');
+        // Older payloads omitting the fields keep the previous value.
+        const kept = reduceSkydiveStatus(errored, {
+            seq: 2, armed: true, phase: 'on',
+        });
+        expect(kept.lastError).toBe('LLM额度不足');
+        const cleared = reduceSkydiveStatus(kept, {
+            seq: 3, armed: true, phase: 'on', last_error: '', last_error_detail: '',
+        });
+        expect(cleared.lastError).toBe('');
+        expect(cleared.lastErrorDetail).toBe('');
     });
 
     it('applies payloads without seq for older bindings and mocks', () => {

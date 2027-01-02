@@ -735,6 +735,10 @@ const INIT_PROGRESS_EVENT = "ai-assistant-init-progress";
 const PROGRESS_EVENT = "ai-assistant-progress";
 const HORIZON_PROJECTION_EVENT = "horizon:projection";
 const FOREGROUND_ROUND_STARTED_EVENT = "ai-assistant-foreground-round-started";
+
+function isSkydiveRequestID(requestId?: string | null): boolean {
+    return typeof requestId === 'string' && requestId.trim().startsWith('skydive-');
+}
 const RESPONSE_EVENT = "ai-assistant-response";
 const LOCAL_FORGET_SESSION_ROUNDS_EVENT = "ai-assistant:forget-session-rounds";
 const LOCAL_ACTIVE_SESSION_CHANGED_EVENT = "ai-assistant:active-session-changed";
@@ -6940,13 +6944,13 @@ export function useAIAssistant(options?: UseAIAssistantOptions) {
             // A teammate wake is the main bot answering another bot. It must
             // not open a workbench round on the new-task guide, even if a
             // later sender announces one.
-            if (!event.request_id || isTeammateWakeRequestID(event.request_id)) return;
+            if (!event.request_id || isTeammateWakeRequestID(event.request_id) || isSkydiveRequestID(event.request_id)) return;
             startEventDrivenForegroundRound(event);
         };
 
         const tokenHandler = (payload: unknown) => {
             const event = normalizeStreamEvent(payload);
-            if (isTeammateWakeRequestID(event.request_id)) return;
+            if (isTeammateWakeRequestID(event.request_id) || isSkydiveRequestID(event.request_id)) return;
             touchOffscreenLiveRound(event.request_id);
             const pieces = event.deltas && event.deltas.length > 0 ? event.deltas : (event.text ? [event.text] : []);
             const loggedText = event.text || pieces.join('');
@@ -7105,6 +7109,9 @@ export function useAIAssistant(options?: UseAIAssistantOptions) {
             // permanently locking the input box.
             const normalized = normalizeSendResponse(resp, preferences);
             const responseRequestId = resolveSendRequestID(normalized) || '';
+            if (isSkydiveRequestID(responseRequestId)) {
+                return;
+            }
             if (isTeammateWakeRequestID(responseRequestId)) {
                 const text = String(normalized.text || '').trim();
                 if (text && normalized.deferred !== true) {

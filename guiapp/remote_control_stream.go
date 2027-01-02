@@ -334,7 +334,7 @@ func (r *remoteWatchRegistry) foldedCursor(sessionKey string) uint64 {
 // relayRemoteStreamEvent is the emitAIAssistantStreamEvent hook. Unwatched
 // sessions fold into the live turn and do not touch the Hub.
 func (a *App) relayRemoteStreamEvent(name string, event AIAssistantStreamEvent) {
-	if isTeammateWakeRequest(event.RequestID) || !viewerStreamAllowed(name) {
+	if isTeammateWakeRequest(event.RequestID) || isSkydiveRequestID(event.RequestID) || !viewerStreamAllowed(name) {
 		return
 	}
 	for _, ev := range viewerEventsFromStream(name, event) {
@@ -355,7 +355,7 @@ func (a *App) relayRemoteStreamEvent(name string, event AIAssistantStreamEvent) 
 // relayRemoteAssistantResponse is the emitAIAssistantResponse hook; the
 // settled response mirrors to watchers as the terminal "response" event.
 func (a *App) relayRemoteAssistantResponse(requestID string, resp *IMAgentResponse) {
-	if resp == nil || isTeammateWakeRequest(requestID) {
+	if resp == nil || isTeammateWakeRequest(requestID) || isSkydiveRequestID(requestID) {
 		return
 	}
 	sessionKey := strings.TrimSpace(resp.SessionKey)

@@ -253,8 +253,8 @@ func TestSkydiveApplySpeedProfileMatrix(t *testing.T) {
 		t.Fatalf("fast normal = mode:%q effort:%q, want disabled/none", fastNormal.ThinkingMode, fastNormal.ReasoningEffort)
 	}
 	balNormal := skydiveApplySpeedProfile(normal, "balanced", skydiveSpeedFast)
-	if balNormal.ReasoningEffort != "low" {
-		t.Fatalf("balanced normal = effort:%q, want low", balNormal.ReasoningEffort)
+	if balNormal.ThinkingMode != "disabled" || balNormal.ReasoningEffort != "none" {
+		t.Fatalf("balanced normal = mode:%q effort:%q, want disabled/none", balNormal.ThinkingMode, balNormal.ReasoningEffort)
 	}
 	slowSettingFastRoute := skydiveApplySpeedProfile(normal, "slow", skydiveSpeedFast)
 	if slowSettingFastRoute.ReasoningEffort != "high" {
@@ -489,5 +489,102 @@ func TestSkydiveCancelledParseFallbackDoesNotLeakSlowRescueArmed(t *testing.T) {
 	skydiveRT.mu.Unlock()
 	if armed || used != 0 {
 		t.Fatalf("cancelled in-place parse_fallback leaked state: armed=%t used=%d, want false/0", armed, used)
+	}
+}
+
+func TestSkydiveLiveMonitoringFixes(t *testing.T) {
+	// #1: 429 Credits exhausted is permanent (non-transient) and produces a clear notice.
+	quotaErr := errors.New(`HTTP 429: {"data":{"code":14018,"msg":"Credits exhausted"}}`)
+	if skydiveIsTransientModelErr(quotaErr) {
+		t.Fatal("credits exhausted 429 must not be treated as transient retryable error")
+	}
+	if !skydiveIsTransientModelErr(errors.New("dial tcp 127.0.0.1:4040: connection reset by peer")) {
+		t.Fatal("port 4040 must not false-positive as HTTP 404 permanent error")
+	}
+	if notice, ok := skydiveIsQuotaOrAuthModelErr(quotaErr); !ok || notice == "" {
+		t.Fatalf("expected quota notice, got (%q, %t)", notice, ok)
+	}
+	if short, detail, ok := skydiveFriendlyModelError(quotaErr); !ok || short != "LLM额度不足" || detail == "" {
+		t.Fatalf("expected friendly quota error, got (%q, %q, %t)", short, detail, ok)
+	}
+	if _, _, ok := skydiveFriendlyModelError(context.Canceled); ok {
+		t.Fatal("context.Canceled must not surface as a work-card error")
+	}
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{errors.New("HTTP 401 Unauthorized"), "LLM鉴权失败"},
+		{context.DeadlineExceeded, "LLM响应超时"},
+		{errors.New("HTTP 429 Too Many Requests"), "LLM请求受限"},
+		{errors.New("HTTP 503 Service Unavailable"), "LLM服务异常"},
+		{errors.New("dial tcp 127.0.0.1:8080: connection refused"), "LLM连接失败"},
+		{errors.New("request id 123401 port 4290 failed"), "LLM调用失败"},
+		{errSkydiveBackoff, "LLM退避中"},
+	} {
+		short, _, ok := skydiveFriendlyModelError(tc.err)
+		if !ok || short != tc.want {
+			t.Fatalf("skydiveFriendlyModelError(%v) = (%q, %t), want (%q, true)", tc.err, short, ok, tc.want)
+		}
+	}
+
+	// #8: watchItems expire after TTL and clear on new non-question goal.
+	skydiveV6Arm(t)
+	skydiveNotifyModelError(nil, quotaErr)
+	if got := skydiveStatusSnapshot()["last_error"]; got != "LLM额度不足" {
+		t.Fatalf("last_error = %#v, want %q", got, "LLM额度不足")
+	}
+	skydiveRecordModelSuccess()
+	if got := skydiveStatusSnapshot()["last_error"]; got != "" {
+		t.Fatalf("last_error after success = %#v, want empty", got)
+	}
+	now := time.Now()
+	origNow := skydiveNowFn
+	skydiveNowFn = func() time.Time { return now }
+	t.Cleanup(func() { skydiveNowFn = origNow })
+
+	skydiveRT.mu.Lock()
+	skydiveRT.watchItems = []string{"打开计算器"}
+	skydiveRT.watchItemsAt = map[string]time.Time{"打开计算器": now}
+	skydiveRT.mu.Unlock()
+	if got := skydiveWatchItemsSnapshot(); len(got) != 1 {
+		t.Fatalf("fresh watchItems = %v, want 1", got)
+	}
+	now = now.Add(skydiveWatchItemTTL + time.Second)
+	if got := skydiveWatchItemsSnapshot(); len(got) != 0 {
+		t.Fatalf("expired watchItems = %v, want empty", got)
+	}
+
+	// #6 & #10: userSpeaking yields diff-wake deterministically and stale seq is dropped.
+	skydiveRT.mu.Lock()
+	skydiveRT.userSpeaking = true
+	skydiveRT.speakingSince = now
+	skydiveRT.lastFinalSeq = 5
+	speaking := skydiveUserSpeakingLocked(now)
+	skydiveRT.mu.Unlock()
+	if !speaking {
+		t.Fatal("expected userSpeakingLocked to report true")
+	}
+	a := &App{}
+	if err := a.SkydiveFinishUtteranceWithSeq("残缺旧句", 4); err != nil {
+		t.Fatalf("stale seq returned error: %v", err)
+	}
+	skydiveRT.mu.Lock()
+	stillSeq := skydiveRT.lastFinalSeq
+	stillSpeaking := skydiveRT.userSpeaking
+	skydiveRT.mu.Unlock()
+	if stillSeq != 5 || !stillSpeaking {
+		t.Fatalf("after stale seq: lastFinalSeq=%d speaking=%t, want 5/true (stale seq must not clear active speaking)", stillSeq, stillSpeaking)
+	}
+	// A newer seq advances lastFinalSeq and clears speaking.
+	if err := a.SkydiveFinishUtteranceWithSeq("打开记事本", 6); err != nil {
+		t.Fatalf("fresh seq returned error: %v", err)
+	}
+	skydiveRT.mu.Lock()
+	nextSeq := skydiveRT.lastFinalSeq
+	nextSpeaking := skydiveRT.userSpeaking
+	skydiveRT.mu.Unlock()
+	if nextSeq != 6 || nextSpeaking {
+		t.Fatalf("after fresh seq: lastFinalSeq=%d speaking=%t, want 6/false", nextSeq, nextSpeaking)
 	}
 }

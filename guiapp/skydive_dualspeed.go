@@ -298,14 +298,16 @@ func skydiveApplySpeedProfile(cfg corelib.MaclawLLMConfig, speedSetting string, 
 	switch strings.TrimSpace(speedSetting) {
 	case "slow":
 		return cfg
-	case "fast":
+	default:
+		// Both "fast" and default "balanced" disable explicit thinking on
+		// non-always-on models so Fast Path steps stay sub-second instead of
+		// emitting multi-thousand-char thinking blocks (e.g. Anthropic/MiniMax).
+		// Explicit thinking is reserved for Slow Rescue or speedSetting=="slow".
 		if !corelib.IsAlwaysOnThinkingModel(cfg) {
 			cfg.ThinkingMode = "disabled"
 			cfg.ReasoningEffort = "none"
 			return corelib.CoerceAlwaysOnThinkingMode(cfg)
 		}
-		return skydiveApplyFastReasoningEffort(cfg)
-	default:
 		return skydiveApplyFastReasoningEffort(cfg)
 	}
 }

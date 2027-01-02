@@ -337,7 +337,14 @@ func semanticRetiredAwaitingReceipt(surface *semanticCallSurface, selectionID st
 	if surface == nil || surface.executor == nil {
 		return false, ""
 	}
-	record, err := surface.executor.Execution(semanticRetiredRecordScopeForSelection(surface, selectionID), selectionID)
+	return semanticRetiredAwaitingReceiptInScope(surface, semanticRetiredRecordScopeForSelection(surface, selectionID), selectionID)
+}
+
+func semanticRetiredAwaitingReceiptInScope(surface *semanticCallSurface, scope tool.InvocationScope, selectionID string) (bool, string) {
+	if surface == nil || surface.executor == nil {
+		return false, ""
+	}
+	record, err := surface.executor.Execution(scope, selectionID)
 	if err != nil {
 		return false, ""
 	}

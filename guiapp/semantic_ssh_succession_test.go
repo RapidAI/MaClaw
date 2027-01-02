@@ -103,6 +103,13 @@ func TestRetiredSSHFamilySurvivesSurfaceSuccession(t *testing.T) {
 				if status := semanticToolsSearchStatus(cb, "ssh"); status != "[结果未定：不要再次调用]" {
 					t.Fatalf("the retired ssh status must stay unsettled: %q", status)
 				}
+				denial := cb.ToolDenialMessage("ssh")
+				if !strings.Contains(denial, "结果未定") || strings.Contains(denial, "already ran successfully") {
+					t.Fatalf("the tool denial must state that the outcome is unsettled, got %q", denial)
+				}
+				if unsettledDenial := cb.UnsettledToolDenial("ssh"); unsettledDenial != denial {
+					t.Fatalf("UnsettledToolDenial must match ToolDenialMessage: got %q want %q", unsettledDenial, denial)
+				}
 				return
 			}
 			// The command finished: the family continues through the petition

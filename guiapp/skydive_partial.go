@@ -152,6 +152,19 @@ func (a *App) SkydiveHearPartial(text string) error {
 	skydiveRT.utteranceAt = skydiveNowFn()
 	skydiveRT.noopStreak = 0
 	key := skydivePartialTextKey(text)
+	// #6: mark deterministic user-speaking state as soon as the operator utters
+	// any 2+ rune speech fragment (including bare command prefixes like "打开"
+	// or repeated partials while pausing mid-sentence) so diff-wakes yield
+	// immediately instead of firing during the first 250-500ms of speech.
+	if utf8.RuneCountInString(key) >= 2 {
+		for _, r := range key {
+			if unicode.Is(unicode.Han, r) || unicode.IsLetter(r) {
+				skydiveRT.userSpeaking = true
+				skydiveRT.speakingSince = skydiveNowFn()
+				break
+			}
+		}
+	}
 	// The same sentence again (or a filler / one-character noise) refreshes
 	// the freshness clock but keeps the in-flight actor and the budget: an
 	// unchanged transcript must not preempt its own decision.
@@ -418,6 +431,10 @@ func (a *App) skydivePartialOnce(text string, gen uint64, epoch uint64) {
 		skydiveStashHandoffOnSpeechCancel(epoch, cancelSeq, ctx, err, window, observed, image, visionW, visionH, obsRoot, obsRect, observeAt)
 		if errors.Is(err, errSkydiveBackoff) {
 			skydiveSetReason(skydiveReasonBackoff)
+		} else if skydiveRuntimeEpochValid(epoch) {
+			if _, permanent := skydiveIsQuotaOrAuthModelErr(err); permanent {
+				skydiveNotifyModelError(a, err)
+			}
 		}
 		return
 	}
@@ -433,9 +450,8 @@ func (a *App) skydivePartialOnce(text string, gen uint64, epoch uint64) {
 	}
 	if _, committed, _ := skydiveCommitAction(beat, call); committed && a != nil && strings.TrimSpace(observed) != "" {
 		// A4/C4a: a speculative partial action also shows its readable caption
-		// in the rail subtitle line. It has no round-started event, so it
-		// reuses the current skydive round id or mints a skydive- prefixed one
-		// that the rail accepts.
+		// on the Skydive work card. Skydive never opens a chat round; captions
+		// reuse the current skydive round id or mint a skydive- prefixed one.
 		skydiveRT.mu.Lock()
 		key := skydiveRT.sessionKey
 		requestID := skydiveRT.roundRequestID
@@ -458,18 +474,37 @@ func (a *App) skydivePartialOnce(text string, gen uint64, epoch uint64) {
 // partial (D2: no postponed replay), refreshes the fresh-voice clock, resets
 // the per-sentence action budget, and replays a pending screen wake once.
 func (a *App) SkydiveFinishUtterance(text string) error {
+	return a.skydiveFinishUtteranceWithSeq(text, 0)
+}
+
+// SkydiveFinishUtteranceWithSeq ends the current utterance tagged with a
+// monotonic frontend sentence sequence; stale out-of-order sequences
+// (seq <= lastFinalSeq) are dropped deterministically.
+func (a *App) SkydiveFinishUtteranceWithSeq(text string, seq uint64) error {
+	return a.skydiveFinishUtteranceWithSeq(text, seq)
+}
+
+func (a *App) skydiveFinishUtteranceWithSeq(text string, seq uint64) error {
 	text = strings.TrimSpace(text)
 	if skydiveHandleStopPhraseGo(a, text) {
 		log.Printf("[skydive] finish intercepted kind=stop_phrase text=%q", skydiveTruncateRunes(skydiveOneLine(redactCredentialText(text)), 80))
 		return nil
 	}
 	if skydiveHandleCancelMarkPhraseGo(text) {
+		skydiveRT.mu.Lock()
+		skydiveRT.userSpeaking = false
+		skydiveRT.speakingSince = time.Time{}
+		skydiveRT.mu.Unlock()
 		log.Printf("[skydive] finish intercepted kind=cancel_mark text=%q", skydiveTruncateRunes(skydiveOneLine(redactCredentialText(text)), 80))
 		return nil
 	}
 	// A14: a confirm/cancel phrase while an action is parked releases or
 	// drops it instead of starting a fresh voice decision.
 	if skydiveHandleConfirmPhraseGo(a, text) {
+		skydiveRT.mu.Lock()
+		skydiveRT.userSpeaking = false
+		skydiveRT.speakingSince = time.Time{}
+		skydiveRT.mu.Unlock()
 		log.Printf("[skydive] finish intercepted kind=confirm_phrase text=%q", skydiveTruncateRunes(skydiveOneLine(redactCredentialText(text)), 80))
 		return nil
 	}
@@ -484,6 +519,20 @@ func (a *App) SkydiveFinishUtterance(text string) error {
 		log.Printf("[skydive] finish ignored reason=disarmed text=%q", skydiveTruncateRunes(skydiveOneLine(redactCredentialText(text)), 80))
 		return nil
 	}
+	// #10: drop stale out-of-order finalized utterances by monotonic sequence
+	// BEFORE touching userSpeaking, so a late finish from an older utterance
+	// cannot clear the speaking state of a newer utterance in progress.
+	if seq > 0 {
+		if seq <= skydiveRT.lastFinalSeq {
+			skydiveRT.mu.Unlock()
+			log.Printf("[skydive] finish dropped reason=stale_seq seq=%d last=%d", seq, skydiveRT.lastFinalSeq)
+			return nil
+		}
+		skydiveRT.lastFinalSeq = seq
+	}
+	// #6: utterance finalized -> clear deterministic speaking state immediately.
+	skydiveRT.userSpeaking = false
+	skydiveRT.speakingSince = time.Time{}
 	if skydiveDecisionSuppressedLocked(skydiveNowFn()) {
 		// A dropped utterance during a pause must not refresh utteranceAt:
 		// resuming relies on new speech, not on a stale sentence.
@@ -529,6 +578,13 @@ func (a *App) SkydiveFinishUtterance(text string) error {
 		if !isNoise && !localHit && skydiveQuestionIntent(text) == skydiveQuestionNone {
 			skydiveRT.goal = skydiveTruncateRunes(text, 200)
 			skydiveResetDualSpeedLocked()
+			// #8: once an active task has committed actions, a brand-new spoken
+			// goal supersedes old watch items (paired with skydiveWatchItemTTL
+			// so expired requests cannot resurrect minutes later). Consecutive
+			// pre-action watch utterances keep M2's multi-watch behavior.
+			if skydiveRT.taskActive {
+				skydiveClearWatchItemsLocked()
+			}
 		}
 	}
 	skydiveRT.utteranceAt = skydiveNowFn()

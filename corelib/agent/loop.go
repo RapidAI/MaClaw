@@ -4763,6 +4763,14 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 								repeatWaveName = strings.TrimSpace(tc.Function.Name)
 								hostDirective = true
 								surfaceGrant = true
+							} else if denier, ok := cb.(UnsettledToolDenier); ok {
+								if text := strings.TrimSpace(denier.UnsettledToolDenial(tc.Function.Name)); text != "" {
+									denial = text
+									hostDirective = true
+								} else {
+									tool.RecordConsumedGrantDenial()
+									denial = consumedGrantToolCallDeniedMessage(tc.Function.Name)
+								}
 							} else {
 								tool.RecordConsumedGrantDenial()
 								denial = consumedGrantToolCallDeniedMessage(tc.Function.Name)
@@ -5882,6 +5890,14 @@ func unrenderedToolCallDeniedMessage(name string) string {
 // not a signal that the user task is finished.
 type RepeatWaveOpener interface {
 	OpenNextRepeatWave(name string) bool
+}
+
+// UnsettledToolDenier explains why a tool that succeeded earlier in this turn
+// cannot be called again after a later attempt left an unsettled outcome (for
+// example, a remote command whose result could not be observed). Returning an
+// empty string lets the loop keep its normal consumed-grant denial.
+type UnsettledToolDenier interface {
+	UnsettledToolDenial(name string) string
 }
 
 // RepeatObservation separates a status poll from a commit. An identical

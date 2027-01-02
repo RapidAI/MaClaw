@@ -151,7 +151,7 @@ func (s *Service) sayWith(ctx context.Context, tenantID, userID, from, room, tex
 	// "already said" and an older live note is not evicted to make room.
 	rec.CrossNotes = dropOrphanSays(rec.CrossNotes, rec, userID)
 	target := "human"
-	if room == "" {
+	if room == "" && !strings.HasPrefix(strings.TrimSpace(key), "commitment:") {
 		if a := openWorkerAssignment(rec.CrossNotes, userID, from, s.now()); a != nil {
 			return BotCrossNote{}, &WorkerSayError{AssignmentID: a.ID, Router: a.From}
 		}

@@ -72,6 +72,11 @@ function skydiveStageTimeout<T>(promise: Promise<T>, label: string): Promise<T> 
     });
 }
 
+/** Module-level monotonic sequence for finalized utterances so backend
+ *  SkydiveFinishUtteranceWithSeq stays strictly increasing even if the mic
+ *  capture restarts while Skydive remains armed. */
+let skydiveGlobalFinishSeq = 0;
+
 export function skydivePartialDue(elapsedMs: number, inflight: boolean, samples: number): boolean {
     return !inflight && samples > 0 && elapsedMs >= SKYDIVE_PARTIAL_INTERVAL_MS;
 }
@@ -308,6 +313,7 @@ export function createSkydivePartialClock(
     let lastHeardText = '';
     let lastPartialKey = '';
     let sentenceGen = 0;
+    let lastFinishedGen = 0;
     const report = (err: unknown) => {
         try {
             handlers.onError?.(err);
@@ -461,7 +467,8 @@ export function createSkydivePartialClock(
                         // Verification error falls open so Skydive stays usable.
                     }
                 }
-                if (stopped || gen !== sentenceGen) return;
+                if (stopped || gen !== sentenceGen || gen <= lastFinishedGen) return;
+                lastFinishedGen = gen;
                 try {
                     await handlers.finish(finalText);
                 } catch (err) {
@@ -655,6 +662,8 @@ export function createSkydivePartialClock(
         },
         async end(finalText) {
             stopped = true;
+            sentenceGen++;
+            lastFinishedGen = sentenceGen;
             resetSentence();
             try {
                 await handlers.finish(finalText);
@@ -1015,6 +1024,13 @@ export function startSkydivePartialCapture(options: SkydivePartialCaptureOptions
             // backend VAD stream like the partial-path cancel; discarding the
             // sentence again would drop the next sentence's opening audio.
             resetVadStream?.();
+        }
+        const seq = ++skydiveGlobalFinishSeq;
+        const finishWithSeq =
+            skydiveBinding('SkydiveFinishUtteranceWithSeq') ??
+            skydiveWindowBinding('SkydiveFinishUtteranceWithSeq');
+        if (finishWithSeq) {
+            return finishWithSeq(text, seq) as Promise<void>;
         }
         return typeof SkydiveFinishUtterance === 'function' ? SkydiveFinishUtterance(text) : Promise.resolve();
     };

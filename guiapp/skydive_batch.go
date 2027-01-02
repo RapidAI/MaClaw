@@ -6,7 +6,40 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 )
+
+var (
+	skydiveBatchSkipMu    sync.Mutex
+	skydiveBatchSkipByG   = map[uint64]int{}
+)
+
+func skydiveBatchRefreshSuppressed() bool {
+	if !skydiveBound() {
+		return false
+	}
+	skydiveBatchSkipMu.Lock()
+	n := skydiveBatchSkipByG[computerUseGoroutineID()]
+	skydiveBatchSkipMu.Unlock()
+	return n > 0
+}
+
+func skydiveWithBatchRefreshSuppressed(fn func()) {
+	gid := computerUseGoroutineID()
+	skydiveBatchSkipMu.Lock()
+	skydiveBatchSkipByG[gid]++
+	skydiveBatchSkipMu.Unlock()
+	defer func() {
+		skydiveBatchSkipMu.Lock()
+		if skydiveBatchSkipByG[gid] <= 1 {
+			delete(skydiveBatchSkipByG, gid)
+		} else {
+			skydiveBatchSkipByG[gid]--
+		}
+		skydiveBatchSkipMu.Unlock()
+	}()
+	fn()
+}
 
 // A10: batching. A model reply may carry several actions, but only a run
 // of actions that needs no fresh observation may commit as a batch:
@@ -101,6 +134,7 @@ func skydiveCommitBatch(beat *skydiveBeat, calls []skydiveToolCall) (committed i
 			}
 		}
 	}
+	runCount := 0
 	for i, call := range calls {
 		if i > 0 && !skydiveBatchableForBeat(beat, call) {
 			break
@@ -108,7 +142,23 @@ func skydiveCommitBatch(beat *skydiveBeat, calls []skydiveToolCall) (committed i
 		if i >= limit {
 			break
 		}
-		if _, ok, reason := skydiveCommitAction(beat, call); !ok {
+		runCount++
+	}
+	for i := 0; i < runCount; i++ {
+		call := calls[i]
+		var ok bool
+		var reason string
+		if i < runCount-1 {
+			// Skip expensive post-action foreground refresh on intermediate
+			// batch steps (e.g. ctrl+a before backspace); the final step
+			// still runs the full refresh contract.
+			skydiveWithBatchRefreshSuppressed(func() {
+				_, ok, reason = skydiveCommitAction(beat, call)
+			})
+		} else {
+			_, ok, reason = skydiveCommitAction(beat, call)
+		}
+		if !ok {
 			if i == 0 {
 				return 0, false, reason == skydiveReasonUIPIBlocked || reason == skydiveReasonScrollBlocked
 			}

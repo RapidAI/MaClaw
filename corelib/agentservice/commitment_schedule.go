@@ -269,7 +269,7 @@ func (s *SQLiteStore) reopenScheduleCommitmentAfterRunOnce(ctx context.Context, 
 		return err
 	}
 	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx, `UPDATE commitments SET status=?,wait_reason=?,execution_health=?,active_run_id='',blocker='',wake_reason=?,next_action='waiting for the next scheduled timer',completed_at=0,updated_at=? WHERE id=? AND execution_epoch=? AND status=?`, CommitmentStatusWaiting, CommitmentWaitTimer, CommitmentHealthHealthy, CommitmentWaitTimer, now.Unix(), commitmentID, epoch, CommitmentStatusCompleted)
+	res, err := tx.ExecContext(ctx, `UPDATE commitments SET status=?,wait_reason=?,execution_health=?,active_run_id='',blocker='',open_question='',wake_reason=?,next_action='waiting for the next scheduled timer',completed_at=0,updated_at=? WHERE id=? AND execution_epoch=? AND status=?`, CommitmentStatusWaiting, CommitmentWaitTimer, CommitmentHealthHealthy, CommitmentWaitTimer, now.Unix(), commitmentID, epoch, CommitmentStatusCompleted)
 	if err != nil {
 		return err
 	}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -30,12 +31,26 @@ var (
 	procEmptyClipboard             = user32.NewProc("EmptyClipboard")
 	procSetClipboardData           = user32.NewProc("SetClipboardData")
 	procGetClipboardData           = user32.NewProc("GetClipboardData")
+	procGetClipboardOwner          = user32.NewProc("GetClipboardOwner")
+	procRegisterClipboardFormatW   = user32.NewProc("RegisterClipboardFormatW")
 	procCountClipboardFormats      = user32.NewProc("CountClipboardFormats")
 	procIsClipboardFormatAvailable = user32.NewProc("IsClipboardFormatAvailable")
+	procRegisterClassExW           = user32.NewProc("RegisterClassExW")
+	procCreateWindowExW            = user32.NewProc("CreateWindowExW")
+	procDestroyWindow              = user32.NewProc("DestroyWindow")
+	procDefWindowProcW             = user32.NewProc("DefWindowProcW")
+	procGetMessageW                = user32.NewProc("GetMessageW")
+	procTranslateMessage           = user32.NewProc("TranslateMessage")
+	procDispatchMessageW           = user32.NewProc("DispatchMessageW")
+	procPostMessageW               = user32.NewProc("PostMessageW")
+	procSetTimer                   = user32.NewProc("SetTimer")
+	procKillTimer                  = user32.NewProc("KillTimer")
+	procSendMessageTimeoutW        = user32.NewProc("SendMessageTimeoutW")
 	procWindowFromPoint            = user32.NewProc("WindowFromPoint")
 	procGetForegroundWindow        = user32.NewProc("GetForegroundWindow")
 	procGetWindowThreadProcessId   = user32.NewProc("GetWindowThreadProcessId")
 	kernel32Clip                   = syscall.NewLazyDLL("kernel32.dll")
+	procGetModuleHandleW           = kernel32Clip.NewProc("GetModuleHandleW")
 	procOpenProcess                = kernel32Clip.NewProc("OpenProcess")
 	procCloseHandle                = kernel32Clip.NewProc("CloseHandle")
 	advapi32Input                  = syscall.NewLazyDLL("advapi32.dll")
@@ -71,6 +86,14 @@ const (
 	smCYVirtualScreen    = 79
 	cfUnicodeText        = 13
 	gmemMoveable         = 0x0002
+	hwndMessage          = ^uintptr(2) // (HWND)-3
+	wmNull               = 0x0000
+	wmTimer              = 0x0113
+	wmRenderFormat       = 0x0305
+	wmRenderAllFormats   = 0x0306
+	wmDestroyClipboard   = 0x0307
+	wmAppClipDone        = 0x8001
+	smtoAbortIfHung      = 0x0002
 )
 
 // winInput matches the Windows INPUT structure (amd64 size 40).
@@ -578,15 +601,19 @@ func (w *windowsInputSimulator) DragDrop(fromX, fromY, toX, toY int) error {
 	return sendMouse(mouseEventLeftUp, 0)
 }
 
-func openClipboard() bool {
+func openClipboardFor(hwnd uintptr) bool {
 	for i := 0; i < 8; i++ {
-		r, _, _ := procOpenClipboard.Call(0)
+		r, _, _ := procOpenClipboard.Call(hwnd)
 		if r != 0 {
 			return true
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
 	return false
+}
+
+func openClipboard() bool {
+	return openClipboardFor(0)
 }
 
 func closeClipboard() {
@@ -667,11 +694,210 @@ func pasteChord(sim InputSimulator, text string, keys ...string) error {
 	return w.pasteChord(text, keys...)
 }
 
-// pasteChord pastes text with the given chord and restores a previous text
-// clipboard. A file or image clipboard is left alone so the caller can fall
-// back to Unicode keystrokes.
+type clipWndClassExW struct {
+	Size       uint32
+	Style      uint32
+	WndProc    uintptr
+	ClsExtra   int32
+	WndExtra   int32
+	Instance   uintptr
+	Icon       uintptr
+	Cursor     uintptr
+	Background uintptr
+	MenuName   *uint16
+	ClassName  *uint16
+	IconSm     uintptr
+}
+
+type clipWinMsg struct {
+	Hwnd    uintptr
+	Message uint32
+	WParam  uintptr
+	LParam  uintptr
+	Time    uint32
+	Pt      struct{ X, Y int32 }
+}
+
+type clipPasteState struct {
+	text      string
+	rendered  bool
+	destroyed bool
+	aborted   bool
+}
+
+var (
+	clipPasteMu         sync.Mutex
+	clipStateMu         sync.Mutex
+	clipStates          = map[uintptr]*clipPasteState{}
+	clipClassOnce       sync.Once
+	clipClassErr        error
+	clipClassNameUTF16  *uint16
+	clipExcludeMonitor  uintptr
+	clipExcludeHistory  uintptr
+	clipExcludeInitOnce sync.Once
+	clipWndProcCallback = syscall.NewCallback(clipOwnerWndProc)
+)
+
+func clipOwnerWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
+	switch msg {
+	case wmRenderFormat:
+		if wParam == cfUnicodeText {
+			clipStateMu.Lock()
+			st := clipStates[hwnd]
+			text := ""
+			if st != nil {
+				text = st.text
+				st.rendered = true
+			}
+			clipStateMu.Unlock()
+			if st != nil {
+				_ = clipboardSetText(text)
+				procPostMessageW.Call(hwnd, wmAppClipDone, 0, 0)
+			}
+			return 0
+		}
+	case wmRenderAllFormats:
+		clipStateMu.Lock()
+		st := clipStates[hwnd]
+		text := ""
+		shouldRender := false
+		if st != nil && !st.rendered && !st.aborted {
+			text = st.text
+			st.rendered = true
+			shouldRender = true
+		}
+		clipStateMu.Unlock()
+		if shouldRender {
+			if openClipboardFor(hwnd) {
+				_ = clipboardSetText(text)
+				closeClipboard()
+			}
+		}
+		return 0
+	case wmDestroyClipboard:
+		clipStateMu.Lock()
+		if st := clipStates[hwnd]; st != nil {
+			st.destroyed = true
+		}
+		clipStateMu.Unlock()
+		procPostMessageW.Call(hwnd, wmAppClipDone, 0, 0)
+		return 0
+	}
+	r, _, _ := procDefWindowProcW.Call(hwnd, msg, wParam, lParam)
+	return r
+}
+
+func ensureClipOwnerClass() error {
+	clipClassOnce.Do(func() {
+		name, err := syscall.UTF16PtrFromString("MaClawClipPasteOwner")
+		if err != nil {
+			clipClassErr = err
+			return
+		}
+		clipClassNameUTF16 = name
+		inst, _, _ := procGetModuleHandleW.Call(0)
+		wc := clipWndClassExW{
+			Size:      uint32(unsafe.Sizeof(clipWndClassExW{})),
+			WndProc:   clipWndProcCallback,
+			Instance:  inst,
+			ClassName: name,
+		}
+		if atom, _, regErr := procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc))); atom == 0 {
+			clipClassErr = fmt.Errorf("RegisterClassExW: %v", regErr)
+		}
+	})
+	return clipClassErr
+}
+
+func registerClipPrivacyFormats() {
+	clipExcludeInitOnce.Do(func() {
+		if p, err := syscall.UTF16PtrFromString("ExcludeClipboardContentFromMonitorProcessing"); err == nil {
+			clipExcludeMonitor, _, _ = procRegisterClipboardFormatW.Call(uintptr(unsafe.Pointer(p)))
+		}
+		if p, err := syscall.UTF16PtrFromString("CanIncludeInClipboardHistory"); err == nil {
+			clipExcludeHistory, _, _ = procRegisterClipboardFormatW.Call(uintptr(unsafe.Pointer(p)))
+		}
+	})
+}
+
+func clipboardSetDWORD(format uintptr, val uint32) {
+	if format == 0 {
+		return
+	}
+	h, _, _ := procGlobalAlloc.Call(gmemMoveable, 4)
+	if h == 0 {
+		return
+	}
+	ptr, _, _ := procGlobalLock.Call(h)
+	if ptr == 0 {
+		procGlobalFree.Call(h)
+		return
+	}
+	*(*uint32)(unsafe.Pointer(ptr)) = val
+	procGlobalUnlock.Call(h)
+	if r, _, _ := procSetClipboardData.Call(format, h); r == 0 {
+		procGlobalFree.Call(h)
+	}
+}
+
+// pasteChordWaitTimeout is the upper-bound fallback when the focused window
+// ignores Ctrl+V and never requests CF_UNICODETEXT via WM_RENDERFORMAT.
+var pasteChordWaitTimeout = 1500 * time.Millisecond
+
+// pasteChord pastes text with the given chord using Win32 delayed rendering
+// (WM_RENDERFORMAT) + a synchronous WM_NULL message-queue fence on the target
+// foreground window, then restores the previous text clipboard only if our
+// hidden owner window still owns the clipboard. Fast apps complete in ~10ms;
+// slow apps like Microsoft Word finish reading the pasted text deterministically
+// before the previous clipboard is restored.
 func (w *windowsInputSimulator) pasteChord(text string, keys ...string) error {
-	if !openClipboard() {
+	clipPasteMu.Lock()
+	defer clipPasteMu.Unlock()
+
+	errCh := make(chan error, 1)
+	go func() {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		errCh <- w.pasteChordOnThread(text, keys...)
+	}()
+	return <-errCh
+}
+
+func (w *windowsInputSimulator) pasteChordOnThread(text string, keys ...string) error {
+	if err := ensureClipOwnerClass(); err != nil {
+		return err
+	}
+	inst, _, _ := procGetModuleHandleW.Call(0)
+	hwnd, _, createErr := procCreateWindowExW.Call(
+		0,
+		uintptr(unsafe.Pointer(clipClassNameUTF16)),
+		0,
+		0,
+		0, 0, 0, 0,
+		hwndMessage,
+		0,
+		inst,
+		0,
+	)
+	if hwnd == 0 {
+		return fmt.Errorf("CreateWindowExW: %v", createErr)
+	}
+	st := &clipPasteState{text: text}
+	clipStateMu.Lock()
+	clipStates[hwnd] = st
+	clipStateMu.Unlock()
+	// Defer LIFO order: DestroyWindow must run BEFORE deleting clipStates[hwnd]
+	// so any synchronous WM_RENDERALLFORMATS/WM_DESTROY still sees st.
+	defer func() {
+		clipStateMu.Lock()
+		delete(clipStates, hwnd)
+		clipStateMu.Unlock()
+	}()
+	defer procDestroyWindow.Call(hwnd)
+
+	fgHwnd, _, _ := procGetForegroundWindow.Call()
+
+	if !openClipboardFor(hwnd) {
 		return fmt.Errorf("clipboard busy")
 	}
 	formats, _, _ := procCountClipboardFormats.Call()
@@ -681,23 +907,68 @@ func (w *windowsInputSimulator) pasteChord(text string, keys ...string) error {
 		return ErrClipboardUnchanged
 	}
 	procEmptyClipboard.Call()
-	if err := clipboardSetText(text); err != nil {
-		if hadText {
-			_ = clipboardSetText(prev)
-		}
-		closeClipboard()
-		return err
-	}
+	registerClipPrivacyFormats()
+	clipboardSetDWORD(clipExcludeMonitor, 1)
+	clipboardSetDWORD(clipExcludeHistory, 0)
+	// Delayed rendering: Windows calls WM_RENDERFORMAT on hwnd the exact moment
+	// the target application calls GetClipboardData(CF_UNICODETEXT).
+	procSetClipboardData.Call(cfUnicodeText, 0)
 	closeClipboard()
 
 	err := w.KeyCombo(keys...)
-	time.Sleep(60 * time.Millisecond)
-	if openClipboard() {
-		procEmptyClipboard.Call()
-		if hadText {
-			_ = clipboardSetText(prev)
+	if err == nil {
+		ms := uintptr(pasteChordWaitTimeout.Milliseconds())
+		if ms == 0 {
+			ms = 1500
 		}
-		closeClipboard()
+		procSetTimer.Call(hwnd, 1, ms, 0)
+		var msg clipWinMsg
+		for {
+			r, _, _ := procGetMessageW.Call(uintptr(unsafe.Pointer(&msg)), hwnd, 0, 0)
+			if int32(r) <= 0 {
+				break
+			}
+			if msg.Message == wmAppClipDone || msg.Message == wmTimer {
+				break
+			}
+			procTranslateMessage.Call(uintptr(unsafe.Pointer(&msg)))
+			procDispatchMessageW.Call(uintptr(unsafe.Pointer(&msg)))
+		}
+		procKillTimer.Call(hwnd, 1)
+
+		clipStateMu.Lock()
+		rendered := st.rendered
+		clipStateMu.Unlock()
+		if rendered {
+			if cur, _, _ := procGetForegroundWindow.Call(); cur != 0 {
+				fgHwnd = cur
+			}
+			if fgHwnd != 0 {
+				// Message-queue fence: wait until fgHwnd finishes processing the
+				// queued Ctrl+V / WM_PASTE message before restoring prev.
+				var fenceRes uintptr
+				procSendMessageTimeoutW.Call(fgHwnd, wmNull, 0, 0, smtoAbortIfHung, 500, uintptr(unsafe.Pointer(&fenceRes)))
+			}
+		}
+	}
+
+	// Mark aborted before teardown so DestroyWindow's WM_RENDERALLFORMATS
+	// never materializes unpasted text if clipboard restore cannot acquire lock.
+	clipStateMu.Lock()
+	st.aborted = true
+	clipStateMu.Unlock()
+
+	// Restore previous clipboard only while our owner window still owns it.
+	if owner, _, _ := procGetClipboardOwner.Call(); owner == hwnd {
+		if openClipboardFor(hwnd) {
+			procEmptyClipboard.Call()
+			if hadText {
+				clipboardSetDWORD(clipExcludeMonitor, 1)
+				clipboardSetDWORD(clipExcludeHistory, 0)
+				_ = clipboardSetText(prev)
+			}
+			closeClipboard()
+		}
 	}
 	return err
 }

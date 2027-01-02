@@ -23,6 +23,10 @@ export interface SkydiveStatusPayload {
     painting?: boolean;
     /** Capture mode: 'continuous' or 'ptt'. */
     capture_mode?: string;
+    /** Friendly system/LLM error label shown on the work card (e.g. 'LLM额度不足'). */
+    last_error?: string;
+    /** Fuller explanation of last_error for tooltips and the full work card. */
+    last_error_detail?: string;
 }
 
 export interface SkydivePendingConfirmPayload {
@@ -45,6 +49,8 @@ export interface SkydiveState {
     workCardCompact: boolean;
     painting: boolean;
     captureMode: 'continuous' | 'ptt';
+    lastError: string;
+    lastErrorDetail: string;
 }
 
 export const SKYDIVE_INITIAL_STATE: SkydiveState = {
@@ -60,6 +66,8 @@ export const SKYDIVE_INITIAL_STATE: SkydiveState = {
     workCardCompact: false,
     painting: false,
     captureMode: 'continuous',
+    lastError: '',
+    lastErrorDetail: '',
 };
 
 export function readSkydivePhase(status: SkydiveStatusPayload | null | undefined): SkydivePhase {
@@ -103,5 +111,7 @@ export function reduceSkydiveStatus(
         workCardCompact: typeof status.work_card_compact === 'boolean' ? status.work_card_compact : prev.workCardCompact,
         painting: typeof status.painting === 'boolean' ? status.painting : prev.painting,
         captureMode: status.capture_mode === 'ptt' ? 'ptt' : (status.capture_mode === 'continuous' ? 'continuous' : prev.captureMode),
+        lastError: typeof status.last_error === 'string' ? status.last_error : prev.lastError,
+        lastErrorDetail: typeof status.last_error_detail === 'string' ? status.last_error_detail : prev.lastErrorDetail,
     };
 }

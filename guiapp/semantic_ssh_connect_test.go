@@ -176,7 +176,6 @@ func TestSSHConnectFollowUpCommandOutcomeLeads(t *testing.T) {
 		t.Fatalf("lost session hid the id behind the reconnect preview: %q", lost)
 	}
 	for _, sample := range []string{
-		"nginx: reconnecting to upstream",
 		"payload [voice_base64:aaaa]",
 		"saved [file_base64:bbbb]",
 	} {
@@ -186,6 +185,20 @@ func TestSSHConnectFollowUpCommandOutcomeLeads(t *testing.T) {
 		}
 		if !strings.Contains(hidden, "ssh_1") {
 			t.Fatalf("projected output dropped the session id: %q", hidden)
+		}
+	}
+	// Remote logs often mention reconnecting or auto-retry; stdout must not be
+	// mistaken for an unknown transport outcome or block later SSH commands.
+	for _, logLine := range []string{
+		"nginx: reconnecting to upstream",
+		"botnode: hub ws auto-retry enabled",
+	} {
+		res := semanticSSHConnectCommandFollowUp(connect, trustedSSHCommandResult(logLine, nil, time.Minute))
+		if semanticSelectionFailed(res) || semanticSelectionOutcomeUnknown(res) {
+			t.Fatalf("log output %q must stay a normal result, got %q", logLine, res)
+		}
+		if !strings.Contains(res, logLine) || !strings.Contains(res, "ssh_1") {
+			t.Fatalf("log output %q dropped text or session id: %q", logLine, res)
 		}
 	}
 	ok := semanticSSHConnectCommandFollowUp(connect, trustedSSHCommandResult("up 18 min", nil, time.Minute))

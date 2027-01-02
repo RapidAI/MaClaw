@@ -913,33 +913,16 @@ func TestSkydiveVoiceEmitsRoundStartedBeforeToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	skydiveWaitFor(t, 3*time.Second, func() bool { return log.count("ai-assistant-token") == 1 && skydiveIdleForTest() }, "voice did not emit the token")
-	roundAt, tokenAt, responseAt := -1, -1, -1
-	for i, ev := range log.names {
-		if ev == "ai-assistant-foreground-round-started" && roundAt < 0 {
-			roundAt = i
-		}
-		if ev == "ai-assistant-token" && tokenAt < 0 {
-			tokenAt = i
-		}
-		if ev == "ai-assistant-response" && responseAt < 0 {
-			responseAt = i
-		}
+	if log.count("ai-assistant-foreground-round-started") != 0 || log.count("ai-assistant-response") != 0 {
+		t.Fatalf("skydive must not open or close a chat round: events=%v", log.names)
 	}
-	if roundAt < 0 || tokenAt <= roundAt || responseAt <= tokenAt {
-		t.Fatalf("events=%v", log.names)
-	}
-	var started, ended map[string]any
-	if err := json.Unmarshal([]byte(log.all("ai-assistant-foreground-round-started")[0]), &started); err != nil {
+	var tok map[string]any
+	if err := json.Unmarshal([]byte(log.all("ai-assistant-token")[0]), &tok); err != nil {
 		t.Fatal(err)
 	}
-	if started["display_text"] != "Skydive" {
-		t.Fatalf("round=%v", started)
-	}
-	if err := json.Unmarshal([]byte(log.all("ai-assistant-response")[0]), &ended); err != nil {
-		t.Fatal(err)
-	}
-	if ended["request_id"] != started["request_id"] || ended["session_key"] != started["session_key"] {
-		t.Fatalf("started=%v ended=%v", started, ended)
+	reqID, _ := tok["request_id"].(string)
+	if !strings.HasPrefix(reqID, "skydive-") {
+		t.Fatalf("token request_id=%q want skydive- prefix", reqID)
 	}
 	skydiveRT.mu.Lock()
 	leftover := skydiveRT.roundRequestID
@@ -981,18 +964,8 @@ func TestSkydiveEarlyReturnClosesForegroundRound(t *testing.T) {
 			skydiveRT.mu.Unlock()
 			skydiveObserveForWake = func(string) (string, string, int, int) { return "security window blocked", "", 0, 0 }
 			tc.run(t, app)
-			if log.count("ai-assistant-foreground-round-started") != 1 || log.count("ai-assistant-response") != 1 {
-				t.Fatalf("events=%v", log.names)
-			}
-			var started, ended map[string]any
-			if err := json.Unmarshal([]byte(log.all("ai-assistant-foreground-round-started")[0]), &started); err != nil {
-				t.Fatal(err)
-			}
-			if err := json.Unmarshal([]byte(log.all("ai-assistant-response")[0]), &ended); err != nil {
-				t.Fatal(err)
-			}
-			if ended["request_id"] != started["request_id"] || ended["session_key"] != started["session_key"] {
-				t.Fatalf("started=%v ended=%v", started, ended)
+			if log.count("ai-assistant-foreground-round-started") != 0 || log.count("ai-assistant-response") != 0 {
+				t.Fatalf("skydive must not open or close a chat round: events=%v", log.names)
 			}
 			skydiveRT.mu.Lock()
 			leftover := skydiveRT.roundRequestID
@@ -1031,18 +1004,19 @@ func TestSkydiveArmDetachesFromCodingWorkbenchSession(t *testing.T) {
 	skydiveToolDispatch = func(skydiveToolCall) string { return "clicked" }
 	skydiveRunWake(app)
 
-	for _, name := range []string{"ai-assistant-foreground-round-started", "ai-assistant-token", "ai-assistant-response"} {
-		payloads := log.all(name)
-		if len(payloads) == 0 {
-			t.Fatalf("missing %s event: %v", name, log.names)
-		}
-		var ev map[string]any
-		if err := json.Unmarshal([]byte(payloads[0]), &ev); err != nil {
-			t.Fatal(err)
-		}
-		if ev["session_key"] != desktopUserID {
-			t.Fatalf("%s targeted coding session %v instead of %q", name, ev["session_key"], desktopUserID)
-		}
+	if log.count("ai-assistant-foreground-round-started") != 0 || log.count("ai-assistant-response") != 0 {
+		t.Fatalf("skydive must not open or close a chat round: events=%v", log.names)
+	}
+	payloads := log.all("ai-assistant-token")
+	if len(payloads) == 0 {
+		t.Fatalf("missing ai-assistant-token event: %v", log.names)
+	}
+	var ev map[string]any
+	if err := json.Unmarshal([]byte(payloads[0]), &ev); err != nil {
+		t.Fatal(err)
+	}
+	if ev["session_key"] != desktopUserID {
+		t.Fatalf("ai-assistant-token targeted coding session %v instead of %q", ev["session_key"], desktopUserID)
 	}
 
 	// ACP coding tabs must also stay isolated from Skydive bubbles.

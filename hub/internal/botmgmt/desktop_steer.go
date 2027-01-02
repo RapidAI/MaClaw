@@ -309,8 +309,26 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 				base.Reply.Text = firstNonEmptyString(decision.Ack, decision.Told, desktopSupplementReply(in.Lang, content))
 				return content, base, true, nil
 			}
+			if proj, perr := s.desktopCommitmentProjection(ctx, in.TenantID, in.UserID, in.BotID, decision.CommitmentID); perr == nil {
+				if proj.Status == "completed" || proj.Status == "closed" {
+					// The target commitment already finished before the
+					// supplement landed. Do not settle with an ack that will
+					// never execute; fall through to start a fresh run.
+					decision.RunID = ""
+					decision.CommitmentID = ""
+					base.RunID = ""
+					base.CommitmentID = ""
+					base.Kind = "new"
+					break
+				}
+				if proj.Status == "waiting" && proj.WaitReason == "recheck" {
+					if rerr := s.ResumeDesktopCommitment(ctx, in.TenantID, in.UserID, in.BotID, decision.CommitmentID); rerr != nil {
+						return content, base, true, rerr
+					}
+				}
+			}
 			// Intake already appended the supplement to the commitment spec. A
-			// timer/external wait or finished live run must not turn this
+			// timer/external wait or live commitment must not turn this
 			// supplement into a duplicate new task.
 			base.Settled = true
 			base.Reply.Text = firstNonEmptyString(decision.Ack, decision.Told, desktopSupplementReply(in.Lang, content))

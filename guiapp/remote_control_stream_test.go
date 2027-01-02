@@ -513,3 +513,28 @@ func TestRemoteStreamWatchOps(t *testing.T) {
 		t.Fatalf("unwatch must be idempotent: %v", err)
 	}
 }
+
+func TestRelayRemoteStreamDropsSkydiveEvents(t *testing.T) {
+	app := &App{}
+	reg := app.ensureRemoteWatchRegistry()
+	cap := &remoteStreamCapture{}
+	reg.sink = cap.sink
+	session := streamSessionKey()
+	reg.watch("g1", session)
+
+	app.relayRemoteStreamEvent("ai-assistant-token", AIAssistantStreamEvent{
+		RequestID:  "skydive-123-1",
+		SessionKey: session,
+		Text:       "正在点击按钮",
+	})
+	app.relayRemoteAssistantResponse("skydive-123-1", &IMAgentResponse{
+		SessionKey: session,
+		Text:       "ignored",
+	})
+	if snap := reg.liveSnapshot(session); snap != nil {
+		t.Fatalf("skydive event leaked into remote live snapshot: %+v", snap)
+	}
+	if got := cap.events(); len(got) != 0 {
+		t.Fatalf("skydive event leaked to remote sink: %+v", got)
+	}
+}

@@ -303,7 +303,7 @@ export function placeChatSays(items: SaidItem[], botId: string, isPrimary: boole
     for (const say of mine) {
         const at = Date.parse(String(say.created_at || ''));
         if (!at || at > latest) {
-            if (answered && routineReask(say.text)) continue;
+            if (answered && say.message_kind !== 'needs_user' && say.message_kind !== 'outcome' && routineReask(say.text)) continue;
             trailing.push(say);
             continue;
         }

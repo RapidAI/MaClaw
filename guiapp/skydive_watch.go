@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 )
 
 // M2: proactive watch list. When the model judges a wake as "no action",
@@ -17,6 +18,7 @@ const (
 	skydiveWatchMaxItems     = 6
 	skydiveWatchItemMaxRunes = 80
 	skydiveWatchPromptRunes  = 120
+	skydiveWatchItemTTL      = skydiveVoiceTTL
 )
 
 func skydiveWatchCleanupEnabled() bool {
@@ -53,20 +55,53 @@ func skydiveWatchFill(beat *skydiveBeat) {
 	}
 	for _, item := range skydiveRT.watchItems {
 		if item == text {
+			if skydiveRT.watchItemsAt == nil {
+				skydiveRT.watchItemsAt = map[string]time.Time{}
+			}
+			skydiveRT.watchItemsAt[text] = skydiveNowFn()
 			return
 		}
 	}
 	skydiveRT.watchItems = append(skydiveRT.watchItems, text)
+	if skydiveRT.watchItemsAt == nil {
+		skydiveRT.watchItemsAt = map[string]time.Time{}
+	}
+	skydiveRT.watchItemsAt[text] = skydiveNowFn()
 	if extra := len(skydiveRT.watchItems) - skydiveWatchMaxItems; extra > 0 {
+		for _, dropped := range skydiveRT.watchItems[:extra] {
+			delete(skydiveRT.watchItemsAt, dropped)
+		}
 		skydiveRT.watchItems = append([]string(nil), skydiveRT.watchItems[extra:]...)
 	}
 }
 
+func skydivePruneExpiredWatchItemsLocked(now time.Time) {
+	if len(skydiveRT.watchItems) == 0 || len(skydiveRT.watchItemsAt) == 0 {
+		return
+	}
+	var kept []string
+	for _, item := range skydiveRT.watchItems {
+		if ts, ok := skydiveRT.watchItemsAt[item]; ok && !ts.IsZero() && now.Sub(ts) > skydiveWatchItemTTL {
+			delete(skydiveRT.watchItemsAt, item)
+			continue
+		}
+		kept = append(kept, item)
+	}
+	skydiveRT.watchItems = kept
+}
+
+func skydiveClearWatchItemsLocked() {
+	skydiveRT.watchItems = nil
+	skydiveRT.watchItemsAt = nil
+}
+
 // skydiveWatchItemsSnapshot returns a copy of the watch list for prompt
-// and cleanup use.
+// and cleanup use, lazily pruning items older than skydiveWatchItemTTL.
 func skydiveWatchItemsSnapshot() []string {
+	now := skydiveNowFn()
 	skydiveRT.mu.Lock()
 	defer skydiveRT.mu.Unlock()
+	skydivePruneExpiredWatchItemsLocked(now)
 	return append([]string(nil), skydiveRT.watchItems...)
 }
 
@@ -156,12 +191,14 @@ func skydiveWatchCleanup(a *App, beat *skydiveBeat, call skydiveToolCall) {
 	if !skydiveWatchCleanupEnabled() || beat == nil || strings.TrimSpace(call.Say) == "" {
 		return
 	}
+	now := skydiveNowFn()
 	skydiveRT.mu.Lock()
 	epochValid := skydiveRT.armed && skydiveRT.ctx != nil
 	actorGen := skydiveRT.actorGen
 	observeGen := skydiveRT.observeGen
 	parent := skydiveRT.actorCtx
 	ctx := parent
+	skydivePruneExpiredWatchItemsLocked(now)
 	before := append([]string(nil), skydiveRT.watchItems...)
 	skydiveRT.mu.Unlock()
 	if !epochValid || len(before) == 0 {
@@ -202,6 +239,8 @@ func skydiveWatchCleanup(a *App, beat *skydiveBeat, call skydiveToolCall) {
 	for _, item := range before {
 		if !resolved[item] {
 			next = append(next, item)
+		} else if skydiveRT.watchItemsAt != nil {
+			delete(skydiveRT.watchItemsAt, item)
 		}
 	}
 	skydiveRT.watchItems = next

@@ -37,10 +37,9 @@ func (a *App) notifyTaskResponseTray(resp *IMAgentResponse) {
 	if isTeammateWakeRequest(resp.RequestID) {
 		return
 	}
-	// Skydive voice/wake beats close their panel round through this event so
-	// the response watchdog never fires on them; they are not background tasks
-	// that warrant a completion tray balloon.
-	if strings.HasPrefix(strings.TrimSpace(resp.RequestID), "skydive-") {
+	// Skydive voice/wake beats are not chat rounds or background tasks that
+	// warrant a completion tray balloon; keep this guard as defense-in-depth.
+	if isSkydiveRequestID(resp.RequestID) {
 		return
 	}
 	// A quiet iteration-cap handoff already queued the next round. An empty

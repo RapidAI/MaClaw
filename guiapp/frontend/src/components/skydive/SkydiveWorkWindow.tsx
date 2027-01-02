@@ -67,18 +67,16 @@ function skydiveWorkCopy(phase: SkydiveState['phase']): { chip: string; desc: st
 /** The always-on-top Skydive work card. It runs in its own frameless window
  *  (boot flag `__MACLAW_SKYDIVE_WORK__`) placed per the G3 mode while the main
  *  window is hidden for the work session, so
- *  the operator keeps the heard text and the action caption visible while
- *  Skydive operates ANOTHER app's window.
+ *  the operator keeps the heard text, action caption, and system errors visible
+ *  while Skydive operates ANOTHER app's window.
  *
- *  The card is a pure HUD: the window is WS_EX_TRANSPARENT click-through
- *  (the same contract as the skydive circle), so it never eats a click
- *  aimed at the app below it. It renders NO interactive controls; stopping
- *  lives in the voice stop phrase, the global stop chord (printed on the
- *  card) or Esc when the card has focus. The microphone stays with the rail
- *  in the main window: HideKeepRendering hides the main window's top-level
- *  HWND without hiding its WebView controller, so capture timers/audio are
- *  never throttled. Levels arrive on `skydive:levels` and heard text on
- *  `skydive:partial` — the same display path the card used before. */
+ *  The card is WS_EX_NOACTIVATE (never steals keyboard focus from the operated
+ *  app) and supports both pointer drag-to-move and a mouse-clickable Stop
+ *  button alongside the voice stop phrase, the global stop chord, and local
+ *  Esc when focused. The microphone stays with the rail in the main window:
+ *  HideKeepRendering hides the main window's top-level HWND without hiding its
+ *  WebView controller, so capture timers/audio are never throttled. Levels
+ *  arrive on `skydive:levels` and heard text on `skydive:partial`. */
 export default function SkydiveWorkWindow() {
     const [skydive, setSkydive] = useState<SkydiveState>(SKYDIVE_INITIAL_STATE);
     const [pendingConfirmTick, setPendingConfirmTick] = useState(0);
@@ -339,13 +337,16 @@ export default function SkydiveWorkWindow() {
             ? Math.max(0, Math.ceil(pendingConfirm.expires_at * 1000 - Date.now()) / 1000).toFixed(0)
             : '';
         let miniText: string;
-        let miniTone: 'normal' | 'confirm' | 'painting' = 'normal';
+        let miniTone: 'normal' | 'confirm' | 'painting' | 'error' = 'normal';
         if (pendingConfirm) {
             // The amber chip already says 待确认 + countdown; the live line
             // spends its ~20 visible runes on WHAT is parked and HOW to
             // answer, so an ellipsis never eats the response phrase.
             miniText = `${pendingConfirm.summary || pendingConfirm.tool || '这个操作'} · 说「确认」或「算了」取消`;
             miniTone = 'confirm';
+        } else if (skydive.lastError) {
+            miniText = skydive.lastError;
+            miniTone = 'error';
         } else if (skydive.painting) {
             miniText = '绘画模式：已暂停派发，Esc 退出后恢复';
             miniTone = 'painting';
@@ -357,6 +358,7 @@ export default function SkydiveWorkWindow() {
         const stopHint = skydive.stopShortcutAvailable
             ? `说「停止」 · ${skydive.stopShortcutChord || 'Ctrl+Shift+M'}`
             : '说「停止」或托盘恢复关闭';
+        const showErrorChip = !pendingConfirm && Boolean(skydive.lastError);
         return (
             <div className="skydive-work skydive-work--compact" data-state={phase}>
                 <div
@@ -374,13 +376,43 @@ export default function SkydiveWorkWindow() {
                     </div>
                     <div className="skydive-work__mini-body">
                         <div className="skydive-work__mini-rail">
-                            <span className="skydive-panel__chip" data-state={phase} data-confirm={pendingConfirm ? 'true' : undefined}>
-                                {pendingConfirm ? `待确认${confirmSeconds ? ` ${confirmSeconds}s` : ''}` : copy.chip}
+                            <span
+                                className="skydive-panel__chip"
+                                data-state={phase}
+                                data-confirm={pendingConfirm ? 'true' : undefined}
+                                data-error={showErrorChip ? 'true' : undefined}
+                            >
+                                {pendingConfirm
+                                    ? `待确认${confirmSeconds ? ` ${confirmSeconds}s` : ''}`
+                                    : (showErrorChip ? '异常' : copy.chip)}
                             </span>
                             <span className="skydive-work__compact-hint" data-testid="skydive-work-compact-hint">{stopHint}</span>
                         </div>
-                        <p className="skydive-work__mini-text" data-testid="skydive-work-compact-text" data-tone={miniTone}>{miniText}</p>
+                        <p
+                            className="skydive-work__mini-text"
+                            data-testid="skydive-work-compact-text"
+                            data-tone={miniTone}
+                            role={miniTone === 'error' ? 'alert' : undefined}
+                            title={miniTone === 'error' ? (skydive.lastErrorDetail || skydive.lastError) : undefined}
+                        >
+                            {miniText}
+                        </p>
                     </div>
+                    <button
+                        type="button"
+                        className="skydive-work__stop-btn skydive-work__stop-btn--compact"
+                        data-testid="skydive-work-stop-btn"
+                        aria-label="停止 Skydive"
+                        title="停止 Skydive"
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                            e.stopPropagation();
+                            stopSkydiveFromWorkCard();
+                        }}
+                    >
+                        <span className="skydive-work__stop-icon" aria-hidden="true" />
+                        <span>停止</span>
+                    </button>
                 </div>
             </div>
         );
@@ -401,7 +433,30 @@ export default function SkydiveWorkWindow() {
                 <header className="skydive-panel__head">
                     <span className="skydive-panel__mark" aria-hidden="true"><SkydiveMark size={20} /></span>
                     <span className="skydive-panel__name">Skydive</span>
-                    <span className="skydive-panel__chip" data-state={phase}>{copy.chip}</span>
+                    <span
+                        className="skydive-panel__chip"
+                        data-state={phase}
+                        data-error={pressed && skydive.lastError ? 'true' : undefined}
+                    >
+                        {pressed && skydive.lastError ? '异常' : copy.chip}
+                    </span>
+                    {pressed && (
+                        <button
+                            type="button"
+                            className="skydive-work__stop-btn"
+                            data-testid="skydive-work-stop-btn"
+                            aria-label="停止 Skydive"
+                            title="停止 Skydive"
+                            onPointerDown={(e) => e.stopPropagation()}
+                            onClick={(e) => {
+                                e.stopPropagation();
+                                stopSkydiveFromWorkCard();
+                            }}
+                        >
+                            <span className="skydive-work__stop-icon" aria-hidden="true" />
+                            <span>停止</span>
+                        </button>
+                    )}
                 </header>
                 <div className="skydive-panel__stage" data-state={phase}>
                     {pressed ? (
@@ -413,9 +468,17 @@ export default function SkydiveWorkWindow() {
                                     ? (partial || (skydive.captureMode === 'ptt' ? (pttActive ? '正在收声…松开右 Alt 执行' : '按住右 Alt 说话，松开执行') : '…'))
                                     : copy.desc}
                             </p>
+                            {skydive.lastError && (
+                                <p className="skydive-panel__error" data-testid="skydive-work-error" role="alert">
+                                    <strong className="skydive-panel__error-title">{skydive.lastError}</strong>
+                                    {skydive.lastErrorDetail && skydive.lastErrorDetail !== skydive.lastError && (
+                                        <span className="skydive-panel__error-detail">：{skydive.lastErrorDetail}</span>
+                                    )}
+                                </p>
+                            )}
                             {!skydive.stopShortcutAvailable && pressed && (
                                 <p className="skydive-panel__confirm" data-testid="skydive-work-stop-shortcut-unavailable" role="status">
-                                    停止快捷键 {skydive.stopShortcutChord || 'Ctrl+Shift+M'} 注册失败，可用语音「停止」或从托盘恢复主窗口关闭
+                                    停止快捷键 {skydive.stopShortcutChord || 'Ctrl+Shift+M'} 注册失败，可用语音「停止」或点击右上角停止按钮关闭
                                 </p>
                             )}
                             {pendingConfirm && (
@@ -445,8 +508,8 @@ export default function SkydiveWorkWindow() {
                 {pressed && (
                     <p className="skydive-work__hint" data-testid="skydive-work-hint">
                         {skydive.stopShortcutAvailable
-                            ? `说「停止」或按 ${skydive.stopShortcutChord || 'Ctrl+Shift+M'} 停止`
-                            : '说「停止」即可停止 · 也可从托盘恢复主窗口关闭'}
+                            ? `点击「停止」、说「停止」或按 ${skydive.stopShortcutChord || 'Ctrl+Shift+M'} 停止`
+                            : '点击「停止」或说「停止」即可停止 · 也可从托盘恢复主窗口关闭'}
                     </p>
                 )}
             </div>

@@ -145,6 +145,11 @@ func withSkydiveArmHooks(t *testing.T) string {
 		skydiveRT.escalated = false
 		skydiveRT.pausedUntil = time.Time{}
 		skydiveRT.diagRing = nil
+		skydiveRT.userSpeaking = false
+		skydiveRT.speakingSince = time.Time{}
+		skydiveRT.lastFinalSeq = 0
+		skydiveRT.lastModelErrAt = time.Time{}
+		skydiveClearWatchItemsLocked()
 		skydiveResetDualSpeedLocked()
 		skydiveRT.mu.Unlock()
 		skydiveResetPartials()
@@ -1059,12 +1064,12 @@ func TestSkydiveWakeObservesThenClicksOnce(t *testing.T) {
 	// covered by TestSkydivePromptsFollowDSLSwitch.
 	t.Setenv("MACLAW_SKYDIVE_DSL", "off")
 	var events []string
-	var payloads []string
+	var tokenPayloads []string
 	app := &App{ctx: context.Background(), testEmit: func(name string, data ...interface{}) {
 		events = append(events, name)
-		if len(data) > 0 {
+		if name == "ai-assistant-token" && len(data) > 0 {
 			if raw, ok := data[0].(string); ok {
-				payloads = append(payloads, raw)
+				tokenPayloads = append(tokenPayloads, raw)
 			}
 		}
 	}}
@@ -1103,25 +1108,10 @@ func TestSkydiveWakeObservesThenClicksOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	skydiveRunWake(app)
-	roundAt := -1
-	for i, name := range events {
-		if name == "ai-assistant-foreground-round-started" {
-			roundAt = i
-			break
+	for _, name := range events {
+		if name == "ai-assistant-foreground-round-started" || name == "ai-assistant-response" {
+			t.Fatalf("skydive must not open or close a chat round: events=%v", events)
 		}
-	}
-	if roundAt < 0 {
-		t.Fatalf("events=%v", events)
-	}
-	if len(payloads) == 0 {
-		t.Fatalf("round payload missing: events=%v", events)
-	}
-	var started map[string]any
-	if err := json.Unmarshal([]byte(payloads[0]), &started); err != nil {
-		t.Fatal(err)
-	}
-	if started["session_key"] != desktopUserID || started["display_text"] != "Skydive" {
-		t.Fatalf("round=%v", started)
 	}
 	tokenAt := -1
 	for i, name := range events {
@@ -1130,8 +1120,22 @@ func TestSkydiveWakeObservesThenClicksOnce(t *testing.T) {
 			break
 		}
 	}
-	if tokenAt <= roundAt {
-		t.Fatalf("token missing after the round: %v", events)
+	if tokenAt < 0 {
+		t.Fatalf("token missing: %v", events)
+	}
+	if len(tokenPayloads) == 0 {
+		t.Fatalf("token payload missing: events=%v", events)
+	}
+	var tok map[string]any
+	if err := json.Unmarshal([]byte(tokenPayloads[0]), &tok); err != nil {
+		t.Fatal(err)
+	}
+	if tok["session_key"] != desktopUserID {
+		t.Fatalf("token=%v", tok)
+	}
+	reqID, _ := tok["request_id"].(string)
+	if !strings.HasPrefix(reqID, "skydive-") {
+		t.Fatalf("token request_id=%q want skydive- prefix", reqID)
 	}
 	if sawWindow != "Notepad" {
 		t.Fatalf("window=%q", sawWindow)

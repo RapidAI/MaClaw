@@ -1452,7 +1452,7 @@ func cuFinishAction(prefix string, window ...string) string {
 	// A script takes one crop at the end. One crop per action would cost a
 	// screenshot and an OCR pass per line. The switch belongs to the
 	// running session, so another chat tab keeps its own crop.
-	if cuRefreshSuppressedForSession() {
+	if cuRefreshSuppressedForSession() || skydiveBatchRefreshSuppressed() {
 		return prefix
 	}
 	hint := ""

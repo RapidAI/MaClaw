@@ -26,7 +26,7 @@ func stampBotRunIdentity(run *Run, meta map[string]string, content string) {
 	// bot_lang is the operator's interface tag from the hub request. The
 	// run's later host sentences (watchdog receipts, status lines, finish
 	// sentences) are worded in it; an absent tag keeps the Chinese lines.
-	for _, key := range []string{"bot_id", "bot_lang", "bot_phase", "bot_origin", "bot_desktop", "schedule_task", "long_job_id", "long_job_outcome", "long_job_watch", "source_run_id", "commitment_id", "control_input", "client_message_id"} {
+	for _, key := range []string{"bot_id", "bot_lang", "bot_phase", "bot_origin", "bot_desktop", "schedule_task", "long_job_id", "long_job_outcome", "long_job_watch", "source_run_id", "commitment_id", "control_input", "client_message_id", "user_supplemented"} {
 		if strings.TrimSpace(run.Metadata[key]) != "" {
 			continue
 		}

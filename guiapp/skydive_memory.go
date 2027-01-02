@@ -199,12 +199,16 @@ func skydiveResetMemoryLocked() {
 	skydiveRT.noEffectStreak = 0
 	skydiveRT.lastNoEffect = false
 	skydiveRT.lastOutcome = ""
-	skydiveRT.watchItems = nil
+	skydiveClearWatchItemsLocked()
 	skydiveRT.scrollBlockedDir = ""
 	skydiveRT.scrollBlockedRoot = 0
 	skydiveRT.scrollBlockedFrame = skydiveFrame{}
 	skydiveRT.scrollBlockedUntil = time.Time{}
 	skydiveRT.protectedFrameNotified = false
+	skydiveRT.userSpeaking = false
+	skydiveRT.speakingSince = time.Time{}
+	skydiveRT.lastFinalSeq = 0
+	skydiveRT.lastModelErrAt = time.Time{}
 	skydiveResetDualSpeedLocked()
 }
 

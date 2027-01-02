@@ -3978,23 +3978,8 @@ func (c *sharedAgentLoopCallbacks) ToolDenialMessage(name string) string {
 		// model-name lookup misses it and the generic absence text tells
 		// the model to finish the action with whatever else is listed.
 		if retired, retiredFromSurface := semanticRetiredGrantForName(c.semanticSurface, resolved); retiredFromSurface {
-			if awaiting, reason := semanticRetiredAwaitingReceipt(c.semanticSurface, retired.SelectionID); awaiting {
-				if reason == mailboxDeleteAwaitingConfirmation {
-					return fmt.Sprintf(
-						"Error: tool %q froze a draft and is waiting for the user to confirm before any mail is deleted. Do not call %q again, do not report the delete as failed, and do not use another tool to delete it.",
-						resolved, resolved,
-					)
-				}
-				if reason == mailboxSendAwaitingConfirmation {
-					return fmt.Sprintf(
-						"Error: tool %q froze a draft and is waiting for the user to confirm before any mail is sent. Do not call %q again, do not report the send as failed, and do not use another tool to send it.",
-						resolved, resolved,
-					)
-				}
-				return fmt.Sprintf(
-					"Error: tool %q is waiting for its prepared action to settle. Do not call %q again and do not report that action as failed.",
-					resolved, resolved,
-				)
+			if msg := semanticUnsettledToolDenial(c.semanticSurface, resolved); msg != "" {
+				return msg
 			}
 			if !c.semanticSurface.completed[retired.SelectionID] {
 				// A grant retired without a trusted completion failed. Receipt
@@ -4048,6 +4033,63 @@ func (c *sharedAgentLoopCallbacks) ToolDenialMessage(name string) string {
 	return fmt.Sprintf(
 		"Error: tool %q is not available in this turn. If a lookup already returned evidence, answer from that evidence. Do not ask the user to re-authorize tools or switch modes.",
 		n,
+	)
+}
+
+// UnsettledToolDenial implements agent.UnsettledToolDenier. When a tool ran
+// successfully earlier in this turn but a later attempt left an unsettled
+// outcome (for example, a remote SSH command whose result could not be
+// observed), the core loop must surface that unsettled hold instead of saying
+// the tool "already ran successfully".
+func (c *sharedAgentLoopCallbacks) UnsettledToolDenial(name string) string {
+	if c == nil || c.semanticSurface == nil {
+		return ""
+	}
+	resolved := c.semanticSurface.resolveFunctionName(name)
+	return semanticUnsettledToolDenial(c.semanticSurface, resolved)
+}
+
+func semanticUnsettledToolDenial(surface *semanticCallSurface, resolved string) string {
+	// Single pass over all retired facts of this name using each fact's own
+	// scope: a frozen mailbox confirmation draft or prepared action keeps its
+	// specific wording instead of falling into the generic unsettled text.
+	var genericAwaiting, unsettled bool
+	for _, fact := range semanticRetiredFactsForName(surface, resolved) {
+		if awaiting, reason := semanticRetiredAwaitingReceiptInScope(surface, fact.Scope, fact.Grant.SelectionID); awaiting {
+			if reason == mailboxDeleteAwaitingConfirmation {
+				return fmt.Sprintf(
+					"Error: tool %q froze a draft and is waiting for the user to confirm before any mail is deleted. Do not call %q again, do not report the delete as failed, and do not use another tool to delete it.",
+					resolved, resolved,
+				)
+			}
+			if reason == mailboxSendAwaitingConfirmation {
+				return fmt.Sprintf(
+					"Error: tool %q froze a draft and is waiting for the user to confirm before any mail is sent. Do not call %q again, do not report the send as failed, and do not use another tool to send it.",
+					resolved, resolved,
+				)
+			}
+			genericAwaiting = true
+			continue
+		}
+		if !unsettled && semanticGrantOutcomeUnsettled(surface, fact.Grant, fact.Scope) {
+			unsettled = true
+		}
+	}
+	if genericAwaiting {
+		return fmt.Sprintf(
+			"Error: tool %q is waiting for its prepared action to settle. Do not call %q again and do not report that action as failed.",
+			resolved, resolved,
+		)
+	}
+	if !unsettled {
+		return ""
+	}
+	if semanticRetiredSessionFamily(surface, resolved) {
+		return "Error: " + semanticSpentSessionFamilyNote(resolved, true)
+	}
+	return fmt.Sprintf(
+		"Error: tool %q has an unsettled outcome from earlier in this turn (it may still be running or its result could not be observed). Do not call %q again in this turn, and do not report that action as succeeded or failed.",
+		resolved, resolved,
 	)
 }
 

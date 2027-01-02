@@ -268,8 +268,18 @@ type skydiveRuntime struct {
 	goal       string
 	taskActive bool
 	// M2: pending watch items (operator utterances the model judged
-	// "no action" for). Prompt context only; cleared on Arm/Disarm.
-	watchItems  []string
+	// "no action" for). Prompt context only; cleared on Arm/Disarm/new goal
+	// and pruned after skydiveWatchItemTTL.
+	watchItems   []string
+	watchItemsAt map[string]time.Time
+	// #6/#10: deterministic user-speaking state and monotonic final-utterance
+	// sequence to suppress diff-wakes mid-speech and drop out-of-order finishes.
+	userSpeaking     bool
+	speakingSince    time.Time
+	lastFinalSeq     uint64
+	lastModelErrAt   time.Time
+	lastError        string
+	lastErrorDetail  string
 	actionCount int
 	// A5: fingerprint and time of the last image Skydive itself sent to
 	// the model. The picture stays in globalComputerUse.lastModelImage;
@@ -680,6 +690,10 @@ func skydiveStatusLocked() map[string]any {
 		"pending_wake": skydiveRT.pendingWake,
 		"session_key":  skydiveRT.sessionKey,
 		"paused_until": pausedUntil,
+		// Friendly system/LLM error shown on the work card so the operator
+		// knows why Skydive is not responding.
+		"last_error":        skydiveRT.lastError,
+		"last_error_detail": skydiveRT.lastErrorDetail,
 		// The freshest heard text, so the work card renders it without
 		// waiting for a skydive:partial event (it mounts mid-listening).
 		"utterance": skydiveRT.utterance,
@@ -762,6 +776,26 @@ func skydiveStatusSnapshot() map[string]any {
 	return skydiveStatusLocked()
 }
 
+// skydiveSetLastError updates the friendly error shown on the work card and
+// emits a status update when armed and changed.
+func skydiveSetLastError(short, detail string) {
+	skydiveRT.mu.Lock()
+	if !skydiveRT.armed {
+		skydiveRT.mu.Unlock()
+		return
+	}
+	if skydiveRT.lastError == short && skydiveRT.lastErrorDetail == detail {
+		skydiveRT.mu.Unlock()
+		return
+	}
+	skydiveRT.lastError = short
+	skydiveRT.lastErrorDetail = detail
+	st := skydiveBumpStatusLocked()
+	app := skydiveRT.app
+	skydiveRT.mu.Unlock()
+	skydiveEmitStatusPayload(st, app)
+}
+
 func skydiveResetPartialsLocked() {
 	skydiveRT.partialGen++
 	skydiveRT.partialText = ""
@@ -769,6 +803,8 @@ func skydiveResetPartialsLocked() {
 	skydiveRT.partialCount = 0
 	skydiveRT.partialLastActed = ""
 	skydiveRT.partialLastSent = ""
+	skydiveRT.userSpeaking = false
+	skydiveRT.speakingSince = time.Time{}
 	skydiveRT.voicePendingText = ""
 	skydiveRT.voicePendingHas = false
 	skydiveRT.handoffObserve = nil
@@ -1087,6 +1123,8 @@ func (a *App) SkydiveArm(sessionKey string, voiceListening bool) (map[string]any
 	skydiveRT.pendingEpoch = 0
 	skydiveRT.actorGen++
 	skydiveRT.reason = ""
+	skydiveRT.lastError = ""
+	skydiveRT.lastErrorDetail = ""
 	skydiveRT.pendingWake = false
 	skydiveRT.wakeRunning = false
 	skydiveRT.wakeEpoch = epoch
@@ -1150,6 +1188,8 @@ func skydiveDisarmCore(reason string, app *App) (map[string]any, int) {
 	skydiveRT.mu.Lock()
 	skydiveRT.armed = false
 	skydiveRT.epoch++
+	skydiveRT.lastError = ""
+	skydiveRT.lastErrorDetail = ""
 	skydiveCancelForControlLocked()
 	cancel := skydiveRT.cancel
 	skydiveRT.cancel = nil

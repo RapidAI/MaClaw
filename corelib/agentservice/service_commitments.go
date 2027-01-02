@@ -2632,6 +2632,25 @@ func (s *Service) flushDeferredCommitmentNotification(run *Run) {
 	s.queueCommitmentRunNotification(db, lease, run)
 }
 
+// runHadUserSupplement reports whether a human interactively supplemented this
+// run (via AppendRunSupplement) while it was executing. Such a run promised
+// the person a follow-up in chat, so its result must not be silently dropped
+// when a recurring schedule commitment reopens to timer waiting.
+func (s *Service) runHadUserSupplement(run *Run) bool {
+	if s == nil || run == nil {
+		return false
+	}
+	if run.Metadata != nil && strings.TrimSpace(run.Metadata["user_supplemented"]) == "1" {
+		return true
+	}
+	s.runMu.Lock()
+	defer s.runMu.Unlock()
+	if s.supplements == nil {
+		return false
+	}
+	return len(s.supplements.outcome(run.ID)) > 0
+}
+
 // queueCommitmentRunNotification writes the user-visible delivery fact before
 // trying to deliver it. If the run already committed an assistant report, the
 // outbox row is still useful as the durable receipt pointer; delivery then
@@ -2664,8 +2683,38 @@ func (s *Service) queueCommitmentRunNotification(db *SQLiteStore, lease WorkerLe
 		notify = c.CloseReason != "cancelled"
 		kind = "final"
 	case CommitmentStatusWaiting:
-		notify = c.WaitReason == CommitmentWaitUserInput || c.WaitReason == CommitmentWaitManualReview || c.WaitReason == CommitmentWaitWorkerOffline
-		kind = "waiting"
+		switch c.WaitReason {
+		case CommitmentWaitUserInput, CommitmentWaitManualReview, CommitmentWaitWorkerOffline:
+			notify, kind = true, "waiting"
+		case CommitmentWaitTimer:
+			// ReopenScheduleCommitmentAfterRun flips a recurring schedule
+			// commitment from Completed back to Waiting/timer BEFORE this
+			// function runs — whether the occurrence was fired by the timer
+			// (bot_origin="schedule") or resumed via a user answer/recovery
+			// wakeup (bot_origin="recovery") on that schedule commitment.
+			// When a human interactively supplemented this occurrence (and
+			// received an ack), or when any occurrence on a schedule commitment
+			// produced a non-silent user-facing report/question (silent
+			// NO_UPDATE / empty rounds are filtered immediately below), we
+			// must still enqueue its outbox delivery instead of dropping it.
+			isScheduleCommitment := ScheduleTaskIDFromCommitmentID(c.ID) != "" ||
+				(run.Metadata != nil && strings.EqualFold(strings.TrimSpace(run.Metadata["bot_origin"]), "schedule"))
+			if s.runHadUserSupplement(run) {
+				notify = true
+				if run.WaitingForUser || run.Status == RunStatusPaused {
+					kind = "waiting"
+				} else {
+					kind = "final"
+				}
+			} else if isScheduleCommitment && strings.TrimSpace(run.AssistantMessageID) != "" && (run.Status == RunStatusSucceeded || (run.Status == RunStatusPaused && run.WaitingForUser)) {
+				notify = true
+				if run.WaitingForUser || run.Status == RunStatusPaused {
+					kind = "waiting"
+				} else {
+					kind = "final"
+				}
+			}
+		}
 	}
 	if !notify {
 		return
@@ -2686,10 +2735,12 @@ func (s *Service) queueCommitmentRunNotification(db *SQLiteStore, lease WorkerLe
 	// back to generic filler like "任务还需要你的输入才能继续。" or "任务已完成。".
 	if strings.TrimSpace(c.OpenQuestion) == "" && strings.TrimSpace(run.AssistantMessageID) != "" {
 		if msg, msgErr := s.store.GetMessage(run.SessionID, run.AssistantMessageID); msgErr == nil {
-			bareOrEmpty := strings.TrimSpace(msg.Content) == "" && stripLeadingCompletionStamp(msg.Metadata["send_to_user"]) == ""
+			sendToUser := stripLeadingCompletionStamp(msg.Metadata["send_to_user"])
+			bareOrEmpty := strings.TrimSpace(msg.Content) == "" && sendToUser == ""
 			silencedWake := hasSess && hubInternalWakeSessionKey(sessionClientKey(sess)) && bareOrEmpty
 			silencedToken := bareOrEmpty && strings.EqualFold(strings.TrimSpace(msg.Metadata["outcome_results"]), commitmentSilentToken)
-			if commitmentRunSilencedSchedule(run, &msg) || silencedWake || silencedToken {
+			silencedOutcome := !s.runHadUserSupplement(run) && sendToUser == "" && commitmentNotificationIsSilent(msg.Metadata["outcome_results"])
+			if commitmentRunSilencedSchedule(run, &msg) || silencedWake || silencedToken || silencedOutcome {
 				return
 			}
 		}

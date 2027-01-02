@@ -427,6 +427,12 @@ func (a *App) transcribeWAVBytes(wavData []byte, opts asrTranscribeOpts) (string
 			filteredPCM := vadModel.FilterSpeech(pcm)
 			if len(filteredPCM) == 0 {
 				vadAllSilence = true
+				// #2: when VAD detects zero speech AND raw RMS is below the
+				// quiet-background floor (< 0.015), return immediately instead
+				// of amplifying noise 3x into SenseVoice to hallucinate "." / "The.".
+				if originalRMS < 0.015 {
+					return "", nil
+				}
 				log.Printf("[asr] VAD filtered all %d samples as silence; keeping raw PCM (duration=%.2fs rms=%.5f)", len(originalPCM), originalDurationSec, originalRMS)
 			} else {
 				filteredDurationSec := float64(len(filteredPCM)) / float64(sampleRate)

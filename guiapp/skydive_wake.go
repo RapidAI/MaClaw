@@ -1544,6 +1544,137 @@ var skydiveRetrySleepFn = func(ctx context.Context, d time.Duration) bool {
 	}
 }
 
+func skydiveIsQuotaOrAuthModelErr(err error) (string, bool) {
+	short, detail, ok := skydiveFriendlyModelError(err)
+	if !ok {
+		return "", false
+	}
+	if short == "LLM额度不足" || short == "LLM鉴权失败" {
+		return detail, true
+	}
+	return "", false
+}
+
+// skydiveHasStatusCode reports whether msg contains the 3-digit HTTP status
+// code not adjacent to another ASCII digit (so ports like 4290 or IDs like
+// 123401 do not false-positive as 429/401).
+func skydiveHasStatusCode(msg, code string) bool {
+	if code == "" {
+		return false
+	}
+	isDigit := func(b byte) bool { return b >= '0' && b <= '9' }
+	start := 0
+	for {
+		idx := strings.Index(msg[start:], code)
+		if idx < 0 {
+			return false
+		}
+		abs := start + idx
+		leftOK := abs == 0 || !isDigit(msg[abs-1])
+		end := abs + len(code)
+		rightOK := end >= len(msg) || !isDigit(msg[end])
+		if leftOK && rightOK {
+			return true
+		}
+		start = abs + 1
+	}
+}
+
+// skydiveFriendlyModelError maps protocol/runtime error codes to a concise
+// work-card label (short) and a fuller friendly explanation (detail).
+// Canceled requests return ok=false because preemption/disarm is normal.
+func skydiveFriendlyModelError(err error) (short, detail string, ok bool) {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return "", "", false
+	}
+	if errors.Is(err, errSkydiveBackoff) {
+		return "LLM退避中", "模型连续失败，正在退避等待重试。", true
+	}
+	msg := strings.ToLower(err.Error())
+	for _, marker := range []string{
+		"credits exhausted", "insufficient_quota", "quota exceeded",
+		"insufficient balance", "insufficient_balance", "\"code\":14018", "code=14018",
+		"402 payment required",
+	} {
+		if strings.Contains(msg, marker) {
+			return "LLM额度不足", "模型服务额度已耗尽，请在设置中切换 Skydive 模型或充值后重试。", true
+		}
+	}
+	if skydiveHasStatusCode(msg, "402") && strings.Contains(msg, "http") {
+		return "LLM额度不足", "模型服务额度已耗尽，请在设置中切换 Skydive 模型或充值后重试。", true
+	}
+	if skydiveHasStatusCode(msg, "401") || skydiveHasStatusCode(msg, "403") {
+		return "LLM鉴权失败", "模型服务鉴权失败，请检查 Skydive 模型配置与密钥。", true
+	}
+	for _, marker := range []string{"unauthorized", "forbidden", "invalid api key", "invalid_api_key"} {
+		if strings.Contains(msg, marker) {
+			return "LLM鉴权失败", "模型服务鉴权失败，请检查 Skydive 模型配置与密钥。", true
+		}
+	}
+	if errors.Is(err, context.DeadlineExceeded) || strings.Contains(msg, "deadline exceeded") {
+		return "LLM响应超时", "模型响应超时，请检查网络或切换更快的模型。", true
+	}
+	if skydiveHasStatusCode(msg, "429") {
+		return "LLM请求受限", "模型请求过于频繁，请稍后重试。", true
+	}
+	for _, marker := range []string{"too many requests", "rate_limit", "rate limit"} {
+		if strings.Contains(msg, marker) {
+			return "LLM请求受限", "模型请求过于频繁，请稍后重试。", true
+		}
+	}
+	for _, code := range []string{"500", "502", "503", "504"} {
+		if skydiveHasStatusCode(msg, code) {
+			return "LLM服务异常", "模型服务暂时不可用，请稍后重试。", true
+		}
+	}
+	for _, marker := range []string{"bad gateway", "service unavailable", "gateway timeout", "internal server error"} {
+		if strings.Contains(msg, marker) {
+			return "LLM服务异常", "模型服务暂时不可用，请稍后重试。", true
+		}
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return "LLM连接失败", "无法连接模型服务，请检查网络或端点配置。", true
+	}
+	for _, marker := range []string{"connection reset", "connection refused", "broken pipe", "no such host", "dial tcp", "tls handshake timeout", "unexpected eof", ": eof"} {
+		if strings.Contains(msg, marker) {
+			return "LLM连接失败", "无法连接模型服务，请检查网络或端点配置。", true
+		}
+	}
+	raw := strings.TrimSpace(redactCredentialText(err.Error()))
+	if r := []rune(raw); len(r) > 64 {
+		raw = string(r[:64]) + "…"
+	}
+	if raw == "" {
+		return "LLM调用失败", "模型调用失败，请检查 Skydive 模型配置。", true
+	}
+	return "LLM调用失败", raw, true
+}
+
+func skydiveNotifyModelError(a *App, err error) {
+	short, detail, ok := skydiveFriendlyModelError(err)
+	if !ok {
+		return
+	}
+	skydiveSetLastError(short, detail)
+	if short != "LLM额度不足" && short != "LLM鉴权失败" {
+		return
+	}
+	now := skydiveNowFn()
+	skydiveRT.mu.Lock()
+	if !skydiveRT.lastModelErrAt.IsZero() && now.Sub(skydiveRT.lastModelErrAt) < 15*time.Second {
+		skydiveRT.mu.Unlock()
+		return
+	}
+	skydiveRT.lastModelErrAt = now
+	if a == nil {
+		a = skydiveRT.app
+	}
+	skydiveRT.mu.Unlock()
+	if a != nil {
+		a.ShowToast("Skydive："+detail, "warning")
+	}
+}
+
 func skydiveIsTransientModelErr(err error) bool {
 	if err == nil {
 		return false
@@ -1551,17 +1682,30 @@ func skydiveIsTransientModelErr(err error) bool {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, errSkydiveBackoff) {
 		return false
 	}
+	if _, permanent := skydiveIsQuotaOrAuthModelErr(err); permanent {
+		return false
+	}
 	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 		return true
 	}
 	msg := strings.ToLower(err.Error())
-	for _, perm := range []string{"400", "401", "403", "404", "unauthorized", "forbidden", "invalid api key"} {
+	for _, code := range []string{"400", "401", "403", "404"} {
+		if skydiveHasStatusCode(msg, code) {
+			return false
+		}
+	}
+	for _, perm := range []string{"unauthorized", "forbidden", "invalid api key", "invalid_api_key"} {
 		if strings.Contains(msg, perm) {
 			return false
 		}
 	}
+	for _, code := range []string{"429", "502", "503", "504"} {
+		if skydiveHasStatusCode(msg, code) {
+			return true
+		}
+	}
 	for _, marker := range []string{
-		"429", "502", "503", "504", "too many requests", "bad gateway",
+		"too many requests", "bad gateway",
 		"service unavailable", "gateway timeout", "connection reset",
 		"unexpected eof", ": eof", "broken pipe", "tls handshake timeout",
 	} {
@@ -1661,7 +1805,7 @@ func skydiveCallModel(beat *skydiveBeat, parent context.Context, a *App, source,
 	if err != nil {
 		log.Printf("[skydive] model_call failed source=%s reason=%s speed=%s elapsed_ms=%d drop=%q err=%v", source, modelReason, route.Mode, elapsed.Milliseconds(), drop, err)
 		if skydiveCallFailureCounts(parent, beat, err) {
-			skydiveRecordModelFailure(a)
+			skydiveRecordModelFailureErr(a, err)
 		}
 		return nil, err
 	}
@@ -1693,9 +1837,11 @@ func skydiveCallFailureCounts(parent context.Context, beat *skydiveBeat, err err
 
 func skydiveRecordModelSuccess() {
 	skydiveRT.mu.Lock()
-	changed := skydiveRT.modelFailures != 0 || !skydiveRT.backoffUntil.IsZero() || skydiveRT.reason == skydiveReasonBackoff
+	changed := skydiveRT.modelFailures != 0 || !skydiveRT.backoffUntil.IsZero() || skydiveRT.reason == skydiveReasonBackoff || skydiveRT.lastError != "" || skydiveRT.lastErrorDetail != ""
 	skydiveRT.modelFailures = 0
 	skydiveRT.backoffUntil = time.Time{}
+	skydiveRT.lastError = ""
+	skydiveRT.lastErrorDetail = ""
 	if skydiveRT.reason == skydiveReasonBackoff {
 		skydiveRT.reason = ""
 	}
@@ -1712,6 +1858,11 @@ func skydiveRecordModelSuccess() {
 }
 
 func skydiveRecordModelFailure(a *App) {
+	skydiveRecordModelFailureErr(a, nil)
+}
+
+func skydiveRecordModelFailureErr(a *App, err error) {
+	short, detail, hasFriendly := skydiveFriendlyModelError(err)
 	now := skydiveNowFn()
 	skydiveRT.mu.Lock()
 	if !skydiveRT.armed {
@@ -1721,6 +1872,10 @@ func skydiveRecordModelFailure(a *App) {
 	skydiveRT.modelFailures++
 	n := skydiveRT.modelFailures
 	stop := n >= skydiveModelFailLimit
+	if hasFriendly {
+		skydiveRT.lastError = short
+		skydiveRT.lastErrorDetail = detail
+	}
 	if !stop && n >= skydiveBackoffAfter {
 		delay := skydiveBackoffBase
 		for i := skydiveBackoffAfter; i < n; i++ {
@@ -1732,7 +1887,12 @@ func skydiveRecordModelFailure(a *App) {
 		}
 		skydiveRT.backoffUntil = now.Add(delay)
 		skydiveRT.reason = skydiveReasonBackoff
+		if skydiveRT.lastError == "" {
+			skydiveRT.lastError = "LLM退避中"
+			skydiveRT.lastErrorDetail = "模型连续失败，正在退避等待重试。"
+		}
 	}
+	toastReason := skydiveRT.lastError
 	st := skydiveBumpStatusLocked()
 	if a == nil {
 		a = skydiveRT.app
@@ -1741,7 +1901,11 @@ func skydiveRecordModelFailure(a *App) {
 	skydiveEmitStatusPayload(st, a)
 	if stop {
 		if a != nil {
-			a.ShowToast("模型连续失败，Skydive 已关闭。", "warning")
+			if toastReason != "" && toastReason != "LLM退避中" {
+				a.ShowToast("Skydive："+toastReason+"，模型连续失败已关闭。", "warning")
+			} else {
+				a.ShowToast("模型连续失败，Skydive 已关闭。", "warning")
+			}
 		}
 		skydiveDisarmControl(skydiveReasonBackoff)
 	}
@@ -1939,27 +2103,35 @@ func skydiveVoicePromptWithVision(text string, hasImage bool) string {
 // by skydiveEnterScreen itself.
 var skydiveRoundSeq atomic.Uint64
 
-// skydiveBeginRound announces a Skydive foreground round and returns its
-// matching closer. Every opened round MUST emit ai-assistant-response on
-// every exit path; otherwise the frontend leaves an orphaned round whose
-// 1800s inactivity watchdog eventually fires with "请求超时（1800秒无响应），请重试。".
+// isSkydiveRequestID reports whether requestID belongs to Skydive's local
+// voice-control lane (action captions on ai-assistant-token), which is not a
+// chat conversation turn.
+func isSkydiveRequestID(requestID string) bool {
+	return strings.HasPrefix(strings.TrimSpace(requestID), "skydive-")
+}
+
+// skydiveBeginRound allocates a Skydive round request_id so action captions
+// emitted on ai-assistant-token carry a skydive- prefixed id that the Skydive
+// work window consumes, and returns a closer that clears roundRequestID.
+//
+// Skydive operates directly on the foreground window outside any chat
+// conversation, so it must NOT emit ai-assistant-foreground-round-started or
+// ai-assistant-response — doing so injects empty "Skydive" user turns and
+// "任务已结束，但没有生成可展示的结果。" assistant bubbles into whichever
+// conversation is currently open.
 func skydiveBeginRound(a *App, key string) (string, func()) {
+	_ = a
+	_ = key
 	requestID := fmt.Sprintf("skydive-%d-%d", time.Now().UnixNano(), skydiveRoundSeq.Add(1))
 	skydiveRT.mu.Lock()
 	skydiveRT.roundRequestID = requestID
 	skydiveRT.mu.Unlock()
-	if a != nil {
-		a.emitAIAssistantForegroundRoundStarted(requestID, key, "", "Skydive")
-	}
 	return requestID, func() {
 		skydiveRT.mu.Lock()
 		if skydiveRT.roundRequestID == requestID {
 			skydiveRT.roundRequestID = ""
 		}
 		skydiveRT.mu.Unlock()
-		if a != nil {
-			a.emitAIAssistantResponse(requestID, &IMAgentResponse{SessionKey: key})
-		}
 	}
 }
 
@@ -2117,6 +2289,8 @@ func skydiveRunVoiceBeatImpl(a *App, epoch uint64, text string) {
 		skydiveStashHandoffOnSpeechCancel(epoch, voiceSeq, ctx, err, window, observed, image, visionW, visionH, obsRoot, obsRect, observeAt)
 		if errors.Is(err, errSkydiveBackoff) {
 			skydiveSetReason(skydiveReasonBackoff)
+		} else if skydiveRuntimeEpochValid(epoch) && !errors.Is(err, context.Canceled) {
+			skydiveNotifyModelError(a, err)
 		}
 		return
 	}
@@ -2194,6 +2368,21 @@ func skydiveBlockedVoiceNotice(reason string) string {
 // calls it in its own goroutine so a slow model never blocks frame capture.
 // Only one wake worker runs at a time; a second request merges into
 // pendingWake and is replayed once the worker is free and the voice is fresh.
+// skydiveUserSpeakingLocked reports whether the operator is currently
+// mid-utterance (set on non-noise partial, cleared on final/reset). A 15s
+// watchdog prevents a crashed frontend from starving diff-wakes forever.
+func skydiveUserSpeakingLocked(now time.Time) bool {
+	if !skydiveRT.userSpeaking {
+		return false
+	}
+	if !skydiveRT.speakingSince.IsZero() && now.Sub(skydiveRT.speakingSince) >= 15*time.Second {
+		skydiveRT.userSpeaking = false
+		skydiveRT.speakingSince = time.Time{}
+		return false
+	}
+	return true
+}
+
 func skydiveRunWake(a *App) {
 	skydiveRT.mu.Lock()
 	now := skydiveNowFn()
@@ -2206,7 +2395,7 @@ func skydiveRunWake(a *App) {
 		return
 	}
 	epoch := skydiveRT.epoch
-	if skydiveRT.partialHas || skydiveRT.partialWorker || skydiveRT.wakeRunning || skydiveRT.voiceRunning {
+	if skydiveRT.partialHas || skydiveRT.partialWorker || skydiveUserSpeakingLocked(now) || skydiveRT.wakeRunning || skydiveRT.voiceRunning {
 		if !skydiveRT.pendingWake {
 			skydiveRT.pendingWake = true
 			st := skydiveBumpStatusLocked()
@@ -2350,7 +2539,7 @@ func skydiveRunWakeBeat(a *App, epoch uint64) {
 		skydiveRT.mu.Unlock()
 		return
 	}
-	if skydiveRT.partialHas || skydiveRT.partialWorker || skydiveRT.voiceRunning {
+	if skydiveRT.partialHas || skydiveRT.partialWorker || skydiveUserSpeakingLocked(skydiveNowFn()) || skydiveRT.voiceRunning {
 		skydiveRT.mu.Unlock()
 		skydiveMarkPendingWakeSince(epoch, wakeSeq, a)
 		return
@@ -2424,7 +2613,7 @@ func skydiveRunWakeBeat(a *App, epoch uint64) {
 		skydiveDiagRecord(skydiveDiagEntry{Phase: "skip", Source: skydiveSourceWake, Reason: "preempted_by_voice"})
 		return
 	}
-	if skydiveRT.partialHas || skydiveRT.partialWorker {
+	if skydiveRT.partialHas || skydiveRT.partialWorker || skydiveUserSpeakingLocked(skydiveNowFn()) {
 		skydiveStashHandoffObserveLocked(epoch, window, observed, image, visionW, visionH, obsRoot, obsRect, observeAt)
 		skydiveRT.mu.Unlock()
 		skydiveDiagRecord(skydiveDiagEntry{Phase: "skip", Source: skydiveSourceWake, Reason: "preempted"})
@@ -2483,6 +2672,9 @@ func skydiveRunWakeBeat(a *App, epoch uint64) {
 		if errors.Is(err, errSkydiveBackoff) {
 			skydiveSetReason(skydiveReasonBackoff)
 			return
+		}
+		if skydiveRuntimeEpochValid(epoch) && !errors.Is(err, context.Canceled) {
+			skydiveNotifyModelError(a, err)
 		}
 		if !beat.commitAllowed() && skydiveRuntimeEpochValid(epoch) && !skydiveYieldToAcceptance() {
 			skydiveMarkPendingWakeSince(epoch, wakeSeq, a)

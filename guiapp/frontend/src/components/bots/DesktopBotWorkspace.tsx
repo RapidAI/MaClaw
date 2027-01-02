@@ -12590,6 +12590,24 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                                         </div>
                                     );
                                 };
+                                const renderAfterSaysForIds = (ids: string[]) => {
+                                    if (!collab.features.say || ids.length === 0) return null;
+                                    const afterSays = ids.flatMap(id => placedSays.after.get(id) || []);
+                                    if (!afterSays.length) return null;
+                                    const prevMs = lastDividerTimeMs;
+                                    for (let si = afterSays.length - 1; si >= 0; si--) {
+                                        const candidate = afterSays[si];
+                                        if (candidate.message_kind === 'process') continue;
+                                        const parsed = candidate.created_at ? Date.parse(candidate.created_at) : 0;
+                                        if (Number.isFinite(parsed) && parsed > lastDividerTimeMs) {
+                                            lastDividerTimeMs = parsed;
+                                            break;
+                                        }
+                                    }
+                                    return (
+                                        <BotSaidInline items={afterSays} bots={bots} lookOf={lookOf} lang={lang} selfId={selected?.id || ''} prevTimeMs={prevMs} onOpenFile={openFeedFile} ensureFile={ensureSaidFilePath} loadFile={loadSaidPicture} onOpenShot={openShot} onPickOption={reply => { void send(reply, undefined, true, undefined, true); }} openLabel={text.viewShot} />
+                                    );
+                                };
                                 return groupedTranscript.map(item => {
                                 if (item.type === 'feedGroup') {
                                     const lines = item.entries.map(entry => entry.line);
@@ -12597,12 +12615,14 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                                     const divider = renderTimeDivider(item.id, groupTs);
                                     const lastGroupTs = desktopBotMessageTimestampMs(item.entries[item.entries.length - 1]?.message);
                                     if (lastGroupTs > 0) lastDividerTimeMs = lastGroupTs;
+                                    const afterSaysNode = renderAfterSaysForIds(item.entries.map(entry => entry.message.id));
                                     return (
                                         <Fragment key={item.id}>
                                             {divider}
                                             <div className="desktop-bot-chat__entry desktop-bot-chat__entry--feed" data-message-role="feed">
                                                 <BotFeedGroup lines={lines} onOpenFile={openFeedFile} />
                                             </div>
+                                            {afterSaysNode}
                                         </Fragment>
                                     );
                                 }
@@ -12619,12 +12639,14 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                                     : null;
                                 if (feedLine) {
                                     const divider = renderTimeDivider(message.id, desktopBotMessageTimestampMs(message));
+                                    const afterSaysNode = renderAfterSaysForIds([message.id]);
                                     return (
                                         <Fragment key={message.id}>
                                             {divider}
                                             <div className="desktop-bot-chat__entry desktop-bot-chat__entry--feed" data-message-role="feed">
                                                 <BotFeedLine line={feedLine} onOpenFile={openFeedFile} />
                                             </div>
+                                            {afterSaysNode}
                                         </Fragment>
                                     );
                                 }
@@ -12923,23 +12945,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                                         </form>
                                     ) : null}
                                 </div>
-                                {(() => {
-                                    const afterSays = collab.features.say ? (placedSays.after.get(message.id) || []) : [];
-                                    if (!afterSays.length) return null;
-                                    const prevMs = lastDividerTimeMs;
-                                    for (let si = afterSays.length - 1; si >= 0; si--) {
-                                        const candidate = afterSays[si];
-                                        if (candidate.message_kind === 'process') continue;
-                                        const parsed = candidate.created_at ? Date.parse(candidate.created_at) : 0;
-                                        if (Number.isFinite(parsed) && parsed > 0) {
-                                            lastDividerTimeMs = parsed;
-                                            break;
-                                        }
-                                    }
-                                    return (
-                                        <BotSaidInline items={afterSays} bots={bots} lookOf={lookOf} lang={lang} selfId={selected?.id || ''} prevTimeMs={prevMs} onOpenFile={openFeedFile} ensureFile={ensureSaidFilePath} loadFile={loadSaidPicture} onOpenShot={openShot} onPickOption={reply => { void send(reply, undefined, true, undefined, true); }} openLabel={text.viewShot} />
-                                    );
-                                })()}
+                                {renderAfterSaysForIds([message.id])}
                                 </Fragment>
                                 </BotMessageChipProvider>
                                 );

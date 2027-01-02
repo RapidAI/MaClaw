@@ -234,8 +234,11 @@ export function useStreamingTokenSpeed(activeSessionKey?: string): { speedBySess
             const deltas = Array.isArray(event.deltas) ? event.deltas.filter((d): d is string => typeof d === "string") : [];
             const text = deltas.length > 0 ? deltas.join("") : typeof event.text === "string" ? event.text : "";
             if (!text) return;
-            const sessionKey = normalizeAssistantSessionKey(typeof event.session_key === "string" ? event.session_key : "") || "desktop-user";
             const requestId = typeof event.request_id === "string" ? event.request_id : "";
+            // Skydive action captions ride ai-assistant-token for the work card;
+            // they are not LLM streaming output for the chat session.
+            if (requestId.startsWith("skydive-")) return;
+            const sessionKey = normalizeAssistantSessionKey(typeof event.session_key === "string" ? event.session_key : "") || "desktop-user";
             const sequence = typeof event.sequence === "number" && Number.isFinite(event.sequence) ? event.sequence : 0;
             recordTokenDelta(trackers, sessionKey, text, requestId, sequence, Date.now());
             if (trackers.size > 0) ensureTimer();

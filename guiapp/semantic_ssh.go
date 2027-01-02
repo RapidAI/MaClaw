@@ -1868,10 +1868,6 @@ func semanticTrustedSSHResultProjection(text string) (string, error) {
 	if strings.Contains(text, "[voice_base64") || strings.Contains(text, "[file_base64") {
 		return "", fmt.Errorf("trusted_ssh_delivery_token")
 	}
-	lower := strings.ToLower(text)
-	if strings.Contains(lower, "reconnecting") || strings.Contains(lower, "auto-retry") {
-		return "", fmt.Errorf("trusted_ssh_reconnect_forbidden")
-	}
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return "", fmt.Errorf("trusted_ssh_empty")
