@@ -74,7 +74,7 @@
   .checkin-records-toolbar{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 12px}.checkin-records-periods{display:flex;gap:6px;flex-wrap:wrap}.checkin-records-periods button{border:1px solid #e2e6ed;background:#fff;border-radius:8px;padding:6px 16px;font:inherit;font-size:12px;font-weight:650;color:#44546a;cursor:pointer}.checkin-records-periods button.active{background:#2f6fbc;border-color:#2f6fbc;color:#fff}.checkin-records-stats{display:flex;gap:16px;font-size:12px;font-weight:700;color:#596170}.checkin-records-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;max-height:52vh;overflow:auto;padding:2px}.checkin-records-card{border:1px solid #e2e6ed;border-radius:10px;padding:12px;display:grid;gap:6px;align-content:start;min-height:92px;background:#fff}.checkin-records-card strong{font-size:13px;color:#262b36;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.checkin-records-card time{font-size:11px;color:#707684;line-height:1.4}.checkin-records-card .checkin-credits{font-size:12px;font-weight:700;color:#374151}.checkin-records-empty{grid-column:1/-1;text-align:center;color:#707684;font-size:13px;padding:24px 0}@media (max-width:980px){.checkin-records-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}@media (max-width:620px){.checkin-records-grid{grid-template-columns:1fr}}
   </style>
   <link rel="stylesheet" href="/pro-ui.css?v=minimal-console-20261231-1">
-  <link rel="stylesheet" href="/admin/professional.css?v=minimal-console-20261231-1">
+  <link rel="stylesheet" href="/admin/professional.css?v=minimal-console-20270102-2">
 </head>
 <body>
   <!-- Toast stack -->
@@ -285,7 +285,7 @@
           <button data-tab="machines" onclick="openTab('machines')"><div class="nav-row"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="11" rx="2"></rect><path d="M8 19h8"></path><path d="M12 16v3"></path></svg></span><div class="nav-copy"><span data-i18n="navMachines"></span><small data-i18n="navMachinesDesc"></small></div></div></button>
           <button data-tab="virtualemployees" onclick="openTab('virtualemployees')"><div class="nav-row"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M22 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path></svg></span><div class="nav-copy"><span id="navVirtualEmployees"></span><small id="navVirtualEmployeesDesc"></small></div></div></button>
           <button data-tab="bots" onclick="openTab('bots')"><div class="nav-row"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="5" y="8" width="14" height="10" rx="2"></rect><path d="M12 8V5"></path><circle cx="12" cy="4" r="1"></circle><path d="M9 13h.01"></path><path d="M15 13h.01"></path></svg></span><div class="nav-copy"><span id="navBots"></span><small id="navBotsDesc"></small></div></div></button>
-          <button data-tab="rdpservice" onclick="openTab('rdpservice')"><div class="nav-row"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"></rect><path d="M8 20h8"></path><path d="M12 16v4"></path></svg></span><div class="nav-copy"><span id="navRDPService">RDP Service</span><small id="navRDPServiceDesc">Public & private relays</small></div></div></button>
+          <button data-tab="rdpservice" onclick="openTab('rdpservice')"><div class="nav-row"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"></rect><path d="M8 20h8"></path><path d="M12 16v4"></path></svg></span><div class="nav-copy"><span id="navRDPService">RDP服务</span><small id="navRDPServiceDesc">公有与私有中继</small></div></div></button>
           <button data-tab="cloud-agents" onclick="openTab('cloud-agents')"><div class="nav-row"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M7 18h10a4 4 0 0 0 0-8 5 5 0 0 0-9.6-1.5A3.5 3.5 0 0 0 7 18z"></path></svg></span><div class="nav-copy"><span id="navCloudAgents" data-i18n="cloudAgentsTabTitle"></span><small id="navCloudAgentsDesc" data-i18n="cloudAgentsTabSubtitle"></small></div></div></button>
         </div>
         <div class="nav-group" data-nav-group="capabilities" role="group" aria-labelledby="nav-group-label-capabilities">
@@ -1814,7 +1814,7 @@
       </section>
       <!-- Tab: Notifications -->
       <section id="tab-bots" class="panel card"></section>
-      <section id="tab-rdpservice" class="panel card"><div class="subtle">Loading RDP relays...</div></section>
+      <section id="tab-rdpservice" class="panel card"><div class="subtle">Loading RDP service...</div></section>
       <section id="tab-cloud-agents" class="panel card">
         <div class="item cag-card" id="cloudAgentQuotaCard">
           <div class="head cag-card-head">
@@ -1892,7 +1892,7 @@
 <script defer src="/admin/cloud-agent-quota.js"></script>
 <script defer src="/admin/cloud-workspace-tab.js?v=cws-preview-20260828-1"></script>
 <script defer src="/admin/bot-tab.js?v=bot-admin-20261218-usage-meters"></script>
-<script defer src="/admin/rdp-service-tab.js?v=rdp-service-20270102"></script>
+<script defer src="/admin/rdp-service-tab.js?v=rdp-service-20270102-6"></script>
 <script defer src="/admin/desktop-tab.js?v=enroll-code-3h-20261116"></script>
 <script defer src="/admin/compute-tab.js"></script>
 <script defer src="/admin/maclaw-compute-module.js"></script>

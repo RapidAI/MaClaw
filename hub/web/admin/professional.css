@@ -5056,3 +5056,80 @@ body.admin-compact .nav button[data-tab]:not(.hidden):not([hidden]) {
 body.admin-compact section.panel { padding: 16px 24px 36px !important; }
 body.admin-compact section.panel .item { padding: 14px 18px !important; }
 body.admin-compact .metric { padding: 12px 14px !important; }
+
+/* RDP Service tab: flat layout, real HTML tables, compact inline actions, modal */
+#tab-rdpservice .rdp-head-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;flex:0 0 auto}
+#tab-rdpservice .rdp-alert{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 0 14px;padding:10px 14px;border:1px solid #fecaca;border-radius:10px;background:#fef2f2;color:#b91c1c;font-size:12.5px;line-height:1.45}
+#tab-rdpservice .rdp-alert-body{display:flex;align-items:center;gap:8px;min-width:0;word-break:break-word}
+#tab-rdpservice .rdp-alert-actions{display:flex;align-items:center;gap:6px;flex:0 0 auto}
+#tab-rdpservice .rdp-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:0 0 16px}
+#tab-rdpservice .rdp-metrics .metric{display:flex;flex-direction:column;gap:4px;min-width:0;padding:14px 16px;border:1px solid var(--line);border-radius:10px;background:#fff;box-shadow:none!important}
+#tab-rdpservice .rdp-metrics .metric label{font-size:11.5px;font-weight:600;color:var(--muted);margin:0;letter-spacing:.01em}
+#tab-rdpservice .rdp-metrics .metric strong{font-size:20px;font-weight:700;line-height:1.25;color:var(--text);font-variant-numeric:tabular-nums;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#tab-rdpservice .rdp-metrics .metric span{font-size:11.5px;color:#64748b;margin-top:2px;line-height:1.35}
+#tab-rdpservice .rdp-section{border:1px solid var(--line);border-radius:10px;background:#fff;overflow:hidden;margin-bottom:16px}
+#tab-rdpservice .rdp-section:last-child{margin-bottom:0}
+#tab-rdpservice .rdp-section-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 16px;border-bottom:1px solid #eef2f7;background:#fafbfc;flex-wrap:wrap}
+#tab-rdpservice .rdp-section-title{display:flex;align-items:center;gap:8px;min-width:0}
+#tab-rdpservice .rdp-section-title h4{margin:0;font-size:13.5px;font-weight:600;color:var(--text)}
+#tab-rdpservice .rdp-section-desc{font-size:12px;color:var(--muted)}
+#tab-rdpservice .rdp-count-pill{display:inline-flex;align-items:center;justify-content:center;min-width:22px;height:20px;padding:0 7px;border-radius:999px;background:#eef2f7;color:#475569;font-size:11px;font-weight:700;font-variant-numeric:tabular-nums}
+#tab-rdpservice .rdp-table-wrap{width:100%;overflow-x:auto}
+#tab-rdpservice table.rdp-table{width:100%;min-width:760px;border-collapse:separate;border-spacing:0;font-size:12.5px}
+#tab-rdpservice table.rdp-table thead th{position:static;background:#fff;color:#64748b;font-size:11.5px;font-weight:600;letter-spacing:.01em;text-transform:none;text-align:left;padding:10px 14px;border-bottom:1px solid #eef2f7;white-space:nowrap}
+#tab-rdpservice table.rdp-table tbody td{padding:12px 14px;border-bottom:1px solid #f1f5f9;color:var(--text);vertical-align:middle;font-variant-numeric:tabular-nums}
+#tab-rdpservice table.rdp-table tbody tr:last-child td{border-bottom:0}
+#tab-rdpservice table.rdp-table tbody tr:hover td{background:#f8fafc}
+#tab-rdpservice .rdp-name-cell{min-width:190px;max-width:300px}
+#tab-rdpservice .rdp-name-line{display:flex;align-items:center;gap:6px;flex-wrap:wrap;line-height:1.35}
+#tab-rdpservice .rdp-name-line strong{font-size:13px;font-weight:600;color:var(--text)}
+#tab-rdpservice .rdp-endpoint{margin-top:2px;font-size:11.5px;color:#64748b;word-break:break-all}
+#tab-rdpservice .rdp-status-cell{white-space:nowrap}
+#tab-rdpservice .rdp-status-wrap{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
+#tab-rdpservice .rdp-status-dot{width:6px;height:6px;border-radius:999px;background:currentColor;display:inline-block;flex:0 0 auto}
+#tab-rdpservice .rdp-rtt{font-size:11.5px;color:#64748b;font-variant-numeric:tabular-nums}
+#tab-rdpservice .rdp-err-code{margin-top:3px;font-size:11px;color:#b91c1c;word-break:break-word}
+#tab-rdpservice .rdp-meta-line{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:3px}
+#tab-rdpservice .rdp-meta-pill{display:inline-flex;align-items:center;padding:1px 6px;border-radius:4px;background:#f1f5f9;color:#475569;font-size:10.5px;font-weight:600;line-height:1.4;font-variant-numeric:tabular-nums}
+#tab-rdpservice .rdp-rooms{display:inline-flex;align-items:baseline;gap:2px;font-variant-numeric:tabular-nums;white-space:nowrap}
+#tab-rdpservice .rdp-rooms strong{font-size:13px;font-weight:600;color:var(--text)}
+#tab-rdpservice .rdp-rooms span{font-size:11.5px;color:#94a3b8}
+#tab-rdpservice .rdp-pwd-cell{min-width:165px}
+#tab-rdpservice .rdp-pwd-wrap{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
+#tab-rdpservice .rdp-pwd-code{display:inline-block;max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:2px 7px;border-radius:6px;background:#f8fafc;border:1px solid #e2e8f0;font-size:11.5px;color:#334155;vertical-align:middle}
+#tab-rdpservice .rdp-bindings-cell{min-width:160px;max-width:260px}
+#tab-rdpservice .rdp-bindings-list{display:flex;flex-wrap:wrap;gap:5px}
+#tab-rdpservice .rdp-binding-chip{display:inline-flex;align-items:center;gap:4px;max-width:100%;padding:2px 4px 2px 8px;border-radius:999px;border:1px solid #e2e8f0;background:#f8fafc;font-size:11.5px;color:#334155;line-height:1.4}
+#tab-rdpservice .rdp-binding-chip span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:140px}
+#tab-rdpservice .rdp-binding-role{color:#64748b;font-size:10.5px}
+#tab-rdpservice .rdp-binding-remove{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;min-height:18px;padding:0;border:0;border-radius:999px;background:transparent;color:#64748b;font-size:12px;line-height:1;cursor:pointer;box-shadow:none}
+#tab-rdpservice .rdp-binding-remove:hover{background:#fee2e2;color:#b91c1c}
+#tab-rdpservice .rdp-actions-cell{min-width:210px}
+#tab-rdpservice .rdp-actions{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+#tab-rdpservice .rdp-btn-sm{height:28px;min-height:28px;padding:0 9px;border-radius:7px;font-size:12px;font-weight:500;line-height:1;white-space:nowrap;box-shadow:none}
+#tab-rdpservice .rdp-btn-sm.is-danger{color:#b91c1c;border-color:#fecaca;background:#fff}
+#tab-rdpservice .rdp-btn-sm.is-danger:hover{background:#fef2f2;border-color:#fca5a5}
+#tab-rdpservice .rdp-btn-sm:disabled{opacity:.55;cursor:not-allowed}
+#tab-rdpservice .rdp-empty{padding:26px 16px;text-align:center;color:#64748b;font-size:12.5px}
+#tab-rdpservice .rdp-empty-title{font-weight:600;color:#475569;margin-bottom:3px}
+#tab-rdpservice .rdp-loading{padding:28px 16px;text-align:center;color:#64748b;font-size:12.5px}
+#tab-rdpservice .rdp-row-disabled td{opacity:.68}
+#tab-rdpservice .rdp-active-label{font-size:12px;color:#64748b;white-space:nowrap}
+.rdp-modal-overlay{position:fixed;inset:0;z-index:1200;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(15,23,42,.42);backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px)}
+.rdp-modal{width:min(460px,100%);border:1px solid #e2e8f0;border-radius:14px;background:#fff;box-shadow:0 20px 50px rgba(15,23,42,.18);overflow:hidden}
+.rdp-modal-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:16px 20px;border-bottom:1px solid #eef2f7}
+.rdp-modal-head h4{margin:0;font-size:15px;font-weight:600;color:var(--text)}
+.rdp-modal-close{width:28px;height:28px;min-height:28px;padding:0;border:0;border-radius:8px;background:transparent;color:#64748b;font-size:18px;line-height:1;cursor:pointer;box-shadow:none}
+.rdp-modal-close:hover{background:#f1f5f9;color:var(--text)}
+.rdp-modal-body{display:grid;gap:12px;padding:18px 20px}
+.rdp-field{display:grid;gap:5px}
+.rdp-field label{font-size:12px;font-weight:600;color:#334155;margin:0}
+.rdp-field-hint{font-size:11.5px;color:#64748b}
+.rdp-field-row{display:flex;align-items:center;gap:6px}
+.rdp-field-row input{flex:1 1 auto;min-width:0}
+.rdp-field input{width:100%;height:36px;padding:0 10px;border:1px solid #d8e0ec;border-radius:8px;font-size:13px;color:var(--text);background:#fff;box-sizing:border-box}
+.rdp-field input:focus{outline:none;border-color:var(--primary);box-shadow:0 0 0 3px rgba(37,99,235,.12)}
+.rdp-modal-error{padding:8px 10px;border:1px solid #fecaca;border-radius:8px;background:#fef2f2;color:#b91c1c;font-size:12px}
+.rdp-modal-foot{display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:14px 20px;border-top:1px solid #eef2f7;background:#fafbfc}
+@media (max-width:1080px){#tab-rdpservice .rdp-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:640px){#tab-rdpservice .rdp-metrics{grid-template-columns:1fr}#tab-rdpservice .rdp-alert{flex-direction:column;align-items:flex-start}}
