@@ -234,6 +234,10 @@ func StartHeadlessVDDIfNeeded(ctx context.Context, srcW, srcH int) (func(), bool
 		}
 		log.Printf("[rdpd-vdd] attached ParsecVDD virtual display index=%d (was headless %dx%d)", idx, srcW, srcH)
 		_ = dev.Update()
+		// Wake Windows display / LogonUI after virtual monitor hotplug so a
+		// locked headless host immediately paints the full 1920x1080 login UI
+		// instead of showing a stale 1024x768 blue quadrant until the user clicks.
+		go wakeDisplayAfterVDDAttach()
 
 		stopCh := make(chan struct{})
 		doneCh := make(chan struct{})
@@ -317,7 +321,28 @@ func IsHeadlessVDDActive() bool {
 var (
 	procWinEnumDisplaySettingsW    = winUser32.NewProc("EnumDisplaySettingsW")
 	procWinChangeDisplaySettingsEx = winUser32.NewProc("ChangeDisplaySettingsExW")
+	procWinSetThreadExecutionState = winKernel32.NewProc("SetThreadExecutionState")
 )
+
+func wakeDisplayAfterVDDAttach() {
+	time.Sleep(450 * time.Millisecond)
+	const (
+		esSystemRequired  = 0x00000001
+		esDisplayRequired = 0x00000002
+	)
+	if procWinSetThreadExecutionState.Find() == nil {
+		_, _, _ = procWinSetThreadExecutionState.Call(esSystemRequired | esDisplayRequired)
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	prevDesk, hDesk := attachCurrentThreadToInputDesktop()
+	defer detachCurrentThreadFromInputDesktop(prevDesk, hDesk)
+	// Gentle relative mouse nudge + Space key wake prompts Windows Lock Screen
+	// / LogonUI to repaint at the new 1920x1080 virtual monitor dimensions.
+	_, _, _ = procWinMouseEvent.Call(0x0001, 1, 0, 0, 0) // MOUSEEVENTF_MOVE (+1, 0)
+	time.Sleep(30 * time.Millisecond)
+	_, _, _ = procWinMouseEvent.Call(0x0001, ^uintptr(0), 0, 0, 0) // MOUSEEVENTF_MOVE (-1, 0)
+}
 
 type winDevModeW struct {
 	DmDeviceName       [32]uint16
