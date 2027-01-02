@@ -5,7 +5,9 @@ package rdpd
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -351,8 +353,9 @@ type winDevModeW struct {
 }
 
 // SetPrimaryDisplayResolution switches the active primary display (e.g. a
-// ParsecVDD virtual monitor) to w x h via ChangeDisplaySettingsExW so clicking
-// 2K/4K delivers true native 2560x1440 / 3840x2160 instead of upscaled 1080p.
+// ParsecVDD virtual monitor) to w x h via ChangeDisplaySettingsExW on a thread
+// attached to the interactive input desktop, so clicking 2K/4K delivers true
+// native 2560x1440 / 3840x2160 instead of upscaled 1080p.
 func SetPrimaryDisplayResolution(w, h int) error {
 	if w < 640 || h < 480 || w > 3840 || h > 2160 {
 		return errors.New("vdd: unsupported display resolution")
@@ -363,24 +366,37 @@ func SetPrimaryDisplayResolution(w, h int) error {
 		dmPelsHeightFlag    = 0x00100000
 		dispChangeSuccess   = 0
 	)
-	var dm winDevModeW
-	dm.DmSize = uint16(unsafe.Sizeof(dm))
-	ok, _, err := procWinEnumDisplaySettingsW.Call(0, enumCurrentSettings, uintptr(unsafe.Pointer(&dm)))
-	if ok == 0 {
-		return err
-	}
-	if int(dm.DmPelsWidth) == w && int(dm.DmPelsHeight) == h {
-		return nil
-	}
-	dm.DmFields = dmPelsWidthFlag | dmPelsHeightFlag
-	dm.DmPelsWidth = uint32(w)
-	dm.DmPelsHeight = uint32(h)
-	rc, _, cerr := procWinChangeDisplaySettingsEx.Call(0, uintptr(unsafe.Pointer(&dm)), 0, 0, 0)
-	if int32(rc) != dispChangeSuccess {
-		return errors.New("vdd: ChangeDisplaySettingsExW failed: " + cerr.Error())
-	}
-	log.Printf("[rdpd-vdd] switched primary virtual display mode to %dx%d", w, h)
-	return nil
+	var outErr error
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		prevDesk, hDesk := attachCurrentThreadToInputDesktop()
+		defer detachCurrentThreadFromInputDesktop(prevDesk, hDesk)
+
+		var dm winDevModeW
+		dm.DmSize = uint16(unsafe.Sizeof(dm))
+		ok, _, err := procWinEnumDisplaySettingsW.Call(0, enumCurrentSettings, uintptr(unsafe.Pointer(&dm)))
+		if ok == 0 {
+			outErr = fmt.Errorf("vdd: EnumDisplaySettingsW failed: %v", err)
+			return
+		}
+		if int(dm.DmPelsWidth) == w && int(dm.DmPelsHeight) == h {
+			return
+		}
+		dm.DmFields = dmPelsWidthFlag | dmPelsHeightFlag
+		dm.DmPelsWidth = uint32(w)
+		dm.DmPelsHeight = uint32(h)
+		rc, _, _ := procWinChangeDisplaySettingsEx.Call(0, uintptr(unsafe.Pointer(&dm)), 0, 0, 0)
+		if int32(rc) != dispChangeSuccess {
+			outErr = fmt.Errorf("vdd: ChangeDisplaySettingsExW(%dx%d) rc=%d", w, h, int32(rc))
+			return
+		}
+		log.Printf("[rdpd-vdd] switched primary virtual display mode to %dx%d", w, h)
+	}()
+	<-done
+	return outErr
 }
 
 // IsParsecVDDInstalled reports whether the Parsec Virtual Display Adapter
