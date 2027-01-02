@@ -8,6 +8,9 @@ func probeMFH264Encoder() (string, error) {
 	return "", errors.New("media foundation unavailable on non-Windows host")
 }
 
+// ProbeMFHardwareCodecs returns nil on non-Windows hosts.
+func ProbeMFHardwareCodecs() []string { return nil }
+
 func startMFH264Encoder(_ H264EncoderConfig) (*mfH264Backend, error) {
 	return nil, errors.New("media foundation unavailable on non-Windows host")
 }

@@ -88,3 +88,18 @@ func TestChoosePolishRect(t *testing.T) {
 		t.Fatalf("expected 640x480 clamped at bottom-right of 2560x1440, got %v", r)
 	}
 }
+
+func TestScaleDirtyRect(t *testing.T) {
+	// 4K tile (0,0,480,360) mapped to 1080p -> (0,0,240,180).
+	got := scaleDirtyRect(image.Rect(0, 0, 480, 360), 3840, 2160, 1920, 1080)
+	want := image.Rect(0, 0, 240, 180)
+	if got != want {
+		t.Fatalf("scaleDirtyRect got %v, want %v", got, want)
+	}
+	// 4K tile mapped to 2K (3:2) -> (0,0,320,240).
+	got2K := scaleDirtyRect(image.Rect(0, 0, 480, 360), 3840, 2160, 2560, 1440)
+	want2K := image.Rect(0, 0, 320, 240)
+	if got2K != want2K {
+		t.Fatalf("scaleDirtyRect 2K got %v, want %v", got2K, want2K)
+	}
+}

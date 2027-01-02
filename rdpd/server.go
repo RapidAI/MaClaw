@@ -30,9 +30,15 @@ type Server struct {
 	workers      map[string]*DisplayWorker
 	audios       map[string]AudioBackend
 	controlGate  *DesktopControlGate
-	ticketSecret []byte
-	metrics      *MetricsStore
-	webrtcPeers  map[string]*MRDP3WebRTCPeer
+	ticketSecret  []byte
+	metrics       *MetricsStore
+	webrtcPeers   map[string]*MRDP3WebRTCPeer
+	mrdp3Sessions map[string]*mrdp3SessionBridge
+}
+
+type mrdp3SessionBridge struct {
+	attachPeer func(peer *MRDP3WebRTCPeer)
+	onCtrl     func(raw []byte)
 }
 
 // NewServer constructs a maclaw-rdpd HTTP server authenticated by a bearer token

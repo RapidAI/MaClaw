@@ -187,3 +187,19 @@ func alignEvenRect(r image.Rectangle, maxW, maxH int) image.Rectangle {
 	}
 	return image.Rect(x0, y0, x1, y1)
 }
+
+// scaleDirtyRect maps a dirty rectangle from source capture coordinates into
+// target encoder coordinates so static-frame detection can run BEFORE scaling.
+func scaleDirtyRect(r image.Rectangle, srcW, srcH, dstW, dstH int) image.Rectangle {
+	if r.Empty() || srcW <= 0 || srcH <= 0 || dstW <= 0 || dstH <= 0 {
+		return image.Rectangle{}
+	}
+	if srcW == dstW && srcH == dstH {
+		return r.Intersect(image.Rect(0, 0, dstW, dstH))
+	}
+	x0 := r.Min.X * dstW / srcW
+	y0 := r.Min.Y * dstH / srcH
+	x1 := (r.Max.X*dstW + srcW - 1) / srcW
+	y1 := (r.Max.Y*dstH + srcH - 1) / srcH
+	return image.Rect(x0, y0, x1, y1).Intersect(image.Rect(0, 0, dstW, dstH))
+}

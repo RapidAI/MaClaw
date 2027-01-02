@@ -92,6 +92,8 @@ var (
 
 	mfMediaTypeVideo = winGUID{0x73646976, 0x0000, 0x0010, [8]byte{0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}}
 	mfVideoFmtH264   = winGUID{0x34363248, 0x0000, 0x0010, [8]byte{0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}}
+	mfVideoFmtHEVC   = winGUID{0x43564548, 0x0000, 0x0010, [8]byte{0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}}
+	mfVideoFmtAV1    = winGUID{0x31305641, 0x0000, 0x0010, [8]byte{0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}}
 	mfVideoFmtNV12   = winGUID{0x3231564e, 0x0000, 0x0010, [8]byte{0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}}
 
 	mfMTMajorType       = winGUID{0x48eba18e, 0xf8c9, 0x4687, [8]byte{0xbf, 0x11, 0x0a, 0x74, 0xc9, 0xf9, 0x6a, 0x8f}}
@@ -168,14 +170,15 @@ func mfAttrGetUINT32(obj uintptr, key *winGUID) (uint32, bool) {
 	return val, uint32(hr) == sOK
 }
 
-// enumHardwareH264MFTs returns ONLY genuine GPU hardware H.264 encoder
-// activation objects (Intel QuickSync, NVIDIA NVENC, AMD AMF).
+// enumHardwareVideoMFTs returns ONLY genuine GPU hardware video encoder
+// activation objects (Intel QuickSync, NVIDIA NVENC, AMD AMF) for the given
+// Media Foundation subtype (H.264, HEVC, or AV1).
 // Note: MFTEnumEx treats category flags as a UNION, so we pass ONLY
 // MFT_ENUM_FLAG_HARDWARE (not SYNCMFT) to avoid mixing in software encoders.
-func enumHardwareH264MFTs() []hwMFTCandidate {
+func enumHardwareVideoMFTs(subtype winGUID, fallbackName string) []hwMFTCandidate {
 	outTypeInfo := mftRegisterTypeInfo{
 		GuidMajorType: mfMediaTypeVideo,
-		GuidSubtype:   mfVideoFmtH264,
+		GuidSubtype:   subtype,
 	}
 	var ppActivate uintptr
 	var count uint32
@@ -197,12 +200,53 @@ func enumHardwareH264MFTs() []hwMFTCandidate {
 		if a != 0 {
 			name := mfAttrGetString(a, &mftFriendlyNameAttr)
 			if name == "" {
-				name = "Hardware H.264 MFT"
+				name = fallbackName
 			}
 			out = append(out, hwMFTCandidate{activate: a, name: name})
 		}
 	}
 	return out
+}
+
+// ProbeMFHardwareCodecs returns the list of advanced hardware video codecs
+// ("av1", "hevc") with at least one untested/working GPU encoder MFT on this host.
+func ProbeMFHardwareCodecs() []string {
+	var codecs []string
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		hrCo, _, _ := procCoInitializeEx.Call(0, coInitMultithreaded)
+		if uint32(hrCo) == sOK || uint32(hrCo) == sFalse {
+			defer procCoUninitialize.Call()
+		}
+		if hrMF, _, _ := procMFStartup.Call(mfVersion, mfStartupLite); uint32(hrMF) != sOK {
+			return
+		}
+		defer procMFShutdown.Call()
+		check := func(name string, subtype winGUID, fallback string) {
+			cands := enumHardwareVideoMFTs(subtype, fallback)
+			ok := false
+			for _, c := range cands {
+				if !ok {
+					if _, failed := mfFailedHWMFTs.Load(c.name); !failed {
+						ok = true
+					}
+				}
+				if c.activate != 0 {
+					comRelease(c.activate)
+				}
+			}
+			if ok {
+				codecs = append(codecs, name)
+			}
+		}
+		check("av1", mfVideoFmtAV1, "Hardware AV1 MFT")
+		check("hevc", mfVideoFmtHEVC, "Hardware HEVC MFT")
+	}()
+	<-done
+	return codecs
 }
 
 // createMFDXGIDeviceManager creates a D3D11 hardware device with video support
@@ -343,6 +387,9 @@ type mfH264Backend struct {
 	doneCh        chan struct{}
 	outCh         chan H264AccessUnit
 	assembler     *H264StreamAssembler
+	hevcVPS       []byte
+	hevcSPS       []byte
+	hevcPPS       []byte
 	forceKey      atomic.Bool
 	targetBitrate atomic.Uint32
 	hwActive      atomic.Bool
@@ -458,6 +505,17 @@ func (b *mfH264Backend) runThread(initErr chan<- error) {
 	fps := uint32(b.cfg.FPS)
 	bps := parseBitrateBPS(b.cfg.Bitrate)
 
+	targetSubtype := mfVideoFmtH264
+	codecLabel := "H.264"
+	switch strings.ToLower(strings.TrimSpace(b.cfg.Codec)) {
+	case "hevc_mf":
+		targetSubtype = mfVideoFmtHEVC
+		codecLabel = "HEVC"
+	case "av1_mf":
+		targetSubtype = mfVideoFmtAV1
+		codecLabel = "AV1"
+	}
+
 	configure := func(cand uintptr, devMgr uintptr) (outType, inType, evGen uintptr, async bool, err error) {
 		// Detect & unlock Async Hardware MFTs (Intel QuickSync / NVIDIA NVENC / AMD AMF)
 		// BEFORE touching ICodecAPI or SetOutputType/SetInputType.
@@ -535,12 +593,14 @@ func (b *mfH264Backend) runThread(initErr chan<- error) {
 				return 0, uint32(hr)
 			}
 			mfAttrSetGUID(ot, &mfMTMajorType, &mfMediaTypeVideo)
-			mfAttrSetGUID(ot, &mfMTSubtype, &mfVideoFmtH264)
+			mfAttrSetGUID(ot, &mfMTSubtype, &targetSubtype)
 			mfAttrSetUINT32(ot, &mfMTAvgBitrate, bps)
 			mfAttrSetUINT32(ot, &mfMTInterlaceMode, mfVideoInterlaceProgress)
 			mfAttrSetUINT64(ot, &mfMTFrameSize, mfPackU32Pair(w, h))
 			mfAttrSetUINT64(ot, &mfMTFrameRate, mfPackU32Pair(fps, 1))
-			mfAttrSetUINT32(ot, &mfMTMPEG2Profile, profile)
+			if profile != 0 {
+				mfAttrSetUINT32(ot, &mfMTMPEG2Profile, profile)
+			}
 			mfAttrSetUINT64(ot, &mfMTPixelAspectRat, mfPackU32Pair(1, 1))
 			hr, _, _ = syscall.SyscallN(comMethod(cand, 16), cand, 0, ot, 0)
 			if uint32(hr) != sOK {
@@ -549,18 +609,22 @@ func (b *mfH264Backend) runThread(initErr chan<- error) {
 			}
 			return ot, sOK
 		}
-		// Prefer High Profile (CABAC + 8x8 DCT = ~35% lower bitrate at equal text sharpness);
-		// fall back to Baseline if an older MFT rejects High.
 		var hrOut uint32
-		outType, hrOut = setOutProfile(mfH264ProfileHigh)
-		if hrOut != sOK {
-			outType, hrOut = setOutProfile(mfH264ProfileBase)
+		if targetSubtype == mfVideoFmtH264 {
+			// Prefer High Profile (CABAC + 8x8 DCT = ~35% lower bitrate at equal text sharpness);
+			// fall back to Baseline if an older MFT rejects High.
+			outType, hrOut = setOutProfile(mfH264ProfileHigh)
+			if hrOut != sOK {
+				outType, hrOut = setOutProfile(mfH264ProfileBase)
+			}
+		} else {
+			outType, hrOut = setOutProfile(0)
 		}
 		if hrOut != sOK || outType == 0 {
 			if evGen != 0 {
 				comRelease(evGen)
 			}
-			return 0, 0, 0, false, fmt.Errorf("IMFTransform.SetOutputType(H264): 0x%x", hrOut)
+			return 0, 0, 0, false, fmt.Errorf("IMFTransform.SetOutputType(%s): 0x%x", codecLabel, hrOut)
 		}
 		hr, _, _ := procMFCreateMediaType.Call(uintptr(unsafe.Pointer(&inType)))
 		if uint32(hr) != sOK || inType == 0 {
@@ -778,10 +842,10 @@ func (b *mfH264Backend) runThread(initErr chan<- error) {
 	var outBufSize uint32
 	var initialNeedInput int
 	var consumedProbeFrame bool
-	// Try every genuine GPU hardware H.264 MFT (Intel QuickSync / NVIDIA NVENC / AMD AMF)
-	// with a D3D11 DXGI Device Manager attached and 1-frame runtime verification
-	// before falling back to software CMSH264EncoderMFT.
-	cands := enumHardwareH264MFTs()
+	// Try every genuine GPU hardware MFT (Intel QuickSync / NVIDIA NVENC / AMD AMF)
+	// for the requested codec (H.264, HEVC, or AV1) with a D3D11 DXGI Device Manager
+	// attached and 1-frame runtime verification before falling back to software H.264.
+	cands := enumHardwareVideoMFTs(targetSubtype, "Hardware "+codecLabel+" MFT")
 	hasUntestedHW := false
 	for _, c := range cands {
 		if _, failed := mfFailedHWMFTs.Load(c.name); !failed {
@@ -828,6 +892,10 @@ func (b *mfH264Backend) runThread(initErr chan<- error) {
 		}
 	}
 	if mft == 0 {
+		if targetSubtype != mfVideoFmtH264 {
+			initErr <- fmt.Errorf("no working hardware %s MFT available", codecLabel)
+			return
+		}
 		var swMFT uintptr
 		hrSW, _, _ := procCoCreateInstance.Call(
 			uintptr(unsafe.Pointer(&clsidCMSH264EncoderMFT)),
@@ -861,8 +929,8 @@ func (b *mfH264Backend) runThread(initErr chan<- error) {
 	b.hwActive.Store(isHW)
 	b.encoderName.Store(encName)
 
-	log.Printf("[rdpd-mf] started H.264 MFT %dx%d @%dfps bitrate=%d hw=%v async=%v name=%q provides_samples=%v out_buf=%d",
-		w, h, fps, bps, isHW, isAsync, encName, providesSamples, outBufSize)
+	log.Printf("[rdpd-mf] started %s MFT %dx%d @%dfps bitrate=%d hw=%v async=%v name=%q provides_samples=%v out_buf=%d",
+		codecLabel, w, h, fps, bps, isHW, isAsync, encName, providesSamples, outBufSize)
 	initErr <- nil
 
 	var forceKeyAPI uintptr
@@ -1106,6 +1174,15 @@ func (b *mfH264Backend) emitAnnexB(chunk []byte) {
 	if len(chunk) == 0 {
 		return
 	}
+	codecLower := strings.ToLower(strings.TrimSpace(b.cfg.Codec))
+	if codecLower == "hevc_mf" {
+		b.emitHEVCAnnexB(chunk)
+		return
+	}
+	if codecLower == "av1_mf" {
+		b.emitAV1OBU(chunk)
+		return
+	}
 	nals := SplitAnnexBNALs(chunk)
 	if len(nals) == 0 {
 		return
@@ -1147,6 +1224,85 @@ func (b *mfH264Backend) emitAnnexB(chunk []byte) {
 		Codec: b.assembler.codec,
 		Data:  payload,
 	}
+	select {
+	case b.outCh <- u:
+	default:
+		if u.Key {
+			select {
+			case <-b.outCh:
+			default:
+			}
+			select {
+			case b.outCh <- u:
+			default:
+			}
+		}
+	}
+}
+
+func (b *mfH264Backend) emitHEVCAnnexB(chunk []byte) {
+	nals := SplitAnnexBNALs(chunk)
+	if len(nals) == 0 {
+		return
+	}
+	isKey := false
+	hasSlice := false
+	hasVPS, hasSPS, hasPPS := false, false, false
+	for _, n := range nals {
+		scLen := 3
+		if len(n.Data) > 3 && n.Data[2] == 0 && n.Data[3] == 1 {
+			scLen = 4
+		}
+		if len(n.Data) <= scLen {
+			continue
+		}
+		hevcType := (n.Data[scLen] >> 1) & 0x3F
+		switch {
+		case hevcType == 32: // VPS
+			hasVPS = true
+			b.hevcVPS = append([]byte(nil), n.Data...)
+		case hevcType == 33: // SPS
+			hasSPS = true
+			b.hevcSPS = append([]byte(nil), n.Data...)
+		case hevcType == 34: // PPS
+			hasPPS = true
+			b.hevcPPS = append([]byte(nil), n.Data...)
+		case hevcType >= 16 && hevcType <= 21: // BLA / IDR / CRA IRAP keyframe
+			isKey = true
+			hasSlice = true
+		case hevcType <= 9: // Trail / TSA / STSA / RADL / RASL slice
+			hasSlice = true
+		}
+	}
+	if !hasSlice {
+		return
+	}
+	payload := chunk
+	if isKey && (!hasVPS || !hasSPS || !hasPPS) && len(b.hevcVPS) > 0 && len(b.hevcSPS) > 0 && len(b.hevcPPS) > 0 {
+		payload = make([]byte, 0, len(b.hevcVPS)+len(b.hevcSPS)+len(b.hevcPPS)+len(chunk))
+		payload = append(payload, b.hevcVPS...)
+		payload = append(payload, b.hevcSPS...)
+		payload = append(payload, b.hevcPPS...)
+		payload = append(payload, chunk...)
+	}
+	b.pushAccessUnit(H264AccessUnit{Key: isKey, Codec: "hvc1.1.6.L120.90", Data: payload})
+}
+
+func (b *mfH264Backend) emitAV1OBU(chunk []byte) {
+	// Detect AV1 keyframe via OBU_SEQUENCE_HEADER (obu_type == 1) at the start of the AU.
+	isKey := false
+	for i := 0; i < len(chunk) && i < 64; i++ {
+		if (chunk[i]&0x80) == 0 && ((chunk[i]>>3)&0x0F) == 1 {
+			isKey = true
+			break
+		}
+	}
+	cp := make([]byte, len(chunk))
+	copy(cp, chunk)
+	b.pushAccessUnit(H264AccessUnit{Key: isKey, Codec: "av01.0.08M.08", Data: cp})
+}
+
+func (b *mfH264Backend) pushAccessUnit(u H264AccessUnit) {
 	select {
 	case b.outCh <- u:
 	default:

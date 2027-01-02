@@ -54,6 +54,19 @@ func TestMRDP3ABRIgnoresSingleWiFiJitterSpike(t *testing.T) {
 	if got, _, _ := abr.snapshot(); got != 16_000_000 {
 		t.Fatalf("expected setCap(16M) to raise curBPS to 16000000, got %d", got)
 	}
+	// Over public WAN (ewmaRTT>=60ms), ABR floor relaxes to 600kbps to avoid uplink bufferbloat.
+	abr.mu.Lock()
+	abr.ewmaRTT = 85
+	wanFloor := abr.effectiveMinBPSLocked()
+	abr.ewmaRTT = 12
+	lanFloor := abr.effectiveMinBPSLocked()
+	abr.mu.Unlock()
+	if wanFloor != 600_000 {
+		t.Fatalf("expected WAN floor 600000, got %d", wanFloor)
+	}
+	if lanFloor != 4_000_000 {
+		t.Fatalf("expected LAN 4K floor 4000000, got %d", lanFloor)
+	}
 }
 
 func TestDownsample3to2RGBA(t *testing.T) {

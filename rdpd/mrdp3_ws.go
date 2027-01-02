@@ -28,6 +28,7 @@ import (
 type mrdp3ABR struct {
 	mu            sync.Mutex
 	sentAt        map[uint32]uint32 // seq -> relative tsMS when sent
+	isRelay       bool
 	minBPS        uint32
 	maxBPS        uint32
 	curBPS        uint32
@@ -37,6 +38,18 @@ type mrdp3ABR struct {
 	inflight      int
 	lastAdjust    time.Time
 	healthySinc   time.Time
+}
+
+func (a *mrdp3ABR) effectiveMinBPSLocked() uint32 {
+	if a.isRelay || a.ewmaRTT >= 60 {
+		// Over public WAN or Hub relay, allow ABR to adapt down to 600 kbps
+		// so constrained 1-2 Mbps uplinks never suffer TCP bufferbloat.
+		if a.maxBPS < 600_000 {
+			return a.maxBPS
+		}
+		return 600_000
+	}
+	return a.minBPS
 }
 
 func abrFloorBPS(maxBPS uint32) uint32 {
@@ -132,10 +145,11 @@ func (a *mrdp3ABR) onAck(seq, echoedTSMS, nowTSMS uint32, now time.Time) (uint32
 	}
 	if a.inflight >= 3 || a.congestedHits >= 3 {
 		a.healthySinc = now
-		if now.Sub(a.lastAdjust) >= 500*time.Millisecond && a.curBPS > a.minBPS {
+		floorBPS := a.effectiveMinBPSLocked()
+		if now.Sub(a.lastAdjust) >= 500*time.Millisecond && a.curBPS > floorBPS {
 			next := uint32(float64(a.curBPS) * 0.75)
-			if next < a.minBPS {
-				next = a.minBPS
+			if next < floorBPS {
+				next = floorBPS
 			}
 			if next != a.curBPS {
 				a.curBPS = next
@@ -413,11 +427,28 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 
 	var writeMu sync.Mutex
 	var ctrlSeq atomic.Uint32
-	writeBin := func(frame []byte) error {
+	var activePeer atomic.Pointer[MRDP3WebRTCPeer]
+	writeWSBin := func(frame []byte) error {
 		writeMu.Lock()
 		defer writeMu.Unlock()
 		_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 		return conn.WriteMessage(websocket.BinaryMessage, frame)
+	}
+	writeBin := func(frame []byte) error {
+		if p := activePeer.Load(); p != nil {
+			if err := p.SendCtrl(frame); err == nil {
+				return nil
+			}
+		}
+		return writeWSBin(frame)
+	}
+	writeVideoBin := func(frame []byte) error {
+		if p := activePeer.Load(); p != nil {
+			if err := p.SendVideo(frame); err == nil {
+				return nil
+			}
+		}
+		return writeWSBin(frame)
 	}
 	writeCtrl := func(v any) error {
 		raw, err := mrdp.EncodeMRDP3ControlJSON(ctrlSeq.Add(1), v)
@@ -432,11 +463,25 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 	if isRelay {
 		gopSec = 15
 	}
-	bitrateFor := func(w int) string {
+	bitrateForCodec := func(w int, codecID byte) string {
+		base := h264BitrateForWidth(w)
 		if isRelay {
-			return h264RelayBitrateForWidth(w)
+			base = h264RelayBitrateForWidth(w)
 		}
-		return h264BitrateForWidth(w)
+		bps := parseBitrateStringBPS(base)
+		switch codecID {
+		case mrdp.MRDP3CodecHEVC:
+			bps = uint32(float64(bps) * 0.60) // ~40% bitrate savings at equal visual sharpness
+		case mrdp.MRDP3CodecAV1:
+			bps = uint32(float64(bps) * 0.50) // ~50% bitrate savings at equal visual sharpness
+		}
+		if bps < 400_000 {
+			bps = 400_000
+		}
+		return fmt.Sprintf("%dk", bps/1000)
+	}
+	bitrateFor := func(w int) string {
+		return bitrateForCodec(w, mrdp.MRDP3CodecH264)
 	}
 	enc, err := StartH264Encoder(H264EncoderConfig{
 		Width:      targetW,
@@ -452,13 +497,16 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 	}
 
 	abr := newMRDP3ABR(parseBitrateStringBPS(bitrateFor(targetW)))
+	abr.isRelay = isRelay
 	var activeEnc atomic.Pointer[H264Encoder]
 	activeEnc.Store(enc)
 	vddInstalled := IsParsecVDDInstalled()
-	caps := []string{"h264", "abr", "polish_rect", "cursor_shape", "inband_resize", "text_commit"}
+	caps := []string{"h264", "abr", "polish_rect", "cursor_shape", "inband_resize", "text_commit", "webrtc_udp"}
 	_ = writeCtrl(map[string]any{
 		"type":          "hello",
 		"proto":         "mrdp/3",
+		"session_id":    sessionID,
+		"webrtc_signal": true,
 		"width":         targetW,
 		"height":        targetH,
 		"device_width":  srcW,
@@ -523,7 +571,11 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 	liveSrcW.Store(int64(srcW))
 	liveSrcH.Store(int64(srcH))
 
-	pumpOutput := func(e *H264Encoder, gen uint64) {
+	var activeCodecID atomic.Uint32
+	activeCodecID.Store(uint32(mrdp.MRDP3CodecH264))
+	codecSwitchCh := make(chan byte, 1)
+
+	pumpOutput := func(e *H264Encoder, gen uint64, codecID byte) {
 		for {
 			select {
 			case <-ctx.Done():
@@ -538,13 +590,13 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 				gotFirstOutput.Store(true)
 				seq := videoSeq.Add(1)
 				ts := relMS()
-				chunks := mrdp.SplitMRDP3VideoChunks(mrdp.MRDP3CodecH264, seq, ts, u.Key, u.Data, mrdp.MRDP3VideoChunkSize)
+				chunks := mrdp.SplitMRDP3VideoChunks(codecID, seq, ts, u.Key, u.Data, mrdp.MRDP3VideoChunkSize)
 				if len(chunks) == 0 {
 					continue
 				}
 				abr.onSend(seq, ts)
 				for _, ch := range chunks {
-					if err := writeBin(ch); err != nil {
+					if err := writeVideoBin(ch); err != nil {
 						cancel()
 						return
 					}
@@ -555,7 +607,7 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 			}
 		}
 	}
-	go pumpOutput(enc, 1)
+	go pumpOutput(enc, 1, mrdp.MRDP3CodecH264)
 
 	// Optional 20ms real-time Opus audio push when the display's AudioBackend
 	// implements OpusSubscriber (zero CPU overhead when no audio client exists).
@@ -844,6 +896,31 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 						}
 					}
 					rawPix := snap.RGBA[:snap.Width*snap.Height*4]
+					// Run the 0.15ms tile-grid diff on rawPix BEFORE scaling so
+					// idle static frames skip both 20-80ms CPU scaling and encoding.
+					if !force && hasFrame && gotFirstOutput.Load() {
+						changed, srcDirty := gridHash.Update(rawPix, snap.Width, snap.Height)
+						if !srcDirty.Empty() {
+							dstDirty := scaleDirtyRect(srcDirty, snap.Width, snap.Height, curTargetW, curTargetH)
+							if !dstDirty.Empty() {
+								if pendingPolishDirty.Empty() {
+									pendingPolishDirty = dstDirty
+								} else {
+									pendingPolishDirty = pendingPolishDirty.Union(dstDirty)
+								}
+							}
+						}
+						if !changed && skipStatic {
+							lastSnap = snap
+							staticSkips.Add(1)
+							if now.Sub(lastSentAt) >= 500*time.Millisecond {
+								trySendPolish()
+							}
+							return true
+						}
+					} else {
+						_, _ = gridHash.Update(rawPix, snap.Width, snap.Height)
+					}
 					if snap.Width == curTargetW && snap.Height == curTargetH {
 						framePix = rawPix
 					} else if snap.Width == curTargetW*2 && snap.Height == curTargetH*2 {
@@ -897,25 +974,6 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 			if len(framePix) < curTargetW*curTargetH*4 {
 				return true
 			}
-			if !force && hasFrame && gotFirstOutput.Load() {
-				changed, dirty := gridHash.Update(framePix, curTargetW, curTargetH)
-				if !dirty.Empty() {
-					if pendingPolishDirty.Empty() {
-						pendingPolishDirty = dirty
-					} else {
-						pendingPolishDirty = pendingPolishDirty.Union(dirty)
-					}
-				}
-				if !changed && skipStatic {
-					staticSkips.Add(1)
-					if now.Sub(lastSentAt) >= 500*time.Millisecond {
-						trySendPolish()
-					}
-					return true
-				}
-			} else {
-				_, _ = gridHash.Update(framePix, curTargetW, curTargetH)
-			}
 			t0 := time.Now()
 			if err := enc.WriteRGBA(framePix); err != nil {
 				cancel()
@@ -951,6 +1009,41 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 				if !pushFrame(false) {
 					return
 				}
+			case nextCodecID := <-codecSwitchCh:
+				if byte(activeCodecID.Load()) == nextCodecID {
+					continue
+				}
+				targetCodecName := detectedCodec
+				switch nextCodecID {
+				case mrdp.MRDP3CodecHEVC:
+					targetCodecName = "hevc_mf"
+				case mrdp.MRDP3CodecAV1:
+					targetCodecName = "av1_mf"
+				default:
+					nextCodecID = mrdp.MRDP3CodecH264
+				}
+				newBR := bitrateForCodec(curTargetW, nextCodecID)
+				newEnc, startErr := StartH264Encoder(H264EncoderConfig{
+					Width: curTargetW, Height: curTargetH, FPS: fps, Bitrate: newBR, Codec: targetCodecName, GOPSeconds: gopSec,
+				})
+				if startErr != nil {
+					log.Printf("[rdpd-mrdp3] codec switch to %s failed (staying on current): %v", targetCodecName, startErr)
+					continue
+				}
+				gen := activeGen.Add(1)
+				activeCodecID.Store(uint32(nextCodecID))
+				go pumpOutput(newEnc, gen, nextCodecID)
+				oldEnc := enc
+				enc = newEnc
+				activeEnc.Store(newEnc)
+				go oldEnc.Close()
+				abr.setCap(parseBitrateStringBPS(newBR))
+				abr.resetInflight()
+				log.Printf("[rdpd-mrdp3] codec switched to %s (%dx%d bitrate=%s hw=%v encoder=%q)",
+					targetCodecName, curTargetW, curTargetH, newBR, enc.IsHardware(), enc.EncoderName())
+				if !pushFrame(true) {
+					return
+				}
 			case reqW := <-reconfigCh:
 				if reqW >= 320 && reqW <= 3840 {
 					desiredW = reqW
@@ -978,16 +1071,23 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 				if newW == curTargetW && newH == curTargetH {
 					continue
 				}
-				newBR := bitrateFor(newW)
+				curCodecID := byte(activeCodecID.Load())
+				curCodecName := detectedCodec
+				if curCodecID == mrdp.MRDP3CodecHEVC {
+					curCodecName = "hevc_mf"
+				} else if curCodecID == mrdp.MRDP3CodecAV1 {
+					curCodecName = "av1_mf"
+				}
+				newBR := bitrateForCodec(newW, curCodecID)
 				newEnc, startErr := StartH264Encoder(H264EncoderConfig{
-					Width: newW, Height: newH, FPS: fps, Bitrate: newBR, Codec: detectedCodec, GOPSeconds: gopSec,
+					Width: newW, Height: newH, FPS: fps, Bitrate: newBR, Codec: curCodecName, GOPSeconds: gopSec,
 				})
 				if startErr != nil {
 					log.Printf("[rdpd-mrdp3] set_resolution %dx%d bitrate=%s failed: %v", newW, newH, newBR, startErr)
 					continue
 				}
 				gen := activeGen.Add(1)
-				go pumpOutput(newEnc, gen)
+				go pumpOutput(newEnc, gen, curCodecID)
 				oldEnc := enc
 				enc = newEnc
 				activeEnc.Store(newEnc)
@@ -1043,22 +1143,30 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 				bps, rttMS, inflight := abr.snapshot()
 				fpsX10 := int(float64(units)*10.0/5.0 + 0.5)
 				bitrateKBPS := int(float64(nBytes) * 8.0 / 5000.0)
-				log.Printf("[rdpd-mrdp3] stats target=%dx%d fps=%.1f cap_ms=%d scale_ms=%.1f enc_ms=%.1f rtt_ms=%d inflight=%d/%d abr_kbps=%d kb/s=%d polish=%d/%d key_req=%d inputs=%d skips=%d method=%s hw=%v",
-					curTargetW, curTargetH, float64(fpsX10)/10.0, capMS, avgScaleMS, avgEncMS, rttMS, inflight, maxInflightFor(fps, rttMS), bps/1000, bitrateKBPS, pol, polDrop, kReq, inCnt, sSkip, capMethod, enc.IsHardware())
+				transport := "lan_ws"
+				if activePeer.Load() != nil {
+					transport = "webrtc_udp"
+				} else if isRelay {
+					transport = "hub_relay"
+				}
+				log.Printf("[rdpd-mrdp3] stats target=%dx%d fps=%.1f cap_ms=%d scale_ms=%.1f enc_ms=%.1f rtt_ms=%d inflight=%d/%d abr_kbps=%d kb/s=%d polish=%d/%d key_req=%d inputs=%d skips=%d transport=%s method=%s hw=%v",
+					curTargetW, curTargetH, float64(fpsX10)/10.0, capMS, avgScaleMS, avgEncMS, rttMS, inflight, maxInflightFor(fps, rttMS), bps/1000, bitrateKBPS, pol, polDrop, kReq, inCnt, sSkip, transport, capMethod, enc.IsHardware())
 				s.mu.Lock()
 				ms := s.metrics
 				s.mu.Unlock()
 				if ms != nil {
-					transport := "lan_ws"
-					if isRelay {
-						transport = "hub_relay"
+					codecTag := "h264"
+					if byte(activeCodecID.Load()) == mrdp.MRDP3CodecHEVC {
+						codecTag = "hevc"
+					} else if byte(activeCodecID.Load()) == mrdp.MRDP3CodecAV1 {
+						codecTag = "av1"
 					}
 					_ = ms.Record(StreamMetricRow{
 						RecordedAtMS:   time.Now().UnixMilli(),
 						SessionID:      sessionID,
 						Transport:      transport,
 						CaptureMethod:  capMethod,
-						Codec:          "h264",
+						Codec:          codecTag,
 						EncoderName:    enc.EncoderName(),
 						HWEncode:       enc.IsHardware(),
 						Width:          curTargetW,
@@ -1084,19 +1192,12 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 		}
 	}()
 
-	// Reader loop: strictly binary MRDP/3 frames (zero JSON hot path).
-	for {
-		msgType, raw, err := conn.ReadMessage()
-		if err != nil {
-			cancel()
-			return
-		}
-		if msgType != websocket.BinaryMessage {
-			continue
-		}
+	// Shared binary MRDP/3 frame dispatcher used by BOTH the WebSocket reader
+	// loop and the WebRTC mrdp-ctrl DataChannel when UDP P2P is active.
+	dispatchMRDP3Frame := func(raw []byte) {
 		h, payload, err := mrdp.DecodeMRDP3Frame(raw)
 		if err != nil {
-			continue
+			return
 		}
 		switch h.MsgType {
 		case mrdp.MRDP3MsgFrameAck:
@@ -1110,11 +1211,11 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 			authz := s.controlGate.AuthorizeInput(role, sessionID, canInput)
 			if !authz.Allowed {
 				_ = writeCtrl(map[string]any{"type": "error", "code": authz.Code, "message": authz.Message})
-				continue
+				return
 			}
 			evs, err := mrdp.DecodeMRDP3InputBatch(payload)
 			if err != nil || wk.input == nil || len(evs) == 0 {
-				continue
+				return
 			}
 			sw, sh := int(liveSrcW.Load()), int(liveSrcH.Load())
 			urgent := false
@@ -1157,7 +1258,7 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 				ClientIsRDP     bool     `json:"client_is_rdp"`
 			}
 			if json.Unmarshal(payload, &ctrl) != nil {
-				continue
+				return
 			}
 			switch ctrl.Type {
 			case "client_hello":
@@ -1167,17 +1268,27 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 					hostCodecs = append(hostCodecs, "h264_hw")
 					hwEnc = true
 				}
+				for _, adv := range ProbeMFHardwareCodecs() {
+					hostCodecs = append(hostCodecs, adv)
+					hwEnc = true
+				}
 				pref := mrdp.NegotiateMRDP3Codec(ctrl.Codecs, hostCodecs, ctrl.PreferTrueColor, ctrl.ClientIsRDP)
 				_ = writeCtrl(map[string]any{
-					"type":             "codec_selected",
-					"proto":            "mrdp/3",
-					"codec_id":         pref.CodecID,
-					"codec":            pref.Name,
-					"web_codec":        pref.WebCodec,
-					"true_color":       pref.TrueColor,
-					"hardware_decode":  pref.Hardware,
-					"hardware_encode":  hwEnc,
+					"type":            "codec_selected",
+					"proto":           "mrdp/3",
+					"codec_id":        pref.CodecID,
+					"codec":           pref.Name,
+					"web_codec":       pref.WebCodec,
+					"true_color":      pref.TrueColor,
+					"hardware_decode": pref.Hardware,
+					"hardware_encode": hwEnc,
 				})
+				if pref.CodecID == mrdp.MRDP3CodecHEVC || pref.CodecID == mrdp.MRDP3CodecAV1 {
+					select {
+					case codecSwitchCh <- pref.CodecID:
+					default:
+					}
+				}
 			case "ping":
 				_ = writeCtrl(map[string]any{"type": "pong"})
 			case "request_keyframe":
@@ -1195,5 +1306,48 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 				}
 			}
 		}
+	}
+
+	// Register this session so POST /v1/mrdp3/webrtc/signal with the same
+	// session_id upgrades video + control to UDP P2P DataChannels seamlessly.
+	s.mu.Lock()
+	if s.mrdp3Sessions == nil {
+		s.mrdp3Sessions = map[string]*mrdp3SessionBridge{}
+	}
+	s.mrdp3Sessions[sessionID] = &mrdp3SessionBridge{
+		attachPeer: func(peer *MRDP3WebRTCPeer) {
+			activePeer.Store(peer)
+			if peer != nil {
+				log.Printf("[rdpd-mrdp3] session=%s upgraded to WebRTC UDP P2P DataChannel", sessionID)
+				select {
+				case keyReqCh <- struct{}{}:
+				default:
+				}
+			} else {
+				log.Printf("[rdpd-mrdp3] session=%s fell back to WebSocket transport", sessionID)
+			}
+		},
+		onCtrl: dispatchMRDP3Frame,
+	}
+	s.mu.Unlock()
+	defer func() {
+		activePeer.Store(nil)
+		s.mu.Lock()
+		delete(s.mrdp3Sessions, sessionID)
+		s.mu.Unlock()
+		s.removeWebRTCPeer(sessionID)
+	}()
+
+	// Reader loop: strictly binary MRDP/3 frames (zero JSON hot path).
+	for {
+		msgType, raw, err := conn.ReadMessage()
+		if err != nil {
+			cancel()
+			return
+		}
+		if msgType != websocket.BinaryMessage {
+			continue
+		}
+		dispatchMRDP3Frame(raw)
 	}
 }

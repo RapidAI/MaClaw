@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { LogFrontendDiagnostic } from '../../../wailsjs/go/main/App';
 import './DesktopBotH264Player.css';
+import { connectMRDP3WebRTC, MRDP3WebRTCHandle } from './mrdp3WebRTC';
 import {
     H264_BUTTONS,
     H264_IS_MAC,
@@ -271,6 +272,28 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
             status('');
             paintedRef.current?.();
         };
+        let webrtcHandle: MRDP3WebRTCHandle | null = null;
+        let webrtcTriedSession = '';
+        let lastSockURL = '';
+        const closeWebRTC = () => {
+            if (webrtcHandle) {
+                const h = webrtcHandle;
+                webrtcHandle = null;
+                try { h.close(); } catch { /* ignore */ }
+            }
+            mrdp3Reasm.setTimeoutMS(0);
+        };
+        const sendMRDP3Raw = (buf: ArrayBuffer) => {
+            if (webrtcHandle) {
+                try {
+                    webrtcHandle.sendCtrl(buf);
+                    return;
+                } catch {
+                    closeWebRTC();
+                }
+            }
+            if (ws && ws.readyState === 1) ws.send(buf);
+        };
         const send = (type: string, payload?: Record<string, unknown>) => {
             if (!ws || ws.readyState !== 1) return;
             if (!isMRDP3) {
@@ -295,19 +318,19 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
                     }
                 }
                 if (evs.length > 0) {
-                    ws.send(encodeMRDP3InputBatch(mrdp3CtrlSeq++, Math.round(performance.now()), evs));
+                    sendMRDP3Raw(encodeMRDP3InputBatch(mrdp3CtrlSeq++, Math.round(performance.now()), evs));
                 }
                 return;
             }
             if (type === 'text_commit' && typeof payload?.text_utf8 === 'string') {
-                ws.send(encodeMRDP3TextCommit(mrdp3CtrlSeq++, payload.text_utf8));
+                sendMRDP3Raw(encodeMRDP3TextCommit(mrdp3CtrlSeq++, payload.text_utf8));
                 return;
             }
             if (type === 'frame_ack') {
-                ws.send(encodeMRDP3FrameAck(Number(payload?.seq || 0), Number(payload?.ts || 0)));
+                sendMRDP3Raw(encodeMRDP3FrameAck(Number(payload?.seq || 0), Number(payload?.ts || 0)));
                 return;
             }
-            ws.send(encodeMRDP3ControlJSON(mrdp3CtrlSeq++, Object.assign({ type }, payload)));
+            sendMRDP3Raw(encodeMRDP3ControlJSON(mrdp3CtrlSeq++, Object.assign({ type }, payload)));
         };
         const requestKey = (reason: string) => {
             const n = performance.now();
@@ -621,6 +644,7 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
                 status('桌面视频流异常，正在重连\n桌面本身可能仍在运行');
                 return;
             }
+            lastSockURL = sockURL;
             diag('connect', { mse: useMSE, rdp: preferMSE === true, input: wantInput, w: streamW, host: (() => { try { return new URL(sockURL).host; } catch { return ''; } })(), path: (() => { try { return new URL(sockURL).pathname.replace(/[0-9a-f]{16,}/g, '<t>'); } catch { return ''; } })() });
             opened = false;
             const sock = new WebSocket(sockURL);
@@ -685,6 +709,8 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
                 const wasRenegotiating = renegotiating;
                 diag('close', { fails, gotFrame, stopped: streamStopped, reneg: renegotiating, closed, opened: hadOpen, code: e ? e.code : 0, clean: e ? e.wasClean : false });
                 if (!wasRenegotiating) disconnectRef.current?.();
+                closeWebRTC();
+                webrtcTriedSession = '';
                 resetDecoder();
                 releaseLocal();
                 // The socket that accepted the burst is gone. A reconnect
@@ -733,7 +759,7 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
             try { ws?.close(); } catch { /* already closing */ }
         };
         const cursorCache = new Map<string, string>();
-        const control = (m: { type?: string; proto?: string; input?: boolean; hw?: boolean; encoder?: string; display_state?: string; state?: string; holder?: string; text?: string; image_base64?: string; name?: string; path?: string; code?: string; expected?: number; width?: number; height?: number; device_width?: number; device_height?: number; device_name?: string; cursor_id?: string; hotspot_x?: number; hotspot_y?: number; data_url?: string; visible?: boolean; x?: number; y?: number }) => {
+        const control = (m: { type?: string; proto?: string; session_id?: string; webrtc_signal?: boolean; input?: boolean; hw?: boolean; encoder?: string; display_state?: string; state?: string; holder?: string; text?: string; image_base64?: string; name?: string; path?: string; code?: string; expected?: number; width?: number; height?: number; device_width?: number; device_height?: number; device_name?: string; cursor_id?: string; hotspot_x?: number; hotspot_y?: number; data_url?: string; visible?: boolean; x?: number; y?: number }) => {
             if (m.type === 'hello') {
                 protoMrdp2 = isMRDP3 || mrdpIsHelloAck(m);
                 diag('hello', { proto: isMRDP3 ? 'mrdp/3' : (protoMrdp2 ? 'mrdp/2' : 'maclaw-h264/1'), w: m.width || 0, h: m.height || 0, hw: m.hw, encoder: m.encoder });
@@ -747,6 +773,40 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
                 if (typeof m.input === 'boolean') inputOn = wantInput && m.input;
                 if (m.display_state && m.display_state !== 'running') noteStopped();
                 show();
+                // Background WebRTC UDP P2P DataChannel upgrade (2.5s timeout -> seamless WS stay).
+                if (isMRDP3 && m.webrtc_signal && typeof m.session_id === 'string' && m.session_id && webrtcTriedSession !== m.session_id && lastSockURL && typeof RTCPeerConnection === 'function') {
+                    const sid = m.session_id;
+                    webrtcTriedSession = sid;
+                    void connectMRDP3WebRTC(lastSockURL, {
+                        sessionID: sid,
+                        timeoutMS: 2500,
+                        iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
+                        onVideo: (buf) => {
+                            lastAlive = performance.now();
+                            onMRDP3Binary(buf);
+                        },
+                        onCtrl: (buf) => {
+                            lastAlive = performance.now();
+                            onMRDP3Binary(buf);
+                        },
+                        onClose: () => {
+                            if (!closed && webrtcHandle) {
+                                closeWebRTC();
+                                diag('webrtc-fallback-ws', { session: sid });
+                            }
+                        },
+                    }).then((handle) => {
+                        if (closed || !ws || ws.readyState !== 1) {
+                            handle.close();
+                            return;
+                        }
+                        webrtcHandle = handle;
+                        mrdp3Reasm.setTimeoutMS(15);
+                        diag('webrtc-upgraded', { session: sid });
+                    }).catch((err) => {
+                        diag('webrtc-skipped', { session: sid, err: String(err) });
+                    });
+                }
             } else if (m.type === 'display_state') {
                 if (m.state && m.state !== 'running') noteStopped();
             } else if (m.type === 'lease') {
@@ -1058,6 +1118,7 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
             // has returned, and the listener is already gone, but a wheel
             // dispatched in that same turn must not start a notch.
             socketLive = false;
+            closeWebRTC();
             try { ws?.close(); } catch { /* already closed */ }
             ws = null;
             resetDecoder();

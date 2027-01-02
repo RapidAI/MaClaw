@@ -278,7 +278,7 @@ func StartH264Encoder(cfg H264EncoderConfig) (*H264Encoder, error) {
 	if codec == "" {
 		codec = detected
 	}
-	if codec == "h264_mf" {
+	if codec == "h264_mf" || codec == "hevc_mf" || codec == "av1_mf" {
 		mf, mfErr := startMFH264Encoder(cfg)
 		if mfErr != nil {
 			return nil, mfErr

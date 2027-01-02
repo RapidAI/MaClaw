@@ -45,6 +45,7 @@ func (s *Server) handleMRDP3WebRTCSignal(w http.ResponseWriter, r *http.Request,
 		s.mu.Lock()
 		_, exists := s.webrtcPeers[sid]
 		full := !exists && len(s.webrtcPeers) >= maxMRDP3WebRTCSessions
+		bridge := s.mrdp3Sessions[sid]
 		s.mu.Unlock()
 		if full {
 			writeJSON(w, http.StatusTooManyRequests, mrdp.ErrorPayload{Code: "ERR_TOO_MANY_SESSIONS", Detail: "webrtc session limit reached"})
@@ -55,12 +56,34 @@ func (s *Server) handleMRDP3WebRTCSignal(w http.ResponseWriter, r *http.Request,
 		peer, err = NewMRDP3WebRTCPeer(WebRTCPeerConfig{
 			SessionID: sid,
 			TicketID:  env.TicketID,
+			OnCtrlFrame: func(raw []byte) {
+				s.mu.Lock()
+				b := s.mrdp3Sessions[sid]
+				s.mu.Unlock()
+				if b != nil && b.onCtrl != nil {
+					b.onCtrl(raw)
+				}
+			},
 			OnState: func(st webrtc.PeerConnectionState) {
-				if st == webrtc.PeerConnectionStateFailed || st == webrtc.PeerConnectionStateClosed {
-					s.removeWebRTCPeerIfMatch(sid, peer)
+				s.mu.Lock()
+				b := s.mrdp3Sessions[sid]
+				s.mu.Unlock()
+				switch st {
+				case webrtc.PeerConnectionStateConnected:
+					if b != nil && b.attachPeer != nil {
+						b.attachPeer(peer)
+					}
+				case webrtc.PeerConnectionStateDisconnected, webrtc.PeerConnectionStateFailed, webrtc.PeerConnectionStateClosed:
+					if b != nil && b.attachPeer != nil {
+						b.attachPeer(nil)
+					}
+					if st == webrtc.PeerConnectionStateFailed || st == webrtc.PeerConnectionStateClosed {
+						s.removeWebRTCPeerIfMatch(sid, peer)
+					}
 				}
 			},
 		})
+		_ = bridge
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, mrdp.ErrorPayload{Code: "ERR_INTERNAL", Detail: err.Error()})
 			return
