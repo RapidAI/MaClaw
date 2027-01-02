@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { WindowFullscreen, WindowIsFullscreen, WindowUnfullscreen } from '../../../wailsjs/runtime';
 import { tailText } from '../../i18n/mnTail';
 import { DesktopBotH264Player, type RemoteMonitorInfo } from '../bots/DesktopBotH264Player';
+import { planMultiScreenFullscreen, type HostScreenRect } from './remoteMonitorPairing';
 import type { RemoteControlGrant } from './RemoteControlPanel';
 
 type RemoteOpFn = (grantID: string, op: string, body: string) => Promise<string>;
@@ -231,42 +232,61 @@ export function RemoteDesktopViewport({
     }, []);
 
     // Open secondary remote monitors as separate windows mapped 1:1 to host physical
-    // screens (using Screen Details API when available, or movable windows otherwise).
+    // screens, prioritizing orientation match (portrait->portrait, landscape->landscape)
+    // and falling back to cross-orientation only when no same-orientation screen exists.
     const openSecondaryMonitorWindows = useCallback(async () => {
         if (!h264URL || monitors.length <= 1) return;
         closePopoutScreens();
-        const primaryId = selectedDisplayId || monitors[0]?.id || '0';
-        const extras = monitors.filter((m) => m.id !== primaryId);
-        if (extras.length === 0) return;
 
-        let hostScreens: Array<{ availLeft: number; availTop: number; availWidth: number; availHeight: number; isPrimary?: boolean }> = [];
+        let hostScreens: HostScreenRect[] = [];
         try {
             const winWithDetails = window as unknown as {
-                getScreenDetails?: () => Promise<{ screens: typeof hostScreens; currentScreen?: { availLeft: number; availTop: number } }>;
+                getScreenDetails?: () => Promise<{
+                    screens: Array<{ availLeft: number; availTop: number; availWidth: number; availHeight: number }>;
+                    currentScreen?: { availLeft: number; availTop: number };
+                }>;
             };
             if (typeof winWithDetails.getScreenDetails === 'function') {
                 const details = await winWithDetails.getScreenDetails();
-                if (Array.isArray(details?.screens) && details.screens.length > 1) {
+                if (Array.isArray(details?.screens) && details.screens.length > 0) {
                     const cur = details.currentScreen;
-                    hostScreens = details.screens.filter(
-                        (s) => !cur || s.availLeft !== cur.availLeft || s.availTop !== cur.availTop,
-                    );
+                    hostScreens = details.screens.map((s) => ({
+                        availLeft: s.availLeft,
+                        availTop: s.availTop,
+                        availWidth: s.availWidth,
+                        availHeight: s.availHeight,
+                        isCurrent: Boolean(cur && s.availLeft === cur.availLeft && s.availTop === cur.availTop),
+                    }));
                 }
             }
         } catch {
-            // Fall back to standard popup placement when Window Management API is unavailable.
+            // Fall back to current window screen geometry when Window Management API is unavailable.
+        }
+        if (hostScreens.length === 0 && typeof window.screen !== 'undefined') {
+            hostScreens = [{
+                availLeft: (window.screen as unknown as { availLeft?: number }).availLeft ?? 0,
+                availTop: (window.screen as unknown as { availTop?: number }).availTop ?? 0,
+                availWidth: window.screen.availWidth || window.innerWidth,
+                availHeight: window.screen.availHeight || window.innerHeight,
+                isCurrent: true,
+            }];
         }
 
-        extras.forEach((mon, idx) => {
+        const plan = planMultiScreenFullscreen(monitors, hostScreens, selectedDisplayId || undefined);
+        if (!plan) return;
+        if (plan.mainMonitor.id && plan.mainMonitor.id !== selectedDisplayId) {
+            setSelectedDisplayId(plan.mainMonitor.id);
+        }
+
+        plan.popouts.forEach(({ monitor: mon, hostScreen }, idx) => {
             try {
                 const u = new URL(h264URL, window.location.href);
                 u.searchParams.set('display_id', mon.id);
-                const targetScreen = hostScreens[idx];
                 const isPortrait = mon.height > mon.width;
-                const w = targetScreen ? targetScreen.availWidth : (isPortrait ? 720 : 1280);
-                const h = targetScreen ? targetScreen.availHeight : (isPortrait ? 1180 : 760);
-                const left = targetScreen ? targetScreen.availLeft : (window.screenX + 60 + idx * 40);
-                const top = targetScreen ? targetScreen.availTop : (window.screenY + 60 + idx * 40);
+                const w = hostScreen ? hostScreen.availWidth : (isPortrait ? 720 : 1280);
+                const h = hostScreen ? hostScreen.availHeight : (isPortrait ? 1180 : 760);
+                const left = hostScreen ? hostScreen.availLeft : (window.screenX + 60 + idx * 40);
+                const top = hostScreen ? hostScreen.availTop : (window.screenY + 60 + idx * 40);
                 const features = `popup=yes,left=${left},top=${top},width=${w},height=${h}`;
                 const win = window.open(u.toString(), `maclaw-rc-mon-${grant.id}-${mon.id}`, features);
                 if (win) popoutWinsRef.current.push(win);
