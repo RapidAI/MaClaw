@@ -25,7 +25,9 @@ func StartHeadlessVDDIfNeeded(context.Context, int, int) (func(), bool) { return
 func IsHeadlessVDDActive() bool { return false }
 
 // SetPrimaryDisplayResolution is unsupported on non-Windows hosts.
-func SetPrimaryDisplayResolution(int, int) error { return errors.New("vdd: unsupported") }
+func SetPrimaryDisplayResolution(int, int) (int, int, error) {
+	return 0, 0, errors.New("vdd: unsupported")
+}
 
 func (d *ParsecVDDDevice) AddDisplay() (byte, error) { return 0, errors.New("vdd: unsupported") }
 func (d *ParsecVDDDevice) RemoveDisplay(byte) error  { return errors.New("vdd: unsupported") }

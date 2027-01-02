@@ -1129,10 +1129,17 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 						wantW, wantH = 1280, 720
 					}
 					if wantW != sw || wantH != sh {
-						if err := SetPrimaryDisplayResolution(wantW, wantH); err == nil {
-							// Wait for capture to deliver real frames at (wantW, wantH);
-							// pushFrame will detect snap.Width==wantW and auto-reconfigure.
-							continue
+						if actW, actH, err := SetPrimaryDisplayResolution(wantW, wantH); err == nil {
+							// Align desiredW to the actual native mode chosen (e.g. 1366x768
+							// when 1280x720 isn't in the driver table) so we never loop or
+							// software-downscale 1366->1280.
+							desiredW = actW
+							if actW != sw || actH != sh {
+								// Wait for capture to deliver real frames at (actW, actH);
+								// pushFrame will detect snap.Width==actW and auto-reconfigure.
+								continue
+							}
+							newW = actW
 						} else {
 							log.Printf("[rdpd-mrdp3] virtual display resize to %dx%d skipped: %v", wantW, wantH, err)
 						}

@@ -419,12 +419,13 @@ func pickNearestDisplayMode(modes []displayModeCandidate, wantW, wantH int) (dis
 
 // SetPrimaryDisplayResolution switches the active primary display (e.g. a
 // ParsecVDD virtual monitor) to w x h via ChangeDisplaySettingsExW on a thread
-// attached to the interactive input desktop. If (w, h) returns DISP_CHANGE_BADMODE
-// (e.g. 1280x720 absent from ParsecVDD's preset table), it enumerates supported
-// modes via EnumDisplaySettingsW and picks the closest native widescreen mode.
-func SetPrimaryDisplayResolution(w, h int) error {
+// attached to the interactive input desktop, returning the actual (w, h) applied.
+// If (w, h) returns DISP_CHANGE_BADMODE (e.g. 1280x720 absent from ParsecVDD's
+// preset table), it enumerates supported modes via EnumDisplaySettingsW and
+// switches to the closest native widescreen mode.
+func SetPrimaryDisplayResolution(w, h int) (actualW, actualH int, err error) {
 	if w < 640 || h < 480 || w > 3840 || h > 2160 {
-		return errors.New("vdd: unsupported display resolution")
+		return 0, 0, errors.New("vdd: unsupported display resolution")
 	}
 	const (
 		enumCurrentSettings = ^uintptr(0) // (DWORD)-1
@@ -443,12 +444,14 @@ func SetPrimaryDisplayResolution(w, h int) error {
 
 		var dm winDevModeW
 		dm.DmSize = uint16(unsafe.Sizeof(dm))
-		ok, _, err := procWinEnumDisplaySettingsW.Call(0, enumCurrentSettings, uintptr(unsafe.Pointer(&dm)))
+		ok, _, enumErr := procWinEnumDisplaySettingsW.Call(0, enumCurrentSettings, uintptr(unsafe.Pointer(&dm)))
 		if ok == 0 {
-			outErr = fmt.Errorf("vdd: EnumDisplaySettingsW failed: %v", err)
+			outErr = fmt.Errorf("vdd: EnumDisplaySettingsW failed: %v", enumErr)
 			return
 		}
-		if int(dm.DmPelsWidth) == w && int(dm.DmPelsHeight) == h {
+		curW, curH := int(dm.DmPelsWidth), int(dm.DmPelsHeight)
+		if curW == w && curH == h {
+			actualW, actualH = curW, curH
 			return
 		}
 		dm.DmFields = dmPelsWidthFlag | dmPelsHeightFlag
@@ -456,6 +459,7 @@ func SetPrimaryDisplayResolution(w, h int) error {
 		dm.DmPelsHeight = uint32(h)
 		rc, _, _ := procWinChangeDisplaySettingsEx.Call(0, uintptr(unsafe.Pointer(&dm)), 0, 0, 0)
 		if int32(rc) == dispChangeSuccess {
+			actualW, actualH = w, h
 			log.Printf("[rdpd-vdd] switched primary virtual display mode to %dx%d", w, h)
 			return
 		}
@@ -485,6 +489,10 @@ func SetPrimaryDisplayResolution(w, h int) error {
 			outErr = fmt.Errorf("vdd: ChangeDisplaySettingsExW(%dx%d) rc=%d", w, h, int32(rc))
 			return
 		}
+		if best.W == curW && best.H == curH {
+			actualW, actualH = curW, curH
+			return
+		}
 		dm.DmFields = dmPelsWidthFlag | dmPelsHeightFlag
 		dm.DmPelsWidth = uint32(best.W)
 		dm.DmPelsHeight = uint32(best.H)
@@ -493,10 +501,11 @@ func SetPrimaryDisplayResolution(w, h int) error {
 			outErr = fmt.Errorf("vdd: ChangeDisplaySettingsExW(%dx%d -> nearest %dx%d) rc=%d", w, h, best.W, best.H, int32(rc2))
 			return
 		}
+		actualW, actualH = best.W, best.H
 		log.Printf("[rdpd-vdd] switched primary virtual display mode to nearest native %dx%d (requested %dx%d)", best.W, best.H, w, h)
 	}()
 	<-done
-	return outErr
+	return actualW, actualH, outErr
 }
 
 // IsParsecVDDInstalled reports whether the Parsec Virtual Display Adapter
