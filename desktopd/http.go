@@ -625,8 +625,22 @@ func Handler(svc *Service, token, stateDir string, proxyKeys *ProxyKeySource, eg
 			UserID      string `json:"user_id"`
 			Command     string `json:"command"`
 			NeedsScreen bool   `json:"needs_screen"`
+			DesktopType string `json:"desktop_type"`
 		}
 		if !decodeLimited(w, r, 64<<10, &in) {
+			return
+		}
+		if desktop.BotDesktopTypeIsWindows(in.DesktopType) {
+			text, err := svc.WindowsBash(r.Context(), in.TenantID, in.UserID, in.Command)
+			if err != nil {
+				if errors.Is(err, ErrInvalid) {
+					writeServiceErr(w, err)
+					return
+				}
+				writeJSON(w, http.StatusOK, map[string]any{"output": text, "error": err.Error()})
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"output": text})
 			return
 		}
 		if err := svc.EnsureTools(r.Context(), Spec{TenantID: in.TenantID, UserID: in.UserID}); err != nil {
@@ -691,11 +705,25 @@ func Handler(svc *Service, token, stateDir string, proxyKeys *ProxyKeySource, eg
 		_ = controller.SetWriteDeadline(deadline)
 		_ = controller.SetReadDeadline(deadline)
 		var in struct {
-			TenantID string   `json:"tenant_id"`
-			UserID   string   `json:"user_id"`
-			Packages []string `json:"packages"`
+			TenantID    string   `json:"tenant_id"`
+			UserID      string   `json:"user_id"`
+			Packages    []string `json:"packages"`
+			DesktopType string   `json:"desktop_type"`
 		}
 		if !decodeBody(w, r, &in) {
+			return
+		}
+		if desktop.BotDesktopTypeIsWindows(in.DesktopType) {
+			text, err := svc.WindowsInstall(r.Context(), in.TenantID, in.UserID, in.Packages)
+			if err != nil {
+				if errors.Is(err, ErrInvalid) {
+					writeServiceErr(w, err)
+					return
+				}
+				writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": err.Error(), "message": text})
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]string{"output": text})
 			return
 		}
 		text, err := svc.Install(r.Context(), in.TenantID, in.UserID, in.Packages)

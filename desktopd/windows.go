@@ -285,6 +285,60 @@ func windowsSetupPending(ctx context.Context, rt WindowsRuntime, resolved deskto
 	return false
 }
 
+func (s *Service) windowsExecOutput(ctx context.Context, name string, argv []string) (string, error) {
+	run := defaultRun
+	if s != nil && s.Run != nil {
+		run = s.Run
+	}
+	args := append([]string{"exec", name}, argv...)
+	return run(ctx, args...)
+}
+
+// WindowsBash runs one command inside this bot's PocketNT Windows container
+// via cmd.exe instead of the Linux desktop container.
+func (s *Service) WindowsBash(ctx context.Context, tenantID, userID, command string) (string, error) {
+	command = strings.TrimSpace(command)
+	if command == "" {
+		return "", fmt.Errorf("%w: command is empty", ErrInvalid)
+	}
+	spec := windowsSpecOf(Spec{TenantID: tenantID, UserID: userID, DesktopType: desktop.BotDesktopTypeWindows})
+	got, err := s.EnsureWindows(ctx, spec)
+	if err != nil {
+		return "", err
+	}
+	resolved, err := desktop.NormalizeWindowsSpec(spec)
+	if err != nil {
+		return "", err
+	}
+	rootfs := windowsStateDir + "/" + resolved.Key + "/merged/rootfs"
+	argv := []string{"/opt/pocketnt/current/pocketnt", "--root", rootfs, "--no-console", "cmd.exe", "/c", command}
+	return s.windowsExecOutput(ctx, got.Container, argv)
+}
+
+// WindowsInstall installs Windows packages inside this bot's PocketNT container.
+func (s *Service) WindowsInstall(ctx context.Context, tenantID, userID string, packages []string) (string, error) {
+	if len(packages) == 0 {
+		return "", fmt.Errorf("%w: packages are required", ErrInvalid)
+	}
+	var out strings.Builder
+	for _, raw := range packages {
+		pkg := strings.TrimSpace(raw)
+		if pkg == "" || strings.ContainsAny(pkg, " \t\r\n&|;<>`^\"'") {
+			return out.String(), fmt.Errorf("%w: invalid package name %q", ErrInvalid, raw)
+		}
+		cmd := "winget install --id " + pkg + " --accept-package-agreements --accept-source-agreements --silent"
+		text, err := s.WindowsBash(ctx, tenantID, userID, cmd)
+		out.WriteString(text)
+		if text != "" && !strings.HasSuffix(text, "\n") {
+			out.WriteByte('\n')
+		}
+		if err != nil {
+			return out.String(), err
+		}
+	}
+	return out.String(), nil
+}
+
 // windowsViewState reports the PocketNT container without opening the
 // owner's Linux screen. A missing container is asleep, not an error.
 func (s *Service) windowsViewState(ctx context.Context, spec Spec) (Session, error) {

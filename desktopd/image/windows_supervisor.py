@@ -231,11 +231,17 @@ def start_display():
     websockify = shutil.which("websockify")
     if not websockify:
         die("websockify is missing")
-    # Docker publishes the container's eth0 address, not its loopback.
-    # Binding websockify to 127.0.0.1 makes the published 6080 port refuse
-    # every connection from the host. 0.0.0.0 is reachable only through the
-    # host's loopback publish plus the authenticated desktopd proxy.
-    spawn([websockify, "--web", NOVNC, "0.0.0.0:%d" % web_port, "127.0.0.1:%d" % vnc_port])
+    h264_mux = Path("/usr/local/lib/maclaw/windows_h264.py")
+    if h264_mux.is_file() and shutil.which("ffmpeg"):
+        ws_port = web_port + 1
+        spawn([websockify, "--web", NOVNC, "127.0.0.1:%d" % ws_port, "127.0.0.1:%d" % vnc_port])
+        spawn([sys.executable, str(h264_mux), str(web_port), str(ws_port), display, geometry])
+    else:
+        # Docker publishes the container's eth0 address, not its loopback.
+        # Binding websockify to 127.0.0.1 makes the published 6080 port refuse
+        # every connection from the host. 0.0.0.0 is reachable only through the
+        # host's loopback publish plus the authenticated desktopd proxy.
+        spawn([websockify, "--web", NOVNC, "0.0.0.0:%d" % web_port, "127.0.0.1:%d" % vnc_port])
     return xvfb
 
 

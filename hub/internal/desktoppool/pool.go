@@ -1242,6 +1242,9 @@ func (p *Pool) RunInstall(ctx context.Context, tenantID, userID string, packages
 		"user_id":   strings.TrimSpace(userID),
 		"packages":  names,
 	}
+	if kind := desktopKindOf(ctx); desktop.BotDesktopTypeIsWindows(kind) {
+		body["desktop_type"] = kind
+	}
 	client, err := p.withNodeTransport(ctx, server, &http.Client{Timeout: desktop.InstallClientTimeout})
 	if err != nil {
 		return "", err
@@ -1557,6 +1560,9 @@ func (p *Pool) RunBashScreen(ctx context.Context, tenantID, userID, command stri
 		"user_id":      strings.TrimSpace(userID),
 		"command":      strings.TrimSpace(command),
 		"needs_screen": needsScreen,
+	}
+	if kind := desktopKindOf(ctx); desktop.BotDesktopTypeIsWindows(kind) {
+		body["desktop_type"] = kind
 	}
 	client, err := p.withNodeTransport(ctx, server, &http.Client{Timeout: 2 * time.Minute})
 	if err != nil {

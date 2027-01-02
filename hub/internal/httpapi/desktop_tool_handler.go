@@ -254,7 +254,8 @@ func dispatchDesktopTool(ctx context.Context, pool *desktoppool.Pool, call deskt
 		return text, "", err
 	case "bash":
 		needs, _ := call.Args["needs_screen"].(bool)
-		text, err := pool.RunBashScreen(ctx, call.Tenant, call.User, toolArgString(call.Args, "command"), needs)
+		deviceCtx, _ := desktopDeviceContext(ctx, bots, call.Tenant, call.User)
+		text, err := pool.RunBashScreen(deviceCtx, call.Tenant, call.User, toolArgString(call.Args, "command"), needs)
 		return text, "", err
 	case "http":
 		body, status, kind, err := pool.RunHTTP(ctx, call.Tenant, call.User, toolArgString(call.Args, "url"))
@@ -263,7 +264,8 @@ func dispatchDesktopTool(ctx context.Context, pool *desktoppool.Pool, call deskt
 		}
 		return fmt.Sprintf("%d %s\n%s", status, kind, body), "", nil
 	case "install":
-		text, err := pool.RunInstall(ctx, call.Tenant, call.User, toolArgStrings(call.Args, "packages"))
+		deviceCtx, _ := desktopDeviceContext(ctx, bots, call.Tenant, call.User)
+		text, err := pool.RunInstall(deviceCtx, call.Tenant, call.User, toolArgStrings(call.Args, "packages"))
 		return text, "", err
 	case "open":
 		text, err := pool.RunOpen(ctx, call.Tenant, call.User, call.Display, toolArgString(call.Args, "program"), toolArgStrings(call.Args, "args"))
