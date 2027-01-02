@@ -508,7 +508,7 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 		"proto":         "mrdp/3",
 		"session_id":    sessionID,
 		"webrtc_signal": !isRelay,
-		"webrtc_inband": !isRelay,
+		"webrtc_inband": true,
 		"width":         targetW,
 		"height":        targetH,
 		"device_width":  srcW,
@@ -1330,6 +1330,12 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 					if s.webrtcPeers == nil {
 						s.webrtcPeers = map[string]*MRDP3WebRTCPeer{}
 					}
+					_, exists := s.webrtcPeers[sessionID]
+					if !exists && len(s.webrtcPeers) >= maxMRDP3WebRTCSessions {
+						s.mu.Unlock()
+						_ = peer.Close()
+						return
+					}
 					old := s.webrtcPeers[sessionID]
 					s.webrtcPeers[sessionID] = peer
 					s.mu.Unlock()
@@ -1370,6 +1376,9 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 						SDPMLineIx: ctrl.SDPMLineIndex,
 					})
 				}
+			case "webrtc_close":
+				activePeer.Store(nil)
+				s.removeWebRTCPeer(sessionID)
 			case "client_hello":
 				hostCodecs := []string{"h264"}
 				hwEnc := false

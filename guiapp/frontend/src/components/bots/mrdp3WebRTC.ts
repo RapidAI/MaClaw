@@ -359,6 +359,7 @@ export function connectMRDP3WebRTCInband(opts: {
             await opened;
         } catch (err) {
             cleanup();
+            opts.sendSignal({ type: 'webrtc_close', session_id: sessionID });
             throw err;
         }
         return {
