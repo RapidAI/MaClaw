@@ -4,7 +4,7 @@
 // idle-stopped the display. unavailable: the state read failed (inspect
 // or transport); that is not a stopped desktop.
 
-export type DesktopRunState = 'running' | 'asleep' | 'display_stopped' | 'unavailable' | 'adb_not_ready';
+export type DesktopRunState = 'running' | 'asleep' | 'display_stopped' | 'unavailable' | 'adb_not_ready' | 'windows_installing';
 
 export const DESKTOP_ASLEEP = 'DESKTOP_ASLEEP';
 
@@ -66,6 +66,9 @@ export function pictureFromWatch(view?: DesktopWatchView | null): { state: Deskt
             // picture to skip: Hub retries OpenSession, and the GUI must keep
             // polling instead of painting a failed wake.
             return { state: 'adb_not_ready', url: '' };
+        case 'windows_installing':
+            // First-boot setup.sh is downloading/verifying/unpacking Windows.
+            return { state: 'windows_installing', url: '' };
         default:
             return { state: '', url: '' };
     }
@@ -85,7 +88,7 @@ export function applyWatchResult(pollSeq: number, currentSeq: number, state: Des
     // adb_not_ready is a live container whose connect has not finished. It
     // stays starting even after the wake generation moves on, so a later
     // poll cannot paint the phone asleep while OpenSession is retrying.
-    if (state === 'adb_not_ready') return 'starting';
+    if (state === 'adb_not_ready' || state === 'windows_installing') return 'starting';
     return 'apply';
 }
 

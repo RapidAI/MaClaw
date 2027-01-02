@@ -1040,6 +1040,7 @@ function desktopStateLabel(
     if (value === 'running') return text.stateRunning;
     if (value === 'asleep') return text.stateAsleep;
     if (value === 'display_stopped') return text.stateStopped;
+    if (value === 'windows_installing') return text.stateUnknown;
     if (value === 'unavailable') return text.stateUnavailable;
     return text.stateUnknown;
 }
@@ -2485,6 +2486,7 @@ function copy(lang: string) {
             wakeDesktop: 'Wake',
             compatMode: 'H.264 channel unavailable — switched to compatibility mode (the picture may not load)',
             wakingDesktop: (device: string) => `Waking the ${device.toLowerCase()}…`,
+            windowsInstalling: 'Installing Windows for the first time (downloading & verifying image). Please wait…',
             wakeFailed: (device: string) => `The ${device.toLowerCase()} did not wake: `,
             viewOnly: 'View only',
             takeControl: 'Take control',
@@ -2914,6 +2916,7 @@ ${command}`,
             wakeDesktop: '喚醒',
             compatMode: 'H.264 通道不可用，已切換到相容模式（畫面可能無法顯示）',
             wakingDesktop: (device: string) => `正在喚醒${device}…`,
+            windowsInstalling: '正在首次安裝 Windows 系統（下載與校驗映像檔），請稍候…',
             wakeFailed: (device: string) => `${device}喚醒失敗：`,
             viewOnly: '僅觀看',
             takeControl: '取得控制權',
@@ -3350,6 +3353,7 @@ ${command}`,
         wakeDesktop: '唤醒',
         compatMode: 'H.264 通道不可用，已切换到兼容模式（画面可能无法显示）',
         wakingDesktop: (device: string) => `正在唤醒${device}…`,
+        windowsInstalling: '正在首次安装 Windows 系统（下载与校验镜像），请稍候…',
         wakeFailed: (device: string) => `${device}唤醒失败：`,
         viewOnly: '仅观看',
         takeControl: '取得控制权',
@@ -5156,7 +5160,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
     // during a wake shows the wake, it is not silently dropped; a failure or
     // timeout is said instead of an endless spinner (papers 2026-11-11: Bot 3
     // could not get a display and every click just went back to sleep).
-    const [wakeByBot, setWakeByBot] = useState<Record<string, { state: 'waking' | 'failed'; reason?: string }>>({});
+    const [wakeByBot, setWakeByBot] = useState<Record<string, { state: 'waking' | 'installing' | 'failed'; reason?: string }>>({});
     const wakingRef = useRef<Record<string, boolean>>({});
     const [preferredListWidth, setPreferredListWidth] = useState(readListWidth);
     const [listContainerWidth, setListContainerWidth] = useState(0);
@@ -11498,6 +11502,11 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                 setWakeByBot(prev => ({ ...prev, [botId]: { state: 'waking' } }));
                 return;
             }
+            if (picture.state === 'windows_installing') {
+                setAsleepByBot(prev => prev[botId] ? { ...prev, [botId]: false } : prev);
+                setWakeByBot(prev => ({ ...prev, [botId]: { state: 'installing' } }));
+                return;
+            }
             if (picture.state !== 'running' || (!picture.url && !picture.android)) {
                 delete wakeArm.current[botId];
                 setAsleepByBot(prev => ({ ...prev, [botId]: true }));
@@ -13798,7 +13807,9 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                                         {SleepSceneFor(stageDeviceTab)}
                                         <span>{text.wakeDesktop}</span>
                                     </button>
-                                    {wakeByBot[stageBotId]?.state === 'waking' ? (
+                                    {wakeByBot[stageBotId]?.state === 'installing' ? (
+                                        <p className="desktop-bot-sleep__status" data-testid="desktop-bot-waking" role="status">{text.windowsInstalling}</p>
+                                    ) : wakeByBot[stageBotId]?.state === 'waking' ? (
                                         <p className="desktop-bot-sleep__status" data-testid="desktop-bot-waking" role="status">{text.wakingDesktop(stageDeviceLabel)}</p>
                                     ) : wakeByBot[stageBotId]?.state === 'failed' ? (
                                         <p className="desktop-bot-sleep__error" data-testid="desktop-bot-wake-failed" role="alert">{text.wakeFailed(stageDeviceLabel)}{wakeByBot[stageBotId]?.reason}</p>
@@ -14022,7 +14033,9 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                                 <div className="desktop-bot-screen" data-testid="desktop-bot-screen">
                                     <p>{text.desktopDown}</p>
                                     <button type="button" data-testid="desktop-bot-wake" onClick={() => void retryConnection(selected.id)}>{text.wakeDesktop}</button>
-                                    {wakeByBot[selected.id]?.state === 'waking' ? (
+                                    {wakeByBot[selected.id]?.state === 'installing' ? (
+                                        <p className="desktop-bot-sleep__status" data-testid="desktop-bot-waking" role="status">{text.windowsInstalling}</p>
+                                    ) : wakeByBot[selected.id]?.state === 'waking' ? (
                                         <p className="desktop-bot-sleep__status" data-testid="desktop-bot-waking" role="status">{text.wakingDesktop(deviceTabLabel)}</p>
                                     ) : wakeByBot[selected.id]?.state === 'failed' ? (
                                         <p className="desktop-bot-sleep__error" data-testid="desktop-bot-wake-failed" role="alert">{text.wakeFailed(deviceTabLabel)}{wakeByBot[selected.id]?.reason}</p>

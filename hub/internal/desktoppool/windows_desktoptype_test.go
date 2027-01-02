@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 
@@ -66,5 +67,20 @@ func TestWindowsDesktopTypeForwardedToDesktopd(t *testing.T) {
 				t.Fatalf("%s image = %v, want empty so desktopd picks Windows image", path, got)
 			}
 		}
+	}
+}
+
+func TestResolveWindowsEndpointAddsOriginAndToken(t *testing.T) {
+	raw := "/v1/desktops/windows/maclaw-win-af24af109248707f/vnc.html?autoconnect=1&resize=scale"
+	srv := Server{BaseURL: "http://192.168.1.166:18081", AccessToken: "tok123"}
+	got := nodeEndpoint(srv, raw)
+	want := "http://desktopd:tok123@192.168.1.166:18081/v1/desktops/windows/maclaw-win-af24af109248707f/vnc.html?autoconnect=1&resize=scale"
+	if got != want {
+		t.Fatalf("nodeEndpoint = %q, want %q", got, want)
+	}
+	edge := Server{NodeID: "node_1", AccessToken: "tok456"}
+	gotEdge := nodeEndpoint(edge, raw)
+	if !strings.Contains(gotEdge, "desktopd:tok456@") || !strings.Contains(gotEdge, "/v1/desktops/windows/maclaw-win-af24af109248707f/vnc.html?autoconnect=1&resize=scale") {
+		t.Fatalf("edge nodeEndpoint = %q", gotEdge)
 	}
 }

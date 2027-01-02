@@ -1,6 +1,7 @@
 package botmgmt
 
 import (
+	"fmt"
 	"testing"
 	"time"
 )
@@ -94,5 +95,57 @@ func TestPatrolSkipsAttentionWhenRunAlreadySpeaks(t *testing.T) {
 	}
 	if !svc.patrolSight["tenant-a\x00alice\x00run_silent"].notified["attention"] {
 		t.Fatal("silent attention raise lost its safety-net router note")
+	}
+}
+
+func TestPatrolSkipsHubStartedInternalWakes(t *testing.T) {
+	now := time.Date(2027, 1, 2, 9, 46, 0, 0, time.UTC)
+	svc := NewService(&memSettings{})
+	svc.Now = func() time.Time { return now }
+	origTell := routerTell
+	var told []string
+	routerTell = func(_ *Service, _, _, botID, text, key string) error {
+		told = append(told, botID+"|"+key+"|"+text)
+		return nil
+	}
+	t.Cleanup(func() { routerTell = origTell })
+
+	svc.mu.Lock()
+	svc.desktopAdmits = map[string]*desktopAdmitState{
+		desktopAdmitKey("tenant-a", "alice", "bot_a", "run_xcollab"): {
+			runID: "run_xcollab", botID: "bot_a", userID: "alice",
+			clientMessageID: "xcollab-note_1", status: "succeeded",
+			started: now.Add(-4 * time.Minute), done: true, finished: now,
+			err: fmt.Errorf("run ended without a result"),
+		},
+		desktopAdmitKey("tenant-a", "alice", "bot_a", "run_xwake"): {
+			runID: "run_xwake", botID: "bot_a", userID: "alice",
+			clientMessageID: "xwake-note_2", status: "succeeded",
+			started: now.Add(-4 * time.Minute), done: true, finished: now,
+			err: fmt.Errorf("run ended without a result"),
+		},
+		desktopAdmitKey("tenant-a", "alice", "bot_a", "run_xdel"): {
+			runID: "run_xdel", botID: "bot_a", userID: "alice",
+			clientMessageID: "xdel-note_3", status: "succeeded",
+			started: now.Add(-4 * time.Minute), done: true, finished: now,
+			err: fmt.Errorf("run ended without a result"),
+		},
+		desktopAdmitKey("tenant-a", "alice", "bot_a", "run_xroom"): {
+			runID: "run_xroom", botID: "bot_a", userID: "alice",
+			clientMessageID: "xroom-note_4", status: "succeeded",
+			started: now.Add(-4 * time.Minute), done: true, finished: now,
+			err: fmt.Errorf("run ended without a result"),
+		},
+	}
+	svc.mu.Unlock()
+
+	svc.patrolDesktopTasksOnce()
+	svc.patrolMu.Lock()
+	defer svc.patrolMu.Unlock()
+	if len(svc.patrolSight) != 0 {
+		t.Fatalf("patrol tracked internal Hub wakes: %#v", svc.patrolSight)
+	}
+	if len(told) != 0 {
+		t.Fatalf("patrol emitted router notes for internal Hub wakes: %v", told)
 	}
 }

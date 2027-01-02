@@ -28,8 +28,9 @@ const (
 	windowsImageLabel     = "maclaw.image="
 	windowsIsolationLabel = "maclaw.isolation="
 	windowsDisplayLabel   = "maclaw.display="
-	WindowsDisplayVNC     = "vnc"
-	WindowsDisplayRDP     = "rdp"
+	WindowsDisplayVNC        = "vnc"
+	WindowsDisplayRDP        = "rdp"
+	DesktopWindowsInstalling = "windows_installing"
 	windowsWorkUpper      = "/var/lib/maclaw/windows/upper"
 	windowsWorkWork       = "/var/lib/maclaw/windows/work"
 	windowsMerged         = "/opt/pocketnt"
@@ -156,7 +157,10 @@ func (g *windowsGate) lock(key string) func() {
 	return user.Unlock
 }
 
-var windowsUsers windowsGate
+var (
+	windowsUsers     windowsGate
+	windowsSetupDone sync.Map // container -> true once .maclaw-setup-accepted is observed
+)
 
 func (s *Service) windowsRuntime() WindowsRuntime {
 	if s != nil && s.Windows != nil {
@@ -204,6 +208,7 @@ func (s *Service) EnsureWindows(ctx context.Context, spec desktop.WindowsSpec) (
 		return windowsDesktopOf(resolved, "running"), nil
 	}
 	if current.Exists {
+		windowsSetupDone.Delete(resolved.Container)
 		if err := rt.Stop(ctx, resolved.Container); err != nil && !missingObject(err) {
 			return WindowsDesktop{}, err
 		}
@@ -239,19 +244,43 @@ func (s *Service) openWindowsSession(ctx context.Context, spec Spec) (Session, e
 	if err != nil {
 		return Session{}, err
 	}
-	return windowsSessionOf(got), nil
+	session := windowsSessionOf(got)
+	if resolved, normErr := desktop.NormalizeWindowsSpec(windowsSpecOf(spec)); normErr == nil && windowsSetupPending(ctx, s.windowsRuntime(), resolved) {
+		session.State = DesktopWindowsInstalling
+		session.Novnc = ""
+	}
+	return session, nil
 }
 
 func windowsSpecOf(spec Spec) desktop.WindowsSpec {
 	cpus, _ := strconv.Atoi(strings.TrimSpace(spec.CPUs))
+	user := spec.UserID
+	if spec.BotID != "" {
+		user = desktop.BotDesktopUser(spec.UserID, spec.BotID)
+	}
 	return desktop.WindowsSpec{
 		TenantID:    spec.TenantID,
-		DesktopUser: spec.UserID,
+		DesktopUser: user,
 		Image:       spec.Image,
 		Memory:      spec.Memory,
 		CPUCount:    cpus,
 		Display:     WindowsDisplayVNC,
 	}
+}
+
+func windowsSetupPending(ctx context.Context, rt WindowsRuntime, resolved desktop.WindowsResolved) bool {
+	if rt == nil {
+		return false
+	}
+	if _, ok := windowsSetupDone.Load(resolved.Container); ok {
+		return false
+	}
+	marker := windowsStateDir + "/" + resolved.Key + "/.maclaw-setup-accepted"
+	if rt.Exec(ctx, resolved.Container, []string{"test", "-f", marker}) != nil {
+		return true
+	}
+	windowsSetupDone.Store(resolved.Container, true)
+	return false
 }
 
 // windowsViewState reports the PocketNT container without opening the
@@ -272,6 +301,11 @@ func (s *Service) windowsViewState(ctx context.Context, spec Spec) (Session, err
 		return session, nil
 	}
 	if current.Running {
+		if windowsSetupPending(ctx, s.windowsRuntime(), resolved) {
+			session.State = DesktopWindowsInstalling
+			session.Novnc = ""
+			return session, nil
+		}
 		session.State = DesktopRunning
 		return session, nil
 	}
@@ -300,6 +334,7 @@ func (s *Service) StopWindows(ctx context.Context, tenantID, userID string) (Win
 	}
 	unlock := windowsUsers.lock(resolved.Key)
 	defer unlock()
+	windowsSetupDone.Delete(resolved.Container)
 	rt := s.windowsRuntime()
 	_ = rt.Exec(ctx, resolved.Container, WindowsOverlayCleanupArgs(resolved.Key))
 	if err := rt.Stop(ctx, resolved.Container); err != nil {

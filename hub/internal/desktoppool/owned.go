@@ -37,6 +37,10 @@ const tunnelMarker = "/v1/desktops/tunnel/"
 // handing out an address only that one machine can reach.
 const frameMarker = "/v1/desktops/frame/"
 
+// windowsViewMarker is desktopd's authenticated noVNC proxy path for a
+// PocketNT Windows container.
+const windowsViewMarker = "/v1/desktops/windows/"
+
 // nodeEndpoint moves a CDP or noVNC URL a node's desktopd returned onto the
 // node's virtual origin. desktopd builds it from its own listener or public
 // name, which Hub and MaClawSrv cannot reach. Gate userinfo, the tunnel path
@@ -44,7 +48,13 @@ const frameMarker = "/v1/desktops/frame/"
 // computer's own picture is unchanged.
 func nodeEndpoint(server Server, raw string) string {
 	raw = strings.TrimSpace(raw)
-	if raw == "" || strings.TrimSpace(server.NodeID) == "" {
+	if raw == "" {
+		return raw
+	}
+	if strings.HasPrefix(raw, windowsViewMarker) {
+		return resolveWindowsEndpoint(server, raw)
+	}
+	if strings.TrimSpace(server.NodeID) == "" {
 		return raw
 	}
 	parsed, err := url.Parse(raw)
@@ -57,6 +67,9 @@ func nodeEndpoint(server Server, raw string) string {
 		at = strings.Index(path, frameMarker)
 	}
 	if at < 0 {
+		at = strings.Index(path, windowsViewMarker)
+	}
+	if at < 0 {
 		return raw
 	}
 	base, err := url.Parse(NodeBaseURL(server.NodeID))
@@ -65,12 +78,35 @@ func nodeEndpoint(server Server, raw string) string {
 	}
 	parsed.Scheme = base.Scheme
 	parsed.Host = base.Host
+	if strings.Contains(path, windowsViewMarker) && parsed.User == nil && strings.TrimSpace(server.AccessToken) != "" {
+		parsed.User = url.UserPassword("desktopd", strings.TrimSpace(server.AccessToken))
+	}
 	tail := path[at:]
 	if unescaped, err := url.PathUnescape(tail); err == nil {
 		parsed.Path = unescaped
 		parsed.RawPath = tail
 	}
 	return parsed.String()
+}
+
+func resolveWindowsEndpoint(server Server, raw string) string {
+	origin := strings.TrimSpace(server.BaseURL)
+	if strings.TrimSpace(server.NodeID) != "" {
+		origin = NodeBaseURL(server.NodeID)
+	}
+	base, err := url.Parse(origin)
+	if err != nil || base.Scheme == "" || base.Host == "" {
+		return raw
+	}
+	rel, err := url.Parse(raw)
+	if err != nil {
+		return raw
+	}
+	resolved := base.ResolveReference(rel)
+	if resolved.User == nil && strings.TrimSpace(server.AccessToken) != "" {
+		resolved.User = url.UserPassword("desktopd", strings.TrimSpace(server.AccessToken))
+	}
+	return resolved.String()
 }
 
 // ResolvedServerID is the service the user's desktop calls go to now, or ""

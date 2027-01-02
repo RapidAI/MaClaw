@@ -66,7 +66,7 @@ func (s *Service) patrolDesktopTasksOnce() {
 		}
 		st.mu.Lock()
 		runID := strings.TrimSpace(st.runID)
-		if runID == "" {
+		if runID == "" || hubStartedTurn(st.clientMessageID) {
 			st.mu.Unlock()
 			continue
 		}

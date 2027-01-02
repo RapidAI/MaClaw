@@ -1038,7 +1038,7 @@ func (p *Pool) PeekDesktopView(ctx context.Context, tenantID, userID string) (st
 		// HTTP 200 with an empty page is also how a stopped screen answers.
 		// unavailable is a failed read, so it must not look like "down".
 		return "", ErrDesktopViewUnavailable
-	case "asleep", "display_stopped":
+	case "asleep", "display_stopped", "windows_installing":
 		return "", nil
 	default:
 		return nodeEndpoint(server, out.Novnc), nil
@@ -1166,7 +1166,7 @@ func reportedViewState(state, novnc string) (string, string) {
 	switch state {
 	case "running":
 		return "running", novnc
-	case "asleep", "display_stopped", "unavailable", "adb_not_ready":
+	case "asleep", "display_stopped", "unavailable", "adb_not_ready", "windows_installing":
 		return state, ""
 	default:
 		if novnc == "" {

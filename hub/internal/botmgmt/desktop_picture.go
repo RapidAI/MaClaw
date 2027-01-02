@@ -24,6 +24,9 @@ const (
 	// DesktopStateADBNotReady is a redroid container that is up while adb
 	// is not. It is not a session Hub may skip opening.
 	DesktopStateADBNotReady = "adb_not_ready"
+	// DesktopStateWindowsInstalling is a PocketNT Windows container whose
+	// first-boot setup.sh is still downloading, verifying, or unpacking Windows.
+	DesktopStateWindowsInstalling = "windows_installing"
 )
 
 type viewMemoKey struct{}
@@ -63,7 +66,7 @@ type DesktopBotUsage interface {
 func liveDesktopPicture(url, state string) (string, string) {
 	url = strings.TrimSpace(url)
 	switch state {
-	case DesktopStateAsleep, DesktopStateDisplayStopped, DesktopStateUnavailable, DesktopStateADBNotReady:
+	case DesktopStateAsleep, DesktopStateDisplayStopped, DesktopStateUnavailable, DesktopStateADBNotReady, DesktopStateWindowsInstalling:
 		return "", state
 	case DesktopStateRunning:
 		if url == "" {
