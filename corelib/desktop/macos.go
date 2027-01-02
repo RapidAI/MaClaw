@@ -18,24 +18,40 @@ const (
 	MacOSDefaultMemory = "8g"
 	// MacOSDefaultCPUCount is the Linux Docker --cpus value.
 	MacOSDefaultCPUCount = 4
-	// MacOSStateDir is the per-user state mount. Disk images and overlays
-	// live here, never inside the compute image.
+	// MacOSStateDir is the per-user state mount. Firmware, guest root, and
+	// overlays live here, never inside the compute image.
 	MacOSStateDir = "/var/lib/maclaw/macos/state"
-	// MacOSComputeDir is the iDroid tree inside the container. The shared
-	// lower layer lives at MacOSRootfsBase. Until that layer has a ready
-	// marker, the host mount is writable so the container can download
-	// firmware and run fwprep. After the container writes the marker the
-	// same path is mounted read-only.
+	// MacOSComputeDir is the upstream runtime path inside the image. It must
+	// not be bind-mounted: the image already has entrypoint.sh, fwprep's
+	// helpers, and gpu-host there. Binding a host tree over it hides them.
 	MacOSComputeDir = "/opt/idroid"
-	// MacOSRootfsBase is the shared overlay lowerdir. It is not an anonymous
-	// image volume. The container owns the ready marker.
-	MacOSRootfsBase = "/opt/idroid/rootfs-base"
-	// MacOSRootfsReady is the atomic marker written by macos_supervisor.py
-	// after firmware download and fwprep succeed. Its presence selects the
-	// read-only mount. The host must not create it on an empty tree.
-	MacOSRootfsReady = MacOSRootfsBase + "/.ready"
-	// MacOSVNCPort is the noVNC port published for the macOS picture.
-	MacOSVNCPort = "6080"
+	// MacOSSharedDir is the container path of the only host tree mounted in.
+	// It is always read-only and is not the image runtime. The host default
+	// for DESKTOPD_MACOS_ROOT stays MacOSComputeDir; do not treat this mount
+	// point as that environment variable's default.
+	MacOSSharedDir = "/opt/idroid-shared"
+	// MacOSRootfsBase is the shared overlay lowerdir inside that read-only
+	// mount. It is not an anonymous image volume.
+	MacOSRootfsBase = MacOSSharedDir + "/rootfs-base"
+	// MacOSRootfsReady is the host marker under the shared tree. desktopd
+	// writes it only after fwprep install has created both volume markers
+	// and left DeviceTree.*.im4p in the firmware directory.
+	MacOSRootfsReady = "rootfs-base/.ready"
+	// MacOSDevice is the upstream firmware identity for this image.
+	MacOSDevice = "MacBookAir10,1"
+	// MacOSProfile is the upstream iDroid profile selected by entrypoint.sh.
+	MacOSProfile = "a1"
+	// MacOSVNCPort is the container-local RFB port owned by vnc_server.py.
+	// desktopd does not publish it. The only published viewer is noVNC.
+	MacOSVNCPort = "5900"
+	// MacOSNoVNCPort is the only host-published viewer. It is bound to
+	// 127.0.0.1 and reverse-proxied. 8080, 27042, and 5900 stay inside the
+	// container so an unauthenticated panel cannot leave the loopback hop.
+	MacOSNoVNCPort = "6080"
+	// MacOSWebPort is the upstream web panel. It stays container-local.
+	MacOSWebPort = "8080"
+	// MacOSPanelPort is the upstream control panel. It stays container-local.
+	MacOSPanelPort = "27042"
 	// MacOSPlatform is required. An amd64 Docker host cannot run this image.
 	MacOSPlatform = "linux/arm64"
 
@@ -153,14 +169,15 @@ func NormalizeMacOSDisplay(raw string) (string, error) {
 // MacOSRunArgs is the docker run argv for one iDroid desktop on ARM64 Linux.
 //
 // --platform linux/arm64 is required. -t is required: without a TTY, iDroid's
-// early boot stalls. --env flags stay before the image name. The entrypoint
-// is the image ENTRYPOINT; docker run must not stack another tini or
-// maclaw-macos-entry. The state volume is the only per-bot writable store.
-// rootfsReady reports whether the shared lower layer already has its marker.
-// A missing marker mounts the compute tree writable so first boot can seed
-// it; a present marker mounts the same tree read-only. Privileged mode stays
-// refused. SYS_ADMIN, apparmor=unconfined, and seccomp=unconfined are the
-// overlay exception. Memory, swap, and oom-score-adj stay in the legal range.
+// early boot stalls. --env flags stay before the image name. The image
+// ENTRYPOINT is upstream entrypoint.sh; docker run must not replace it.
+// The state volume is the only per-bot writable store. The shared lower
+// layer is always mounted read-only at MacOSSharedDir, never over
+// /opt/idroid, so the image runtime stays visible. rootfsReady is retained
+// so callers can keep the seed lock contract; the mount mode does not
+// change. Privileged mode stays refused. SYS_ADMIN, apparmor=unconfined,
+// and seccomp=unconfined are the overlay exception. Memory, swap, and
+// oom-score-adj stay in the legal range.
 func MacOSRunArgs(r MacOSResolved, bind string, rootfsReady bool) ([]string, error) {
 	if err := windowsName(r.Container); err != nil {
 		return nil, fmt.Errorf("%w: container is invalid", ErrInvalid)
@@ -197,10 +214,8 @@ func MacOSRunArgs(r MacOSResolved, bind string, rootfsReady bool) ([]string, err
 	if !ValidDesktopKey(r.Key) {
 		return nil, fmt.Errorf("%w: user key is invalid", ErrInvalid)
 	}
-	computeMount := root + ":" + MacOSComputeDir
-	if rootfsReady {
-		computeMount += ":ro"
-	}
+	_ = rootfsReady
+	sharedMount := root + ":" + MacOSSharedDir + ":ro"
 	swap := memory
 	if strings.HasSuffix(memory, "g") {
 		n, convErr := strconv.Atoi(strings.TrimSuffix(memory, "g"))
@@ -224,11 +239,11 @@ func MacOSRunArgs(r MacOSResolved, bind string, rootfsReady bool) ([]string, err
 		"--label", "maclaw.display=" + r.Spec.Display,
 		"--label", "maclaw.macos.platform=" + MacOSPlatform,
 		"--volume", r.Volume + ":" + MacOSStateDir,
-		"--volume", computeMount,
+		"--volume", sharedMount,
 		"--cap-add", "SYS_ADMIN",
 		"--security-opt", "seccomp=unconfined",
 		"--security-opt", "apparmor=unconfined",
-		"--publish", bind + "::" + MacOSVNCPort + "/tcp",
+		"--publish", bind + "::" + MacOSNoVNCPort + "/tcp",
 	}
 	if network := strings.TrimSpace(r.Spec.Network); network != "" {
 		if strings.ContainsAny(network, " \t\r\n") || strings.HasPrefix(network, "-") {
@@ -247,11 +262,13 @@ func MacOSRunArgs(r MacOSResolved, bind string, rootfsReady bool) ([]string, err
 		args = append(args, "--dns", ip)
 	}
 	args = append(args,
+		"--env", "IDROID_DATA="+MacOSStateDir+"/"+r.Key,
+		"--env", "IDROID_DEVICE="+MacOSDevice,
+		"--env", "IDROID_PROFILE="+MacOSProfile,
+		"--env", "IDROID_VNC_PORT="+MacOSVNCPort,
+		"--env", "IDROID_WEB_PORT="+MacOSWebPort,
+		"--env", "IDROID_PANEL_PORT="+MacOSPanelPort,
 		"--env", "MACLAW_MACOS_KEY="+r.Key,
-		"--env", "MACLAW_MACOS_DISPLAY=:20",
-		"--env", "MACLAW_DESKTOP_GEOMETRY=1280x800x24",
-		"--env", "MACLAW_MACOS_VNC_PORT=5900",
-		"--env", "MACLAW_MACOS_WEB_PORT="+MacOSVNCPort,
 		"--env", "MACLAW_MACOS_PLATFORM="+MacOSPlatform,
 	)
 	if err := windowsLabel(r.Spec.TenantID); err != nil || windowsLabel(r.Spec.DesktopUser) != nil || windowsLabel(r.Spec.Image) != nil {
@@ -264,6 +281,8 @@ func MacOSRunArgs(r MacOSResolved, bind string, rootfsReady bool) ([]string, err
 func macosComputeRoot(root string) (string, error) {
 	root = strings.TrimSpace(root)
 	if root == "" {
+		// Host tree, not the container mount point. Callers bind this path
+		// read-only onto MacOSSharedDir.
 		return MacOSComputeDir, nil
 	}
 	if !strings.HasPrefix(root, "/") || strings.Contains(root, "..") || strings.HasSuffix(root, "/") {
@@ -271,6 +290,9 @@ func macosComputeRoot(root string) (string, error) {
 	}
 	if strings.ContainsAny(root, " \t\r\n\x00'\"\\;|&$`") {
 		return "", fmt.Errorf("%w: iDroid root is invalid", ErrInvalid)
+	}
+	if root == MacOSSharedDir {
+		return "", fmt.Errorf("%w: host root must not use the container mount path", ErrInvalid)
 	}
 	return root, nil
 }

@@ -73,7 +73,8 @@ type Service struct {
 	Windows WindowsRuntime
 	// MacOS is the iDroid runtime. Nil uses docker, the same way Windows does.
 	MacOS MacOSRuntime
-	// MacOSRoot is the host path mounted at /opt/idroid. Empty uses that path.
+	// MacOSRoot is the host path mounted read-only at /opt/idroid-shared.
+	// Empty uses that path. It must not cover the image runtime at /opt/idroid.
 	MacOSRoot string
 	// PocketNT replaces the GitHub release client in tests. Nil uses the
 	// official everettjf/PocketNT latest release.

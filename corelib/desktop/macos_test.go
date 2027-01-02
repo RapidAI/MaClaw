@@ -56,18 +56,20 @@ func TestMacOSRunArgsRequiresARM64AndTTY(t *testing.T) {
 		"--memory " + MacOSDefaultMemory,
 		"--cpus 4",
 		"--volume " + resolved.Volume + ":" + MacOSStateDir,
-		"--volume " + MacOSComputeDir + ":" + MacOSComputeDir,
+		"--volume " + MacOSComputeDir + ":" + MacOSSharedDir + ":ro",
 		"--memory-swap 16g",
 		"--oom-score-adj 500",
-		"127.0.0.1::6080/tcp",
+		"127.0.0.1::" + MacOSNoVNCPort + "/tcp",
 		"--cap-add SYS_ADMIN",
 		"--security-opt seccomp=unconfined",
 		"--security-opt apparmor=unconfined",
+		"--env IDROID_DATA=" + MacOSStateDir + "/" + resolved.Key,
+		"--env IDROID_DEVICE=" + MacOSDevice,
+		"--env IDROID_PROFILE=" + MacOSProfile,
+		"--env IDROID_VNC_PORT=" + MacOSVNCPort,
+		"--env IDROID_WEB_PORT=" + MacOSWebPort,
+		"--env IDROID_PANEL_PORT=" + MacOSPanelPort,
 		"--env MACLAW_MACOS_KEY=" + resolved.Key,
-		"--env MACLAW_MACOS_DISPLAY=:20",
-		"--env MACLAW_DESKTOP_GEOMETRY=1280x800x24",
-		"--env MACLAW_MACOS_VNC_PORT=5900",
-		"--env MACLAW_MACOS_WEB_PORT=6080",
 		"--env MACLAW_MACOS_PLATFORM=" + MacOSPlatform,
 		macosKindLabel,
 		ImageLabel + "=" + MacOSImage,
@@ -88,20 +90,22 @@ func TestMacOSRunArgsRequiresARM64AndTTY(t *testing.T) {
 		"--isolation", "--cpu-count", "--privileged", "--shm-size",
 		"maclaw-gui:2", WindowsImage, "--platform linux/amd64",
 		"--entrypoint", "tini", "maclaw-macos-entry", "0.0.0.0",
+		"::" + MacOSVNCPort + "/tcp", "::" + MacOSWebPort + "/tcp", "::" + MacOSPanelPort + "/tcp",
 	} {
 		if strings.Contains(joined, banned) {
 			t.Fatalf("args contain %q: %s", banned, joined)
 		}
 	}
-	if strings.Contains(joined, MacOSComputeDir+":"+MacOSComputeDir+":ro") {
-		t.Fatal("unready rootfs must stay writable for first boot")
+	if strings.Contains(joined, ":"+MacOSComputeDir+":") || strings.Contains(joined, ":"+MacOSComputeDir+" ") || strings.Contains(joined, MacOSSharedDir+":"+MacOSSharedDir) {
+		t.Fatal("host mount must not cover the image runtime or reuse the container path as its source")
 	}
 	ready, err := MacOSRunArgs(resolved, "", true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(strings.Join(ready, " "), "--volume "+MacOSComputeDir+":"+MacOSComputeDir+":ro") {
-		t.Fatalf("ready rootfs must be read-only: %s", strings.Join(ready, " "))
+	readyJoined := strings.Join(ready, " ")
+	if !strings.Contains(readyJoined, "--volume "+MacOSComputeDir+":"+MacOSSharedDir+":ro") || strings.Contains(readyJoined, MacOSSharedDir+":"+MacOSSharedDir) {
+		t.Fatalf("host default must mount read-only at the container path: %s", readyJoined)
 	}
 }
 

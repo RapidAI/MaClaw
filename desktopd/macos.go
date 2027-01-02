@@ -23,13 +23,16 @@ const (
 	macosComputeDir  = desktop.MacOSComputeDir
 	macosRootfsBase  = desktop.MacOSRootfsBase
 	macosRootfsReady = desktop.MacOSRootfsReady
-	macosVNCPort     = desktop.MacOSVNCPort
+	macosVNCPort     = desktop.MacOSNoVNCPort
 	macosReadyWait   = 45 * time.Second
 	// macosRootfsLockStale is how long a crashed seed may hold the lock file
 	// before another start treats it as abandoned. The file is not deleted
 	// while a live locker still holds it.
 	macosRootfsLockStale = 30 * time.Minute
 )
+
+// macosRootfsLockWait bounds a live seed held by another desktopd.
+var macosRootfsLockWait = 2 * time.Minute
 
 // MacOSDesktop is one iDroid container after Ensure or Stop.
 type MacOSDesktop struct {
@@ -60,7 +63,9 @@ type MacOSRuntime interface {
 	Port(ctx context.Context, name, containerPort string) (string, error)
 }
 
-type dockerMacOSRuntime struct{ run func(context.Context, ...string) (string, error) }
+type dockerMacOSRuntime struct {
+	run func(context.Context, ...string) (string, error)
+}
 
 func (r dockerMacOSRuntime) Inspect(ctx context.Context, name string) (MacOSInspect, error) {
 	out, err := r.run(ctx, "inspect", "--format", "{{.State.Running}}|{{.Config.Image}}|{{index .Config.Labels \"maclaw.display\"}}", name)
@@ -144,7 +149,7 @@ func (s *Service) EnsureMacOS(ctx context.Context, spec desktop.MacOSSpec) (MacO
 	}
 	unlock := macosUsers.lock(resolved.Key)
 	defer unlock()
-	ready, releaseSeed, err := s.ensureMacOSRootfs()
+	ready, releaseSeed, err := s.ensureMacOSRootfs(ctx, resolved.Spec.Image)
 	if err != nil {
 		return MacOSDesktop{}, err
 	}
@@ -163,6 +168,7 @@ func (s *Service) EnsureMacOS(ctx context.Context, spec desktop.MacOSSpec) (MacO
 		return macosDesktopOf(resolved, "running"), nil
 	}
 	if current.Exists {
+		_ = rt.Exec(ctx, resolved.Container, MacOSOverlayCleanupArgs(resolved.Key))
 		if err := rt.Stop(ctx, resolved.Container); err != nil && !missingObject(err) {
 			return MacOSDesktop{}, err
 		}
@@ -170,6 +176,7 @@ func (s *Service) EnsureMacOS(ctx context.Context, spec desktop.MacOSSpec) (MacO
 			return MacOSDesktop{}, err
 		}
 	}
+	resolved.Spec.ComputeRoot = s.macosRoot()
 	args, err := desktop.MacOSRunArgs(resolved, "127.0.0.1", ready)
 	if err != nil {
 		return MacOSDesktop{}, err
@@ -185,19 +192,19 @@ func (s *Service) EnsureMacOS(ctx context.Context, spec desktop.MacOSSpec) (MacO
 }
 
 func (s *Service) ensureMacOS(ctx context.Context, spec Spec) error {
-	_, err := s.EnsureMacOS(ctx, macosSpecOf(spec))
+	_, err := s.EnsureMacOS(ctx, s.macosSpecOf(spec))
 	return err
 }
 
 // openMacOSSession starts the iDroid desktop and returns its noVNC view.
 // It never enters the Linux Restore path.
 func (s *Service) openMacOSSession(ctx context.Context, spec Spec) (Session, error) {
-	got, err := s.EnsureMacOS(ctx, macosSpecOf(spec))
+	got, err := s.EnsureMacOS(ctx, s.macosSpecOf(spec))
 	if err != nil {
 		return Session{}, err
 	}
 	session := macosSessionOf(got)
-	port, err := s.macosRuntime().Port(ctx, got.Container, macosVNCPort+"/tcp")
+	port, err := s.macosRuntime().Port(ctx, got.Container, desktop.MacOSNoVNCPort+"/tcp")
 	if err != nil {
 		return Session{}, err
 	}
@@ -213,28 +220,24 @@ func (s *Service) macosRoot() string {
 	if s != nil && strings.TrimSpace(s.MacOSRoot) != "" {
 		return s.MacOSRoot
 	}
+	// DESKTOPD_MACOS_ROOT names a host directory. Empty means the host
+	// default, which is then mounted read-only at the container path.
 	return desktop.MacOSComputeDir
 }
 
 // ensureMacOSRootfs reports whether the shared lower layer is already seeded.
-// The host never writes .ready. An empty tree is not a finished firmware
-// download, and a marker written here would make the next container mount
-// that empty tree read-only before fwprep can unpack it.
-//
-// A missing marker keeps the compute mount writable. The returned release
-// holds the seed lock until this start returns, so two first boots cannot
-// download into the same tree. The container writes the marker with a temp
-// file plus rename only after firmware download and fwprep both succeed. A
-// lock file left by a crashed seed is reclaimed when it is stale and nobody
-// still holds it.
-func (s *Service) ensureMacOSRootfs() (bool, func(), error) {
+// The shared mount is always read-only, so firmware preparation cannot run
+// inside the bot container. A missing marker is prepared here, under the
+// seed lock, by the upstream fwprep chain. The marker is written only after
+// both volume markers and a DeviceTree.*.im4p exist. A lock file left by a
+// crashed seed is reclaimed when it is stale and nobody still holds it.
+func (s *Service) ensureMacOSRootfs(ctx context.Context, image string) (bool, func(), error) {
 	root := s.macosRoot()
-	base := filepath.Join(root, "rootfs-base")
-	ready := filepath.Join(base, ".ready")
+	ready := filepath.Join(root, filepath.FromSlash(macosRootfsReady))
 	if macosRootfsMarkerReady(ready) {
 		return true, nil, nil
 	}
-	if err := os.MkdirAll(base, 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(ready), 0o755); err != nil {
 		return false, nil, err
 	}
 	release, err := acquireMacOSRootfsLock(root)
@@ -245,12 +248,122 @@ func (s *Service) ensureMacOSRootfs() (bool, func(), error) {
 		release()
 		return true, nil, nil
 	}
-	return false, release, nil
+	if strings.TrimSpace(image) == "" {
+		image = desktop.MacOSImage
+	}
+	if err := s.prepareMacOSFirmware(ctx, root, image); err != nil {
+		release()
+		return false, nil, err
+	}
+	release()
+	return true, nil, nil
 }
 
 func macosRootfsMarkerReady(ready string) bool {
 	info, err := os.Stat(ready)
 	return err == nil && info.Mode().IsRegular() && info.Size() > 0
+}
+
+// prepareMacOSFirmware runs the upstream firmware chain once. A local
+// *.ipsw is installed with -local-ipsw; otherwise fetch-firmware.py downloads
+// it first. fwprep lives at /usr/local/bin/fwprep inside the image.
+func (s *Service) prepareMacOSFirmware(ctx context.Context, root, image string) error {
+	if s == nil || (s.Run == nil && s.MacOS == nil) {
+		return fmt.Errorf("%w: macos firmware runtime is not configured", ErrDocker)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "firmware"), 0o755); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Join(root, "root"), 0o755); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Join(root, "rootfs-base"), 0o755); err != nil {
+		return err
+	}
+	firmware := "firmware"
+	guest := "root"
+	shared := "rootfs-base"
+	script := macosFirmwarePrepScript(firmware, guest, shared)
+	args := []string{
+		"run", "--rm",
+		"--platform", desktop.MacOSPlatform,
+		"--volume", filepath.Join(root, "firmware") + ":" + firmware,
+		"--volume", filepath.Join(root, "root") + ":" + guest,
+		"--volume", filepath.Join(root, "rootfs-base") + ":" + shared,
+		"--env", "IDROID_DEVICE=" + desktop.MacOSDevice,
+		"--entrypoint", "sh",
+		image, "-c", script,
+	}
+	var err error
+	if s.MacOS != nil {
+		err = s.MacOS.Run(ctx, args)
+	} else {
+		_, err = s.docker(ctx, args...)
+	}
+	if err != nil {
+		return fmt.Errorf("%w: macos firmware prep: %v", ErrDocker, err)
+	}
+	return macosFirmwareArtifactsReady(root)
+}
+
+func macosFirmwarePrepScript(firmware, guest, shared string) string {
+	ready := shared + "/.ready"
+	return "set -eu; " +
+		"fw=/usr/local/bin/fwprep; ik=/usr/local/bin/ikernel; " +
+		"fetch=/opt/idroid/docker/fetch-firmware.py; " +
+		"test -x \"$fw\"; test -x \"$ik\"; test -f \"$fetch\"; " +
+		"test -d /opt/idroid/docker; test ! -d /opt/idroid/docker/rootfs-base; " +
+		"mkdir -p " + shellQuote(firmware) + " " + shellQuote(guest) + " " + shellQuote(shared) + "; " +
+		"ipsw=$(find " + shellQuote(firmware) + " -maxdepth 1 -type f -name '*.ipsw' | head -n 1 || true); " +
+		"if [ -n \"$ipsw\" ]; then " +
+		"\"$fw\" install -local-ipsw -firmware " + shellQuote(firmware) + " -root " + shellQuote(guest) + " -ikernel \"$ik\" -device \"$IDROID_DEVICE\" < \"$ipsw\"; " +
+		"else " +
+		"python3 \"$fetch\" --device \"$IDROID_DEVICE\" --out " + shellQuote(firmware) + "; " +
+		"ipsw=$(find " + shellQuote(firmware) + " -maxdepth 1 -type f -name '*.ipsw' | head -n 1); " +
+		"test -n \"$ipsw\"; " +
+		"\"$fw\" install -local-ipsw -firmware " + shellQuote(firmware) + " -root " + shellQuote(guest) + " -ikernel \"$ik\" -device \"$IDROID_DEVICE\" < \"$ipsw\"; " +
+		"fi; " +
+		"test -f " + shellQuote(guest+"/.system-volume") + "; " +
+		"test -f " + shellQuote(guest+"/private/var/.data-volume") + "; " +
+		"test -d " + shellQuote(guest+"/System") + "; " +
+		"tree=$(find " + shellQuote(firmware) + " -maxdepth 1 -type f -name 'DeviceTree.*.im4p' | head -n 1); " +
+		"test -n \"$tree\"; " +
+		"cp -f \"$tree\" " + shellQuote(shared) + "/; " +
+		"tmp=" + shellQuote(ready) + ".tmp.$$; " +
+		"printf '%s\n' \"$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)\" > \"$tmp\"; " +
+		"sync \"$tmp\"; " +
+		"mv -f \"$tmp\" " + shellQuote(ready)
+}
+
+func macosFirmwareArtifactsReady(root string) error {
+	guest := filepath.Join(root, "root")
+	for _, rel := range []string{
+		filepath.Join(guest, ".system-volume"),
+		filepath.Join(guest, "private", "var", ".data-volume"),
+	} {
+		info, err := os.Stat(rel)
+		if err != nil || !info.Mode().IsRegular() {
+			return fmt.Errorf("%w: firmware prep missing volume marker %s", ErrDocker, rel)
+		}
+	}
+	system, err := os.Stat(filepath.Join(guest, "System"))
+	if err != nil || !system.IsDir() {
+		return fmt.Errorf("%w: firmware prep missing System directory", ErrDocker)
+	}
+	firmware, err := filepath.Glob(filepath.Join(root, "firmware", "DeviceTree.*.im4p"))
+	if err != nil || len(firmware) == 0 {
+		return fmt.Errorf("%w: firmware prep missing DeviceTree", ErrDocker)
+	}
+	shared, err := filepath.Glob(filepath.Join(root, "rootfs-base", "DeviceTree.*.im4p"))
+	if err != nil || len(shared) == 0 {
+		return fmt.Errorf("%w: firmware prep missing shared DeviceTree", ErrDocker)
+	}
+	ready := filepath.Join(root, filepath.FromSlash(macosRootfsReady))
+	info, err := os.Stat(ready)
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+		return fmt.Errorf("%w: firmware prep missing ready marker", ErrDocker)
+	}
+	return nil
 }
 
 func acquireMacOSRootfsLock(root string) (func(), error) {
@@ -262,12 +375,11 @@ func acquireMacOSRootfsLock(root string) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	macosRootfsMu.Lock()
-	if err := lockMacOSRootfsFile(lock); err != nil {
-		macosRootfsMu.Unlock()
+	if err := waitMacOSRootfsFileLock(lock, macosRootfsLockWait); err != nil {
 		_ = lock.Close()
 		return nil, err
 	}
+	macosRootfsMu.Lock()
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	if err := lock.Truncate(0); err != nil {
 		_ = unlockMacOSRootfsFile(lock)
@@ -295,6 +407,26 @@ func acquireMacOSRootfsLock(root string) (func(), error) {
 			_ = lock.Close()
 		})
 	}, nil
+}
+
+func waitMacOSRootfsFileLock(lock *os.File, budget time.Duration) error {
+	if budget <= 0 {
+		budget = time.Second
+	}
+	deadline := time.Now().Add(budget)
+	for {
+		held, err := tryLockMacOSRootfsFile(lock)
+		if err != nil {
+			return err
+		}
+		if held {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("%w: shared rootfs lock timed out after %s", ErrDocker, budget)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }
 
 func writeMacOSLockStamp(lock *os.File, stamp string) error {
@@ -334,10 +466,11 @@ func reclaimStaleMacOSRootfsLock(lockPath string) error {
 	return os.Remove(lockPath)
 }
 
-func macosSpecOf(spec Spec) desktop.MacOSSpec {
+func (s *Service) macosSpecOf(spec Spec) desktop.MacOSSpec {
 	return desktop.MacOSSpec{
 		TenantID: spec.TenantID, DesktopUser: spec.UserID,
 		Image: spec.Image, Memory: spec.Memory,
+		ComputeRoot: s.macosRoot(),
 	}
 }
 
@@ -378,7 +511,7 @@ func (s *Service) StopMacOS(ctx context.Context, tenantID, userID string) (MacOS
 }
 
 func (s *Service) macosViewState(ctx context.Context, spec Spec) (Session, error) {
-	resolved, err := desktop.NormalizeMacOSSpec(macosSpecOf(spec))
+	resolved, err := desktop.NormalizeMacOSSpec(s.macosSpecOf(spec))
 	if err != nil {
 		return Session{}, err
 	}
@@ -393,7 +526,7 @@ func (s *Service) macosViewState(ctx context.Context, spec Spec) (Session, error
 		return session, nil
 	}
 	session.State = DesktopRunning
-	if port, err := s.macosRuntime().Port(ctx, resolved.Container, desktop.MacOSVNCPort+"/tcp"); err == nil && port != "" {
+	if port, err := s.macosRuntime().Port(ctx, resolved.Container, desktop.MacOSNoVNCPort+"/tcp"); err == nil && port != "" {
 		session.Display = port
 	}
 	return session, nil
@@ -422,21 +555,37 @@ func (s *Service) MacOSInstall(context.Context, string, string, []string) (strin
 	return "", fmt.Errorf("%w: macos software is installed inside the guest, not by apt", ErrInvalid)
 }
 
-// MacOSOverlayApplyArgs mounts the per-user state over the read-only compute
-// tree. The compute directory is never the overlay target.
+// MacOSOverlayApplyArgs builds one bot overlay on top of the shared lower
+// layer and the firmware root entrypoint.sh already prepared at
+// <DATA>/mac/root. The merge point is that same root, so the image runtime
+// at /opt/idroid is never covered.
 func MacOSOverlayApplyArgs(userKey string) []string {
 	if !desktop.ValidDesktopKey(userKey) {
 		return []string{"sh", "-c", "echo refusing invalid key >&2; exit 2"}
 	}
-	base := macosStateDir + "/" + userKey
-	lower := macosRootfsBase
-	upper := base + "/upper"
-	work := base + "/work"
-	merge := base + "/merged"
+	data := macosStateDir + "/" + userKey
+	lower := desktop.MacOSSharedDir + "/rootfs-base"
+	guest := data + "/mac/root"
+	upper := data + "/overlay/upper"
+	work := data + "/overlay/work"
+	merge := guest
+	// A crash can leave the merge mounted, or leave workdir half-written.
+	// Reuse only a mount whose source and both dirs still match this bot.
+	// Anything else is detached and the workdir is rebuilt empty. lowerdir
+	// is listed after the bot root and is never a mount target.
+	opts := "ro,lowerdir=" + shellQuote(guest) + ":" + shellQuote(lower) + ",upperdir=" + shellQuote(upper) + ",workdir=" + shellQuote(work)
 	script := "set -eu; " +
-		"case " + shellQuote(lower) + " in /|/opt) echo refusing to overlay rootfs >&2; exit 2;; esac; " +
-		"mkdir -p " + shellQuote(upper) + " " + shellQuote(work) + " " + shellQuote(merge) + "; " +
-		"mountpoint -q " + shellQuote(merge) + " || mount -t overlay overlay -o lowerdir=" + shellQuote(lower) + ",upperdir=" + shellQuote(upper) + ",workdir=" + shellQuote(work) + " " + shellQuote(merge)
+		"case " + shellQuote(merge) + " in /|/opt|/opt/idroid|/opt/idroid-shared|" + shellQuote(lower) + ") echo refusing to overlay image runtime >&2; exit 2;; esac; " +
+		"test -d " + shellQuote(lower) + "; test -d " + shellQuote(guest) + "; " +
+		"mkdir -p " + shellQuote(upper) + "; " +
+		"reuse=0; " +
+		"if mountpoint -q " + shellQuote(merge) + "; then " +
+		"src=$(findmnt -n -o FSTYPE,SOURCE,OPTIONS --target " + shellQuote(merge) + " || true); " +
+		"case \"$src\" in overlay*'" + guest + ":" + lower + "'*'" + upper + "'*'" + work + "'*) reuse=1;; *) umount " + shellQuote(merge) + " || umount -l " + shellQuote(merge) + ";; esac; " +
+		"fi; " +
+		"if [ \"$reuse\" -eq 0 ]; then rm -rf " + shellQuote(work) + "; mkdir -p " + shellQuote(work) + "; " +
+		"mount -t overlay overlay -o " + opts + " " + shellQuote(merge) + "; fi; " +
+		"if touch " + shellQuote(lower) + "/.maclaw-lower-write-probe 2>/dev/null; then echo lowerdir is writable >&2; exit 3; fi"
 	return []string{"sh", "-c", script}
 }
 
@@ -446,7 +595,7 @@ func MacOSOverlayCleanupArgs(userKey string) []string {
 	if !desktop.ValidDesktopKey(userKey) {
 		return []string{"sh", "-c", "exit 0"}
 	}
-	merge := macosStateDir + "/" + userKey + "/merged"
+	merge := macosStateDir + "/" + userKey + "/mac/root"
 	// A crashed guest can leave a busy mount. Lazy detach lets the next
 	// boot recreate upper/work without stacking a second overlay, then the
 	// empty mount point is removed. upper and work stay on the state volume.
@@ -594,7 +743,10 @@ func (s *Service) waitMacOSReady(ctx context.Context, container string) error {
 	defer cancel()
 	var last error
 	for {
-		_, err := s.docker(deadline, "exec", container, "sh", "-c", "test -S /tmp/.X11-unix/X20")
+		// iDroid publishes noVNC, not an X11 socket. A restart can move the
+		// host port, so readiness is the container-local listener, never a
+		// cached published port.
+		_, err := s.docker(deadline, "exec", container, "sh", "-c", "ss -ltn | grep -q ':6080 '")
 		if err == nil {
 			return nil
 		}

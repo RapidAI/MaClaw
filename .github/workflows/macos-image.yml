@@ -63,22 +63,29 @@ jobs:
         run: |
           set -eu
           test "$(docker image inspect --format '{{.Architecture}}' "$LOCAL_TAG")" = arm64
-          docker run --rm --platform linux/arm64 --entrypoint python3 "$LOCAL_TAG" -m py_compile /usr/local/lib/maclaw/macos_supervisor.py
           docker run --rm --platform linux/arm64 --entrypoint sh "$LOCAL_TAG" -c '
             set -eu
-            test -x /usr/local/bin/maclaw-macos-entry
-            test -f /usr/local/lib/maclaw/macos_supervisor.py
-            test -f /usr/local/lib/maclaw/macos_h264.py
+            test -x /usr/bin/tini
+            test -x /usr/local/bin/macos_supervisor.py
+            test -x /opt/idroid/docker/entrypoint.sh
+            test -x /usr/local/bin/fwprep
+            test -x /usr/local/bin/ikernel
+            test -f /opt/idroid/docker/fetch-firmware.py
+            test -f /opt/idroid/docker/vnc_server.py
+            test -d /opt/idroid-shared
             test -d /var/lib/maclaw/macos/state
-            test "$(readlink -f /sbin/init 2>/dev/null || true)" != "" || test -x /usr/bin/tini
-            python3 -m py_compile /usr/local/lib/maclaw/macos_supervisor.py
+            test ! -e /opt/idroid/rootfs-base
             echo "contract ok"'
-          test "$(docker image inspect --format '{{.Config.Entrypoint}}' "$LOCAL_TAG")" = "[/usr/bin/tini -- /usr/local/bin/maclaw-macos-entry]"
+          test "$(docker image inspect --format '{{.Config.Entrypoint}}' "$LOCAL_TAG")" = "[/opt/idroid/docker/entrypoint.sh]"
           volumes="$(docker image inspect --format '{{json .Config.Volumes}}' "$LOCAL_TAG")"
           case "$volumes" in
             *'/opt/idroid'*) echo "anonymous /opt/idroid volume hides the shared rootfs bind" >&2; exit 1 ;;
           esac
-          docker image inspect --format '{{json .Config.ExposedPorts}}' "$LOCAL_TAG" | grep -q '6080/tcp'
+          ports="$(docker image inspect --format '{{json .Config.ExposedPorts}}' "$LOCAL_TAG")"
+          case "$ports" in
+            *'5900/tcp'*|*'8080/tcp'*|*'27042/tcp'*) echo "unauthenticated ports must stay unpublished: $ports" >&2; exit 1 ;;
+          esac
+          printf '%s' "$ports" | grep -q '6080/tcp'
           docker image ls "$LOCAL_TAG"
 
       - name: Secrets scan of the image filesystem
@@ -86,7 +93,7 @@ jobs:
           set -eu
           docker run --rm --platform linux/arm64 --entrypoint sh "$LOCAL_TAG" -c '
             fail=0
-            roots="/root /home /etc /opt /usr/local /srv /var /tmp /usr/local/lib/maclaw/macos_supervisor.py"
+            roots="/root /home /etc /opt /usr/local /srv /var /tmp /opt/idroid/docker/entrypoint.sh"
             found=$(find $roots -xdev \( -name ".env" -o -name ".env.*" -o -name "*.pem" -o -name "*.key" \
                 -o -name "id_rsa*" -o -name "id_ed25519*" -o -name "id_ecdsa*" -o -name "*.p12" -o -name "*.pfx" \
                 -o -name ".netrc" -o -name ".git-credentials" -o -name ".npmrc" -o -name ".pypirc" \

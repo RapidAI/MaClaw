@@ -87,13 +87,13 @@ func imageContractScript(image string) string {
 			`python3 /usr/local/lib/maclaw/windows_supervisor.py contract`
 	}
 	if image == desktop.MacOSImage {
-		return `test -x /usr/local/bin/maclaw-macos-entry && ` +
-			`test -f /usr/local/lib/maclaw/macos_supervisor.py && ` +
-			`test -f /usr/local/lib/maclaw/macos_h264.py && ` +
-			`test -d /opt/idroid && test -d /var/lib/maclaw/macos/state && ` +
-			`for tool in python3 Xvfb x11vnc websockify mount tini xdotool ffmpeg; do ` +
-			`command -v "$tool" >/dev/null || { echo "Image is missing $tool. This is not the macOS desktop image. Change DESKTOPD_IMAGE_SOURCE and pull again. Do not tag it as ` + image + `."; exit 1; }; done && ` +
-			`python3 /usr/local/lib/maclaw/macos_supervisor.py contract`
+		return `test -x /opt/idroid/docker/entrypoint.sh && ` +
+			`test -f /opt/idroid/docker/fetch-firmware.py && ` +
+			`test -f /opt/idroid/docker/vnc_server.py && ` +
+			`test -x /usr/local/bin/fwprep && test -x /usr/local/bin/ikernel && ` +
+			`test -d /opt/idroid && test -d /opt/idroid-shared && test -d /var/lib/maclaw/macos/state && ` +
+			`test ! -d /opt/idroid/docker/rootfs-base && ` +
+			`python3 -c "import os,sys; sys.exit(0 if os.path.isdir('/opt/idroid/docker/guest-mac') else 1)"`
 	}
 	return `test -f /desktop_supervisor.py && test -f /usr/share/novnc/vnc.html && ` +
 		`for tool in python3 Xvfb x11vnc websockify xdotool chromium startxfce4 dbus-launch import; do ` +

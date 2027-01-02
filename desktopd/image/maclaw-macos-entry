@@ -1,5 +1,5 @@
 #!/bin/sh
-# Container entrypoint for maclaw-macos:1. desktopd passes one user key.
-# The supervisor mounts the per-user state and starts iDroid plus H.264.
+# Compatibility note. The image ENTRYPOINT is upstream entrypoint.sh.
+# desktopd must not replace it with this script.
 set -eu
-exec python3 /usr/local/lib/maclaw/macos_supervisor.py "$@"
+exec /opt/idroid/docker/entrypoint.sh "$@"

@@ -1,39 +1,40 @@
-# maclaw-macos:1 — ARM64 Linux container that hosts iDroid.
-# The shared lower layer is mounted at /opt/idroid/rootfs-base. It is not an
-# anonymous volume: desktopd owns the host tree, and the supervisor writes
-# .ready only after firmware download and fwprep succeed.
-# Per-user disks and overlays live on the state volume at
-# /var/lib/maclaw/macos/state. tini is PID 1. docker run must not stack
-# another tini or this entrypoint.
-FROM ghcr.io/ptrinh/idroid-oci-a1:latest
+# maclaw-macos:1 is a thin wrapper around the upstream iDroid image.
+# Do not bind-mount a host tree over /opt/idroid: that path already contains
+# entrypoint.sh, fetch-firmware.py, vnc_server.py, guest-mac, and gpu-host.
+# The shared lower layer is mounted read-only at /opt/idroid-shared.
+# Per-bot firmware roots and overlays live on the state volume at
+# /var/lib/maclaw/macos/state/<key>/mac/root.
+FROM --platform=linux/arm64 ghcr.io/ptrinh/idroid-oci-a1:latest
 
-ENV DEBIAN_FRONTEND=noninteractive \
-    LANG=C.UTF-8 \
-    MACLAW_MACOS_LOGIN_USER=darwin \
-    MACLAW_MACOS_LOGIN_PASSWORD=darwin
+USER root
+EXPOSE 6080/tcp
+COPY macos_supervisor.py /usr/local/bin/macos_supervisor.py
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends tini ca-certificates iproute2 \
+    && rm -rf /var/lib/apt/lists/* \
+    && chmod 0755 /usr/local/bin/macos_supervisor.py \
+    && mkdir -p /var/lib/maclaw/macos/state /opt/idroid-shared \
+    && test -x /usr/bin/tini \
+    && test -x /usr/local/bin/macos_supervisor.py \
+    && test -x /usr/local/bin/fwprep \
+    && test -x /usr/local/bin/ikernel \
+    && test -f /opt/idroid/docker/entrypoint.sh \
+    && test -f /opt/idroid/docker/fetch-firmware.py \
+    && test -f /opt/idroid/docker/vnc_server.py \
+    && test -d /opt/idroid/docker/guest-mac \
+    && test -x /opt/idroid/gpu/bin/gpu-host
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
-        python3 \
-        xvfb \
-        x11vnc \
-        websockify \
-        novnc \
-        tini \
-        xdotool \
-        ffmpeg \
-        mount \
-        procps \
-        ca-certificates \
-    && rm -rf /var/lib/apt/lists/*
+HEALTHCHECK --interval=30s --timeout=5s --start-period=90s --retries=3 \
+  CMD ss -ltn | grep -q ':6080 ' || exit 1
 
-RUN mkdir -p /var/lib/maclaw/macos/state /usr/local/lib/maclaw \
-    && ln -sf /usr/share/novnc/vnc.html /usr/share/novnc/index.html
+ENV IDROID_DEVICE=MacBookAir10,1 \
+    IDROID_PROFILE=a1 \
+    IDROID_VNC_PORT=5900 \
+    IDROID_WEB_PORT=8080 \
+    IDROID_PANEL_PORT=27042 \
+    MACLAW_NOVNC_PORT=6080
 
-COPY macos_supervisor.py macos_h264.py /usr/local/lib/maclaw/
-COPY maclaw-macos-entry /usr/local/bin/maclaw-macos-entry
-RUN chmod 0755 /usr/local/bin/maclaw-macos-entry \
-    && python3 -m py_compile /usr/local/lib/maclaw/macos_supervisor.py /usr/local/lib/maclaw/macos_h264.py \
-    && test ! -e /opt/idroid/.docker-volume
-
-EXPOSE 6080
-ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/maclaw-macos-entry"]
+# Keep the upstream entrypoint. desktopd passes IDROID_DATA and the device
+# profile; entrypoint.sh owns fwprep registry, guest-mac, and vnc_server.py.
+ENTRYPOINT ["/opt/idroid/docker/entrypoint.sh"]
+CMD []

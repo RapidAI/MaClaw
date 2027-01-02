@@ -1,126 +1,112 @@
 #!/usr/bin/env python3
-"""maclaw-h264/1 mux for the iDroid picture.
+"""Probe the built-in VNC port and reap its own helper sockets.
 
-The wire matches windows_h264.py: a JSON hello, then Annex-B access units.
-Input is injected with xdotool. release drops every held key and button so
-a disconnected viewer cannot keep the guest pointer captured.
+The image's vnc_server.py owns the picture. This helper does not encode a
+second stream. If it starts a helper, that helper is a new session so
+SIGTERM reaches the whole group, then a timeout promotes to SIGKILL.
 """
-import json
+
+import errno
 import os
-import select
+import signal
 import socket
 import subprocess
 import sys
-import threading
 
-HOST = "127.0.0.1"
-PORT = int(os.environ.get("MACLAW_MACOS_H264_PORT", "6090"))
-_HELD = {}
-_LOCK = threading.Lock()
+HELPERS = []
+STOP_TIMEOUT = 5
+KILL_TIMEOUT = 2
 
 
-def hello(width, height):
-    return json.dumps({
-        "type": "hello",
-        "codec": "h264",
-        "width": width,
-        "height": height,
-        "wire": "maclaw-h264/1",
-    }).encode("utf-8") + b"\n"
-
-
-def release(display):
-    with _LOCK:
-        held = list(_HELD.get(display, []))
-        _HELD[display] = []
-    if not held:
-        return
-    subprocess.call(["xdotool", "keyup", "--display", display, *held], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    subprocess.call(["xdotool", "mouseup", "--display", display, "1", "2", "3"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-
-
-def handle_input(display, event):
-    kind = event.get("type") or event.get("kind")
-    if kind in ("release", "resume") and event.get("input") == "release":
-        release(display)
-        return
-    if kind == "release":
-        release(display)
-        return
-    key = str(event.get("key") or "")
-    if kind == "keydown" and key:
-        with _LOCK:
-            _HELD.setdefault(display, []).append(key)
-        subprocess.call(["xdotool", "keydown", "--display", display, key], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    elif kind == "keyup" and key:
-        with _LOCK:
-            _HELD[display] = [item for item in _HELD.get(display, []) if item != key]
-        subprocess.call(["xdotool", "keyup", "--display", display, key], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-
-
-def serve(display, width, height):
-    server = socket.socket()
+def port():
+    raw = os.environ.get("IDROID_VNC_PORT", "5900")
     try:
-        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        server.bind((HOST, PORT))
-        server.listen(4)
-        while True:
-            client, _ = server.accept()
-            threading.Thread(target=stream, args=(client, display, width, height), daemon=True).start()
-    finally:
-        server.close()
+        value = int(raw)
+    except ValueError:
+        return 5900
+    if value < 1 or value > 65535:
+        return 5900
+    return value
 
 
-def stop_ffmpeg(ffmpeg):
-    if ffmpeg is None:
-        return
-    if ffmpeg.poll() is None:
-        ffmpeg.terminate()
+def close_pipes(proc):
+    for stream in (proc.stdin, proc.stdout, proc.stderr):
+        if stream is not None:
+            try:
+                stream.close()
+            except OSError:
+                pass
+
+
+def stop_group(proc, sig):
+    if proc.poll() is not None:
         try:
-            ffmpeg.wait(timeout=2)
+            proc.wait(timeout=0)
         except subprocess.TimeoutExpired:
-            ffmpeg.kill()
-            ffmpeg.wait()
-    if ffmpeg.stdout is not None:
-        ffmpeg.stdout.close()
-
-
-def stream(client, display, width, height):
-    ffmpeg = None
+            pass
+        return
     try:
-        client.sendall(hello(int(width), int(height)))
-        ffmpeg = subprocess.Popen(
-            ["ffmpeg", "-loglevel", "error", "-f", "x11grab", "-i", display,
-             "-c:v", "libx264", "-tune", "zerolatency", "-f", "h264", "-"],
-            stdout=subprocess.PIPE,
-        )
-        while True:
-            ready, _, _ = select.select([client, ffmpeg.stdout], [], [], 0.2)
-            for item in ready:
-                if item is client:
-                    raw = client.recv(4096)
-                    if not raw:
-                        release(display)
-                        return
-                    if raw[:1] == b"{":
-                        handle_input(display, json.loads(raw.decode("utf-8", "replace")))
-                else:
-                    chunk = ffmpeg.stdout.read(4096)
-                    if not chunk:
-                        return
-                    client.sendall(chunk)
-    finally:
-        stop_ffmpeg(ffmpeg)
-        release(display)
-        client.close()
+        os.killpg(proc.pid, sig)
+    except OSError as exc:
+        if exc.errno != errno.ESRCH:
+            proc.send_signal(sig)
+
+
+def stop_helpers(_signum=None, _frame=None):
+    for proc in list(HELPERS):
+        stop_group(proc, signal.SIGTERM)
+        try:
+            proc.wait(timeout=STOP_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            stop_group(proc, signal.SIGKILL)
+            try:
+                proc.wait(timeout=KILL_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                pass
+        close_pipes(proc)
+    while True:
+        try:
+            pid, _ = os.waitpid(-1, os.WNOHANG)
+        except OSError:
+            break
+        if pid == 0:
+            break
+    raise SystemExit(0)
+
+
+def spawn(argv):
+    proc = subprocess.Popen(
+        argv,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        close_fds=True,
+        start_new_session=True,
+    )
+    HELPERS.append(proc)
+    return proc
 
 
 def main(argv):
-    display = argv[1] if len(argv) > 1 else os.environ.get("MACLAW_MACOS_DISPLAY", ":20")
-    width = argv[2] if len(argv) > 2 else "1280"
-    height = argv[3] if len(argv) > 3 else "800"
-    serve(display, width, height)
+    signal.signal(signal.SIGTERM, stop_helpers)
+    signal.signal(signal.SIGINT, stop_helpers)
+    if len(argv) > 1:
+        spawn(argv[1:])
+    vnc = port()
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.settimeout(0.4)
+    try:
+        ok = sock.connect_ex(("127.0.0.1", vnc)) == 0
+    except OSError:
+        ok = False
+    finally:
+        sock.close()
+    if not ok:
+        print("built-in VNC %s is closed" % vnc, file=sys.stderr)
+        return 1
+    print("built-in VNC %s is open" % vnc)
+    return 0
 
 
 if __name__ == "__main__":
-    main(sys.argv)
+    sys.exit(main(sys.argv))

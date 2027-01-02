@@ -58,6 +58,8 @@ func TestBotnodeDocIsTheRunbook(t *testing.T) {
 		"maclaw-macos:1",
 		"ghcr.io/rapidai/maclaw-macos:1",
 		"ubuntu-24.04-arm",
+		"127.0.0.1::6080/tcp",
+		"websockify --web /usr/share/novnc 6080 127.0.0.1:5900",
 	} {
 		if !strings.Contains(body, phrase) {
 			t.Fatalf("runbook missing %q", phrase)
