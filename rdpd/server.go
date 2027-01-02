@@ -605,6 +605,12 @@ func encodeRGBAJPEG(src image.Image, maxWidth, quality int) ([]byte, int, int, e
 }
 
 func encodeRGBAROIFrame(src *image.RGBA, seq uint64, maxWidth, quality int, format string, cropX, cropY, cropW, cropH float64) (map[string]any, bool) {
+	if math.IsNaN(cropX) || math.IsInf(cropX, 0) ||
+		math.IsNaN(cropY) || math.IsInf(cropY, 0) ||
+		math.IsNaN(cropW) || math.IsInf(cropW, 0) ||
+		math.IsNaN(cropH) || math.IsInf(cropH, 0) {
+		return nil, false
+	}
 	b := src.Bounds()
 	fw, fh := b.Dx(), b.Dy()
 	if fw <= 0 || fh <= 0 {

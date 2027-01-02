@@ -214,6 +214,8 @@ class _RemoteDesktopScreenState extends ConsumerState<RemoteDesktopScreen>
         if (_disposed || reqGen != _requestGen) return;
         setState(() {
           if (frame.cropW > 0 && frame.cropH > 0) {
+            if (frame.srcWidth > 0) _frameW = frame.srcWidth;
+            if (frame.srcHeight > 0) _frameH = frame.srcHeight;
             // Only apply ROI overlay if user is still zoomed in when response arrives.
             if (_currentScale > _roiZoomThreshold) {
               _roiBytes = frame.bytes;
@@ -673,7 +675,7 @@ class _RemoteDesktopScreenState extends ConsumerState<RemoteDesktopScreen>
         final interactive = InteractiveViewer(
           transformationController: _transformController,
           minScale: 1.0,
-          maxScale: 5.0,
+          maxScale: 8.0,
           panEnabled: !_canOperate || _zoomMode || _currentScale > 1.05,
           scaleEnabled: true,
           child: stageChild,

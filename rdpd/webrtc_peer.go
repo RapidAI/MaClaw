@@ -217,7 +217,10 @@ func (p *MRDP3WebRTCPeer) AddICECandidate(env mrdp.WebRTCSignalEnvelope) error {
 	return p.pc.AddICECandidate(init)
 }
 
-const mrdp3MaxSCTPPacketBytes = 64 * 1024
+const (
+	mrdp3MaxSCTPPacketBytes   = 64 * 1024
+	mrdp3MaxVideoBufferedSize = 512 * 1024
+)
 
 // IsReady reports whether both mrdp-video and mrdp-ctrl DataChannels are open.
 func (p *MRDP3WebRTCPeer) IsReady() bool {
@@ -247,6 +250,11 @@ func (p *MRDP3WebRTCPeer) SendVideo(frame []byte) error {
 	p.mu.RUnlock()
 	if dc == nil || dc.ReadyState() != webrtc.DataChannelStateOpen {
 		return errors.New("rdpd-webrtc: video channel not open")
+	}
+	// Drop unordered P-frame chunks under severe SCTP queue buildup (>512KB)
+	// to avoid multi-second bufferbloat on congested public cellular/WAN links.
+	if dc.BufferedAmount() > mrdp3MaxVideoBufferedSize {
+		return nil
 	}
 	return dc.Send(frame)
 }
