@@ -266,7 +266,13 @@ func (d *DXGIDuplicator) initLocked() error {
 			// Pass 0: prefer the primary desktop output at origin (0,0) so mouse
 			// SendInput (0..65535) maps 1:1 on multi-monitor / hybrid-GPU hosts.
 			// Pass 1: fall back to any other attached output if primary failed.
-			for pass := 0; pass < 2; pass++ {
+			maxPass := 2
+			if d.hasTargetRect {
+				// When targeting a specific secondary monitor, never silently fall back
+				// to a different monitor in Pass 1; let caller fall back to exact GDI BitBlt.
+				maxPass = 1
+			}
+			for pass := 0; pass < maxPass; pass++ {
 				for ai := uintptr(0); ai < 8; ai++ {
 					var adapter uintptr
 					// IDXGIFactory1::EnumAdapters1 is vtable slot 12.

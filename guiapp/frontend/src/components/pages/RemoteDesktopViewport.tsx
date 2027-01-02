@@ -157,6 +157,8 @@ export function RemoteDesktopViewport({
     const [streamStats, setStreamStats] = useState<{ fps: number; rttMs?: number; transport: 'webrtc' | 'ws'; width?: number; height?: number } | null>(null);
     const [monitors, setMonitors] = useState<RemoteMonitorInfo[]>([]);
     const [selectedDisplayId, setSelectedDisplayId] = useState('');
+    const selectedDisplayIdRef = useRef('');
+    selectedDisplayIdRef.current = selectedDisplayId;
     const [sideBySide, setSideBySide] = useState(false);
     const popoutWinsRef = useRef<Window[]>([]);
     const h264CandidatesRef = useRef<string[]>([]);
@@ -272,9 +274,9 @@ export function RemoteDesktopViewport({
             }];
         }
 
-        const plan = planMultiScreenFullscreen(monitors, hostScreens, selectedDisplayId || undefined);
+        const plan = planMultiScreenFullscreen(monitors, hostScreens, selectedDisplayIdRef.current || undefined);
         if (!plan) return;
-        if (plan.mainMonitor.id && plan.mainMonitor.id !== selectedDisplayId) {
+        if (plan.mainMonitor.id && plan.mainMonitor.id !== selectedDisplayIdRef.current) {
             setSelectedDisplayId(plan.mainMonitor.id);
         }
 
@@ -303,7 +305,7 @@ export function RemoteDesktopViewport({
                 // Ignore popup blocker errors.
             }
         });
-    }, [closePopoutScreens, grant.id, h264URL, monitors, qualityPreset, selectedDisplayId]);
+    }, [closePopoutScreens, grant.id, h264URL, monitors, qualityPreset]);
 
     useEffect(() => {
         const wasFullscreen = prevFullscreenRef.current;
@@ -311,9 +313,9 @@ export function RemoteDesktopViewport({
         if (fullscreen) {
             enterOSFullscreen(enteredOSFullscreenRef);
             fsRevealBtnRef.current?.focus();
-            // When entering fullscreen on a multi-monitor remote host while in side-by-side
-            // mode, pop out secondary monitors to map 1:1 onto host secondary screens.
-            if (sideBySide && monitors.length > 1 && h264URL) {
+            // Only spawn secondary popouts on the transition into fullscreen (avoid
+            // re-spawning when plan.mainMonitor updates selectedDisplayId).
+            if (!wasFullscreen && sideBySide && monitors.length > 1 && h264URL) {
                 void openSecondaryMonitorWindows();
             }
         } else {

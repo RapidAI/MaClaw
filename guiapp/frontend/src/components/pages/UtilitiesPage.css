@@ -7686,11 +7686,27 @@ fieldset.expert-editor__body {
 }
 
 .rc-popout-root {
+    position: relative;
     width: 100vw;
     height: 100vh;
     background: #000;
     display: flex;
     overflow: hidden;
+}
+
+.rc-popout-actions {
+    position: fixed;
+    top: 10px;
+    right: 12px;
+    z-index: 20;
+    display: flex;
+    gap: 6px;
+    opacity: 0.25;
+    transition: opacity 0.18s ease;
+}
+
+.rc-popout-actions:hover {
+    opacity: 1;
 }
 
 .rc-popout-empty {

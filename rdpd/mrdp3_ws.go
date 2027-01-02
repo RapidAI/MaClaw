@@ -1214,6 +1214,12 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 					newW = sw
 				}
 				newH := sh * newW / sw
+				if newH > 2160 {
+					// Cap portrait 2K/4K heights (e.g. 1440x2560 -> 1214x2160) so
+					// CMSH264EncoderMFT (max height ~2304) never fails to start.
+					newH = 2160
+					newW = sw * newH / sh
+				}
 				if newH < 240 {
 					newH = 240
 				}
