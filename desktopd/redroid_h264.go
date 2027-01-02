@@ -350,7 +350,7 @@ func redroidH264FFmpegArgs(width, height, outWidth, outHeight, fps int) []string
 		"-force_key_frames", fmt.Sprintf("expr:gte(t,n_forced*%d)", redroidH264KeySeconds),
 		"-b:v", strconv.Itoa(redroidH264Bitrate),
 		"-maxrate", strconv.Itoa(redroidH264Bitrate),
-		"-bufsize", strconv.Itoa(redroidH264Bitrate/2),
+		"-bufsize", strconv.Itoa(redroidH264Bitrate / 2),
 		// Without the flush flag the muxer holds the encoded bytes
 		// until its own buffer is full, and the viewer gets the
 		// pictures in bursts instead of one by one. The option belongs
@@ -584,9 +584,16 @@ func (e *redroidH264Encoder) lingerStop(gen uint64) {
 	e.running = false
 	cancel := e.cancel
 	e.cancel = nil
+	serial := strings.TrimSpace(e.view.Serial)
+	if serial == "" && e.view.ADBPort > 0 {
+		serial = desktop.RedroidADBSerial(e.view.ADBPort)
+	}
 	e.mu.Unlock()
 	if cancel != nil {
 		cancel()
+	}
+	if serial != "" {
+		closeRedroidShell(serial)
 	}
 }
 
@@ -824,12 +831,13 @@ type redroidH264Viewer struct {
 	enc  *redroidH264Encoder
 	conn redroidH264Conn
 
-	mu     sync.Mutex
-	cond   *sync.Cond
-	queue  []redroidH264Frame
-	closed bool
-	needKey bool
-	seq    uint64
+	mu       sync.Mutex
+	cond     *sync.Cond
+	queue    []redroidH264Frame
+	closed   bool
+	needKey  bool
+	viewOnly bool
+	seq      uint64
 
 	// pointer is the last position of a drag, in device pixels.
 	pointer       [2]int
@@ -1241,6 +1249,19 @@ func (s *Service) redroidH264Inject(ctx context.Context, view redroidDisplay, re
 	serial := strings.TrimSpace(view.Serial)
 	if serial == "" {
 		serial = desktop.RedroidADBSerial(view.ADBPort)
+	}
+	if s.RunHost == nil {
+		// Fast path: write directly to the persistent `adb -s <serial> shell`
+		// pipe without waiting for an in-flight screencap holding lockADBSerial.
+		// adb multiplexes independent shell and exec-out streams over one TCP
+		// connection, so taps/swipes stay responsive during frame capture.
+		if line, ok := redroidShellInputLine(adbArgs); ok {
+			if err := redroidShellFor(serial).write(ctx, serial, line); err == nil {
+				return map[string]any{"ok": true, "action": strings.TrimSpace(action)}, nil
+			} else if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, ctxErr
+			}
+		}
 	}
 	unlock, err := s.lockADBSerial(ctx, serial)
 	if err != nil {

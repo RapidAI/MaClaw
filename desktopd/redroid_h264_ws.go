@@ -58,7 +58,7 @@ const redroidH264Page = `<!doctype html><meta charset=utf-8>` +
 	`<canvas id=s tabindex=0></canvas><div id=m>正在连接设备画面…</div>` +
 	`<script>"use strict";` +
 	`const Q=new URLSearchParams(location.search),WANT_INPUT=Q.get("view_only")!=="1"&&(Q.get("view_only")==="0"||Q.get("input")==="1");` +
-	`const canvas=document.getElementById("s"),ctx=canvas.getContext("2d"),msg=document.getElementById("m");` +
+	`const canvas=document.getElementById("s"),ctx=canvas.getContext("2d"),msg=document.getElementById("m"),td=new TextDecoder();` +
 	`let ws=null,dec=null,needKey=true,seq=1,inputOn=false,fails=0,gotFrame=false,stopped=false,lastPaint=0,lastKeyReq=0,wheelAcc=[0,0];` +
 	`function showMsg(t){msg.textContent=t;msg.style.display=t?"flex":"none"}` +
 	`function send(type,extra){if(ws&&ws.readyState===1)ws.send(JSON.stringify(Object.assign({type},extra||{})))}` +
@@ -67,7 +67,7 @@ const redroidH264Page = `<!doctype html><meta charset=utf-8>` +
 	`function resetDec(){try{dec&&dec.state!=="closed"&&dec.close()}catch(_){}dec=null;needKey=true}` +
 	`function pt(e){const r=canvas.getBoundingClientRect(),w=canvas.width||1,h=canvas.height||1,sc=Math.min(r.width/w,r.height/h)||1,ox=(r.width-w*sc)/2,oy=(r.height-h*sc)/2;return{x:Math.min(1,Math.max(0,(e.clientX-r.left-ox)/(w*sc))),y:Math.min(1,Math.max(0,(e.clientY-r.top-oy)/(h*sc)))}}` +
 	`function onVideo(buf){if(typeof VideoDecoder==="undefined"){showMsg("当前浏览器不支持 H.264 画面解码");return}` +
-	`const dv=new DataView(buf),hl=dv.getUint32(0),pl=dv.getUint32(4);const h=JSON.parse(new TextDecoder().decode(new Uint8Array(buf,8,hl)));const data=new Uint8Array(buf,8+hl,pl);` +
+	`const dv=new DataView(buf),hl=dv.getUint32(0),pl=dv.getUint32(4);const h=JSON.parse(td.decode(new Uint8Array(buf,8,hl)));const data=new Uint8Array(buf,8+hl,pl);` +
 	`if(!dec||dec.state==="closed"){if(!h.key){reqKey();return}` +
 	`dec=new VideoDecoder({output:f=>{try{if(canvas.width!==f.displayWidth)canvas.width=f.displayWidth;if(canvas.height!==f.displayHeight)canvas.height=f.displayHeight;ctx.drawImage(f,0,0);gotFrame=true;fails=0;lastPaint=performance.now();showMsg("")}finally{f.close()}},error:()=>{resetDec();reqKey()}});` +
 	`dec.configure({codec:h.codec||"avc1.42C029",optimizeForLatency:true});needKey=true}` +
@@ -76,14 +76,14 @@ const redroidH264Page = `<!doctype html><meta charset=utf-8>` +
 	`function connect(){stopped=false;const url=location.href.split("#")[0].replace(/^http/,"ws").replace(/h264\.html.*$/,"h264")+(WANT_INPUT?"?input=1":"");` +
 	`ws=new WebSocket(url);ws.binaryType="arraybuffer";` +
 	`ws.onmessage=e=>{if(e.data instanceof ArrayBuffer){onVideo(e.data);return}try{const m=JSON.parse(e.data);if(m.type==="hello"){inputOn=WANT_INPUT&&!!m.input;send("request_keyframe");if(m.display_state&&m.display_state!=="running"){stopped=true;showMsg("设备画面未运行")}}else if(m.type==="display_state"&&m.state!=="running"){stopped=true;showMsg("设备画面未运行")}}catch(_){}};` +
-	`ws.onclose=()=>{ws=null;resetDec();if(stopped){setTimeout(connect,5000);return}fails++;showMsg("画面连接中断，正在重连…");setTimeout(connect,Math.min(5000,500*fails))}}` +
+	`ws.onclose=()=>{ws=null;inputOn=false;resetDec();if(stopped){setTimeout(connect,5000);return}fails++;showMsg("画面连接中断，正在重连…");setTimeout(connect,Math.min(5000,500*fails))}}` +
 	`canvas.addEventListener("pointerdown",e=>{if(!inputOn)return;canvas.focus();try{canvas.setPointerCapture(e.pointerId)}catch(_){}sendEvents([Object.assign({t:"down",b:1},pt(e))]);e.preventDefault()});` +
 	`canvas.addEventListener("pointerup",e=>{if(!inputOn)return;sendEvents([Object.assign({t:"up",b:1},pt(e))]);e.preventDefault()});` +
 	`canvas.addEventListener("pointercancel",()=>{if(inputOn)send("release")});` +
 	`window.addEventListener("blur",()=>{if(inputOn)send("release")});` +
 	`canvas.addEventListener("contextmenu",e=>e.preventDefault());` +
 	`canvas.addEventListener("wheel",e=>{if(!inputOn)return;e.preventDefault();const k=e.deltaMode===1?33:e.deltaMode===2?400:1;wheelAcc[0]+=e.deltaX*k;wheelAcc[1]+=e.deltaY*k;const dx=Math.trunc(wheelAcc[0]/100),dy=Math.trunc(wheelAcc[1]/100);if(dx||dy){wheelAcc[0]-=dx*100;wheelAcc[1]-=dy*100;sendEvents([Object.assign({t:"wheel",dx,dy},pt(e))])}},{passive:false});` +
-	`window.addEventListener("keydown",e=>{if(!inputOn)return;if(e.key==="Backspace"||e.key==="Enter"||e.key==="Escape"||e.key==="Tab"||e.key.startsWith("Arrow")){e.preventDefault();sendEvents([{t:"key",code:e.code,down:true}]);return}if(!e.ctrlKey&&!e.metaKey&&!e.altKey&&e.key&&e.key.length===1){e.preventDefault();sendEvents([{t:"text",text:e.key}])}});` +
+	`window.addEventListener("keydown",e=>{if(!inputOn)return;if(e.key==="Backspace"||e.key==="Enter"||e.key==="Escape"||e.key==="Tab"||e.key==="Delete"||e.key==="Home"||e.key.startsWith("Arrow")){e.preventDefault();sendEvents([{t:"key",code:e.code,down:true}]);return}if(!e.ctrlKey&&!e.metaKey&&!e.altKey&&e.key&&e.key.length===1){e.preventDefault();sendEvents([{t:"text",text:e.key}])}});` +
 	`connect();</script>`
 
 // serveRedroidH264 serves one display's H.264 stream.
@@ -130,7 +130,7 @@ func (s *Service) streamRedroidH264(w http.ResponseWriter, r *http.Request, view
 	if err != nil {
 		return
 	}
-	viewer := &redroidH264Viewer{conn: conn}
+	viewer := &redroidH264Viewer{conn: conn, viewOnly: !wantInput}
 	viewer.cond = sync.NewCond(&viewer.mu)
 	key := redroidH264EncoderKey(view.TenantID, view.DesktopUser)
 	enc := s.redroidH264EncoderFor(view, key)
@@ -271,8 +271,14 @@ func (v *redroidH264Viewer) readLoop() {
 			v.needKey = true
 			v.mu.Unlock()
 		case "input":
+			if v.viewOnly {
+				continue
+			}
 			v.handleInput(message.Events)
 		case "release":
+			if v.viewOnly {
+				continue
+			}
 			v.mu.Lock()
 			v.pointerSet = false
 			v.mu.Unlock()
