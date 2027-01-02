@@ -266,26 +266,6 @@ func (a *App) remoteControlDesktopFrame(body json.RawMessage) (any, error) {
 	}
 	showCursor := req.ShowCursor != nil && *req.ShowCursor
 	start := time.Now()
-	if req.Mode == "tiles" {
-		res, err := captureDesktopTileFrame(req.MaxWidth, req.Quality, req.SinceSeq == 0, showCursor)
-		if err == nil {
-			if rcDiagAllow(&rcDiagLastFrame, 10*time.Second) {
-				log.Printf("[rc-desktop] frame source=builtin_tiles since_seq=%d dur_ms=%d ok=true", req.SinceSeq, time.Since(start).Milliseconds())
-			}
-			return res, nil
-		}
-		if runtime.GOOS == "windows" {
-			if frame, ok := defaultRDPDBridge.tryFrame(req.MaxWidth, req.Quality); ok {
-				if rcDiagAllow(&rcDiagLastFrame, 10*time.Second) {
-					log.Printf("[rc-desktop] frame source=rdpd_fallback mode=%s mime=%s size=%dx%d b64_len=%d dur_ms=%d",
-						req.Mode, frame.MIME, frame.Width, frame.Height, len(frame.JPEGBase64), time.Since(start).Milliseconds())
-				}
-				return frame, nil
-			}
-		}
-		log.Printf("[rc-desktop] frame source=builtin_tiles since_seq=%d dur_ms=%d err=%v", req.SinceSeq, time.Since(start).Milliseconds(), err)
-		return nil, err
-	}
 	monitors := enumLocalMonitors()
 	attachMonitors := func(res desktopFrameResult) desktopFrameResult {
 		if len(monitors) > 0 {
@@ -297,6 +277,45 @@ func (a *App) remoteControlDesktopFrame(body json.RawMessage) (any, error) {
 			}
 		}
 		return res
+	}
+	if req.Mode == "tiles" {
+		res, err := captureDesktopTileFrame(req.MaxWidth, req.Quality, req.SinceSeq == 0, showCursor)
+		if err == nil {
+			if len(monitors) > 0 {
+				primaryID := monitors[0].ID
+				if mon, ok := rdpd.ResolveMonitor(monitors, req.DisplayID); ok {
+					primaryID = mon.ID
+				}
+				switch tf := res.(type) {
+				case *rdpd.TileFrame:
+					tf.Monitors = monitors
+					if tf.DisplayID == "" {
+						tf.DisplayID = primaryID
+					}
+				case rdpd.TileFrame:
+					tf.Monitors = monitors
+					if tf.DisplayID == "" {
+						tf.DisplayID = primaryID
+					}
+					res = tf
+				}
+			}
+			if rcDiagAllow(&rcDiagLastFrame, 10*time.Second) {
+				log.Printf("[rc-desktop] frame source=builtin_tiles since_seq=%d dur_ms=%d ok=true", req.SinceSeq, time.Since(start).Milliseconds())
+			}
+			return res, nil
+		}
+		if runtime.GOOS == "windows" {
+			if frame, ok := defaultRDPDBridge.tryFrame(req.MaxWidth, req.Quality); ok {
+				if rcDiagAllow(&rcDiagLastFrame, 10*time.Second) {
+					log.Printf("[rc-desktop] frame source=rdpd_fallback mode=%s mime=%s size=%dx%d b64_len=%d dur_ms=%d",
+						req.Mode, frame.MIME, frame.Width, frame.Height, len(frame.JPEGBase64), time.Since(start).Milliseconds())
+				}
+				return attachMonitors(frame), nil
+			}
+		}
+		log.Printf("[rc-desktop] frame source=builtin_tiles since_seq=%d dur_ms=%d err=%v", req.SinceSeq, time.Since(start).Milliseconds(), err)
+		return nil, err
 	}
 	if req.hasCrop() {
 		// Fast path: if maclaw-rdpd is healthy and no cursor overlay is needed,

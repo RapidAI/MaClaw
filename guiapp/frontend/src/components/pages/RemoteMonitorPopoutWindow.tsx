@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { DesktopBotH264Player } from '../bots/DesktopBotH264Player';
 
 function sanitizePopoutStreamURL(raw: string): string {
@@ -20,16 +20,25 @@ export default function RemoteMonitorPopoutWindow() {
     const streamURL = sanitizePopoutStreamURL(params.get('rc_popout_stream') || '');
     const displayId = params.get('rc_popout_display') || '';
     const streamWidth = Math.max(640, Math.min(3840, Number(params.get('rc_popout_w') || 1920) || 1920));
+    const [isFs, setIsFs] = useState(false);
 
     useEffect(() => {
-        document.title = displayId ? `MaClaw 远程副屏 #${Number(displayId) + 1}` : 'MaClaw 远程副屏';
+        const parsedIdx = Number(displayId);
+        document.title = displayId
+            ? (Number.isFinite(parsedIdx) ? `MaClaw 远程副屏 #${parsedIdx + 1}` : `MaClaw 远程副屏 (${displayId})`)
+            : 'MaClaw 远程副屏';
         const onKeyDown = (e: KeyboardEvent) => {
             if (e.key === 'Escape' && e.ctrlKey) {
                 window.close();
             }
         };
+        const onFsChange = () => setIsFs(Boolean(document.fullscreenElement));
         window.addEventListener('keydown', onKeyDown);
-        return () => window.removeEventListener('keydown', onKeyDown);
+        document.addEventListener('fullscreenchange', onFsChange);
+        return () => {
+            window.removeEventListener('keydown', onKeyDown);
+            document.removeEventListener('fullscreenchange', onFsChange);
+        };
     }, [displayId]);
 
     if (!streamURL) {
@@ -49,7 +58,7 @@ export default function RemoteMonitorPopoutWindow() {
                         }
                     }}
                 >
-                    全屏
+                    {isFs ? '退出全屏' : '全屏'}
                 </button>
                 <button
                     type="button"

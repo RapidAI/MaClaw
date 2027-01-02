@@ -510,7 +510,8 @@ export function RemoteDesktopViewport({
                     // (no fake cursor burned into the frame, zero double cursors).
                     show_cursor: !isOperate,
                 };
-                if (selectedDisplayId) {
+                const isPrimaryDisplay = !selectedDisplayId || selectedDisplayId === '0' || selectedDisplayId === 'primary';
+                if (!isPrimaryDisplay) {
                     reqObj.display_id = selectedDisplayId;
                 } else {
                     reqObj.mode = 'tiles';
@@ -521,10 +522,19 @@ export function RemoteDesktopViewport({
                 if (cancelled) return;
                 const parsed = JSON.parse(raw || '{}') as FrameResponse;
                 if (Array.isArray(parsed.monitors) && parsed.monitors.length > 0) {
-                    setMonitors(parsed.monitors);
-                    if (!selectedDisplayId && parsed.display_id) {
-                        setSelectedDisplayId(parsed.display_id);
-                    }
+                    const nextMons = parsed.monitors;
+                    setMonitors((prev) => {
+                        if (
+                            prev.length === nextMons.length &&
+                            prev.every((m, idx) => {
+                                const n = nextMons[idx];
+                                return m.id === n.id && m.width === n.width && m.height === n.height && m.primary === n.primary;
+                            })
+                        ) {
+                            return prev;
+                        }
+                        return nextMons;
+                    });
                 }
 
                 // New incremental dirty-tile response

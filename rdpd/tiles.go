@@ -7,6 +7,8 @@ import (
 	"image"
 	"image/jpeg"
 	"sync"
+
+	"github.com/RapidAI/CodeClaw/corelib/mrdp"
 )
 
 // DefaultTileSize is the edge length in pixels for incremental screen diff tiles.
@@ -24,13 +26,15 @@ type TilePatch struct {
 
 // TileFrame is the incremental response for dirty-tile streaming.
 type TileFrame struct {
-	Seq       uint64      `json:"seq"`
-	Width     int         `json:"width"`
-	Height    int         `json:"height"`
-	TileSize  int         `json:"tile_size"`
-	Full      bool        `json:"full,omitempty"`
-	Unchanged bool        `json:"unchanged,omitempty"`
-	Tiles     []TilePatch `json:"tiles,omitempty"`
+	Seq       uint64         `json:"seq"`
+	Width     int            `json:"width"`
+	Height    int            `json:"height"`
+	TileSize  int            `json:"tile_size"`
+	Full      bool           `json:"full,omitempty"`
+	Unchanged bool           `json:"unchanged,omitempty"`
+	Tiles     []TilePatch    `json:"tiles,omitempty"`
+	DisplayID string         `json:"display_id,omitempty"`
+	Monitors  []mrdp.Monitor `json:"monitors,omitempty"`
 }
 
 // TileDiffer tracks per-tile FNV-1a 64-bit hashes and emits only changed tiles.
