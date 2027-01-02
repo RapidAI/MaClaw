@@ -37,22 +37,26 @@ export function planMultiScreenFullscreen(
         ? isPortraitRect(currentHost.availWidth, currentHost.availHeight)
         : false;
 
-    // 1. Pick the remote monitor for the main window: match currentHost orientation first.
+    // 1. Pick the remote monitor for the main window: match currentHost orientation
+    // first, and within same-orientation monitors ALWAYS prefer the remote primary
+    // screen so the host primary screen shows the remote primary screen.
     const sameOrientForMain = currentHost
         ? remoteMonitors.filter((m) => isPortraitRect(m.width, m.height) === currentIsPortrait)
         : remoteMonitors;
 
-    const pickPreferred = (pool: RemoteMonitorInfo[]): RemoteMonitorInfo => {
+    const pickPrimaryFirst = (pool: RemoteMonitorInfo[]): RemoteMonitorInfo => {
+        const primary = pool.find((m) => m.primary);
+        if (primary) return primary;
         if (preferredDisplayId) {
             const pref = pool.find((m) => m.id === preferredDisplayId);
             if (pref) return pref;
         }
-        return pool.find((m) => m.primary) ?? pool[0];
+        return pool[0];
     };
 
     const mainMonitor = sameOrientForMain.length > 0
-        ? pickPreferred(sameOrientForMain)
-        : pickPreferred(remoteMonitors);
+        ? pickPrimaryFirst(sameOrientForMain)
+        : pickPrimaryFirst(remoteMonitors);
 
     const remainingRemotes = remoteMonitors.filter((m) => m.id !== mainMonitor.id);
     const remainingHosts = currentHost

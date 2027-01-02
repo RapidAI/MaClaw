@@ -33,4 +33,13 @@ describe('planMultiScreenFullscreen', () => {
         expect(plan?.popouts[0].monitor.id).toBe('1');
         expect(plan?.popouts[0].hostScreen).toBe(hostLandscape2);
     });
+
+    it('always keeps remote primary monitor on host main window even if another same-orientation display was selected', () => {
+        const remoteLandscape2: RemoteMonitorInfo = { id: '2', name: 'D3', x: 3840, y: 0, width: 1920, height: 1080, primary: false };
+        const hostLandscape2: HostScreenRect = { availLeft: 2560, availTop: 0, availWidth: 1920, availHeight: 1080, isCurrent: false };
+        const plan = planMultiScreenFullscreen([remoteLandscape, remoteLandscape2], [hostLandscape, hostLandscape2], '2');
+        expect(plan?.mainMonitor.id).toBe('0'); // remote primary stays on host main screen
+        expect(plan?.popouts[0].monitor.id).toBe('2');
+        expect(plan?.popouts[0].hostScreen).toBe(hostLandscape2);
+    });
 });
