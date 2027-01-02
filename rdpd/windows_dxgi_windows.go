@@ -102,6 +102,7 @@ type DXGIDuplicator struct {
 	width         int
 	height        int
 	last          *image.RGBA
+	initFailCount int
 	initFailUntil time.Time
 }
 
@@ -136,6 +137,20 @@ func (d *DXGIDuplicator) releaseLocked() {
 	}
 	d.width = 0
 	d.height = 0
+}
+
+func (d *DXGIDuplicator) noteInitFail() {
+	d.initFailCount++
+	backoff := 2 * time.Second
+	switch {
+	case d.initFailCount >= 4:
+		backoff = 60 * time.Second
+	case d.initFailCount == 3:
+		backoff = 15 * time.Second
+	case d.initFailCount == 2:
+		backoff = 5 * time.Second
+	}
+	d.initFailUntil = time.Now().Add(backoff)
 }
 
 func (d *DXGIDuplicator) initLocked() error {
@@ -202,6 +217,7 @@ func (d *DXGIDuplicator) initLocked() error {
 							comRelease(output1)
 							comRelease(adapter)
 							d.device, d.ctx, d.dupl = dev, ctx, dupl
+							d.initFailCount = 0
 							d.initFailUntil = time.Time{}
 							return nil
 						}
@@ -244,7 +260,7 @@ func (d *DXGIDuplicator) initLocked() error {
 	}
 	if hr != 0 || d.device == 0 || d.ctx == 0 {
 		d.releaseLocked()
-		d.initFailUntil = time.Now().Add(1500 * time.Millisecond)
+		d.noteInitFail()
 		return fmt.Errorf("D3D11CreateDevice: 0x%x", hr)
 	}
 	var mt uintptr
@@ -257,7 +273,7 @@ func (d *DXGIDuplicator) initLocked() error {
 	hr, _, _ = syscall.SyscallN(comMethod(d.device, 0), d.device, uintptr(unsafe.Pointer(&iidIDXGIDevice)), uintptr(unsafe.Pointer(&dxgiDev)))
 	if hr != 0 || dxgiDev == 0 {
 		d.releaseLocked()
-		d.initFailUntil = time.Now().Add(1500 * time.Millisecond)
+		d.noteInitFail()
 		return fmt.Errorf("QueryInterface(IDXGIDevice): 0x%x", hr)
 	}
 	defer comRelease(dxgiDev)
@@ -266,7 +282,7 @@ func (d *DXGIDuplicator) initLocked() error {
 	hr, _, _ = syscall.SyscallN(comMethod(dxgiDev, 7), dxgiDev, uintptr(unsafe.Pointer(&adapter)))
 	if hr != 0 || adapter == 0 {
 		d.releaseLocked()
-		d.initFailUntil = time.Now().Add(1500 * time.Millisecond)
+		d.noteInitFail()
 		return fmt.Errorf("IDXGIDevice.GetAdapter: 0x%x", hr)
 	}
 	defer comRelease(adapter)
@@ -275,7 +291,7 @@ func (d *DXGIDuplicator) initLocked() error {
 	hr, _, _ = syscall.SyscallN(comMethod(adapter, 7), adapter, 0, uintptr(unsafe.Pointer(&output)))
 	if hr != 0 || output == 0 {
 		d.releaseLocked()
-		d.initFailUntil = time.Now().Add(1500 * time.Millisecond)
+		d.noteInitFail()
 		return fmt.Errorf("IDXGIAdapter.EnumOutputs(0): 0x%x", hr)
 	}
 	defer comRelease(output)
@@ -284,17 +300,42 @@ func (d *DXGIDuplicator) initLocked() error {
 	hr, _, _ = syscall.SyscallN(comMethod(output, 0), output, uintptr(unsafe.Pointer(&iidIDXGIOutput1)), uintptr(unsafe.Pointer(&output1)))
 	if hr != 0 || output1 == 0 {
 		d.releaseLocked()
-		d.initFailUntil = time.Now().Add(1500 * time.Millisecond)
+		d.noteInitFail()
 		return fmt.Errorf("QueryInterface(IDXGIOutput1): 0x%x", hr)
 	}
 	defer comRelease(output1)
 
 	hr, _, _ = syscall.SyscallN(comMethod(output1, 22), output1, d.device, uintptr(unsafe.Pointer(&d.dupl)))
+	if (uint32(hr) == 0x8000ffff || uint32(hr) == winErrAccessDeniedHR) && d.dupl == 0 {
+		// Session 1+ services often hit E_UNEXPECTED/E_ACCESSDENIED when DuplicateOutput
+		// runs on a thread whose desktop is stale or already holds GDI DCs. Retry once
+		// on a clean OS thread attached to the active input desktop.
+		var retryHR uintptr
+		var retryDupl uintptr
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			runtime.LockOSThread()
+			defer runtime.UnlockOSThread()
+			hInput, _, _ := procWinOpenInputDesktop.Call(0, 0, winDesktopReadObject|winDesktopWriteObj)
+			if hInput != 0 {
+				_, _, _ = procWinSetThreadDesktop.Call(hInput)
+				defer procWinCloseDesktop.Call(hInput)
+			}
+			retryHR, _, _ = syscall.SyscallN(comMethod(output1, 22), output1, d.device, uintptr(unsafe.Pointer(&retryDupl)))
+		}()
+		<-done
+		if uint32(retryHR) == 0 && retryDupl != 0 {
+			hr = 0
+			d.dupl = retryDupl
+		}
+	}
 	if hr != 0 || d.dupl == 0 {
 		d.releaseLocked()
-		d.initFailUntil = time.Now().Add(1500 * time.Millisecond)
+		d.noteInitFail()
 		return fmt.Errorf("IDXGIOutput1.DuplicateOutput: 0x%x", hr)
 	}
+	d.initFailCount = 0
 	d.initFailUntil = time.Time{}
 	return nil
 }
