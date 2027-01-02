@@ -243,9 +243,15 @@ export function connectMRDP3WebRTCInband(opts: {
     cdc.binaryType = 'arraybuffer';
 
     let closed = false;
+    let closeSignaled = false;
     let remoteSet = false;
     let clearOpenTimer: (() => void) | null = null;
     const queuedRemoteCands: RTCIceCandidateInit[] = [];
+    const sendCloseOnce = () => {
+        if (closeSignaled) return;
+        closeSignaled = true;
+        opts.sendSignal({ type: 'webrtc_close', session_id: sessionID });
+    };
 
     const cleanup = () => {
         if (closed) return;
@@ -359,7 +365,7 @@ export function connectMRDP3WebRTCInband(opts: {
             await opened;
         } catch (err) {
             cleanup();
-            opts.sendSignal({ type: 'webrtc_close', session_id: sessionID });
+            sendCloseOnce();
             throw err;
         }
         return {
@@ -378,6 +384,7 @@ export function connectMRDP3WebRTCInband(opts: {
             },
             close: () => {
                 cleanup();
+                sendCloseOnce();
             },
         };
     })();
