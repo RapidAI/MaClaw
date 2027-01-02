@@ -88,17 +88,69 @@ describe('RemoteControlPanel', () => {
 
         fireEvent.click(screen.getByTestId('remote-desktop-fullscreen-toggle'));
         expect(viewport.getAttribute('data-fullscreen')).toBe('true');
+        expect(viewport.getAttribute('data-fs-bar-open')).toBe('false');
+        expect(document.activeElement).toBe(screen.getByTestId('remote-desktop-fs-reveal'));
+        expect(screen.getByTestId('remote-desktop-fs-reveal')).toBeTruthy();
+
+        fireEvent.click(screen.getByTestId('remote-desktop-fs-reveal'));
+        expect(viewport.getAttribute('data-fs-bar-open')).toBe('true');
+        expect(screen.queryByTestId('remote-desktop-fs-reveal')).toBeNull();
+        expect(screen.getByTestId('remote-desktop-fs-hide')).toBeTruthy();
+
+        fireEvent.click(screen.getByTestId('remote-desktop-fs-hide'));
+        expect(viewport.getAttribute('data-fs-bar-open')).toBe('false');
+        expect(screen.getByTestId('remote-desktop-fs-reveal')).toBeTruthy();
 
         fireEvent.keyDown(window, { key: 'Escape' });
         expect(viewport.getAttribute('data-fullscreen')).toBe('false');
+        expect(screen.queryByTestId('remote-desktop-fs-reveal')).toBeNull();
+        expect(document.activeElement).toBe(screen.getByTestId('remote-desktop-fullscreen-toggle'));
 
         fireEvent.click(screen.getByTestId('remote-desktop-fullscreen-toggle'));
         expect(viewport.getAttribute('data-fullscreen')).toBe('true');
+        expect(viewport.getAttribute('data-fs-bar-open')).toBe('false');
+        fireEvent.click(screen.getByTestId('remote-desktop-fs-reveal'));
         fireEvent.click(screen.getByTestId('remote-desktop-fullscreen-toggle'));
         expect(viewport.getAttribute('data-fullscreen')).toBe('false');
 
         fireEvent.click(screen.getByTestId('remote-desktop-close'));
         expect(screen.queryByTestId('remote-desktop-viewport')).toBeNull();
+    });
+
+    it('reveals fullscreen toolbar on top-edge hover and auto-hides after mouse leaves', async () => {
+        render(<RemoteControlPanel lang="zh-Hans" onBack={() => undefined} />);
+
+        await waitFor(() => {
+            expect(screen.getByTestId('remote-open-peer-g-out')).toBeTruthy();
+        });
+        fireEvent.click(screen.getByTestId('remote-open-peer-g-out'));
+
+        const viewport = screen.getByTestId('remote-desktop-viewport');
+        fireEvent.click(screen.getByTestId('remote-desktop-fullscreen-toggle'));
+        expect(viewport.getAttribute('data-fs-bar-open')).toBe('false');
+
+        // Top-edge hover reveals the toolbar (reveal handle stays available before hover)
+        expect(screen.getByTestId('remote-desktop-fs-reveal')).toBeTruthy();
+        fireEvent.mouseEnter(screen.getByTestId('remote-desktop-fs-hotzone'));
+        expect(viewport.getAttribute('data-fs-bar-open')).toBe('true');
+
+        const bar = viewport.querySelector('.rc-viewport__bar') as HTMLElement;
+        expect(bar).toBeTruthy();
+        fireEvent.mouseEnter(bar);
+        fireEvent.mouseLeave(bar);
+
+        await waitFor(() => {
+            expect(viewport.getAttribute('data-fs-bar-open')).toBe('false');
+        }, { timeout: 1200 });
+        expect(screen.getByTestId('remote-desktop-fs-reveal')).toBeTruthy();
+
+        // Mouse click on reveal handle must not pin focus inside the bar and block auto-hide
+        fireEvent.click(screen.getByTestId('remote-desktop-fs-reveal'), { detail: 1 });
+        expect(viewport.getAttribute('data-fs-bar-open')).toBe('true');
+        fireEvent.mouseLeave(bar);
+        await waitFor(() => {
+            expect(viewport.getAttribute('data-fs-bar-open')).toBe('false');
+        }, { timeout: 1200 });
     });
 
     it('validates empty invite input, clears error on typing, and supports manual refresh', async () => {

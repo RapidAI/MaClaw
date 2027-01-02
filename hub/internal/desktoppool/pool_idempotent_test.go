@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/RapidAI/CodeClaw/hub/internal/upstream"
 )
@@ -131,6 +132,30 @@ func TestOfflineNodeSessionIsNotRetried(t *testing.T) {
 	}, http.MethodPost, "/v1/desktops/session", map[string]string{}, nil)
 	if err == nil || !strings.Contains(err.Error(), "node is offline") || hits != 1 {
 		t.Fatalf("err=%v hits=%d", err, hits)
+	}
+}
+
+func TestSlowFailureSessionIsNotRetried(t *testing.T) {
+	prev := desktopIdempotentSlowFailureCap
+	desktopIdempotentSlowFailureCap = 20 * time.Millisecond
+	t.Cleanup(func() { desktopIdempotentSlowFailureCap = prev })
+
+	hits := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		time.Sleep(35 * time.Millisecond)
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = w.Write([]byte(`{"error":"redroid 127.0.0.1:25555 did not finish booting"}`))
+	}))
+	defer server.Close()
+
+	pool := &Pool{}
+	err := pool.callIdempotent(context.Background(), Server{BaseURL: server.URL, AccessToken: "tok"}, http.MethodPost, "/v1/desktops/session", map[string]string{}, nil)
+	if err == nil || hits != 1 {
+		t.Fatalf("expected single attempt surfacing slow error, got err=%v hits=%d", err, hits)
+	}
+	if !strings.Contains(err.Error(), "did not finish booting") {
+		t.Fatalf("expected upstream error message to surface, got %v", err)
 	}
 }
 

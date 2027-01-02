@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { EventsOn } from '../../../wailsjs/runtime';
 import { tailText } from '../../i18n/mnTail';
 import { RemoteDesktopViewport } from './RemoteDesktopViewport';
+import { RDPRelaySettingsCard } from '../remote/RDPRelaySettingsCard';
 
 type RemotePermission = 'view' | 'operate';
 
@@ -495,6 +496,8 @@ export function RemoteControlPanel({ lang, onBack }: { lang: string; onBack: () 
                         ) : null}
                     </div>
                 </header>
+
+                <RDPRelaySettingsCard lang={lang} />
 
                 {/* Feedback banners */}
                 {error ? (

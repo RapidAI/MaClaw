@@ -477,6 +477,8 @@ func (a *App) executeRemoteControl(op string, body json.RawMessage, grantIDs ...
 		return a.remoteControlDesktopLease(body)
 	case "desktop_h264_stream":
 		return a.remoteControlDesktopH264Stream(body)
+	case "desktop_relay_dial":
+		return a.remoteControlDesktopRelayDial(body)
 	case "fetch_file":
 		return a.remoteControlTaskFile(body)
 	case "watch_task":

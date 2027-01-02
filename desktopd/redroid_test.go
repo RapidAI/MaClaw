@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -609,5 +610,109 @@ func TestReusedRedroidWritesFreezerWithoutRecreate(t *testing.T) {
 	deviceAt := strings.Index(host, "device_config put activity_manager use_freezer false")
 	if bootAt < 0 || freezerAt < bootAt || deviceAt < freezerAt {
 		t.Fatalf("reused redroid did not disable the freezer after boot_completed:\n%s", host)
+	}
+}
+
+func TestOpenRedroidRestartsWedgedRunningContainer(t *testing.T) {
+	prevWait := redroidRunningReconnectWait
+	redroidRunningReconnectWait = 50 * time.Millisecond
+	t.Cleanup(func() { redroidRunningReconnectWait = prevWait })
+
+	resolved, err := desktop.NormalizeRedroidSpec(desktop.RedroidSpec{
+		TenantID:    "tenant",
+		DesktopUser: desktop.BotDesktopUser("alice", "bot_1"),
+		DesktopType: desktop.BotDesktopTypeAndroidTablet,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inspect := "true|" + resolved.Spec.Image + "|" + string(resolved.Kind) + "|" + string(resolved.Orient) + "|" + strconv.Itoa(resolved.ADBPort)
+	restarted := false
+	var dockerCalls []string
+	var hostCalls []string
+	svc := &Service{
+		redroidGPU: redroidGPUGuestProbe(),
+		Run: func(_ context.Context, args ...string) (string, error) {
+			dockerCalls = append(dockerCalls, strings.Join(args, " "))
+			if args[0] == "inspect" {
+				return inspect, nil
+			}
+			if args[0] == "restart" {
+				restarted = true
+				return resolved.Container, nil
+			}
+			return "", nil
+		},
+		RunHost: func(ctx context.Context, args ...string) (string, error) {
+			hostCalls = append(hostCalls, strings.Join(args, " "))
+			if len(args) >= 2 && args[0] == "adb" && args[1] == "connect" {
+				return "connected to " + args[2], nil
+			}
+			if len(args) >= 4 && args[0] == "adb" && args[3] == "wait-for-device" && !restarted {
+				<-ctx.Done()
+				return "", ctx.Err()
+			}
+			return "", nil
+		},
+		fdroidHook:      func(int) {},
+		adbKeyboardHook: func(int) {},
+		browserHook:     func(int) {},
+	}
+	spec := Spec{TenantID: "tenant", UserID: "alice", BotID: "bot_1", DesktopType: desktop.BotDesktopTypeAndroidTablet}
+	sess, err := svc.openRedroidUnlocked(context.Background(), spec, resolved)
+	if err != nil {
+		t.Fatalf("expected wedged running redroid to self-heal via restart, got err=%v", err)
+	}
+	if !restarted {
+		t.Fatalf("expected docker restart to be invoked, dockerCalls=%v", dockerCalls)
+	}
+	if sess.Display != desktop.RedroidADBSerial(resolved.ADBPort) {
+		t.Fatalf("unexpected display %q", sess.Display)
+	}
+	if !strings.Contains(strings.Join(hostCalls, "\n"), "adb disconnect "+desktop.RedroidADBSerial(resolved.ADBPort)) {
+		t.Fatalf("expected adb disconnect before restart, hostCalls=%v", hostCalls)
+	}
+}
+
+func TestSaveAndroidShotWritesToDesktopPath(t *testing.T) {
+	pngBytes := []byte("\x89PNG\r\n\x1a\nfake-android-shot")
+	var writtenPath string
+	var writtenBytes []byte
+	svc := &Service{
+		Run: func(_ context.Context, args ...string) (string, error) {
+			if len(args) >= 2 && args[0] == "inspect" {
+				return "true", nil
+			}
+			return "", nil
+		},
+		RunCommand: func(_ context.Context, stdin io.Reader, args ...string) (string, int, error) {
+			for i, a := range args {
+				if a == "write" && i+1 < len(args) {
+					writtenPath = args[i+1]
+				}
+			}
+			if stdin != nil {
+				writtenBytes, _ = io.ReadAll(stdin)
+			}
+			return "", 0, nil
+		},
+	}
+	spec, err := normalize(Spec{TenantID: "tenant", UserID: desktop.BotDesktopUser("alice", "bot_1")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := svc.saveAndroidShot(context.Background(), spec, "coast-1.png", pngBytes)
+	want := desktop.DesktopShotPath("coast-1.png")
+	if saved != want {
+		t.Fatalf("saved=%q, want %q", saved, want)
+	}
+	if writtenPath != want {
+		t.Fatalf("writtenPath=%q, want %q", writtenPath, want)
+	}
+	if string(writtenBytes) != string(pngBytes) {
+		t.Fatalf("writtenBytes=%q, want %q", string(writtenBytes), string(pngBytes))
+	}
+	if got := svc.saveAndroidShot(context.Background(), spec, "", pngBytes); got != "" {
+		t.Fatalf("empty name should not save, got %q", got)
 	}
 }

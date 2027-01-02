@@ -2061,6 +2061,7 @@ func NewRouterWithReadDB(
 		ConfigureBotCollabNotifier(identity, notifSvc)
 		registerAgentShare(mux, hubDB, identity, deviceSvc, notifSvc)
 		rc := registerRemoteControl(mux, hubDB, identity, deviceSvc, notifSvc, botSvc)
+		_ = registerRDPRelays(mux, hubDB, requireAdmin, identity, rc)
 		if cloudSvc := cloudagent.New(hubDB, system); cloudSvc != nil {
 			// Same security directory bot management uses. cloudagent does not call botmgmt.
 			if directory, ok := desktopDirectory.(cloudagent.Directory); ok {

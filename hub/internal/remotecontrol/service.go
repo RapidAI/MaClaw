@@ -238,6 +238,7 @@ type Service struct {
 	// the remote controller is notified. The HTTP layer wires it because
 	// cross-Hub calls live outside this package.
 	RelayFederatedRevoke func(ctx context.Context, grant Grant)
+	OnRevoke             func(ctx context.Context, grant Grant)
 
 	// Cloud dispatches a cloud_agent grant to maclawsrv. Desktop grants
 	// never call it. A nil dispatcher is offline, not a local GUI exec.
@@ -690,6 +691,9 @@ func (s *Service) Revoke(ctx context.Context, tenantID, userID, machineID, grant
 		}
 		if asTarget && previous == StatusActive {
 			s.notifyControllerResult(ctx, grant, "远控已结束", grant.TargetMachineName+" 已结束远控。", grant.ID)
+		}
+		if s.OnRevoke != nil {
+			s.OnRevoke(ctx, grant)
 		}
 		return nil
 	}

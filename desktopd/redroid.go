@@ -105,6 +105,13 @@ func redroidSpecOf(spec Spec) desktop.RedroidSpec {
 	}
 }
 
+// redroidRunningReconnectWait bounds the first adb check on an
+// already-running redroid container. If Android's netd/zygote crashed and
+// left eth0 routing rules missing (so adb stays permanently offline), failing
+// fast in 20s lets openRedroidUnlocked restart the wedged container and
+// recover within a single open instead of hanging for redroidBootWait (3m).
+var redroidRunningReconnectWait = 20 * time.Second
+
 func (s *Service) openRedroidUnlocked(ctx context.Context, spec Spec, resolved desktop.RedroidResolved) (Session, error) {
 	current, err := s.inspectRedroid(ctx, resolved.Container)
 	if err != nil {
@@ -156,14 +163,34 @@ func (s *Service) openRedroidUnlocked(ctx context.Context, spec Spec, resolved d
 			return Session{}, err
 		}
 	}
+	alreadyRunning := current.Exists && current.Running
 	// The container is up: open (or restart) the bot's usage interval. The
 	// next view or reaper pass settles it.
 	s.noteBotUsage(spec, true, nil)
+	connectOnce := func(connectCtx context.Context) error {
+		if s.userIsolation() {
+			return s.finishRedroidIsolation(connectCtx, resolved)
+		}
+		return s.connectRedroidADB(connectCtx, resolved)
+	}
 	var connectErr error
-	if s.userIsolation() {
-		connectErr = s.finishRedroidIsolation(ctx, resolved)
+	if alreadyRunning && redroidRunningReconnectWait > 0 {
+		fastCtx, cancelFast := context.WithTimeout(ctx, redroidRunningReconnectWait)
+		connectErr = connectOnce(fastCtx)
+		cancelFast()
+		if connectErr != nil && ctx.Err() == nil {
+			serial := desktop.RedroidADBSerial(resolved.ADBPort)
+			log.Printf("[desktopd] redroid %s is already running but adb %s is unresponsive (%v); restarting container to self-heal",
+				resolved.Container, serial, connectErr)
+			_, _ = s.hostCommand(ctx, "adb", "disconnect", serial)
+			if _, restartErr := s.docker(ctx, "restart", resolved.Container); restartErr != nil {
+				connectErr = fmt.Errorf("%w: restart wedged redroid %s: %w", ErrDocker, resolved.Container, restartErr)
+			} else {
+				connectErr = connectOnce(ctx)
+			}
+		}
 	} else {
-		connectErr = s.connectRedroidADB(ctx, resolved)
+		connectErr = connectOnce(ctx)
 	}
 	if connectErr != nil {
 		// The container may already be running. Do not remember an ADB-ready
@@ -1266,10 +1293,20 @@ func (s *Service) redroidAppCtl(ctx context.Context, spec Spec, request map[stri
 		}
 		out, err := s.hostCommand(ctx, installArgs...)
 		if err != nil {
+			// Surface deterministic APK/package-manager rejections (e.g.
+			// INSTALL_FAILED_UPDATE_INCOMPATIBLE, INSTALL_FAILED_NO_MATCHING_ABIS)
+			// as ErrInvalid (HTTP 400) so the caller sees the real reason
+			// instead of a generic HTTP 502 "docker request failed".
+			if failErr := adbInstallOutputError(out); failErr != nil {
+				return nil, true, fmt.Errorf("%w: adb install %s: %v", ErrInvalid, cleanPath, failErr)
+			}
+			if failErr := adbInstallOutputError(err.Error()); failErr != nil {
+				return nil, true, fmt.Errorf("%w: adb install %s: %v", ErrInvalid, cleanPath, failErr)
+			}
 			return nil, true, fmt.Errorf("adb install %s: %w", cleanPath, err)
 		}
 		if failErr := adbInstallOutputError(out); failErr != nil {
-			return nil, true, fmt.Errorf("adb install %s: %w", cleanPath, failErr)
+			return nil, true, fmt.Errorf("%w: adb install %s: %v", ErrInvalid, cleanPath, failErr)
 		}
 		result := map[string]any{
 			"ok":           true,
@@ -1289,7 +1326,7 @@ func (s *Service) redroidAppCtl(ctx context.Context, spec Spec, request map[stri
 				return nil, true, fmt.Errorf("apk installed, but launch %s failed: %w", pkg, lErr)
 			}
 			if failErr := adbLaunchOutputError(launchOut); failErr != nil {
-				return nil, true, fmt.Errorf("apk installed, but launch %s failed: %w", pkg, failErr)
+				return nil, true, fmt.Errorf("%w: apk installed, but launch %s failed: %v", ErrInvalid, pkg, failErr)
 			}
 			result["package"] = strings.TrimSpace(pkg)
 			result["launched"] = true

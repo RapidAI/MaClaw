@@ -59,7 +59,7 @@ func AndroidAppInstallADBArgs(port int, hostAPKPath string) ([]string, error) {
 	if hostAPKPath == "" || strings.HasPrefix(hostAPKPath, "-") {
 		return nil, fmt.Errorf("invalid host apk path")
 	}
-	return RedroidADBArgs(port, "install", "-r", hostAPKPath), nil
+	return RedroidADBArgs(port, "install", "-r", "-d", hostAPKPath), nil
 }
 
 // AndroidAppLaunchADBArgs builds the adb argv to launch pkg (optionally a

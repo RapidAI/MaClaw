@@ -405,6 +405,7 @@ func DefaultAuthzSpecs() map[string]AuthzSpec {
 		KindRCRevoke:       {ScopeReq: ScopeRevoke, RequireHubPolicy: true, UpdatesScope: true},
 		KindRCStatus:       {ScopeReq: ScopeAcceptedMember, RequireHubPolicy: true, RequiredPermission: "view"},
 		KindRCStreamTicket: {ScopeReq: ScopeAcceptedMember, RequireHubPolicy: true, RequiredPermission: "view"},
+		KindRCRelayPlan:    {ScopeReq: ScopeAcceptedMember, RequireHubPolicy: true, RequiredPermission: "view"},
 
 		// AgentShare
 		KindAgentShareRequest:     {ScopeReq: ScopeCreate, RequireHubPolicy: true, UpdatesScope: true},

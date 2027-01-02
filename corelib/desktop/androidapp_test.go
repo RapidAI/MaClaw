@@ -36,7 +36,7 @@ func TestAndroidAppValidationAndADBArgs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("install args err=%v", err)
 	}
-	if got := strings.Join(inst, " "); got != "adb -s 127.0.0.1:28450 install -r /tmp/app.apk" {
+	if got := strings.Join(inst, " "); got != "adb -s 127.0.0.1:28450 install -r -d /tmp/app.apk" {
 		t.Fatalf("install args=%q", got)
 	}
 

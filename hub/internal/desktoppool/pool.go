@@ -2278,11 +2278,22 @@ const desktopIdempotentRetryWait = 250 * time.Millisecond
 // service never answered or answered 5xx. A status the service actually
 // chose — 4xx — is returned at once: retrying a rejection is how a
 // misconfigured server turns into a slow one.
+// desktopIdempotentSlowFailureCap is the per-attempt duration above which
+// callIdempotent does not retry a 5xx or transport failure. A fast proxy
+// glitch (<30s) is worth retrying, whereas a desktopd session open that
+// already spent minutes inside redroidBootWait and returned 502 must surface
+// its real error immediately instead of retrying 3x and timing out the caller.
+var desktopIdempotentSlowFailureCap = 30 * time.Second
+
 func (p *Pool) callIdempotent(ctx context.Context, server Server, method, path string, body any, dest any) error {
 	var err error
 	for attempt := 1; attempt <= desktopIdempotentAttempts; attempt++ {
+		started := time.Now()
 		err = p.call(ctx, server, method, path, body, dest)
 		if err == nil || !desktopPoolCallWorthRetry(err) {
+			return err
+		}
+		if desktopIdempotentSlowFailureCap > 0 && time.Since(started) >= desktopIdempotentSlowFailureCap {
 			return err
 		}
 		if attempt == desktopIdempotentAttempts {

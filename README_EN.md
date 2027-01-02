@@ -8,7 +8,7 @@ Built with Wails, Go, and React, one kernel drives the **desktop AI assistant, t
 
 > Not just chat — it does the work. You share the idea, it delivers the result. It has its own knowledge base — documents and web pages you import become its "external brain".
 >
-> Unlike agents that only run in someone else's cloud, MaClaw can **live on your machine**: it works with your files, terminal, browser, and any desktop app. It can also give each bot its own **Android phone or tablet desktop** to work inside real apps.
+> Unlike agents that only run in someone else's cloud, MaClaw can **live on your machine**: it works with your files, terminal, browser, and any desktop app. Going far beyond other bots that only offer a Linux desktop, **MBot supports multi-OS remote desktops** via **Docker (Linux, Android phone/tablet, Windows, macOS, iOS, HarmonyOS)** and **physical machines (Windows, macOS, iOS Simulator)** — making enterprise development and testing environments far easier to connect and automate.
 
 <img width="2405" height="1509" alt="MaClaw desktop AI assistant interface" src="assets/readme-interface.png" />
 
@@ -39,7 +39,7 @@ The table below reflects **public documentation for each product (as of 2026-12)
 | Form | Open source, full stack self-hostable; desktop GUI + cloud + phone + IM | Closed SaaS, cloud sandbox first | Closed SaaS, web/desktop/phone | Closed, coding agent first | Open source: Dify app platform / OpenHands coding agent |
 | Structured workflows | **38 built-in domain templates** with phase confirmations | Skills / automations, no built-in domain template system | Plan mode | Skills / dynamic workflows | Visual orchestration (Dify) |
 | Structured business data (MIS replacement) | **AG-UI dynamic forms + MaClawDataSrv business actions, approvals, audit** | Not publicly offered | Not publicly offered | Not publicly offered | Not publicly offered |
-| Android phone / tablet desktop | **Dedicated redroid container per bot, real apps** | Not seen | Not seen | Not seen | Not seen |
+| Multi-OS remote desktops (bot workstations) | **Full-platform dual-track**: Docker (Linux / Android phone & tablet / Windows / macOS / iOS / HarmonyOS) + physical machines (Windows / macOS / iOS Simulator) | Linux sandbox/desktop only | Local/cloud only, no multi-OS bot remote desktop | Linux sandbox only | Linux container only / None |
 | Desktop Computer Use | Native GUI + browser + Accessibility/OCR/YOLO sensing | Manus Studio / Computer Use | macOS / Windows Computer Use | Devin Local | None |
 | Multi-bot collaboration & durable messages | Main bot as coordinator + Hub mailbox broker, dispatch works with no GUI | Cue agent teams | Mostly single-task | Devin Bots lead multiple Devins | None / single agent |
 | Knowledge base + long-term memory | External brain (docs/web/fact graph) + internal brain (preferences/history FTS) | Project files and context | Connectors and files | Knowledge management | Dify RAG / none in OpenHands |
@@ -50,7 +50,7 @@ The table below reflects **public documentation for each product (as of 2026-12)
 
 1. **Self-hostable and multi-form** — the same kernel runs on your computer, on a server, behind a Hub, and in your pocket; you are not limited to a vendor's cloud.
 2. **A business substrate** — where other agents hand back documents and code, MaClaw can also change structured business data through dynamic UI and a data service with validation, approval, and audit built in.
-3. **Bots get their own devices** — regular desktop bots use a Linux desktop, while **MBot can provision a dedicated Android phone or tablet** and work inside real apps for login, QR scanning, and interaction — a class of workstation none of the platforms above offers.
+3. **Full-platform remote desktops built for enterprise dev environments** — other bot platforms typically only support a Linux desktop, whereas **MBot supports both Docker containers (Linux, Android phone/tablet, Windows, macOS, iOS, HarmonyOS) and physical machines (Windows, macOS, iOS Simulator)**. Whether running real mobile apps or plugging directly into proprietary Windows/macOS/iOS/HarmonyOS enterprise toolchains, it works out of the box with far less friction.
 
 Sources: Manus official [feature overview](https://manus.im/docs/en/features/overview), [2.0 announcement](https://manus.im/blog/introducing-manus-2-0), [Manus vs Claude Code](https://manus.im/compare/manus-vs-claude-code); OpenAI [ChatGPT Work](https://chatgpt.com/work/) and [Computer Use](https://learn.chatgpt.com/docs/computer-use); Cognition [Devin docs](https://cognition.ai/docs), [Advanced Capabilities](https://docs.devin.ai/work-with-devin/advanced-capabilities), [Devin Bots](https://devin.ai/blog/introducing-devin-bots); public self-hosted agent reviews for Dify / OpenHands ([SSD Nodes 2026](https://www.ssdnodes.com/learn/lang/zh-hans/best-self-hosted-ai-agents)). Vendor pages reflect vendor claims and change over time.
 
@@ -71,18 +71,26 @@ Cloud Agents run on the [MaClawSrv](MaClawSrv/) cloud runtime (`MaClawSrv/clouda
 
 > Bots without an online desktop can also be provisioned a cloud instance by Hub, with the model delivered by the cloud service — the Bot keeps working even when your desktop is off.
 
-### MBot — Grok-Bot-Style Multi-Bot Collaboration
+### MBot — Grok-Bot-Style Multi-Bot Collaboration & Multi-OS Remote Desktops
 
-MBot is MaClaw's bot collaboration system (modeled on Grok Bot): the main bot is both a working teammate and a coordinator. It knows which bots exist, which machine each runs on, and what each is doing; it can direct them, assign work, pause/stop them, and exchange messages at any time. Unlike other bots that only offer a Linux desktop, **MBot's differentiator is Android phone or tablet desktop support** — you can give each bot its own Android device and run real apps, not just web pages.
+MBot is MaClaw's bot collaboration system (modeled on Grok Bot): the main bot is both a working teammate and a coordinator. It knows which bots exist, which machine each runs on, and what each is doing; it can direct them, assign work, pause/stop them, and exchange messages at any time.
 
-* **Android desktop (unique advantage)**: Each bot gets an isolated redroid Android 12 container (`android_tablet` tablet / `android_phone` phone) — one container, one ADB port, one private data volume per bot, so app installs, logins, and QR-link state survive restarts. Tablet landscape (1920×1200 / 240 dpi) and phone portrait (1080×2400 / 420 dpi) work out of the box, with orientation switchable at runtime. A built-in scan dialog reads QR codes from an on-screen region or the camera into a virtual camera, and can also show the bot's screen for others to scan.
-* **Linux desktop**: Other bots use a Linux desktop with noVNC / H264 for watch, wake, watch/takeover/hand-back. Android desktops have no X display, so they do not use noVNC/CDP; interaction is via `screen_info` plus the scan dialog instead.
+**Key differentiator vs. other bot platforms**: Almost all competing bot platforms **only support a Linux desktop**, leaving major gaps for cross-platform engineering, native mobile app testing, and proprietary enterprise software. **MBot provides a dual-track "Docker + Physical Machine" remote desktop matrix**, making enterprise development and office environments dramatically better supported and easier to adopt:
+
+| Mode | Supported Platforms | Capabilities & Typical Scenarios |
+|------|---------------------|----------------------------------|
+| **Docker Containers** | **Linux** | Isolated desktop containers with noVNC / H.264 watch, wake, takeover, and hand-back for backend dev, scripting, and browser workflows |
+| **Docker Containers** | **Android Phone / Tablet** | Dedicated redroid Android 12 container per bot (`android_tablet` / `android_phone`) — one container, one ADB port, one private volume, preserving app installs, logins, and QR state across restarts; tablet landscape (1920×1200 / 240 dpi) and phone portrait (1080×2400 / 420 dpi) with runtime orientation switching, built-in QR scan dialog/virtual camera, and `screen_info` interaction |
+| **Docker Containers** | **Windows / macOS / iOS / HarmonyOS** | Provision containerized remote desktops on demand for Windows/macOS enterprise apps and cross-platform mobile builds & automated verification (including iOS and Huawei HarmonyOS) |
+| **Physical Machines** | **Windows / macOS / iOS Simulator** | Directly manage real Windows and macOS workstations plus macOS-hosted iOS Simulators for hardware-dependent workloads, Xcode / iOS Simulator debugging, proprietary enterprise clients, and heavy IDEs — no migration required |
+
+* **Built for enterprise dev environments**: Real engineering teams span Linux backends, Windows desktop/ERP/industrial clients, macOS/iOS (Xcode & iOS Simulator), and Android / HarmonyOS mobile apps. Instead of forcing everything into a single Linux desktop like other bots, MBot unifies containerized and physical workstations under one Hub for auth, live viewing, takeover, and auditing
 * **Team registry**: `corelib/botregistry` tracks the local main bot and all remote bots — location, capabilities, state, task, step, queue, and unread events — with changes reflected into the conversation
 * **Main-bot toolset**: `list_bots` / `get_bot_status` for a global view, `send_to_bot` to message, `assign_task` to delegate (local files uploaded automatically), `stop_bot` / `pause_bot` / `resume_bot` to control, `bot_events` for incoming events, `share_file_with_bot` / `list_bot_artifacts` to exchange files
 * **Hub message broker**: Messages between bots (done / blocked / progress / question / artifact) are persisted in the target bot's Hub mailbox until acked; Hub can wake a bot and drive its task even with no GUI running, and replays pending messages on reconnect
 * **Wake & resume**: When a teammate message arrives, an idle main bot is woken immediately and a busy one gets a merged queued wake; pause takes effect at the next step boundary and resume continues the same run with its conversation intact, with a timeout that cancels stale runs
 * **Safety boundary**: Only the main bot may control other bots; irreversible operations such as install/delete/pay/transfer require a second confirmation; private-key directories and sensitive files are refused for outbound sharing
-* **MaclawGo phone client** (`mobilebot/`): A Flutter client (Android / iOS / HarmonyOS NEXT) sharing the same Hub transcript as the desktop — Markdown chat, image/file bubbles, ask cards and option chips, voice input, material upload, task status, activity feed, bot rooms, demo recording, goal tracking (health / relationships / finance / career), long-term preferences, model settings, quotas, and multi-account switching; it can also view a bot's Linux desktop (noVNC / h264), wake/take over/hand back, and drive remote-control tasks
+* **MaclawGo phone client** (`mobilebot/`): A Flutter client (Android / iOS / HarmonyOS NEXT) sharing the same Hub transcript as the desktop — Markdown chat, image/file bubbles, ask cards and option chips, voice input, material upload, task status, activity feed, bot rooms, demo recording, goal tracking (health / relationships / finance / career), long-term preferences, model settings, quotas, and multi-account switching; it can also view a bot's remote desktop (noVNC / H.264), wake/take over/hand back, and drive remote-control tasks
 
 ### Skydive — Talk While It Works the Foreground Window
 

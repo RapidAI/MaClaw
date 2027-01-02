@@ -10,7 +10,7 @@
 
 > 不只是聊天，而是替你干活。你说想法，它出成果。它有自己的知识库——你导入的文档和网页变成它的"外脑"，让它带着知识为你工作。
 >
-> 与多数只跑在云端的 Agent 不同，MaClaw 可以**住在你的电脑上**：操作文件、终端、浏览器和任意桌面程序；也可以为 Bot 单独开一台 **Android 手机或平板桌面**，让它在真正的 App 里干活。
+> 与多数只跑在云端的 Agent 不同，MaClaw 可以**住在你的电脑上**：操作文件、终端、浏览器和任意桌面程序；**MBot 更突破了其它 Bot 仅支持 Linux 桌面的局限**，提供覆盖 **Docker（Linux / Android 手机与平板 / Windows / macOS / iOS / 华为鸿蒙 HarmonyOS）** 与 **物理机（Windows / macOS / iOS 模拟器）** 的全平台远程桌面，对企业研发与办公环境支持更全面、更方便。
 
 <img width="2405" height="1509" alt="MaClaw 桌面 AI 助手界面" src="assets/readme-interface.png" />
 
@@ -41,7 +41,7 @@ MaClaw 内置 **38 种结构化工作流模板**（见 `corelib/workflow/v2` 的
 | 形态 | 开源、可全栈自托管；桌面 GUI + 云端 + 手机 + IM | 闭源 SaaS，云端沙箱为主 | 闭源 SaaS，网页/桌面/手机 | 闭源，编码 Agent 为主 | 开源：Dify 应用平台 / OpenHands 编码 Agent |
 | 结构化工作流模板 | **38 个内置领域模板**，阶段确认闭环 | 技能 / 自动化，无内置领域模板体系 | 计划模式 | Skills / 动态工作流 | 可视化编排（Dify） |
 | 结构化业务数据（替代 MIS） | **AG-UI 动态表单 + MaClawDataSrv 业务操作/审批/审计** | 未见同类能力 | 未见同类能力 | 未见同类能力 | 未见同类能力 |
-| Android 手机 / 平板桌面 | **每个 Bot 独立 redroid 容器，可跑真实 App** | 未见 | 未见 | 未见 | 未见 |
+| 多系统远程桌面（Bot 工位） | **全平台双轨支持**：Docker（Linux / Android 手机与平板 / Windows / macOS / iOS / 华为鸿蒙 HarmonyOS）+ 物理机（Windows / macOS / iOS 模拟器） | 仅 Linux 沙箱/桌面 | 仅本机/云端，无多系统 Bot 远程桌面 | 仅 Linux 沙箱 | 仅 Linux 容器 / 无 |
 | 桌面 Computer Use | 原生 GUI + 浏览器 + Accessibility/OCR/YOLO 三路感知 | Manus Studio / Computer Use | macOS / Windows Computer Use | Devin Local | 无 |
 | 多 Bot 协作与持久消息 | 主 Bot 协调者 + Hub 邮箱 broker，GUI 离线仍可派活 | Cue 中多个 Agent 组队 | 以单任务为主 | Devin Bots 领导多个 Devin | 无 / 单 Agent |
 | 知识库 + 长期记忆 | 外脑（文档/网页/事实图谱）+ 内脑（偏好/历史全文检索） | 项目文件与上下文 | 连接器与文件 | Knowledge 管理 | Dify 内置 RAG / OpenHands 无 |
@@ -52,7 +52,7 @@ MaClaw 内置 **38 种结构化工作流模板**（见 `corelib/workflow/v2` 的
 
 1. **可自托管、全形态**——同一套内核可以装在你电脑上、跑在服务器里、挂在 Hub 上、装进手机，而不是只能用厂商的云。
 2. **有"业务底座"**——其它 Agent 交给你的是文档和代码，MaClaw 还能通过动态 UI 与结构化数据服务直接改业务数据，自带校验、审批和审计。
-3. **Bot 有真正属于自己的设备**——普通桌面 Bot 用 Linux 桌面，**MBot 还能单独开一台 Android 手机或平板**，在真实 App 里完成登录、扫码、操作；这是上表中其它平台都未提供的一类工位。
+3. **全平台远程桌面，更贴合企业开发环境**——其它 Bot 类平台通常仅支持 Linux 桌面，而 **MBot 同时支持 Docker 方式（Linux、Android 手机/平板、Windows、macOS、iOS、华为鸿蒙 HarmonyOS）与物理机方式（Windows、macOS、iOS 模拟器）**。无论是运行真实移动端 App，还是接入企业专有的 Windows/macOS/鸿蒙/iOS 研发与测试环境，都能开箱即用，远比单一 Linux 桌面方案更方便。
 
 对比资料来源：Manus 官方[功能概览](https://manus.im/docs/zh-cn/features/overview)与 [2.0 发布说明](https://manus.im/zh-cn/blog/introducing-manus-2-0)、[Manus vs Claude Code](https://manus.im/zh-tw/compare/manus-vs-claude-code)；OpenAI [ChatGPT Work](https://chatgpt.com/zh-Hans-CN/work/) 与 [Computer Use](https://learn.chatgpt.com/docs/computer-use)；Cognition [Devin 文档](https://cognition.ai/docs)、[Advanced Capabilities](https://docs.devin.ai/work-with-devin/advanced-capabilities)、[Devin Bots](https://devin.ai/blog/introducing-devin-bots)；Dify / OpenHands 的公开自托管评测（[SSD Nodes 2026](https://www.ssdnodes.com/learn/lang/zh-hans/best-self-hosted-ai-agents)）。这些链接是各厂商自己的说法，会随时间变化。
 
@@ -73,18 +73,26 @@ MaClaw 内置 **38 种结构化工作流模板**（见 `corelib/workflow/v2` 的
 
 > 没有在线电脑的 Bot 也可由 Hub 开通云端实例，模型由云端服务下发——桌面不在，Bot 照常干活。
 
-### MBot——类 Grok Bot 的多机器人协作
+### MBot——类 Grok Bot 的多机器人协作与全平台远程桌面
 
-MBot 是 MaClaw 的 Bot 协作体系（设计参考 Grok Bot）：主 Bot 既是干活的队友，也是协调者——它知道团队里有哪些 Bot、各自在哪台机器、正在做什么，能直接指挥、派活、暂停/停止它们，并随时互发消息。相比其它 Bot 只能使用 Linux 桌面，**MBot 的差异化优势是支持 Android 手机或平板的桌面环境**：可为每个 Bot 单独开一台 Android 设备，跑真正的 App，而不只是操作网页。
+MBot 是 MaClaw 的 Bot 协作体系（设计参考 Grok Bot）：主 Bot 既是干活的队友，也是协调者——它知道团队里有哪些 Bot、各自在哪台机器、正在做什么，能直接指挥、派活、暂停/停止它们，并随时互发消息。
 
-* **Android 桌面（独有优势）**：每个 Bot 拥有独立的 redroid Android 12 容器（`android_tablet` 平板 / `android_phone` 手机），一 Bot 一容器、一 ADB 端口、一私有数据卷，App 安装、登录与扫码状态跨重启保留；平板横屏（1920×1200 / 240dpi）与手机竖屏（1080×2400 / 420dpi）开箱即用，运行中可切横竖屏；桌面端内置扫码对话框，可从画面区域或摄像头扫码送入虚拟摄像头，也能把机器人屏幕显示出来给别人扫
-* **Linux 桌面**：另一类 Bot 使用 Linux 桌面，通过 noVNC / H264 观看、唤醒、观看/接管/交还；Android 桌面没有 X display，因此不走 noVNC/CDP，改由 `screen_info` + 扫码对话框交互
+**与其它 Bot 平台的核心差异**：市面上绝大多数 Bot 类产品**仅支持 Linux 桌面**，难以覆盖真实的跨端研发、移动 App 测试与企业专有桌面软件场景。**MBot 提供业界少有的「Docker 容器 + 物理机」全平台远程桌面矩阵**，让企业现有的研发、测试与办公环境开箱接入、使用更方便：
+
+| 接入方式 | 支持平台 | 典型能力与适用场景 |
+|---------|---------|-------------------|
+| **Docker 容器方式** | **Linux** | 独立桌面容器，支持 noVNC / H.264 实时观看、唤醒、接管与交还，适合服务端研发、脚本与浏览器任务 |
+| **Docker 容器方式** | **Android 手机 / 平板** | 每个 Bot 独立 redroid Android 12 容器（`android_tablet` / `android_phone`），一 Bot 一容器、一 ADB 端口、一私有数据卷，App 安装/登录/扫码状态跨重启保留；平板横屏（1920×1200 / 240dpi）与手机竖屏（1080×2400 / 420dpi）开箱即用、运行中可切横竖屏；内置扫码对话框与虚拟摄像头，`screen_info` 交互 |
+| **Docker 容器方式** | **Windows / macOS / iOS / HarmonyOS（华为鸿蒙）** | 按需为 Bot 分配对应系统的容器化远程桌面，覆盖 Windows/macOS 企业客户端、全端应用（含华为鸿蒙与 iOS 生态）构建与自动化验证 |
+| **物理机方式** | **Windows / macOS / iOS 模拟器** | 直接纳管真实 Windows/macOS 工作站及 macOS 上的 iOS 模拟器，满足原生硬件依赖、Xcode / iOS 模拟器联调、企业内网专有软件与重型 IDE 开发需求，无需迁移即可让 Bot 直接干活 |
+
+* **更适合企业开发环境**：研发团队往往同时涉及 Linux 后端、Windows 桌面/工业/办公客户端、macOS/iOS（Xcode 与 iOS 模拟器）以及 Android / 华为鸿蒙移动端。相比只给一个 Linux 桌面的同类 Bot，MBot 一套体系即可纳管容器与物理机上的全系桌面，统一通过 Hub 鉴权、观看、接管与审计，接入更顺手、企业落地成本更低
 * **团队注册表**：`corelib/botregistry` 维护本地主 Bot 与所有远端 Bot 的位置、能力、状态、任务、步骤、队列与未读事件，变化实时反馈到会话
 * **主 Bot 工具面**：`list_bots` / `get_bot_status` 看全局，`send_to_bot` 传话、`assign_task` 派活（本地文件自动上传）、`stop_bot` / `pause_bot` / `resume_bot` 控制，`bot_events` 收事件，`share_file_with_bot` / `list_bot_artifacts` 交换文件
 * **Hub 消息代理**：Bot 之间的消息（完成 / 阻塞 / 进度 / 提问 / 交付文件）持久化到目标 Bot 的 Hub 邮箱，确认前不丢；GUI 关着也能由 Hub 唤醒目标 Bot 并驱动任务，重连后补投
 * **唤醒续跑**：队友消息到达时主 Bot 空闲则直接唤醒、忙碌则排队合并；暂停在步骤边界生效、恢复后继续同一个 run（对话不丢），超时自动取消避免长期占用电脑
 * **安全边界**：只有主 Bot 能控制其他 Bot；安装/删除/支付/转账等不可逆操作需二次确认；外发文件拒绝私钥目录与敏感文件
-* **手机端 MaclawGo**（`mobilebot/`）：Flutter 客户端（Android / iOS / HarmonyOS NEXT），与桌面共用同一套 Hub 会话——Markdown 聊天、图片/文件气泡、ask 卡片与选项、语音输入、素材上传、任务状态、动态 feed、房间群聊、演示录制、目标追踪（健康 / 人际关系 / 金融 / 事业）、长期偏好、模型设置、额度与多账号切换；也能看 Bot 的 Linux 电脑画面（noVNC / h264）、唤醒/接管/交还与远控任务
+* **手机端 MaclawGo**（`mobilebot/`）：Flutter 客户端（Android / iOS / HarmonyOS NEXT），与桌面共用同一套 Hub 会话——Markdown 聊天、图片/文件气泡、ask 卡片与选项、语音输入、素材上传、任务状态、动态 feed、房间群聊、演示录制、目标追踪（健康 / 人际关系 / 金融 / 事业）、长期偏好、模型设置、额度与多账号切换；也能查看 Bot 的远程桌面画面（noVNC / H.264）、唤醒/接管/交还与远控任务
 
 ### Skydive——边说边操作前台窗口
 

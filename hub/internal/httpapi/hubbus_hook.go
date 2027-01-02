@@ -13,6 +13,7 @@ import (
 	"github.com/RapidAI/CodeClaw/hub/internal/auth"
 	"github.com/RapidAI/CodeClaw/hub/internal/botmgmt"
 	"github.com/RapidAI/CodeClaw/hub/internal/hubbus"
+	"github.com/RapidAI/CodeClaw/hub/internal/rdprelaymgr"
 	"github.com/RapidAI/CodeClaw/hub/internal/remotecontrol"
 	"github.com/RapidAI/CodeClaw/hub/internal/store"
 )
@@ -32,6 +33,7 @@ var httpHubBus = struct {
 	agentShareCancel func(string)
 	remoteControlSvc *remotecontrol.Service
 	remoteControlID  *auth.IdentityService
+	rdpRelayMgr      *rdprelaymgr.Service
 	collabSvc        *botmgmt.Service
 	collabID         *auth.IdentityService
 }{}
@@ -48,6 +50,12 @@ func registerHubBusRemoteControlService(svc *remotecontrol.Service, id *auth.Ide
 	httpHubBus.Lock()
 	httpHubBus.remoteControlSvc = svc
 	httpHubBus.remoteControlID = id
+	httpHubBus.Unlock()
+}
+
+func registerHubBusRDPRelayMgr(mgr *rdprelaymgr.Service) {
+	httpHubBus.Lock()
+	httpHubBus.rdpRelayMgr = mgr
 	httpHubBus.Unlock()
 }
 
@@ -272,6 +280,41 @@ func HandleHubBusRemoteControlEvent(ctx context.Context, _ cb.AuthzContext, env 
 			return cb.BusResponse{OK: true}, nil
 		}
 		return cb.BusResponse{OK: true}, nil
+	case cb.KindRCRelayPlan:
+		httpHubBus.RLock()
+		mgr := httpHubBus.rdpRelayMgr
+		httpHubBus.RUnlock()
+		if mgr == nil {
+			return cb.BusResponse{OK: true}, nil
+		}
+		targetUserID := companionContactUserIDAcrossTenants(ctx, idSvc, env.To.UserID)
+		if targetUserID == "" {
+			targetUserID = strings.TrimSpace(env.To.UserID)
+		}
+		if targetUserID == "" {
+			return cb.BusResponse{OK: true}, nil
+		}
+		tenantID := store.NormalizeTenantID(env.To.TenantID)
+		cand, found, err := mgr.PlanUserPrivateCandidate(ctx, tenantID, targetUserID, grantID, p.Permission)
+		if err != nil {
+			return cb.BusResponse{OK: false, ErrorMsg: err.Error()}, err
+		}
+		if !found {
+			return cb.BusResponse{OK: true}, nil
+		}
+		return cb.BusResponse{
+			OK: true,
+			Payload: cb.RemoteControlEventPayload{
+				GrantID:       grantID,
+				Permission:    cand.Permission,
+				RelayURL:      cand.RelayURL,
+				RelayName:     cand.RelayName,
+				TLSCertSHA256: cand.TLSCertSHA256,
+				RoomID:        cand.RoomID,
+				StreamTicket:  cand.ViewerTicket,
+				HostTicket:    cand.HostTicket,
+			},
+		}, nil
 	default:
 		return cb.BusResponse{OK: true}, nil
 	}
@@ -716,6 +759,53 @@ func emitRemoteControlDecisionViaHubBus(ctx context.Context, grant remotecontrol
 		},
 	})
 	return err
+}
+
+// requestRemotePrivateRelayViaHubBus asks the peer Hub over HubBus for the target
+// user's primary private relay candidate (signed locally by the peer Hub so
+// register passwords and K_ticket never cross Hub boundaries).
+func requestRemotePrivateRelayViaHubBus(ctx context.Context, grant remotecontrol.Grant) (rdprelaymgr.RouteCandidate, bool) {
+	httpHubBus.RLock()
+	bus := httpHubBus.bus
+	httpHubBus.RUnlock()
+	if bus == nil {
+		return rdprelaymgr.RouteCandidate{}, false
+	}
+	dstHubID := resolveLogicalHubIDForScope(ctx, bus, grant.ID, grant.TargetHub, grant.TargetAccount)
+	if dstHubID == "" || dstHubID == bus.SelfHubID() {
+		return rdprelaymgr.RouteCandidate{}, false
+	}
+	resp, err := bus.Request(ctx, cb.BusEnvelope{
+		Topic:    cb.TopicRemoteControl,
+		Kind:     cb.KindRCRelayPlan,
+		ScopeID:  grant.ID,
+		From:     cb.BusAddress{HubID: bus.SelfHubID(), TenantID: grant.TenantID, UserID: grant.ControllerUserID, MachineID: grant.ControllerMachineID},
+		To:       cb.BusAddress{HubID: dstHubID, UserID: grant.TargetAccount},
+		Priority: cb.PriorityControl,
+		Payload: cb.RemoteControlEventPayload{
+			GrantID:    grant.ID,
+			Permission: grant.Permission,
+		},
+	}, 4*time.Second)
+	if err != nil || !resp.OK {
+		log.Printf("[rdprelay-hubbus] remote plan skipped grant=%s dst=%s err=%v", grant.ID, dstHubID, err)
+		return rdprelaymgr.RouteCandidate{}, false
+	}
+	p, ok := resp.Payload.(cb.RemoteControlEventPayload)
+	if !ok || strings.TrimSpace(p.RelayURL) == "" || strings.TrimSpace(p.RoomID) == "" || strings.TrimSpace(p.StreamTicket) == "" || strings.TrimSpace(p.HostTicket) == "" {
+		return rdprelaymgr.RouteCandidate{}, false
+	}
+	log.Printf("[rdprelay-hubbus] got peer private relay grant=%s dst=%s relay=%s room=%s", grant.ID, dstHubID, p.RelayName, p.RoomID)
+	return rdprelaymgr.RouteCandidate{
+		Mode:          "private_relay",
+		RelayName:     p.RelayName,
+		RelayURL:      p.RelayURL,
+		TLSCertSHA256: p.TLSCertSHA256,
+		RoomID:        p.RoomID,
+		ViewerTicket:  p.StreamTicket,
+		HostTicket:    p.HostTicket,
+		Permission:    p.Permission,
+	}, true
 }
 
 // dualRunAgentShareEvent persists a durable Agent Share event into HubBus outbox

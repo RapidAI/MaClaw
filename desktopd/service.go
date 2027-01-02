@@ -1213,7 +1213,11 @@ func (s *Service) CaptureShot(ctx context.Context, tenantID, userID, display, na
 	// A phone or tablet has no X display. Computer Use and the GUI poll
 	// both screencap this serial; the lock is inside the capture.
 	if shot, ok, shotErr := s.captureAndroidShot(ctx, spec, opts); ok || shotErr != nil {
-		return shot, "", shotErr
+		if shotErr != nil {
+			return shot, "", shotErr
+		}
+		saved := s.saveAndroidShot(ctx, spec, name, shot.Data)
+		return shot, saved, nil
 	}
 	if display, err = s.specDisplay(ctx, spec, display); err != nil {
 		return desktop.Shot{}, "", err
@@ -1261,6 +1265,48 @@ func decodeScreenshot(out string) ([]byte, error) {
 		return nil, fmt.Errorf("%w: %s", ErrDocker, err.Error())
 	}
 	return data, nil
+}
+
+// saveAndroidShot persists a redroid screenshot to desktop.DesktopShotPath(name)
+// inside the bot's Linux workspace so callers (and deliver/delegate_files) can
+// read it by path, matching the Linux X11 screenshot contract. Best-effort: a
+// write error is logged and returns "" so the captured image is still returned.
+func (s *Service) saveAndroidShot(ctx context.Context, spec Spec, name string, data []byte) string {
+	saved := desktop.DesktopShotPath(name)
+	if saved == "" || len(data) == 0 {
+		return ""
+	}
+	if _, handled, err := s.volumeWriteFile(ctx, spec, saved, string(data)); handled {
+		if err != nil {
+			log.Printf("[desktopd] save android shot %s via volume failed: %v", saved, err)
+			return ""
+		}
+		return saved
+	}
+	var container string
+	var onDesktop bool
+	var exitCode int
+	var output string
+	err := s.withUserFileContext(ctx, spec.TenantID, spec.UserID, saved, func() error {
+		c, desk, cErr := s.toolContainer(ctx, spec)
+		if cErr != nil {
+			return cErr
+		}
+		container, onDesktop = c, desk
+		result, runErr := s.runtime().Exec(ctx, spec, ExecRequest{
+			Kind:  ExecFile,
+			Args:  fileServiceArgs(container, "write", saved, 0),
+			Stdin: bytes.NewReader(data),
+		})
+		output, exitCode = result.Out, result.Exit
+		return runErr
+	})
+	if err != nil || exitCode != 0 {
+		log.Printf("[desktopd] save android shot %s failed: err=%v exit=%d out=%s", saved, err, exitCode, strings.TrimSpace(output))
+		return ""
+	}
+	s.noteToolUse(spec, container, onDesktop)
+	return saved
 }
 
 // loginWriteTimeout covers the supervisor flush and the container stop grace.

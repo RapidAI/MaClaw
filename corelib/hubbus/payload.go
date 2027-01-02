@@ -31,6 +31,7 @@ const (
 	KindRCRevoke       = "rc.revoke"
 	KindRCStatus       = "rc.status"
 	KindRCStreamTicket = "rc.stream_ticket"
+	KindRCRelayPlan    = "rc.relay_plan"
 
 	// AgentShare
 	KindAgentShareRequest     = "agent_share.request"
@@ -170,6 +171,10 @@ type RemoteControlEventPayload struct {
 	ExpiresAt         string `json:"expires_at,omitempty"`
 	StreamTicket      string `json:"stream_ticket,omitempty"`
 	RelayURL          string `json:"relay_url,omitempty"`
+	RoomID            string `json:"room_id,omitempty"`
+	HostTicket        string `json:"host_ticket,omitempty"`
+	TLSCertSHA256     string `json:"tls_cert_sha256,omitempty"`
+	RelayName         string `json:"relay_name,omitempty"`
 }
 
 func (RemoteControlEventPayload) PayloadTopic() Topic { return TopicRemoteControl }

@@ -58,6 +58,13 @@ func desktopStepTimeout(action string) time.Duration {
 		// earlier reopens the tab mid-publish and loses that report.
 		return desktopEnvSeconds(desktopStepTimeoutEnv+"_PUBLISH", 900*time.Second)
 	}
+	if action == "open_screen" {
+		// Opening an Android (redroid) desktop can spend up to
+		// desktop.RedroidFirstBootWait (3m) in adb connect + boot_completed,
+		// and desktopHubClientFromEnv already gives Session desktop.RedroidOpenBudget (4m).
+		// Cutting open_screen off at the 90s default kills a healthy cold boot mid-way.
+		return desktopEnvSeconds(desktopStepTimeoutEnv+"_OPEN_SCREEN", desktop.RedroidOpenBudget+15*time.Second)
+	}
 	if action == "navigate" {
 		// A navigate that has not returned in 45s is a hung tab; the
 		// unstick path reopens it, so waiting longer only costs time.
@@ -147,6 +154,7 @@ func operateDesktopWithTimeout(ctx context.Context, scope agentruntime.Scope, ar
 	stepCtx, cancel := context.WithTimeout(ctx, limit)
 	stepCtx, personWait := withDesktopPersonWait(stepCtx)
 	defer cancel()
+	opFn := operateDesktopFunc
 	done := make(chan desktopStepOutcome, 1)
 	go func() {
 		defer desktopStepEnded(endCtx) // the step's real end, also after a timeout
@@ -155,7 +163,7 @@ func operateDesktopWithTimeout(ctx context.Context, scope agentruntime.Scope, ar
 				done <- desktopStepOutcome{err: fmt.Errorf("desktop %s failed: %v", action, r)}
 			}
 		}()
-		out, err := operateDesktopFunc(stepCtx, scope, args)
+		out, err := opFn(stepCtx, scope, args)
 		done <- desktopStepOutcome{out, err}
 	}()
 	select {
@@ -256,7 +264,7 @@ var desktopUnstickFunc = func(ctx context.Context, scope agentruntime.Scope, url
 // DevTools endpoint and opens its URL again; the model is told so.
 // Isolated bot displays only. MACLAW_DESKTOP_UNSTICK=off disables it.
 func desktopUnstickAfterTimeout(scope agentruntime.Scope, action string, args map[string]any) string {
-	if desktopStepLongActions[action] || !desktopIsolatedBot(scope) {
+	if desktopStepLongActions[action] || action == "open_screen" || !desktopIsolatedBot(scope) {
 		return ""
 	}
 	if v := strings.ToLower(strings.TrimSpace(os.Getenv("MACLAW_DESKTOP_UNSTICK"))); v == "off" || v == "0" || v == "false" {

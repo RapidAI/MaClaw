@@ -241,7 +241,7 @@ class _RemoteBody extends ConsumerWidget {
             SizedBox(
               width: double.infinity,
               child: FilledButton.icon(
-                onPressed: () => Navigator.of(context).push(
+                onPressed: () => Navigator.of(context, rootNavigator: true).push(
                   MaterialPageRoute<void>(
                     builder: (_) => RemoteDesktopScreen(grant: selected),
                   ),
@@ -278,7 +278,7 @@ class _RemoteBody extends ConsumerWidget {
                           .firstOrNull;
                       if (existing != null) {
                         if (context.mounted) {
-                          await Navigator.of(context).push(
+                          await Navigator.of(context, rootNavigator: true).push(
                             MaterialPageRoute<void>(
                               builder: (_) => RemoteDesktopScreen(grant: existing),
                             ),
@@ -298,7 +298,7 @@ class _RemoteBody extends ConsumerWidget {
                               .firstOrNull;
                         }
                         if (created != null && context.mounted) {
-                          await Navigator.of(context).push(
+                          await Navigator.of(context, rootNavigator: true).push(
                             MaterialPageRoute<void>(
                               builder: (_) => RemoteDesktopScreen(grant: created!),
                             ),

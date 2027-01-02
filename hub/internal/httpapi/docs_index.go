@@ -197,6 +197,7 @@ func registerPublicDocs(mux *http.ServeMux) {
 	}
 	registerPluginSpec(mux)
 	registerLegacySelfDesktopdDoc(mux)
+	registerRDPRelayDoc(mux)
 	mux.HandleFunc("GET /docs/{$}", serveDocsIndex)
 	mux.HandleFunc("GET /docs", serveDocsIndex)
 }
