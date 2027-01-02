@@ -3,6 +3,7 @@ package httpapi
 import (
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"net/http"
 	"strings"
 
@@ -216,6 +217,47 @@ func BotMailboxHandler(svc *botmgmt.Service, identity botAuthenticator) http.Han
 	}
 }
 
+// serveBotMailFileRef resolves a BotFiles Ref attachment and writes either
+// inline base64 bytes (for cross-user / collaboration downloads up to 24 MiB,
+// since /api/v1/bot-files/{id} enforces owner-only auth) or botFileInfo.
+func serveBotMailFileRef(w http.ResponseWriter, tenantID, requesterUserID, fileOwner, ref string, forceInline bool) {
+	if botFiles == nil {
+		writeError(w, http.StatusServiceUnavailable, "BOT_FILES_UNAVAILABLE", "bot file store is unavailable")
+		return
+	}
+	if strings.TrimSpace(fileOwner) == "" {
+		fileOwner = requesterUserID
+	}
+	tenant, owner := botFileOwner(tenantID, fileOwner)
+	m, err := botFiles.Get(tenant, owner, ref)
+	if err != nil {
+		writeBotFileError(w, err, 0)
+		return
+	}
+	if forceInline || strings.TrimSpace(fileOwner) != strings.TrimSpace(requesterUserID) {
+		const maxInlineCollabFile = 24 << 20
+		if m.Size > 0 && m.Size <= maxInlineCollabFile {
+			if fh, oerr := botFiles.Open(m); oerr == nil {
+				raw, rerr := io.ReadAll(io.LimitReader(fh, maxInlineCollabFile+1))
+				_ = fh.Close()
+				if rerr == nil && int64(len(raw)) <= maxInlineCollabFile {
+					writeJSON(w, http.StatusOK, map[string]any{
+						"ok":     true,
+						"ref":    m.ID,
+						"name":   m.Name,
+						"mime":   m.MIME,
+						"size":   len(raw),
+						"sha256": m.SHA256,
+						"data":   base64.StdEncoding.EncodeToString(raw),
+					})
+					return
+				}
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, botFileInfo(m))
+}
+
 // GetBotMailFileHandler GET /api/v1/bots/{id}/inbox/{noteID}/files/{name}
 // returns a file another bot shared with a message, as {name,mime,size,data}
 // (base64), so the receiver has the bytes as soon as the message arrives.
@@ -232,19 +274,13 @@ func GetBotMailFileHandler(svc *botmgmt.Service, identity botAuthenticator) http
 		if strings.EqualFold(botID, "main") || strings.EqualFold(botID, "primary") {
 			botID = ""
 		}
-		f, data, err := svc.ReadBotMailFile(r.Context(), principal.TenantID, principal.UserID, botID, r.PathValue("noteID"), r.PathValue("name"))
+		f, data, fileOwner, err := svc.ReadBotMailFileWithOwner(r.Context(), principal.TenantID, principal.UserID, botID, r.PathValue("noteID"), r.PathValue("name"))
 		if err != nil {
 			writeBotUserError(w, r, principal, err, "")
 			return
 		}
 		if f.Ref != "" {
-			tenant, owner := botFileOwner(principal.TenantID, principal.UserID)
-			m, err := botFiles.Get(tenant, owner, f.Ref)
-			if err != nil {
-				writeBotFileError(w, err, 0)
-				return
-			}
-			writeJSON(w, http.StatusOK, botFileInfo(m))
+			serveBotMailFileRef(w, principal.TenantID, principal.UserID, fileOwner, f.Ref, false)
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"name": f.Name, "mime": f.MIME, "size": f.Size, "sha256": f.SHA, "data": base64.StdEncoding.EncodeToString(data)})

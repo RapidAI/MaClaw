@@ -161,31 +161,56 @@ func (s *Service) pruneMailFiles(dir string) {
 // ReadBotMailFile returns a file on one of the user's messages. The note
 // must belong to this user; botID, when set, must be its sender or target.
 func (s *Service) ReadBotMailFile(ctx context.Context, tenantID, userID, botID, noteID, name string) (BotMailFile, []byte, error) {
-	notes, err := s.ListBotCrossNotes(ctx, tenantID, userID)
-	if err != nil {
-		return BotMailFile{}, nil, err
+	f, data, _, err := s.ReadBotMailFileWithOwner(ctx, tenantID, userID, botID, noteID, name)
+	return f, data, err
+}
+
+// ReadBotMailFileWithOwner returns a file on one of the user's messages along
+// with the owner userID for Ref files (for active cross-user collaboration
+// notes, Ref files live under the sender's FromUser namespace).
+func (s *Service) ReadBotMailFileWithOwner(ctx context.Context, tenantID, userID, botID, noteID, name string) (BotMailFile, []byte, string, error) {
+	if s == nil {
+		return BotMailFile{}, nil, "", ErrSettingsUnavailable
 	}
-	for _, n := range notes {
-		if n.ID != strings.TrimSpace(noteID) {
+	userID = strings.TrimSpace(userID)
+	botID = strings.TrimSpace(botID)
+	noteID = strings.TrimSpace(noteID)
+	name = strings.TrimSpace(name)
+	if userID == "" || noteID == "" || name == "" {
+		return BotMailFile{}, nil, "", ErrNotFound
+	}
+	s.mu.Lock()
+	rec, err := s.loadForUser(ctx, tenantID, userID)
+	s.mu.Unlock()
+	if err != nil {
+		return BotMailFile{}, nil, "", err
+	}
+	for _, n := range rec.CrossNotes {
+		if n.Owner != userID || n.ID != noteID {
 			continue
 		}
 		if botID != "" && n.From != botID && n.Target != botID {
-			return BotMailFile{}, nil, ErrNotFound
+			return BotMailFile{}, nil, "", ErrNotFound
 		}
 		for _, f := range n.Files {
-			if f.Name != strings.TrimSpace(name) && f.SHA != strings.TrimSpace(name) {
+			if f.Name != name && f.SHA != name {
 				continue
 			}
 			if f.Ref != "" {
-				// The bytes are in the bot file store; the caller links them.
-				return f, nil, nil
+				fileOwner := collabRefFileOwner(rec, userID, n)
+				// The bytes are in the bot file store; the caller links or streams them.
+				return f, nil, fileOwner, nil
 			}
-			data, err := os.ReadFile(filepath.Join(s.mailFileDir(tenantID), f.SHA))
+			sha := mailFileSHA(f.SHA)
+			if sha == "" {
+				return BotMailFile{}, nil, "", ErrNotFound
+			}
+			data, err := os.ReadFile(filepath.Join(s.mailFileDir(tenantID), sha))
 			if err != nil {
-				return BotMailFile{}, nil, ErrNotFound
+				return BotMailFile{}, nil, "", ErrNotFound
 			}
-			return f, data, nil
+			return f, data, userID, nil
 		}
 	}
-	return BotMailFile{}, nil, ErrNotFound
+	return BotMailFile{}, nil, "", ErrNotFound
 }

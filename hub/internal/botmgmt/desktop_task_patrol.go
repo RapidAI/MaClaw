@@ -108,6 +108,10 @@ func (s *Service) patrolDesktopTasksOnce() {
 		}
 		reason := ""
 		switch {
+		case strings.EqualFold(strings.TrimSpace(it.status), "cancelled"):
+			// A run the person stopped is never stalled, missing a receipt, or
+			// failed; emitting a generic "这件我没做成" after a stop contradicts
+			// what the person just asked for.
 		case !it.done && now.Sub(sight.changed) >= patrolStallAfter:
 			reason = "stalled"
 		case it.done && !it.delivered && strings.TrimSpace(it.text) == "" && it.err == "" && !it.handoff && it.attention == "":
@@ -121,7 +125,7 @@ func (s *Service) patrolDesktopTasksOnce() {
 			// (payment_confirm doubling, 2026-12-05). The patrol note stays only
 			// for a silent raise, where it is the safety net.
 			reason = "attention"
-		case it.done && it.err != "" && strings.TrimSpace(it.text) == "":
+		case it.done && !it.delivered && it.err != "" && strings.TrimSpace(it.text) == "":
 			reason = "failed"
 		}
 		if reason == "" || sight.notified[reason] {

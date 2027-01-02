@@ -102,13 +102,6 @@ func TestPatrolSkipsHubStartedInternalWakes(t *testing.T) {
 	now := time.Date(2027, 1, 2, 9, 46, 0, 0, time.UTC)
 	svc := NewService(&memSettings{})
 	svc.Now = func() time.Time { return now }
-	origTell := routerTell
-	var told []string
-	routerTell = func(_ *Service, _, _, botID, text, key string) error {
-		told = append(told, botID+"|"+key+"|"+text)
-		return nil
-	}
-	t.Cleanup(func() { routerTell = origTell })
 
 	svc.mu.Lock()
 	svc.desktopAdmits = map[string]*desktopAdmitState{
@@ -145,7 +138,46 @@ func TestPatrolSkipsHubStartedInternalWakes(t *testing.T) {
 	if len(svc.patrolSight) != 0 {
 		t.Fatalf("patrol tracked internal Hub wakes: %#v", svc.patrolSight)
 	}
-	if len(told) != 0 {
-		t.Fatalf("patrol emitted router notes for internal Hub wakes: %v", told)
+}
+
+func TestPatrolSkipsCancelledAndDeliveredFailures(t *testing.T) {
+	now := time.Date(2027, 1, 2, 10, 0, 0, 0, time.UTC)
+	svc := NewService(&memSettings{})
+	svc.Now = func() time.Time { return now }
+
+	svc.mu.Lock()
+	svc.desktopAdmits = map[string]*desktopAdmitState{
+		desktopAdmitKey("tenant-a", "alice", "bot_a", "run_cancelled"): {
+			runID: "run_cancelled", botID: "bot_a", userID: "alice",
+			clientMessageID: "m-gui-1", status: "cancelled",
+			started: now.Add(-5 * time.Minute), done: true, delivered: false, finished: now,
+			err: fmt.Errorf("run cancelled"),
+		},
+		desktopAdmitKey("tenant-a", "alice", "bot_a", "run_delivered_fail"): {
+			runID: "run_delivered_fail", botID: "bot_a", userID: "alice",
+			clientMessageID: "m-gui-2", status: "failed",
+			started: now.Add(-5 * time.Minute), done: true, delivered: true, finished: now,
+			err: fmt.Errorf("upstream timeout"),
+		},
+		desktopAdmitKey("tenant-a", "alice", "bot_a", "run_undelivered_fail"): {
+			runID: "run_undelivered_fail", botID: "bot_a", userID: "alice",
+			clientMessageID: "m-gui-3", status: "failed",
+			started: now.Add(-5 * time.Minute), done: true, delivered: false, finished: now,
+			err: fmt.Errorf("upstream timeout"),
+		},
+	}
+	svc.mu.Unlock()
+
+	svc.patrolDesktopTasksOnce()
+	svc.patrolMu.Lock()
+	defer svc.patrolMu.Unlock()
+	if svc.patrolSight["tenant-a\x00alice\x00run_cancelled"].notified["failed"] {
+		t.Fatal("user-cancelled run must not trigger a failed router note")
+	}
+	if svc.patrolSight["tenant-a\x00alice\x00run_delivered_fail"].notified["failed"] {
+		t.Fatal("already-delivered failure must not trigger a duplicate router note")
+	}
+	if !svc.patrolSight["tenant-a\x00alice\x00run_undelivered_fail"].notified["failed"] {
+		t.Fatal("undelivered failure lost its safety-net router note")
 	}
 }

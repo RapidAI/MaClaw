@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -173,4 +174,65 @@ func TestBotFileStoreDirIsPersistentByDefault(t *testing.T) {
 		t.Fatalf("after restart: %v", err)
 	}
 	t.Cleanup(func() { _ = s.Close() })
+}
+
+func TestServeBotMailFileRef(t *testing.T) {
+	old := botFiles
+	t.Cleanup(func() { botFiles = old })
+
+	// 1) nil botFiles store must return 503 instead of panicking.
+	botFiles = nil
+	rec := httptest.NewRecorder()
+	serveBotMailFileRef(rec, "tenant_default", "bob", "alice", "bf_missing", false)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("nil store status = %d, want 503", rec.Code)
+	}
+
+	store := &botfiles.Store{Dir: t.TempDir()}
+	t.Cleanup(func() { _ = store.Close() })
+	botFiles = store
+	payload := []byte("collab-archive-bytes")
+	m, tok, err := store.Create("tenant_default", "alice", "", "", "pkg.tar.gz", "application/gzip", int64(len(payload)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Append(m.ID, tok, 0, bytes.NewReader(payload)); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2) Cross-user Ref serves inline base64 bytes.
+	rec = httptest.NewRecorder()
+	serveBotMailFileRef(rec, "tenant_default", "bob", "alice", m.ID, false)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("cross-user status = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	var crossBody map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &crossBody); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := base64.StdEncoding.DecodeString(crossBody["data"].(string))
+	if err != nil || string(raw) != string(payload) {
+		t.Fatalf("cross-user inline data = %q err=%v", string(raw), err)
+	}
+
+	// 3) Same-user non-forced returns botFileInfo without inline data.
+	rec = httptest.NewRecorder()
+	serveBotMailFileRef(rec, "tenant_default", "alice", "alice", m.ID, false)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("same-user status = %d", rec.Code)
+	}
+	var sameBody map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &sameBody); err != nil {
+		t.Fatal(err)
+	}
+	if _, hasData := sameBody["data"]; hasData {
+		t.Fatalf("same-user non-forced should not inline data: %+v", sameBody)
+	}
+
+	// 4) Missing Ref returns 404.
+	rec = httptest.NewRecorder()
+	serveBotMailFileRef(rec, "tenant_default", "bob", "alice", "bf_nope", true)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("missing Ref status = %d, want 404", rec.Code)
+	}
 }

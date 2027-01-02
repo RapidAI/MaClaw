@@ -4,6 +4,7 @@ import { Fragment, memo, useCallback, useEffect, useState } from 'react';
 import { BotFileArtifactCard } from '../BotFileArtifactCard';
 import { visibleDesktopText } from '../desktopHandoff';
 import { BotMessageBody, botMessageIsStructured } from '../botMessageBody';
+import { DesktopBotAuthCardView } from '../DesktopBotAuthCardView';
 import { DesktopBotInquiryCard, extractHostAskOptions } from '../DesktopBotInquiryCard';
 import { isBareHostCompletionStamp } from '../visibleDesktopTurn';
 import { formatChatTimeDivider, shouldShowChatTimeDivider } from '../chatTimeDivider';
@@ -246,6 +247,7 @@ function SaidEntry({ item, bots, lookOf, lang, selfId = '', onOpenFile, ensureFi
                     ? <div className="desktop-bot-chat__bubble desktop-bot-chat__bubble--assistant"><BotMessageBody text={saidText} /></div>
                     : <div className="desktop-bot-chat__bubble desktop-bot-chat__bubble--assistant is-plain">{saidText}</div>
             ) : null}
+            <DesktopBotAuthCardView content={rawSaidText} lang={lang} />
             {extractedOptions && onPickOption ? (
                 <DesktopBotInquiryCard
                     question={extractedOptions.question}

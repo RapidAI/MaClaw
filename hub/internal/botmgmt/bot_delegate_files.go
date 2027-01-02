@@ -23,17 +23,46 @@ type preparedDelegateFile struct {
 	Size int64
 }
 
+// collabRefFileOwner returns the BotFiles owner namespace for a cross-user
+// collaboration note only when the collaboration invite is currently Accepted
+// between the receiver (receiverUserID) and sender (note.FromUser). Otherwise
+// it returns the receiver's own namespace so single-user isolation holds.
+func collabRefFileOwner(rec record, receiverUserID string, note BotCrossNote) string {
+	owner, _ := desktop.SplitDesktopUser(strings.TrimSpace(receiverUserID))
+	collabID := strings.TrimSpace(note.CollabID)
+	fromOwner, _ := desktop.SplitDesktopUser(strings.TrimSpace(note.FromUser))
+	if collabID == "" || fromOwner == "" || fromOwner == owner {
+		return owner
+	}
+	inv := findCollabInvite(rec, collabID)
+	if inv == nil || inv.Status != CollabAccepted {
+		return owner
+	}
+	invFrom, _ := desktop.SplitDesktopUser(strings.TrimSpace(inv.FromUserID))
+	invTo, _ := desktop.SplitDesktopUser(strings.TrimSpace(inv.ToUserID))
+	if (invFrom == fromOwner && invTo == owner) || (invTo == fromOwner && invFrom == owner) {
+		return fromOwner
+	}
+	return owner
+}
+
 // openDelegateMailFile opens the bytes named by one mailbox attachment. A
 // small file is content-addressed in the mail store; a large one is a bf_…
 // reference in Hub's bot file store. In both cases ownership is checked
-// before the bytes are streamed.
-func (s *Service) openDelegateMailFile(tenantID, userID string, f BotMailFile) (io.ReadCloser, int64, error) {
+// before the bytes are streamed. For active cross-user collaboration notes,
+// large files live in the sender's BotFiles namespace (note.FromUser).
+func (s *Service) openDelegateMailFile(rec record, tenantID, userID string, note BotCrossNote, f BotMailFile) (io.ReadCloser, int64, error) {
 	owner, _ := desktop.SplitDesktopUser(strings.TrimSpace(userID))
 	if ref := strings.TrimSpace(f.Ref); ref != "" {
 		if s.BotFiles == nil {
 			return nil, 0, fmt.Errorf("%w: the bot file store is unavailable", ErrSettingsUnavailable)
 		}
-		m, err := s.BotFiles.Get(hubstore.NormalizeTenantID(tenantID), owner, ref)
+		tid := hubstore.NormalizeTenantID(tenantID)
+		fileOwner := collabRefFileOwner(rec, userID, note)
+		m, err := s.BotFiles.Get(tid, fileOwner, ref)
+		if err != nil && fileOwner != owner {
+			m, err = s.BotFiles.Get(tid, owner, ref)
+		}
 		if err != nil {
 			return nil, 0, err
 		}
@@ -104,7 +133,7 @@ func (s *Service) prepareDelegateFiles(ctx context.Context, tenantID, userID str
 		if err != nil {
 			return nil, fmt.Errorf("%w: %s", ErrInvalidInput, err.Error())
 		}
-		body, size, err := s.openDelegateMailFile(tenantID, userID, file)
+		body, size, err := s.openDelegateMailFile(rec, tenantID, userID, note, file)
 		if err != nil {
 			return nil, fmt.Errorf("delegated file %s is unavailable: %w", name, err)
 		}

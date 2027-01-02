@@ -37,6 +37,18 @@ describe('BotSaidInline', () => {
         expect(el.textContent).toContain('小A');
         expect(el.textContent).toContain('做完了');
     });
+
+    it('renders GitHub device authorization card for out-of-band said messages', () => {
+        render(<BotSaidInline
+            bots={bots}
+            lookOf={() => ({ color: '#888', shape: 'circle' } as never)}
+            items={[{ id: 'auth1', from: 'a', target: 'human', kind: 'say', message_kind: 'needs_user', text: 'GitHub 那边还差你点一下：打开 github.com/login/device，输入 A32E-19D0 确认授权。', created_at: '' }]}
+        />);
+        const card = screen.getByTestId('desktop-bot-auth-card');
+        expect(card.textContent).toContain('需要 GitHub 授权');
+        expect(card.textContent).toContain('A32E-19D0');
+        expect(card.textContent).toContain('前往 GitHub 授权 →');
+    });
 });
 
 describe('DesktopBotProcessNote', () => {

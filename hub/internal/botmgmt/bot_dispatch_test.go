@@ -98,6 +98,7 @@ func TestHubCopiesDelegateFilesIntoTargetAndroidDesktop(t *testing.T) {
 	svc.Desktop = desk
 	svc.MailFileDir = t.TempDir()
 	svc.BotFiles = &botfiles.Store{Dir: t.TempDir()}
+	t.Cleanup(func() { _ = svc.BotFiles.Close() })
 	ctx := context.Background()
 	small, err := svc.StoreBotMailFile("tenant-a", "orders.csv", "text/csv", []byte("a,b"))
 	if err != nil {
@@ -388,6 +389,7 @@ func TestHubCopiesWakeReportFilesOntoRouterDesktop(t *testing.T) {
 	svc.Desktop = desk
 	svc.MailFileDir = t.TempDir()
 	svc.BotFiles = &botfiles.Store{Dir: t.TempDir()}
+	t.Cleanup(func() { _ = svc.BotFiles.Close() })
 	ctx := context.Background()
 	d, err := svc.PostBotCrossTalk(ctx, "tenant-a", "alice", "bot_main", BotCrossNote{Kind: "delegate", Target: "bot_pub", Text: "测游戏", Order: "测一局"})
 	if err != nil {
@@ -1266,5 +1268,103 @@ func TestProgressAndRepeatedBlockedReportsDoNotSpamWake(t *testing.T) {
 	failed := BotCrossNote{ID: "note_fail", Kind: "report", From: "bot_1", Target: "bot_6", Topic: "blocked", State: "failed", ReplyTo: d.ID}
 	if progressOrRepeatedBlockedWake([]BotCrossNote{d, b1Woken, failed}, failed, now) {
 		t.Fatal("terminal failed report must still wake target")
+	}
+}
+
+func TestPrepareDelegateFilesCrossUserCollabRef(t *testing.T) {
+	bobBot := Bot{
+		ID:          "bot_b1",
+		OwnerUserID: "bob",
+		Name:        "Bot 1",
+		DesktopMode: desktop.BotDesktopModeIsolated,
+		CreatedAt:   "2026-01-01T00:00:00Z",
+	}
+	svc := primaryFixture(t, []Bot{bobBot})
+	desk := &delegateDesktop{}
+	svc.Desktop = desk
+	svc.BotFiles = &botfiles.Store{Dir: t.TempDir()}
+	t.Cleanup(func() { _ = svc.BotFiles.Close() })
+
+	ctx := context.Background()
+	alicePayload := []byte("coast-cycling-flutter-tar-gz-bytes")
+	meta, token, err := svc.BotFiles.Create("tenant-a", "alice", "", "", "coast-cycling-flutter.tar.gz", "application/gzip", int64(len(alicePayload)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if meta, err = svc.BotFiles.Append(meta.ID, token, 0, bytes.NewReader(alicePayload)); err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed an Accepted collaboration invite between alice and bob.
+	svc.mu.Lock()
+	rec, err := svc.load(ctx, "tenant-a")
+	if err != nil {
+		svc.mu.Unlock()
+		t.Fatal(err)
+	}
+	rec.Collabs = append(rec.Collabs, &CollabInvite{
+		ID:           "collab_1",
+		FromUserID:   "alice",
+		ToUserID:     "bob",
+		Status:       CollabAccepted,
+		SharedBotIDs: []string{bobBot.ID},
+	})
+	if err := svc.save(ctx, "tenant-a", rec); err != nil {
+		svc.mu.Unlock()
+		t.Fatal(err)
+	}
+	svc.mu.Unlock()
+
+	collabNote := BotCrossNote{
+		ID:       "note_collab_1",
+		Owner:    "bob",
+		From:     "bot_a1",
+		Target:   bobBot.ID,
+		Kind:     "report",
+		Topic:    "collab",
+		CollabID: "collab_1",
+		FromUser: "alice",
+		Files: []BotMailFile{
+			{Name: "coast-cycling-flutter.tar.gz", MIME: "application/gzip", Size: len(alicePayload), SHA: meta.SHA256, Ref: meta.ID},
+		},
+	}
+
+	files, err := svc.prepareDelegateFiles(ctx, "tenant-a", "bob", bobBot, collabNote)
+	if err != nil {
+		t.Fatalf("prepareDelegateFiles for cross-user collab Ref failed: %v", err)
+	}
+	if len(files) != 1 || len(desk.uploads) != 1 {
+		t.Fatalf("expected 1 uploaded file, got files=%+v uploads=%d", files, len(desk.uploads))
+	}
+	if string(desk.uploads[0].body) != string(alicePayload) {
+		t.Fatalf("uploaded bytes mismatch: got %q", string(desk.uploads[0].body))
+	}
+	if !strings.HasPrefix(files[0].Path, "~/素材/") {
+		t.Fatalf("expected ~/素材/ path, got %q", files[0].Path)
+	}
+
+	// Non-collab note must NOT be able to read another user's BotFiles Ref.
+	nonCollabNote := collabNote
+	nonCollabNote.ID = "note_non_collab"
+	nonCollabNote.CollabID = ""
+	if _, err := svc.prepareDelegateFiles(ctx, "tenant-a", "bob", bobBot, nonCollabNote); err == nil {
+		t.Fatal("expected non-collab note to reject another user's BotFiles Ref")
+	}
+
+	// Revoked collaboration invite must ALSO reject cross-user BotFiles Ref.
+	svc.mu.Lock()
+	rec, err = svc.load(ctx, "tenant-a")
+	if err != nil {
+		svc.mu.Unlock()
+		t.Fatal(err)
+	}
+	rec.Collabs[0].Status = CollabRejected
+	if err := svc.save(ctx, "tenant-a", rec); err != nil {
+		svc.mu.Unlock()
+		t.Fatal(err)
+	}
+	svc.mu.Unlock()
+	if _, err := svc.prepareDelegateFiles(ctx, "tenant-a", "bob", bobBot, collabNote); err == nil {
+		t.Fatal("expected revoked collab note to reject sender's BotFiles Ref")
 	}
 }

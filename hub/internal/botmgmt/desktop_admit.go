@@ -1285,14 +1285,20 @@ func (s *Service) watchAdmittedDesktopRun(job admittedDesktopFollow, state *desk
 		recorded := s.desktopRunRecordedReason(job.TenantID, job.UserID, job.BotID, job.RunID)
 		body.CallErr = desktopTerminalMiss(job.RunID, view.Status, body.Text, desktopRunEffectiveReason(recorded, bodyErr), body.Handoff)
 		body.DesktopUser = job.DesktopUser
-		reply, settleErr := s.settleDesktopCommand(job.TenantID, job.UserID, job.BotID, job.InstanceID, job.Novnc, job.Opened, body)
 		// A delegated worker run or hub-started internal wake (xdel-, xroom-,
 		// xwake-, xcollab-) was not asked in the 1:1 human chat. Mark it
 		// delivered atomically with done so a GUI pending-delivery poll or
 		// sayUnfetchedResultLater can never leak an internal/group-room turn
-		// into the 1:1 chat.
+		// into the 1:1 chat. Also clear Waiting when such a wake succeeded
+		// cleanly without a 1:1 DM text (it answered via notify_main/say), so
+		// settleDesktopCommand treats it as a quiet success instead of a
+		// bogus "run ended without a result" failure.
 		isDelegated := strings.HasPrefix(strings.TrimSpace(job.ClientMessageID), "xdel-") || s.desktopRunBelongsToDelegate(job.TenantID, job.UserID, job.BotID, job.RunID)
 		isHubInternal := isDelegated || hubStartedTurn(job.ClientMessageID)
+		if isHubInternal && body.CallErr == nil && strings.TrimSpace(body.Error) == "" && strings.EqualFold(strings.TrimSpace(view.Status), "succeeded") {
+			body.Waiting = false
+		}
+		reply, settleErr := s.settleDesktopCommand(job.TenantID, job.UserID, job.BotID, job.InstanceID, job.Novnc, job.Opened, body)
 		state.mu.Lock()
 		state.reply = reply
 		state.err = settleErr

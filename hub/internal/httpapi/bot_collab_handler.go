@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -265,38 +264,7 @@ func BotCollabHandler(svc *botmgmt.Service, ident botAuthenticator, idSvc *auth.
 				return
 			}
 			if f.Ref != "" {
-				if fileOwner == "" {
-					fileOwner = userID
-				}
-				tenant, owner := botFileOwner(tenantID, fileOwner)
-				m, ferr := botFiles.Get(tenant, owner, f.Ref)
-				if ferr != nil {
-					writeBotFileError(w, ferr, 0)
-					return
-				}
-				// Serve the collaboration-authorized file bytes inline (up to
-				// 24 MiB) because /api/v1/bot-files/{id} enforces owner-only
-				// machine auth and refuses cross-user collaboration downloads.
-				const maxInlineCollabFile = 24 << 20
-				if m.Size > 0 && m.Size <= maxInlineCollabFile {
-					if fh, oerr := botFiles.Open(m); oerr == nil {
-						raw, rerr := io.ReadAll(io.LimitReader(fh, maxInlineCollabFile+1))
-						_ = fh.Close()
-						if rerr == nil && int64(len(raw)) <= maxInlineCollabFile {
-							writeJSON(w, http.StatusOK, map[string]any{
-								"ok":     true,
-								"ref":    m.ID,
-								"name":   m.Name,
-								"mime":   m.MIME,
-								"size":   len(raw),
-								"sha256": m.SHA256,
-								"data":   base64.StdEncoding.EncodeToString(raw),
-							})
-							return
-						}
-					}
-				}
-				writeJSON(w, http.StatusOK, botFileInfo(m))
+				serveBotMailFileRef(w, tenantID, userID, fileOwner, f.Ref, true)
 				return
 			}
 			writeJSON(w, http.StatusOK, map[string]any{
