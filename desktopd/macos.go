@@ -344,7 +344,7 @@ func macosFirmwareArtifactsReady(root string) error {
 		filepath.Join(guest, "private", "var", ".data-volume"),
 	} {
 		info, err := os.Stat(rel)
-		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+		if err != nil || !info.Mode().IsRegular() {
 			return fmt.Errorf("%w: firmware prep missing volume marker %s", ErrDocker, rel)
 		}
 	}

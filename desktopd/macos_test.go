@@ -241,6 +241,18 @@ func TestMacOSFirmwareArtifactsRejectEmptyTree(t *testing.T) {
 	if err := macosFirmwareArtifactsReady(root); err != nil {
 		t.Fatal(err)
 	}
+	// Real iDroid fwprep writes 0-byte sentinel files for .system-volume and private/var/.data-volume.
+	for _, sentinel := range []string{
+		filepath.Join(base, "root", ".system-volume"),
+		filepath.Join(base, "root", "private", "var", ".data-volume"),
+	} {
+		if err := os.WriteFile(sentinel, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := macosFirmwareArtifactsReady(root); err != nil {
+		t.Fatalf("0-byte fwprep volume sentinel files must be accepted: %v", err)
+	}
 	empty := filepath.Join(base, "firmware", "DeviceTree.MacBookAir10,1.im4p")
 	if err := os.WriteFile(empty, nil, 0o644); err != nil {
 		t.Fatal(err)
