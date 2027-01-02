@@ -12,6 +12,7 @@ import (
 	"image/png"
 	"log"
 	"math"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -273,12 +274,14 @@ func (a *App) remoteControlDesktopFrame(body json.RawMessage) (any, error) {
 			}
 			return res, nil
 		}
-		if frame, ok := defaultRDPDBridge.tryFrame(req.MaxWidth, req.Quality); ok {
-			if rcDiagAllow(&rcDiagLastFrame, 10*time.Second) {
-				log.Printf("[rc-desktop] frame source=rdpd_fallback mode=%s mime=%s size=%dx%d b64_len=%d dur_ms=%d",
-					req.Mode, frame.MIME, frame.Width, frame.Height, len(frame.JPEGBase64), time.Since(start).Milliseconds())
+		if runtime.GOOS == "windows" {
+			if frame, ok := defaultRDPDBridge.tryFrame(req.MaxWidth, req.Quality); ok {
+				if rcDiagAllow(&rcDiagLastFrame, 10*time.Second) {
+					log.Printf("[rc-desktop] frame source=rdpd_fallback mode=%s mime=%s size=%dx%d b64_len=%d dur_ms=%d",
+						req.Mode, frame.MIME, frame.Width, frame.Height, len(frame.JPEGBase64), time.Since(start).Milliseconds())
+				}
+				return frame, nil
 			}
-			return frame, nil
 		}
 		log.Printf("[rc-desktop] frame source=builtin_tiles since_seq=%d dur_ms=%d err=%v", req.SinceSeq, time.Since(start).Milliseconds(), err)
 		return nil, err
@@ -300,7 +303,7 @@ func (a *App) remoteControlDesktopFrame(body json.RawMessage) (any, error) {
 		// crop directly from rdpd's live DXGI/GDI RGBA buffer (~25ms vs ~1500ms PrintWindow).
 		// Only use rdpd fast path for primary monitor unless rdpd supports the target display.
 		isPrimaryReq := strings.TrimSpace(req.DisplayID) == "" || strings.EqualFold(strings.TrimSpace(req.DisplayID), "primary") || strings.TrimSpace(req.DisplayID) == "0"
-		if !showCursor && isPrimaryReq {
+		if runtime.GOOS == "windows" && !showCursor && isPrimaryReq {
 			if frame, ok := defaultRDPDBridge.tryFrameWithReq(req); ok && frame.CropW > 0 && frame.CropH > 0 {
 				if rcDiagAllow(&rcDiagLastFrame, 10*time.Second) {
 					log.Printf("[rc-desktop] frame source=rdpd_roi crop=(%.2f,%.2f,%.2f,%.2f) mime=%s size=%dx%d b64_len=%d dur_ms=%d",
@@ -317,16 +320,18 @@ func (a *App) remoteControlDesktopFrame(body json.RawMessage) (any, error) {
 			}
 			return attachMonitors(res), nil
 		}
-		if frame, ok := defaultRDPDBridge.tryFrame(3840, 95); ok {
-			if raw, decErr := base64.StdEncoding.DecodeString(frame.JPEGBase64); decErr == nil {
-				if img, _, imgErr := image.Decode(bytes.NewReader(raw)); imgErr == nil {
-					subReq := req
-					// Don't re-encode an already-lossy JPEG source as PNG.
-					if strings.EqualFold(strings.TrimSpace(subReq.Format), "auto_roi") && frame.MIME == "image/jpeg" {
-						subReq.Format = "jpeg"
-					}
-					if cropped, cErr := cropAndEncodeDesktopImage(img, frame.SrcWidth, frame.SrcHeight, subReq); cErr == nil {
-						return attachMonitors(cropped), nil
+		if runtime.GOOS == "windows" {
+			if frame, ok := defaultRDPDBridge.tryFrame(3840, 95); ok {
+				if raw, decErr := base64.StdEncoding.DecodeString(frame.JPEGBase64); decErr == nil {
+					if img, _, imgErr := image.Decode(bytes.NewReader(raw)); imgErr == nil {
+						subReq := req
+						// Don't re-encode an already-lossy JPEG source as PNG.
+						if strings.EqualFold(strings.TrimSpace(subReq.Format), "auto_roi") && frame.MIME == "image/jpeg" {
+							subReq.Format = "jpeg"
+						}
+						if cropped, cErr := cropAndEncodeDesktopImage(img, frame.SrcWidth, frame.SrcHeight, subReq); cErr == nil {
+							return attachMonitors(cropped), nil
+						}
 					}
 				}
 			}
@@ -341,12 +346,14 @@ func (a *App) remoteControlDesktopFrame(body json.RawMessage) (any, error) {
 		}
 		return attachMonitors(res), nil
 	}
-	if frame, ok := defaultRDPDBridge.tryFrame(req.MaxWidth, req.Quality); ok {
-		if rcDiagAllow(&rcDiagLastFrame, 10*time.Second) {
-			log.Printf("[rc-desktop] frame source=rdpd_fallback mode=%s mime=%s size=%dx%d b64_len=%d dur_ms=%d",
-				req.Mode, frame.MIME, frame.Width, frame.Height, len(frame.JPEGBase64), time.Since(start).Milliseconds())
+	if runtime.GOOS == "windows" {
+		if frame, ok := defaultRDPDBridge.tryFrame(req.MaxWidth, req.Quality); ok {
+			if rcDiagAllow(&rcDiagLastFrame, 10*time.Second) {
+				log.Printf("[rc-desktop] frame source=rdpd_fallback mode=%s mime=%s size=%dx%d b64_len=%d dur_ms=%d",
+					req.Mode, frame.MIME, frame.Width, frame.Height, len(frame.JPEGBase64), time.Since(start).Milliseconds())
+			}
+			return attachMonitors(frame), nil
 		}
-		return attachMonitors(frame), nil
 	}
 	log.Printf("[rc-desktop] frame source=builtin_jpeg dur_ms=%d err=%v", time.Since(start).Milliseconds(), err)
 	return nil, err

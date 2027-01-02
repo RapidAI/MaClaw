@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"image"
 	"image/color"
+	"math"
 	"testing"
 )
 
@@ -138,5 +139,14 @@ func TestMapCodeToX11KeysymAndUTF16Chunking(t *testing.T) {
 	chunks := chunkUTF16ForCGEvent(u16, 16)
 	if len(chunks) != 2 || len(chunks[0]) != 15 || len(chunks[1]) != 2 {
 		t.Fatalf("surrogate pair split: chunks=%v", chunks)
+	}
+	if clampNormCoord(math.NaN()) != 0 || clampNormCoord(math.Inf(1)) != 0 || clampNormCoord(-0.5) != 0 || clampNormCoord(1.5) != 1 || clampNormCoord(0.25) != 0.25 {
+		t.Fatal("clampNormCoord failed")
+	}
+	if scrollStepsFromDeltaY(0) != 0 || scrollStepsFromDeltaY(math.NaN()) != 0 || scrollStepsFromDeltaY(30) != 1 || scrollStepsFromDeltaY(-300) != 3 || scrollStepsFromDeltaY(9999) != 5 {
+		t.Fatal("scrollStepsFromDeltaY failed")
+	}
+	if got := rcTruncateInputRunes("你好世界abc", 4); got != "你好世界" {
+		t.Fatalf("rcTruncateInputRunes got %q", got)
 	}
 }

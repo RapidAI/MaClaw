@@ -153,6 +153,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unicode/utf16"
@@ -166,7 +167,12 @@ import (
 var (
 	rcDarwinTileDiffer = rdpd.NewTileDiffer(rdpd.DefaultTileSize)
 	rcDarwinHeldButton atomic.Int32  // -1 = none, 0 = left, 1 = right, 2 = middle
+	rcDarwinHeldAt     atomic.Int64  // UnixNano of last mouse down/drag
 	rcDarwinModFlags   atomic.Uint64 // CGEventFlags bitmask for active modifiers
+	rcDarwinModAt      atomic.Int64  // UnixNano of last modifier keydown
+	rcDarwinMonCacheMu sync.Mutex
+	rcDarwinMonCache   []darwinMonitorEntry
+	rcDarwinMonCacheAt time.Time
 )
 
 func init() {
@@ -180,6 +186,16 @@ type darwinMonitorEntry struct {
 }
 
 func enumDarwinMonitorEntries() []darwinMonitorEntry {
+	now := time.Now()
+	rcDarwinMonCacheMu.Lock()
+	if len(rcDarwinMonCache) > 0 && now.Sub(rcDarwinMonCacheAt) < time.Second {
+		cp := make([]darwinMonitorEntry, len(rcDarwinMonCache))
+		copy(cp, rcDarwinMonCache)
+		rcDarwinMonCacheMu.Unlock()
+		return cp
+	}
+	rcDarwinMonCacheMu.Unlock()
+
 	var raw [16]C.rcMacMonitor
 	n := int(C.rcMacEnumMonitors(&raw[0], 16))
 	if n <= 0 {
@@ -213,6 +229,11 @@ func enumDarwinMonitorEntries() []darwinMonitorEntry {
 	for i := range entries {
 		entries[i].mon.ID = strconv.Itoa(i)
 	}
+	rcDarwinMonCacheMu.Lock()
+	rcDarwinMonCache = make([]darwinMonitorEntry, len(entries))
+	copy(rcDarwinMonCache, entries)
+	rcDarwinMonCacheAt = now
+	rcDarwinMonCacheMu.Unlock()
 	return entries
 }
 
@@ -375,9 +396,25 @@ func darwinModifierMaskForKeyCode(kc uint16) uint64 {
 	}
 }
 
+func activeDarwinModFlags() uint64 {
+	flags := rcDarwinModFlags.Load()
+	if flags == 0 {
+		return 0
+	}
+	// Auto-expire stuck modifiers if a keyup packet was dropped >15s ago.
+	if last := rcDarwinModAt.Load(); last > 0 && time.Since(time.Unix(0, last)) > 15*time.Second {
+		rcDarwinModFlags.Store(0)
+		return 0
+	}
+	return flags
+}
+
 func updateDarwinModFlags(mask uint64, down bool) uint64 {
 	if mask == 0 {
-		return rcDarwinModFlags.Load()
+		return activeDarwinModFlags()
+	}
+	if down {
+		rcDarwinModAt.Store(time.Now().UnixNano())
 	}
 	for {
 		cur := rcDarwinModFlags.Load()
@@ -426,13 +463,22 @@ func applyRemoteDesktopInput(ev desktopInputEvent) error {
 		btnCode = 2
 		downType, upType = cgEventOtherMouseDown, cgEventOtherMouseUp
 	}
-	flags := C.uint64_t(rcDarwinModFlags.Load())
+	flags := C.uint64_t(activeDarwinModFlags())
 
 	switch kind {
 	case "move":
 		evType := cgEventMouseMoved
 		moveBtn := 0
-		switch rcDarwinHeldButton.Load() {
+		held := rcDarwinHeldButton.Load()
+		if held >= 0 {
+			if last := rcDarwinHeldAt.Load(); last > 0 && time.Since(time.Unix(0, last)) > 30*time.Second {
+				rcDarwinHeldButton.Store(-1)
+				held = -1
+			} else {
+				rcDarwinHeldAt.Store(time.Now().UnixNano())
+			}
+		}
+		switch held {
 		case 0:
 			evType = cgEventLeftMouseDragged
 			moveBtn = 0
@@ -446,6 +492,7 @@ func applyRemoteDesktopInput(ev desktopInputEvent) error {
 		C.rcMacPostMouse(C.int(evType), C.double(px), C.double(py), C.int(moveBtn), 1, flags)
 	case "down":
 		rcDarwinHeldButton.Store(int32(btnCode))
+		rcDarwinHeldAt.Store(time.Now().UnixNano())
 		C.rcMacPostMouse(C.int(downType), C.double(px), C.double(py), C.int(btnCode), 1, flags)
 	case "up":
 		rcDarwinHeldButton.Store(-1)
@@ -466,6 +513,9 @@ func applyRemoteDesktopInput(ev desktopInputEvent) error {
 		}
 		delta := int32(-math.Round(ev.DeltaY))
 		if delta != 0 {
+			if ev.X > 0 || ev.Y > 0 {
+				C.rcMacPostMouse(cgEventMouseMoved, C.double(px), C.double(py), 0, 1, flags)
+			}
 			C.rcMacPostScroll(C.int32_t(delta))
 		}
 	case "keydown", "keyup":
@@ -481,10 +531,11 @@ func applyRemoteDesktopInput(ev desktopInputEvent) error {
 		}
 		C.rcMacPostKey(C.uint16_t(kc), C.int(downInt), C.uint64_t(curFlags))
 	case "text":
-		if ev.Text == "" {
+		text := rcTruncateInputRunes(ev.Text, 4096)
+		if text == "" {
 			return nil
 		}
-		u16 := utf16.Encode([]rune(ev.Text))
+		u16 := utf16.Encode([]rune(text))
 		for _, chunk := range chunkUTF16ForCGEvent(u16, 16) {
 			C.rcMacPostUnicode((*C.uint16_t)(unsafe.Pointer(&chunk[0])), C.int(len(chunk)))
 		}

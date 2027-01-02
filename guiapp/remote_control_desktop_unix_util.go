@@ -26,6 +26,38 @@ func clampNormCoord(v float64) float64 {
 	return v
 }
 
+// scrollStepsFromDeltaY converts a wheel DeltaY value into a bounded [1..5]
+// discrete scroll step count (0 if DeltaY is invalid or zero).
+func scrollStepsFromDeltaY(deltaY float64) int {
+	if math.IsNaN(deltaY) || math.IsInf(deltaY, 0) || deltaY == 0 {
+		return 0
+	}
+	steps := int(math.Round(math.Abs(deltaY) / 100.0))
+	if steps < 1 {
+		steps = 1
+	}
+	if steps > 5 {
+		steps = 5
+	}
+	return steps
+}
+
+// rcTruncateInputRunes caps a UTF-8 string to at most maxRunes runes to prevent
+// oversized text-injection payloads from stalling input tools or hitting ARG_MAX.
+func rcTruncateInputRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 || len(s) <= maxRunes {
+		return s
+	}
+	n := 0
+	for i := range s {
+		if n == maxRunes {
+			return s[:i]
+		}
+		n++
+	}
+	return s
+}
+
 // chunkUTF16ForCGEvent splits a UTF-16 slice into chunks of at most maxUnits
 // (macOS CGEventKeyboardSetUnicodeString caps at 20 units) without splitting a
 // UTF-16 surrogate pair.
