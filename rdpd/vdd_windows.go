@@ -189,63 +189,118 @@ func (d *ParsecVDDDevice) Close() error {
 	return err
 }
 
-// StartHeadlessVDDIfNeeded attaches a ParsecVDD virtual display for the
-// duration of a remote session when the host is on the local console (not an
+var (
+	headlessVDDMu   sync.Mutex
+	headlessVDDRefs int
+	headlessVDDDev  *ParsecVDDDevice
+	headlessVDDStop chan struct{}
+	headlessVDDDone chan struct{}
+)
+
+// StartHeadlessVDDIfNeeded attaches a ref-counted ParsecVDD virtual display for
+// the duration of a remote session when the host is on the local console (not an
 // active mstsc RDP session) and stuck at the headless <=1024x768 fallback.
-// It runs the required 100ms IOCTL_UPDATE keepalive and detaches on stop/ctx.Done.
-func StartHeadlessVDDIfNeeded(ctx context.Context, srcW, srcH int) func() {
+// Concurrent sessions share a single virtual display; the last session detaches
+// and waits for RemoveDisplay + Close cleanly.
+func StartHeadlessVDDIfNeeded(ctx context.Context, srcW, srcH int) (func(), bool) {
 	if srcW > 1024 || srcH > 768 {
-		return func() {}
+		return func() {}, false
 	}
 	if r, _, _ := procWinGetSystemMetrics.Call(0x1000); r != 0 {
-		return func() {}
+		return func() {}, false
 	}
-	dev, err := OpenParsecVDD()
-	if err != nil {
-		if IsParsecVDDInstalled() {
-			log.Printf("[rdpd-vdd] ParsecVDD installed but OpenParsecVDD failed: %v", err)
-		}
-		return func() {}
-	}
-	idx, err := dev.AddDisplay()
-	if err != nil {
-		log.Printf("[rdpd-vdd] ParsecVDD AddDisplay failed: %v", err)
-		_ = dev.Close()
-		return func() {}
-	}
-	log.Printf("[rdpd-vdd] attached ParsecVDD virtual display index=%d (was headless %dx%d)", idx, srcW, srcH)
-	_ = dev.Update()
 
-	done := make(chan struct{})
+	headlessVDDMu.Lock()
+	if headlessVDDRefs > 0 && headlessVDDDev != nil {
+		headlessVDDRefs++
+		headlessVDDMu.Unlock()
+	} else {
+		dev, err := OpenParsecVDD()
+		if err != nil {
+			headlessVDDMu.Unlock()
+			if IsParsecVDDInstalled() {
+				log.Printf("[rdpd-vdd] ParsecVDD installed but OpenParsecVDD failed: %v", err)
+			}
+			return func() {}, false
+		}
+		idx, err := dev.AddDisplay()
+		if err != nil {
+			headlessVDDMu.Unlock()
+			log.Printf("[rdpd-vdd] ParsecVDD AddDisplay failed: %v", err)
+			_ = dev.Close()
+			return func() {}, false
+		}
+		log.Printf("[rdpd-vdd] attached ParsecVDD virtual display index=%d (was headless %dx%d)", idx, srcW, srcH)
+		_ = dev.Update()
+
+		stopCh := make(chan struct{})
+		doneCh := make(chan struct{})
+		headlessVDDDev = dev
+		headlessVDDStop = stopCh
+		headlessVDDDone = doneCh
+		headlessVDDRefs = 1
+		headlessVDDMu.Unlock()
+
+		go func() {
+			defer close(doneCh)
+			ticker := time.NewTicker(100 * time.Millisecond)
+			defer ticker.Stop()
+			defer func() {
+				if err := dev.RemoveDisplay(idx); err != nil {
+					log.Printf("[rdpd-vdd] RemoveDisplay index=%d err=%v", idx, err)
+				} else {
+					log.Printf("[rdpd-vdd] detached ParsecVDD virtual display index=%d", idx)
+				}
+				_ = dev.Close()
+			}()
+			for {
+				select {
+				case <-stopCh:
+					return
+				case <-ticker.C:
+					_ = dev.Update()
+				}
+			}
+		}()
+	}
+
 	var once sync.Once
-	stop := func() {
+	release := func() {
 		once.Do(func() {
-			close(done)
+			headlessVDDMu.Lock()
+			if headlessVDDRefs <= 0 {
+				headlessVDDMu.Unlock()
+				return
+			}
+			headlessVDDRefs--
+			if headlessVDDRefs > 0 {
+				headlessVDDMu.Unlock()
+				return
+			}
+			stopCh := headlessVDDStop
+			doneCh := headlessVDDDone
+			headlessVDDDev = nil
+			headlessVDDStop = nil
+			headlessVDDDone = nil
+			if stopCh != nil {
+				close(stopCh)
+			}
+			if doneCh != nil {
+				// Keep headlessVDDMu held until RemoveDisplay+Close finishes (capped at 2s)
+				// so a rapid reconnect cannot race OpenParsecVDD/AddDisplay against teardown.
+				select {
+				case <-doneCh:
+				case <-time.After(2 * time.Second):
+				}
+			}
+			headlessVDDMu.Unlock()
 		})
 	}
 	go func() {
-		ticker := time.NewTicker(100 * time.Millisecond)
-		defer ticker.Stop()
-		defer func() {
-			if err := dev.RemoveDisplay(idx); err != nil {
-				log.Printf("[rdpd-vdd] RemoveDisplay index=%d err=%v", idx, err)
-			} else {
-				log.Printf("[rdpd-vdd] detached ParsecVDD virtual display index=%d", idx)
-			}
-			_ = dev.Close()
-		}()
-		for {
-			select {
-			case <-done:
-				return
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				_ = dev.Update()
-			}
-		}
+		<-ctx.Done()
+		release()
 	}()
-	return stop
+	return release, true
 }
 
 // IsParsecVDDInstalled reports whether the Parsec Virtual Display Adapter

@@ -19,7 +19,7 @@ func OpenParsecVDD() (*ParsecVDDDevice, error) {
 }
 
 // StartHeadlessVDDIfNeeded is a no-op on non-Windows hosts.
-func StartHeadlessVDDIfNeeded(context.Context, int, int) func() { return func() {} }
+func StartHeadlessVDDIfNeeded(context.Context, int, int) (func(), bool) { return func() {}, false }
 
 func (d *ParsecVDDDevice) AddDisplay() (byte, error) { return 0, errors.New("vdd: unsupported") }
 func (d *ParsecVDDDevice) RemoveDisplay(byte) error  { return errors.New("vdd: unsupported") }

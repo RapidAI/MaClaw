@@ -230,89 +230,101 @@ func (d *DXGIDuplicator) initLocked() error {
 			log.Printf("[rdpd-dxgi] CreateDXGIFactory1 failed hr=0x%x", uint32(hrF))
 		} else {
 			defer comRelease(factory)
-			for ai := uintptr(0); ai < 8; ai++ {
-				var adapter uintptr
-				// IDXGIFactory1::EnumAdapters1 is vtable slot 12.
-				hrA, _, _ := syscall.SyscallN(comMethod(factory, 12), factory, ai, uintptr(unsafe.Pointer(&adapter)))
-				if uint32(hrA) != 0 || adapter == 0 {
-					break
-				}
-				var aDesc dxgiAdapterDesc
-				// IDXGIAdapter::GetDesc is vtable slot 8.
-				_, _, _ = syscall.SyscallN(comMethod(adapter, 8), adapter, uintptr(unsafe.Pointer(&aDesc)))
-				adapterName := syscall.UTF16ToString(aDesc.Description[:])
-
-				foundOutput := false
-				for oi := uintptr(0); oi < 8; oi++ {
-					var output uintptr
-					// IDXGIAdapter::EnumOutputs is vtable slot 7.
-					hrO, _, _ := syscall.SyscallN(comMethod(adapter, 7), adapter, oi, uintptr(unsafe.Pointer(&output)))
-					if uint32(hrO) != 0 || output == 0 {
+			// Pass 0: prefer the primary desktop output at origin (0,0) so mouse
+			// SendInput (0..65535) maps 1:1 on multi-monitor / hybrid-GPU hosts.
+			// Pass 1: fall back to any other attached output if primary failed.
+			for pass := 0; pass < 2; pass++ {
+				for ai := uintptr(0); ai < 8; ai++ {
+					var adapter uintptr
+					// IDXGIFactory1::EnumAdapters1 is vtable slot 12.
+					hrA, _, _ := syscall.SyscallN(comMethod(factory, 12), factory, ai, uintptr(unsafe.Pointer(&adapter)))
+					if uint32(hrA) != 0 || adapter == 0 {
 						break
 					}
-					foundOutput = true
-					var desc dxgiOutputDesc
-					// IDXGIOutput::GetDesc is vtable slot 7.
-					_, _, _ = syscall.SyscallN(comMethod(output, 7), output, uintptr(unsafe.Pointer(&desc)))
-					devName := syscall.UTF16ToString(desc.DeviceName[:])
-					if desc.AttachedToDesktop == 0 {
-						log.Printf("[rdpd-dxgi] adapter#%d=%q output#%d=%q attached=0 (skip)", ai, adapterName, oi, devName)
-						comRelease(output)
-						continue
-					}
-					var output1 uintptr
-					hr1, _, _ := syscall.SyscallN(comMethod(output, 0), output, uintptr(unsafe.Pointer(&iidIDXGIOutput1)), uintptr(unsafe.Pointer(&output1)))
-					comRelease(output)
-					if uint32(hr1) != 0 || output1 == 0 {
-						log.Printf("[rdpd-dxgi] adapter#%d=%q output#%d=%q QueryInterface(IDXGIOutput1) hr=0x%x", ai, adapterName, oi, devName, uint32(hr1))
-						continue
-					}
+					var aDesc dxgiAdapterDesc
+					// IDXGIAdapter::GetDesc is vtable slot 8.
+					_, _, _ = syscall.SyscallN(comMethod(adapter, 8), adapter, uintptr(unsafe.Pointer(&aDesc)))
+					adapterName := syscall.UTF16ToString(aDesc.Description[:])
 
-					for _, flags := range flagCandidates {
-						var dev, ctx, dupl uintptr
-						var fl uint32
-						// Use D3D_DRIVER_TYPE_UNKNOWN (0) when passing an explicit IDXGIAdapter.
-						hrD, _, _ := procD3D11CreateDevice.Call(adapter, 0, 0, flags, 0, 0, d3d11SDKVersion, uintptr(unsafe.Pointer(&dev)), uintptr(unsafe.Pointer(&fl)), uintptr(unsafe.Pointer(&ctx)))
-						if uint32(hrD) != 0 || dev == 0 || ctx == 0 {
-							log.Printf("[rdpd-dxgi] adapter#%d=%q output#%d=%q rect=(%d,%d,%d,%d) flags=0x%x D3D11CreateDevice hr=0x%x",
-								ai, adapterName, oi, devName,
-								desc.DesktopCoordinates.Left, desc.DesktopCoordinates.Top, desc.DesktopCoordinates.Right, desc.DesktopCoordinates.Bottom,
-								uint32(flags), uint32(hrD))
+					foundOutput := false
+					for oi := uintptr(0); oi < 8; oi++ {
+						var output uintptr
+						// IDXGIAdapter::EnumOutputs is vtable slot 7.
+						hrO, _, _ := syscall.SyscallN(comMethod(adapter, 7), adapter, oi, uintptr(unsafe.Pointer(&output)))
+						if uint32(hrO) != 0 || output == 0 {
+							break
+						}
+						foundOutput = true
+						var desc dxgiOutputDesc
+						// IDXGIOutput::GetDesc is vtable slot 7.
+						_, _, _ = syscall.SyscallN(comMethod(output, 7), output, uintptr(unsafe.Pointer(&desc)))
+						devName := syscall.UTF16ToString(desc.DeviceName[:])
+						if desc.AttachedToDesktop == 0 {
+							if pass == 0 {
+								log.Printf("[rdpd-dxgi] adapter#%d=%q output#%d=%q attached=0 (skip)", ai, adapterName, oi, devName)
+							}
+							comRelease(output)
 							continue
 						}
-						var hrDup uintptr
-						dupl, hrDup = duplicateOutputWithDesktopRetry(output1, dev)
-						if uint32(hrDup) == 0 && dupl != 0 {
-							var mt uintptr
-							if hrMT, _, _ := syscall.SyscallN(comMethod(ctx, 0), ctx, uintptr(unsafe.Pointer(&iidID3D10Multithread)), uintptr(unsafe.Pointer(&mt))); uint32(hrMT) == 0 && mt != 0 {
-								// ID3D10Multithread::SetMultithreadProtected is vtable slot 6.
-								_, _, _ = syscall.SyscallN(comMethod(mt, 6), mt, 1)
-								comRelease(mt)
+						isPrimary := desc.DesktopCoordinates.Left == 0 && desc.DesktopCoordinates.Top == 0
+						if (pass == 0 && !isPrimary) || (pass == 1 && isPrimary) {
+							comRelease(output)
+							continue
+						}
+						var output1 uintptr
+						hr1, _, _ := syscall.SyscallN(comMethod(output, 0), output, uintptr(unsafe.Pointer(&iidIDXGIOutput1)), uintptr(unsafe.Pointer(&output1)))
+						comRelease(output)
+						if uint32(hr1) != 0 || output1 == 0 {
+							log.Printf("[rdpd-dxgi] adapter#%d=%q output#%d=%q QueryInterface(IDXGIOutput1) hr=0x%x", ai, adapterName, oi, devName, uint32(hr1))
+							continue
+						}
+
+						for _, flags := range flagCandidates {
+							var dev, ctx, dupl uintptr
+							var fl uint32
+							// Use D3D_DRIVER_TYPE_UNKNOWN (0) when passing an explicit IDXGIAdapter.
+							hrD, _, _ := procD3D11CreateDevice.Call(adapter, 0, 0, flags, 0, 0, d3d11SDKVersion, uintptr(unsafe.Pointer(&dev)), uintptr(unsafe.Pointer(&fl)), uintptr(unsafe.Pointer(&ctx)))
+							if uint32(hrD) != 0 || dev == 0 || ctx == 0 {
+								log.Printf("[rdpd-dxgi] adapter#%d=%q output#%d=%q rect=(%d,%d,%d,%d) flags=0x%x D3D11CreateDevice hr=0x%x",
+									ai, adapterName, oi, devName,
+									desc.DesktopCoordinates.Left, desc.DesktopCoordinates.Top, desc.DesktopCoordinates.Right, desc.DesktopCoordinates.Bottom,
+									uint32(flags), uint32(hrD))
+								continue
 							}
-							log.Printf("[rdpd-dxgi] initialized adapter#%d=%q output#%d=%q rect=(%d,%d,%d,%d) flags=0x%x fl=0x%x",
+							var hrDup uintptr
+							dupl, hrDup = duplicateOutputWithDesktopRetry(output1, dev)
+							if uint32(hrDup) == 0 && dupl != 0 {
+								var mt uintptr
+								if hrMT, _, _ := syscall.SyscallN(comMethod(ctx, 0), ctx, uintptr(unsafe.Pointer(&iidID3D10Multithread)), uintptr(unsafe.Pointer(&mt))); uint32(hrMT) == 0 && mt != 0 {
+									// ID3D10Multithread::SetMultithreadProtected is vtable slot 6.
+									_, _, _ = syscall.SyscallN(comMethod(mt, 6), mt, 1)
+									comRelease(mt)
+								}
+								log.Printf("[rdpd-dxgi] initialized adapter#%d=%q output#%d=%q rect=(%d,%d,%d,%d) flags=0x%x fl=0x%x",
+									ai, adapterName, oi, devName,
+									desc.DesktopCoordinates.Left, desc.DesktopCoordinates.Top, desc.DesktopCoordinates.Right, desc.DesktopCoordinates.Bottom,
+									uint32(flags), fl)
+								comRelease(output1)
+								comRelease(adapter)
+								d.device, d.ctx, d.dupl = dev, ctx, dupl
+								d.initFailCount = 0
+								d.initFailUntil = time.Time{}
+								return nil
+							}
+							log.Printf("[rdpd-dxgi] adapter#%d=%q output#%d=%q rect=(%d,%d,%d,%d) flags=0x%x fl=0x%x DuplicateOutput hr=0x%x",
 								ai, adapterName, oi, devName,
 								desc.DesktopCoordinates.Left, desc.DesktopCoordinates.Top, desc.DesktopCoordinates.Right, desc.DesktopCoordinates.Bottom,
-								uint32(flags), fl)
-							comRelease(output1)
-							comRelease(adapter)
-							d.device, d.ctx, d.dupl = dev, ctx, dupl
-							d.initFailCount = 0
-							d.initFailUntil = time.Time{}
-							return nil
+								uint32(flags), fl, uint32(hrDup))
+							comRelease(ctx)
+							comRelease(dev)
 						}
-						log.Printf("[rdpd-dxgi] adapter#%d=%q output#%d=%q rect=(%d,%d,%d,%d) flags=0x%x fl=0x%x DuplicateOutput hr=0x%x",
-							ai, adapterName, oi, devName,
-							desc.DesktopCoordinates.Left, desc.DesktopCoordinates.Top, desc.DesktopCoordinates.Right, desc.DesktopCoordinates.Bottom,
-							uint32(flags), fl, uint32(hrDup))
-						comRelease(ctx)
-						comRelease(dev)
+						comRelease(output1)
 					}
-					comRelease(output1)
+					if !foundOutput && pass == 0 {
+						log.Printf("[rdpd-dxgi] adapter#%d=%q has 0 outputs", ai, adapterName)
+					}
+					comRelease(adapter)
 				}
-				if !foundOutput {
-					log.Printf("[rdpd-dxgi] adapter#%d=%q has 0 outputs", ai, adapterName)
-				}
-				comRelease(adapter)
 			}
 		}
 	}

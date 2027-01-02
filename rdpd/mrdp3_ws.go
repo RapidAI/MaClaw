@@ -470,8 +470,8 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 	if role == RoleHumanTakeover && canInput {
 		_ = writeCtrl(map[string]any{"type": "lease", "holder": "you", "input": true})
 	}
-	log.Printf("[rdpd-mrdp3] ws open display=%s role=%s can_input=%v src=%dx%d target=%dx%d fps=%d hw=%v encoder=%q",
-		displayID, role, canInput, srcW, srcH, targetW, targetH, fps, enc.IsHardware(), enc.EncoderName())
+	log.Printf("[rdpd-mrdp3] ws open display=%s role=%s can_input=%v src=%dx%d target=%dx%d fps=%d hw=%v vdd=%v encoder=%q",
+		displayID, role, canInput, srcW, srcH, targetW, targetH, fps, enc.IsHardware(), vddInstalled, enc.EncoderName())
 
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
@@ -479,8 +479,16 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 	// If the host is on a headless local console (<=1024x768) and ParsecVDD is
 	// installed, automatically attach a virtual display for this session so the
 	// user gets a full widescreen DXGI desktop instead of 1024x768.
-	stopVDD := StartHeadlessVDDIfNeeded(ctx, srcW, srcH)
-	defer stopVDD()
+	var vddStopMu sync.Mutex
+	vddStop, vddAttached := StartHeadlessVDDIfNeeded(ctx, srcW, srcH)
+	defer func() {
+		vddStopMu.Lock()
+		fn := vddStop
+		vddStopMu.Unlock()
+		if fn != nil {
+			fn()
+		}
+	}()
 
 	var (
 		gotFirstOutput atomic.Bool
@@ -798,6 +806,19 @@ func (s *Server) handleMRDP3WS(w http.ResponseWriter, r *http.Request, authBeare
 					liveSrcW.Store(int64(snap.Width))
 					liveSrcH.Store(int64(snap.Height))
 					if prevSrcW > 0 && prevSrcH > 0 && (snap.Width != prevSrcW || snap.Height != prevSrcH) {
+						// If the host just dropped to <=1024x768 mid-session (e.g. user
+						// disconnected mstsc while MaClaw Remote Control was open), try
+						// attaching ParsecVDD immediately so we recover a widescreen desktop.
+						if snap.Width <= 1024 && snap.Height <= 768 {
+							vddStopMu.Lock()
+							if !vddAttached {
+								if fn, ok := StartHeadlessVDDIfNeeded(ctx, snap.Width, snap.Height); ok {
+									vddStop = fn
+									vddAttached = true
+								}
+							}
+							vddStopMu.Unlock()
+						}
 						// Host desktop resolution changed (e.g. PIN login unlocked from
 						// 1024x768 lock screen to full 1080p/2K/4K, or Display Settings
 						// changed): automatically reconfigure the encoder to match the
